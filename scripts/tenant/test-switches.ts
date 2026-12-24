@@ -5,7 +5,7 @@
  *   AWS_PROFILE=<operator profile> npx tsx scripts/tenant/test-switches.ts \
  *     --confirm-name "<tenant name>" [--execute] [--region ap-south-1] \
  *     [--identity-table edforge-identity-basic] [--flag-prefix /edforge/core-flags] \
- *     [--services academics,identity,finance]
+ *     [--services academics,identity,finance] [--replace-tenant-keys]
  *
  * Three kinds of switch, all read from what the code declares, so a switch
  * added later is covered without editing this script:
@@ -27,7 +27,13 @@
  *   - the tenantTag is not `internal-*` (`production` and untagged tenants never qualify);
  *   - with --execute, --confirm-name is not the tenant's name exactly;
  *   - a service parameter is missing (this script never creates one), is not a
- *     JSON object, or would grow past the 4 KB standard-parameter limit.
+ *     JSON object, or would grow past the 4 KB standard-parameter limit (the
+ *     message names it and gives its size, so a dry run is enough to see).
+ *
+ * --replace-tenant-keys helps an academics or identity parameter that would
+ * pass the limit: it removes this tenant's own `on` keys that the all-on list
+ * already answers, so the tenant's switches read the same. Only for a
+ * parameter that needs it; no other tenant's key and no global key changes.
  * The guard is read again immediately before the first write.
  *
  * Dry run unless --execute. Output is counts only: no ids, names or tokens.
@@ -37,7 +43,7 @@
 import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { GetParameterCommand, PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { FEATURE_FLAG_KEYS, schoolFeaturesSchema } from '@aibrains/shared-types';
-import { TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
+import { ACADEMIC_FLAGS, NEVER_ALL_ON, TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
 
 export class Refusal extends Error {}
 
@@ -57,6 +63,7 @@ export interface Args {
   identityTable: string;
   flagPrefix: string;
   services: string[];
+  replaceTenantKeys: boolean;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -77,6 +84,7 @@ export function parseArgs(argv: string[]): Args {
     identityTable: get('--identity-table') ?? 'edforge-identity-basic',
     flagPrefix: (get('--flag-prefix') ?? '/edforge/core-flags').replace(/\/$/, ''),
     services: (get('--services') ?? 'academics,identity,finance').split(',').map((s) => s.trim()).filter(Boolean),
+    replaceTenantKeys: argv.includes('--replace-tenant-keys'),
   };
 }
 
@@ -92,11 +100,7 @@ export function switchesOff(features: Record<string, unknown> | undefined, keys:
   return keys.filter((k) => features?.[k] !== true);
 }
 
-/**
- * The parameter value with the tenant added to the all-on list, or undefined
- * when it is already listed. Every other key is kept as it was.
- */
-export function withTenantAllOn(raw: string, tenantId: string): string | undefined {
+function parseFlags(raw: string): Record<string, unknown> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -104,14 +108,19 @@ export function withTenantAllOn(raw: string, tenantId: string): string | undefin
     throw new Refusal('Refusing: a runtime-flag parameter is not valid JSON');
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Refusal('Refusing: a runtime-flag parameter is not a JSON object');
-  const flags = parsed as Record<string, unknown>;
+  return parsed as Record<string, unknown>;
+}
+
+const bytes = (value: string): number => Buffer.byteLength(value, 'utf8');
+
+/** The parameter value with the tenant added to the all-on list, or undefined when it is already listed. */
+function listTenant(raw: string, tenantId: string): string | undefined {
+  const flags = parseFlags(raw);
   const current = flags[TEST_TENANTS_ALL_ON_KEY];
   if (current !== undefined && typeof current !== 'string') throw new Refusal(`Refusing: ${TEST_TENANTS_ALL_ON_KEY} is not a string`);
   const ids = (current ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   if (ids.includes(tenantId)) return undefined;
-  const next = JSON.stringify({ ...flags, [TEST_TENANTS_ALL_ON_KEY]: [...ids, tenantId].join(',') });
-  if (Buffer.byteLength(next, 'utf8') > SSM_STANDARD_LIMIT) throw new Refusal('Refusing: the parameter would pass the 4 KB standard-parameter limit');
-  return next;
+  return JSON.stringify({ ...flags, [TEST_TENANTS_ALL_ON_KEY]: [...ids, tenantId].join(',') });
 }
 
 /**
@@ -121,28 +130,57 @@ export function withTenantAllOn(raw: string, tenantId: string): string | undefin
  * kept, so a switch the operator turned off stays off. Undefined when nothing
  * changes.
  */
-export function withFinanceTenantKeysOn(raw: string, tenantId: string): string | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Refusal('Refusing: a runtime-flag parameter is not valid JSON');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Refusal('Refusing: a runtime-flag parameter is not a JSON object');
-  const flags = { ...(parsed as Record<string, unknown>) };
+function setFinanceKeys(raw: string, tenantId: string): string | undefined {
+  const flags = { ...parseFlags(raw) };
   let changed = false;
   for (const key of FINANCE_TENANT_FLAGS) {
     const k = `${key}@tenant:${tenantId}`;
     if (flags[k] === undefined) { flags[k] = 'on'; changed = true; }
   }
-  if (!changed) return undefined;
-  const next = JSON.stringify(flags);
-  if (Buffer.byteLength(next, 'utf8') > SSM_STANDARD_LIMIT) throw new Refusal('Refusing: the parameter would pass the 4 KB standard-parameter limit');
-  return next;
+  return changed ? JSON.stringify(flags) : undefined;
 }
 
-const planValue = (service: string, raw: string, tenantId: string): string | undefined =>
-  service === 'finance' ? withFinanceTenantKeysOn(raw, tenantId) : withTenantAllOn(raw, tenantId);
+const withinLimit = (next: string | undefined): string | undefined => {
+  if (next && bytes(next) > SSM_STANDARD_LIMIT) throw new Refusal('Refusing: the parameter would pass the 4 KB standard-parameter limit');
+  return next;
+};
+
+/** Every other key is kept as it was. */
+export const withTenantAllOn = (raw: string, tenantId: string): string | undefined => withinLimit(listTenant(raw, tenantId));
+export const withFinanceTenantKeysOn = (raw: string, tenantId: string): string | undefined => withinLimit(setFinanceKeys(raw, tenantId));
+
+/** Switches some reader looks up without the all-on list, so a tenant key for them is never redundant. */
+export const READ_WITHOUT_LIST: ReadonlySet<string> = new Set(['acadSchoolSearch', 'acadGuardianDocuments', 'acadSharedContacts']);
+
+/** This tenant's `on` keys in a service's parameter that listing the tenant answers the same way. */
+export function coveredTenantKeys(raw: string, service: string, tenantId: string): string[] {
+  const flags = parseFlags(raw);
+  return Object.entries(ACADEMIC_FLAGS)
+    .filter(([key, owner]) => owner === service && !NEVER_ALL_ON.has(key) && !READ_WITHOUT_LIST.has(key))
+    .map(([key]) => `${key}@tenant:${tenantId}`)
+    .filter((k) => flags[k] === 'on' || flags[k] === 'enforce');
+}
+
+interface Planned {
+  value?: string;
+  removed: number;
+}
+
+function planValue(name: string, service: string, raw: string, tenantId: string, replace: boolean): Planned {
+  const next = service === 'finance' ? setFinanceKeys(raw, tenantId) : listTenant(raw, tenantId);
+  if (!next || bytes(next) <= SSM_STANDARD_LIMIT) return { value: next, removed: 0 };
+
+  const covered = service === 'finance' ? [] : coveredTenantKeys(next, service, tenantId);
+  const flags = parseFlags(next);
+  for (const k of covered) delete flags[k];
+  const smaller = JSON.stringify(flags);
+  if (replace && covered.length && bytes(smaller) <= SSM_STANDARD_LIMIT) return { value: smaller, removed: covered.length };
+
+  const way = covered.length && bytes(smaller) <= SSM_STANDARD_LIMIT
+    ? `--replace-tenant-keys removes ${covered.length} of this tenant's keys that the all-on list already answers (it would then be ${bytes(smaller)} bytes)`
+    : `replacing this tenant's keys would not make it fit; --services can leave ${service} out`;
+  throw new Refusal(`Refusing: ${name} is ${bytes(raw)} bytes and would become ${bytes(next)}, past the ${SSM_STANDARD_LIMIT} byte limit; ${way}`);
+}
 
 export function decodeTenantId(jwt: string): string {
   const parts = jwt.split('.');
@@ -222,20 +260,29 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = 
   const settings = await http<{ features?: Record<string, unknown> }>('GET', `/tenants/${tenantId}/settings`);
   const tenantOff = switchesOff(settings.features, TENANT_SWITCHES);
 
-  const paramPlan: Array<{ name: string; service: string; value: string }> = [];
+  const paramPlan: Array<{ name: string; service: string; value: string; removed: number }> = [];
+  const tooLarge: string[] = [];
   for (const service of args.services) {
     const name = `${args.flagPrefix}/${service}`;
     const got = await ssm.send(new GetParameterCommand({ Name: name })).catch((err: { name?: string }) => {
       if (err?.name === 'ParameterNotFound') throw new Refusal(`Refusing: the ${service} runtime-flag parameter does not exist (this script never creates one)`);
       throw err;
     });
-    const value = planValue(service, got.Parameter?.Value ?? '{}', tenantId);
-    if (value) paramPlan.push({ name, service, value });
+    try {
+      const { value, removed } = planValue(name, service, got.Parameter?.Value ?? '{}', tenantId, args.replaceTenantKeys);
+      if (value) paramPlan.push({ name, service, value, removed });
+    } catch (err: unknown) {
+      if (!(err instanceof Refusal)) throw err;
+      tooLarge.push(err.message);
+    }
   }
+  // Every parameter is planned first, so one run reports all that do not fit.
+  if (tooLarge.length) throw new Refusal(tooLarge.join('\n'));
 
   console.log(`schools: ${schools.length}, with a switch off: ${schoolPlan.length}, switches to turn on: ${schoolPlan.reduce((n, s) => n + s.off.length, 0)}`);
   console.log(`tenant switches to turn on: ${tenantOff.length}`);
   console.log(`runtime-flag parameters to list the tenant in: ${paramPlan.length} of ${args.services.length}`);
+  for (const p of paramPlan.filter((x) => x.removed)) console.log(`${p.name}: ${p.removed} of this tenant's keys replaced by the all-on list`);
   if (!args.execute) {
     console.log('Dry run: nothing written. Add --execute --confirm-name "<tenant name>" to apply.');
     return 0;
@@ -248,7 +295,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = 
   for (const p of paramPlan) {
     // Read again just before the write so a flip made since the plan is kept.
     const fresh = await ssm.send(new GetParameterCommand({ Name: p.name }));
-    const value = planValue(p.service, fresh.Parameter?.Value ?? '{}', tenantId);
+    const { value } = planValue(p.name, p.service, fresh.Parameter?.Value ?? '{}', tenantId, args.replaceTenantKeys);
     if (value) await ssm.send(new PutParameterCommand({ Name: p.name, Value: value, Overwrite: true }));
   }
   console.log('Applied. Runtime switches take effect within the services\' flag cache window (about a minute).');
