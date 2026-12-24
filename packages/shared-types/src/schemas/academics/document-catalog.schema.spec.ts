@@ -1,6 +1,6 @@
 import {
   DOCUMENT_TYPE_CATALOG, DOCUMENT_TYPE_IDS, canReadDocument, canUploadDocument, documentTypesFor, guardianVisibleTypes,
-  STUDENT_DOCUMENT_TYPES, type DocumentActorRole, type DocumentTypeId,
+  STUDENT_DOCUMENT_TYPES, PAPER_KIND_LABELS, SCHOOL_DOCUMENT_TYPES, STAFF_DOCUMENT_TYPES, VEHICLE_DOCUMENT_TYPES, type DocumentActorRole, type DocumentTypeId,
 } from '../..';
 
 const ROLES: DocumentActorRole[] = ['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff', 'Student', 'Parent'];
@@ -92,5 +92,20 @@ describe('document type catalog (#1841)', () => {
     expect(DOCUMENT_TYPE_CATALOG.staff_photo.imageOnly).toBe(true);
     const id: DocumentTypeId = 'licence';
     expect(DOCUMENT_TYPE_CATALOG[id].expires).toBe(true);
+  });
+
+  it('the exported kind lists hold exactly each owner\'s kinds, and every school and vehicle kind has a label', () => {
+    for (const [owner, list] of [['staff', STAFF_DOCUMENT_TYPES], ['school', SCHOOL_DOCUMENT_TYPES], ['vehicle', VEHICLE_DOCUMENT_TYPES]] as const) {
+      expect([...list].sort()).toEqual([...documentTypesFor(owner)].sort());
+    }
+    expect(Object.keys(PAPER_KIND_LABELS).sort()).toEqual([...SCHOOL_DOCUMENT_TYPES, ...VEHICLE_DOCUMENT_TYPES].sort());
+  });
+
+  it('vehicle papers are the school leadership\'s, and expire except the other kind', () => {
+    for (const id of VEHICLE_DOCUMENT_TYPES) {
+      expect(canUploadDocument(id, ['VicePrincipal'])).toBe(true);
+      for (const role of ['Teacher', 'Staff', 'Accountant', 'Parent'] as const) expect(canReadDocument(id, [role])).toBe(false);
+      expect(DOCUMENT_TYPE_CATALOG[id].expires).toBe(id !== 'vehicle_other');
+    }
   });
 });
