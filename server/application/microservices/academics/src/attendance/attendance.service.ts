@@ -22,6 +22,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { ResolveSchoolDayDto, WatchListRules } from '@aibrains/shared-types';
+import { countedStatus, isHalfDay, markHalfDays, type SchoolDayLike } from './counted-day';
 import { expectedAbsenceStanding, measureAbsence } from './absence-measure';
 import { DayStateKeys, seedDayState, type DayState } from '../attendance-day/day-state';
 import { planSchoolDayResolution } from './school-day-resolution';
@@ -219,14 +220,14 @@ export function dayBeforeUTC(date: string): string {
  * is absent. The rate is attended ÷ recorded, never above 100.
  */
 export function weighSchoolDays(
-  records: ReadonlyArray<Pick<SchoolAttendance, 'status'>>,
+  records: ReadonlyArray<SchoolDayLike>,
   policy: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
   weigh: (status: string, policy: AttendanceCountingPolicy) => number = attendanceRateWeight,
 ): { attended: number; absent: number; recorded: number; rate: number } {
   let attended = 0;
   let absent = 0;
   for (const r of records) {
-    attended += weigh(r.status, policy);
+    attended += weigh(countedStatus(r), policy);
     if (r.status === 'absent') absent++;
   }
   return { attended, absent, recorded: records.length, rate: attendanceRate(attended, records.length) ?? 0 };
@@ -246,7 +247,7 @@ export function weighSchoolDays(
  */
 export function computeStudentAttendanceRate(
   studentId: string,
-  records: ReadonlyArray<Pick<SchoolAttendance, 'date' | 'status'>>,
+  records: ReadonlyArray<SchoolDayLike & { date: string }>,
   policy: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
   mode?: AttendancePolicy,
 ): StudentListAttendanceRateDto {
@@ -256,7 +257,7 @@ export function computeStudentAttendanceRate(
   if (mode === 'daily_presence') {
     const bestByDate = new Map<string, number>();
     for (const r of records) {
-      const weight = attendanceRateWeight(r.status, policy);
+      const weight = attendanceRateWeight(countedStatus(r), policy);
       bestByDate.set(r.date, Math.max(bestByDate.get(r.date) ?? 0, weight));
     }
     let attended = 0;
@@ -769,7 +770,7 @@ export class AttendanceService {
     const remoteStudents = new Set<string>();
 
     for (const attendance of scopedAttendance) {
-      attendingWeight += attendanceRateWeight(attendance.status, countingPolicy);
+      attendingWeight += attendanceRateWeight(countedStatus(attendance), countingPolicy);
 
       // present/absent/excused are the exclusive daily partition (one SCH_ATTEND
       // row per student). late/half_day/remote are informational overlays kept as
@@ -849,7 +850,7 @@ export class AttendanceService {
     // #1674: the shared metrics over the day's members only (no fallback denominator).
     if (enrolledStudents.length > 0) {
       const byStudent = new Map<string, Array<{ date: string; status: string }>>();
-      for (const r of scopedAttendance) byStudent.set(r.studentId, [...(byStudent.get(r.studentId) ?? []), { date, status: r.status }]);
+      for (const r of scopedAttendance) byStudent.set(r.studentId, [...(byStudent.get(r.studentId) ?? []), { date, status: countedStatus(r) }]);
       const day = sumAttendanceMetrics([...new Set(enrolledStudents.map((e) => e.studentId))]
         .map((id) => studentAttendanceMetrics([date], byStudent.get(id) ?? [], countingPolicy)));
       Object.assign(summary, {
@@ -969,7 +970,7 @@ export class AttendanceService {
       }
     }
 
-    let attending = present + lateDates.size + halfDayDates.size + remoteDates.size;
+    let countedRows = attendanceRecords;
     let totalDays = attendanceRecords.length;
     const classroomDays: Array<{ date: string; status: string }> = [];
 
@@ -989,6 +990,7 @@ export class AttendanceService {
       for (const d of sets.late) lateDates.add(d);
       for (const d of sets.halfDay) halfDayDates.add(d);
       for (const d of sets.remote) remoteDates.add(d);
+      countedRows = markHalfDays(attendanceRecords, inRange);
       const markedDays = new Set(attendanceRecords.map(r => r.date));
       const classroomOnly = new Map<string, string[]>();
       for (const r of inRange) {
@@ -997,12 +999,11 @@ export class AttendanceService {
       for (const [date, statuses] of classroomOnly) {
         classroomDays.push({
           date,
-          status: statuses.some((st) => st !== 'absent' && st !== 'excused') ? 'present' : statuses.includes('excused') && !statuses.includes('absent') ? 'excused' : 'absent',
+          status: isHalfDay(statuses) ? 'half_day' : statuses.some((st) => st !== 'absent' && st !== 'excused') ? 'present' : statuses.includes('excused') && !statuses.includes('absent') ? 'excused' : 'absent',
         });
         totalDays++;
         if (statuses.some(st => st !== 'absent' && st !== 'excused')) {
-          present++;
-          attending++;
+          if (!isHalfDay(statuses)) present++;
         } else if (statuses.includes('excused') && !statuses.includes('absent')) excused++;
         else {
           absent++;
@@ -1013,15 +1014,17 @@ export class AttendanceService {
       this.logger.warn(`getStudentAttendanceSummary: section overlay read failed for student=${studentId}; using direct-only: ${(err as Error).message}`);
     }
 
+    const counting = await this.countingPolicy(schoolId, context);
+    const countedDays = [...countedRows.map((r) => ({ date: r.date, status: countedStatus(r) })), ...classroomDays];
+
     // #1673: the same days against the school days the student was expected at school.
     const expectedFields = await this.studentExpectedFields(
-      client, studentId, schoolId, academicYearId, startDate, endDate, await this.countingPolicy(schoolId, context),
-      [...attendanceRecords.map((r) => ({ date: r.date, status: r.status })), ...classroomDays], context,
+      client, studentId, schoolId, academicYearId, startDate, endDate, counting, countedDays, context,
     );
 
     // Overlays never feed the rate; a range with no marked day has no rate.
     const attendanceRate = totalDays > 0
-      ? Math.round((attending / totalDays) * 100 * 100) / 100
+      ? Math.round((weighSchoolDays(countedDays, counting).attended / totalDays) * 100 * 100) / 100
       : null;
 
     return {
@@ -1932,7 +1935,11 @@ export class AttendanceService {
       for (const studentId of wanted) {
         const member = basis.members.get(studentId);
         if (!member) continue;
-        const m = studentAttendanceMetrics(expectedDatesFor(basis.dates, member.spans), byStudent.get(studentId) ?? [], resolved.policy);
+        const m = studentAttendanceMetrics(
+          expectedDatesFor(basis.dates, member.spans),
+          (byStudent.get(studentId) ?? []).map((r) => ({ date: r.date, status: countedStatus(r) })),
+          resolved.policy,
+        );
         rates.set(studentId, {
           studentId,
           presentDays: m.attendedDays,

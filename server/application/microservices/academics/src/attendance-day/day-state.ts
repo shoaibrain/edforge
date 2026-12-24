@@ -20,6 +20,7 @@ import {
   type AttendanceCountingPolicy,
   type AttendancePolicy,
 } from '@aibrains/shared-types';
+import { isHalfDay } from '../attendance/counted-day';
 
 export const ATTENDING_STATUSES: ReadonlySet<string> = new Set(['present', 'late', 'tardy', 'remote', 'half_day', 'early_departure']);
 /** What a section that does not own the day may record once another section owns it. */
@@ -40,6 +41,7 @@ export interface SchoolDayProjection {
   status: 'present' | 'excused' | 'absent';
   /** Counting weight for the expected-day rate (#1655). */
   weight: number;
+  halfDay?: boolean;
   ownerStatus?: string;
   reason?: string;
   environment?: string;
@@ -112,12 +114,15 @@ export function projectSchoolDay(
     const e = state.sections[owner];
     return {
       ownerSectionId: owner,
-      schoolDay: { status: 'present', weight: dayWeight(e.status, counting), ownerStatus: e.status, reason: e.reason, environment: e.environment },
+      schoolDay: { status: 'present', weight: dayWeight(e.status, counting), ...(e.status === 'half_day' && { halfDay: true }), ownerStatus: e.status, reason: e.reason, environment: e.environment },
     };
   }
   const attended = entries.filter((e) => isAttending(e.status)).length;
   const present = (attended / entries.length) * 100 >= counting.granularPresenceThresholdPct;
-  return { schoolDay: present ? { status: 'present', weight: 1 } : notPresent() };
+  if (!present) return { schoolDay: notPresent() };
+  return isHalfDay(entries.map((e) => e.status))
+    ? { schoolDay: { status: 'present', weight: dayWeight('half_day', counting), halfDay: true } }
+    : { schoolDay: { status: 'present', weight: 1 } };
 }
 
 /**

@@ -193,6 +193,15 @@ describe('WatchListService', () => {
     expect(await ids()).toEqual([]);
   });
 
+  it('weighs a flagged half day as half, as the student record does', async () => {
+    attendance.schoolDayRecords.mockImplementationOnce(async (_c: unknown, _s: string, dates: string[]) => ({
+      byStudent: new Map([['b', dates.map((date) => ({ studentId: 'b', date, status: 'present', halfDay: true }))]]),
+      partial: false,
+    }));
+    await save({ attendanceBelowPct: 80 });
+    expect((await list()).items).toMatchObject([{ studentId: 'b', reasons: [{ rule: 'attendance_below', value: 50, line: 80 }] }]);
+  });
+
   it('adds once, shows the addition only to its counselor, and keeps the ended row', async () => {
     const first = await service.add('sch', 'b', counselor);
     await expect(service.add('sch', 'b', counselor)).resolves.toEqual(first);
