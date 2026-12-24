@@ -21,12 +21,17 @@ import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, Por
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
+import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler } from './record-documents/paper-expiry-warning';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { PUSH_HELD, PushAdapter, PushHeldHandler } from './messaging/push/push-adapter';
+import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
 import { SystemMessagesService } from './messaging/system/system-messages.service';
 import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
 import { NoticeAnnouncerService } from './notices/notice-announcer.service';
+import { IdentityTableScheduleAuthority, PUBLISH_SCHEDULED_RESULTS, ScheduledResultsPublisher } from './results/results-schedule';
+import { identityReader } from './common/services/job-runner';
+import { ResultCardsService } from './results/result-cards.service';
 import { WhatsappQueueAdapter } from './messaging/whatsapp/whatsapp-queue.service';
 import { vapidKeyStore } from './messaging/push/vapid-keys';
 import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
@@ -193,7 +198,7 @@ export async function getApplicationContext(): Promise<INestApplicationContext> 
   return cachedApp;
 }
 
-/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14, ACAD-4.B06, ACAD-8.B08). */
+/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14, ACAD-4.B06, ACAD-8.B08, #2381). */
 export function productionOutboxHandlers(app: INestApplicationContext): Record<string, OutboxHandler> {
   const ddb = app.get(DynamoDBClientService, { strict: false });
   const provisioner = new GuardianPortalProvisioner(ddb);
@@ -207,6 +212,13 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   const pushHeld = new PushHeldHandler(ddb, new PushAdapter(ddb, vapidKeyStore));
   const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const scheduledResults = new ScheduledResultsPublisher(
+    ddb,
+    app.get(ResultCardsService, { strict: false }),
+    new IdentityTableScheduleAuthority(identityReader(process.env)),
+    app.get(SystemMessagesService, { strict: false }),
+  );
+  const paperExpiry = new PaperExpiryWarningHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -241,6 +253,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     [INQUIRY_FOLLOW_UP]: async (item) => {
       await inquiryFollowUp.handle(item);
     },
+    // #2388 — a paper's owner and its managers are warned 60 and 30 days before it runs out.
+    [PAPER_EXPIRY_WARNING]: async (item) => {
+      await paperExpiry.handle(item);
+    },
     // #1798 — one send becomes its delivery chunks on the messaging queue.
     [MESSAGE_FANOUT]: async (item) => {
       await fanout.handle(item);
@@ -249,13 +265,19 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     [PUSH_HELD]: async (item) => {
       await pushHeld.handle(item);
     },
+    // #2381 — an exam's results publish at the time set for them.
+    [PUBLISH_SCHEDULED_RESULTS]: async (item) => {
+      await scheduledResults.handle(item);
+    },
   };
 }
 
 /** The delivery channels this worker runs (#1798): in-app, browser push and the WhatsApp tap queue for system messages. */
 export function productionChannelAdapters(app: INestApplicationContext): Partial<Record<DeliveryChannel, ChannelAdapter>> {
   const ddb = app.get(DynamoDBClientService, { strict: false });
-  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore), whatsapp: new WhatsappQueueAdapter(ddb) };
+  const metadata = new TenantMetadataReaderService();
+  const tenantTag = async (tenantId: string) => (await metadata.getTenantMetadata(tenantId)).tenantTag;
+  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore, undefined, undefined, tenantTag), whatsapp: new WhatsappQueueAdapter(ddb) };
 }
 
 export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers, channelAdapters: productionChannelAdapters });

@@ -5,6 +5,7 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { renderAbsenceText } from './messaging-common';
 import type { SystemMessagesService } from './system/system-messages.service';
+import { studentIsCurrent } from './family-recipients';
 
 export const ABSENCE_WHATSAPP_QUEUE = 'ABSENCE_WHATSAPP_QUEUE';
 
@@ -42,7 +43,7 @@ export class AbsenceWhatsappHandler {
     }
     const students = new Map((await this.ddb.batchGetItems<Student>(this.ddb.getSystemClient(), p.studentIds.map((id) => ({ tenantId: item.tenantId, entityKey: EntityKeyBuilder.student(id) })))).map((s) => [s.studentId, s]));
     const displayDate = p.displayDate ?? p.date!;
-    const families = p.studentIds.filter((id) => students.get(id)?.status !== 'inactive' && students.has(id)).map((studentId) => ({ studentId, text: renderAbsenceText(p.body!, students.get(studentId)!, displayDate) }));
+    const families = p.studentIds.filter((id) => students.has(id) && studentIsCurrent(students.get(id)!, p.schoolId)).map((studentId) => ({ studentId, text: renderAbsenceText(p.body!, students.get(studentId)!, displayDate) }));
     let queued = 0;
     let failed = 0;
     for (const f of families) {

@@ -10,8 +10,9 @@ import { inQuietHours, quietHoursEnd } from '../prefs/quiet-hours';
 import { TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
 import { VAPID_SUBJECT, type VapidKeyStore } from './vapid-keys';
 import { encryptPushPayload, vapidAuthorization } from './web-push';
+import { testSinkActive, testSinkRow } from '@app/common-utils';
 
-type Ddb = Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'query' | 'deleteItem'> & Partial<Pick<DynamoDBClientService, 'getTableName'>>;
+type Ddb = Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'query' | 'deleteItem' | 'putItem'> & Partial<Pick<DynamoDBClientService, 'getTableName'>>;
 type Fetch = (url: string, init: { method: 'POST'; headers: Record<string, string>; body: Buffer; redirect: 'manual'; signal: AbortSignal }) => Promise<{ status: number }>;
 
 const SEND_TIMEOUT_MS = 5000;
@@ -67,6 +68,8 @@ export class PushAdapter implements ChannelAdapter {
     private readonly keys: Pick<VapidKeyStore, 'get'>,
     private readonly fetchFn: Fetch = (url, init) => fetch(url, { ...init, body: new Uint8Array(init.body) }),
     private readonly now: () => Date = () => new Date(),
+    /** #2398 — the tenant's METADATA tag; with `acadTestSinkPush` on, an `internal-` tenant's pushes go to the test sink. */
+    private readonly tenantTag: (tenantId: string) => Promise<string | undefined> = async () => undefined,
   ) {}
 
   /** `holds`: how often this push was already held over quiet hours (the held-push job passes it). */
@@ -93,6 +96,12 @@ export class PushAdapter implements ChannelAdapter {
     }
 
     const subs = await this.ddb.query<PushSubscriptionEntity>(client, target.tenantId, EntityKeyBuilder.pushSubscriptionPrefix(target.party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 5);
+    if (await testSinkActive('acadTestSinkPush', target.tenantId, () => this.tenantTag(target.tenantId))) {
+      await this.ddb.putItem(client, testSinkRow(target.tenantId, {
+        channel: 'push', to: target.party, template: message.category, ref: message.sendId, subject: message.title, devices: subs.items.length,
+      }, this.now()));
+      return { status: 'sent' };
+    }
     if (subs.items.length === 0) return { status: 'skipped', reason: 'no_subscription' };
 
     const keys = await this.keys.get();

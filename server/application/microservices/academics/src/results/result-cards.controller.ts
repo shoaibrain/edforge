@@ -71,6 +71,7 @@ export class ResultCardsController {
     @Query('enrollmentId') enrollmentId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('schoolId') schoolId?: string,
   ): Promise<ResultCardResponseDto> {
     if (!enrollmentId) {
       throw new BadRequestException({
@@ -83,6 +84,7 @@ export class ResultCardsController {
       cardId,
       enrollmentId,
       this.buildContext(tenant, req),
+      schoolId,
     );
   }
 

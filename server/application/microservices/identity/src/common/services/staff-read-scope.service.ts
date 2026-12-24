@@ -80,6 +80,11 @@ export class StaffReadScopeService {
     return this.schoolsWith(context, (x) => x === 'Principal' || x === 'VicePrincipal');
   }
 
+  /** Schools where the caller holds any active, unexpired role, Parent and Student included. */
+  async memberSchools(context: RequestContext): Promise<Set<string>> {
+    return this.schoolsWith(context, () => true);
+  }
+
   private async schoolsWith(context: RequestContext, match: (role: string) => boolean): Promise<Set<string>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const result = await this.dynamoDBClient.query<RoleAssignment>(

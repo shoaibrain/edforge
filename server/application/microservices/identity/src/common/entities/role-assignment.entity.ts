@@ -61,6 +61,9 @@ export interface RoleAssignment extends BaseEntity {
   assignedAt: string;
   assignedBy: string;
   expiresAt?: string;  // Optional: for temporary assignments
+
+  /** #2395 — a review grant: read-only Principal + Accountant, always with expiresAt. Writes are refused by the account's lock. */
+  readOnly?: boolean;
   
   // Status
   isActive: boolean;
@@ -140,11 +143,13 @@ export const ROLE_SENIORITY: Record<string, number> = {
   Staff: 40,
   Student: 20,
   Parent: 10,
+  // Below Parent: a parent who is also a bus aide keeps Parent as the main role, so the family view's data scope still resolves.
+  TransportCrew: 5,
 };
 
 /** Roles only staff hold; ending a staff assignment or employment ends them, whatever granted them. */
 export const STAFF_SCHOOL_ROLES: ReadonlySet<SchoolRole> = new Set<SchoolRole>([
-  'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse',
+  'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'TransportCrew',
 ]);
 
 const grantKey = (g: RoleGrant) => `${g.role}|${g.source}|${g.sourceId ?? ''}`;
@@ -234,6 +239,7 @@ export function createRoleAssignment(
 export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   Principal: [
     'calendar:view,edit',
+    'calendar-events:create',  // school events, clubs, drills, deadlines, staff meetings
     'classwork:view',
     'students:*',
     'teachers:*',
@@ -242,6 +248,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'attendance:*',
     'enrollment:*',
     'courses:*',
+    'course-copy:create',  // #2382 — copy last year's courses and offerings
     'scheduling:*',
     'reports:*',
     'education-organizations:view',
@@ -258,9 +265,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'inquiries:*',  // #1938
     'transport:*',  // #1935
     'library:*',  // #1936
+    'incidents:view,create,edit,manage',  // #2419 — all at their school; manage = close and tell the family
+    'health-records:view',  // #2384 — the service returns the limited view only
   ],
   VicePrincipal: [
     'calendar:view,edit',
+    'calendar-events:create',
     'classwork:view',
     'students:view,edit',
     'teachers:view,edit',
@@ -269,6 +279,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'attendance:*',
     'enrollment:view,edit,export',  // CORE-1.B04 — roster export; Principal has it via enrollment:*
     'courses:view',
+    'course-copy:create',  // #2382 — the copy alone, not courses:create (approved Curriculum screen gives the VP the copy)
     'scheduling:view,edit',
     'reports:view,export',
     'education-organizations:view',
@@ -286,6 +297,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'inquiries:view,create,edit',
     'transport:view,manage,edit',
     'library:view,manage,edit,approve',
+    'incidents:view,create,edit,manage',  // #2419
+    'health-records:view',  // #2384 — limited view only, decided in the service
   ],
   Teacher: [
     'calendar:view',
@@ -301,9 +314,11 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exam-scores:enter',  // D1 — academics limits it to the teacher's own course sections
     'transport:view',  // a teacher's own students only
     'library:view',
+    'incidents:view,create,edit',  // #2419 — the service limits these to incidents they reported
   ],
   Accountant: [
     'calendar:view',
+    'calendar-events:create',  // fee dates only, decided in the service
     'students:view',
     'billing:*',
     'payroll:view',
@@ -323,6 +338,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'inquiries:view,create,edit',  // #1938 — the front office keeps the leads
     'transport:view,edit',  // #1935 — the transport office assigns riders
     'library:view,edit',  // #1936 — the librarian is usually Staff; edit = issue and return
+    'incidents:view,create,edit',  // #2419 — own reports only, in the service
   ],
   Counselor: [
     'calendar:view',
@@ -330,11 +346,20 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'students:view',
     'special-programs:*',
     'scheduling:view',
+    'incidents:view,create,edit,manage',  // #2419
   ],
   Nurse: [
     'calendar:view',
     'students:view',
     'health-records:*',
+    'incidents:view,create,edit',  // #2419 — own reports only, in the service
+  ],
+  // #2403 — a bus aide (or other crew): their own bus only, enforced in the
+  // transport routes by the bus's crew assignment. No transport:view, so the
+  // school-wide route, rider and live reads refuse them; no students, fees or contacts.
+  TransportCrew: [
+    'calendar:view',
+    'transport-crew:view,enter',
   ],
   Student: [
     'calendar:view',
