@@ -8,6 +8,8 @@ import type { DynamoDBClientService } from '../common/services/dynamodb-client.s
 
 export type TransactItem = NonNullable<Parameters<DynamoDBClientService['transactWrite']>[1]>[number];
 
+const EXIT_END_ATTEMPTS = 3;
+
 export interface SectionAssociationEnd { endDate: string; reason: string; now: string; lock?: boolean; endedBeforeBegin?: boolean }
 
 /**
@@ -62,7 +64,8 @@ export function endSectionAssociationItems(
  * StudentSectionAssociation gets its last day and the section's counter
  * drops, with its audit row, in one transaction per membership. One ended
  * meanwhile keeps its own end, so a re-run changes nothing. It runs after
- * the exit has committed, so a failure is logged and counted, not thrown.
+ * the exit has committed, so a failure is logged, counted and returned in
+ * `failed`, for the caller to answer that the exit is not finished.
  * Withdraw, transfer, no-show and promotion's withdrawn and transferred_out
  * all end classrooms through it.
  */
@@ -75,7 +78,7 @@ export async function endStudentSectionAssociations(
   academicYearId: string,
   exitDate: string,
   reason: string,
-): Promise<void> {
+): Promise<{ ended: number; failed: number }> {
   const { dynamoDBClient, logger } = deps;
   let memberships: SectionEnrollment[];
   try {
@@ -92,7 +95,7 @@ export async function endStudentSectionAssociations(
   } catch (err) {
     logger.error({ action: 'exit_cascade.read_failed', error: err instanceof Error ? err.message : String(err) });
     recordCoreMetric('AcadExitCascadeFailed', { Service: 'academics', step: 'read' });
-    return;
+    return { ended: 0, failed: 1 };
   }
 
   const table = dynamoDBClient.getTableName();
@@ -100,6 +103,7 @@ export async function endStudentSectionAssociations(
   const codes = (err: unknown) => ((err as { name?: string })?.name === 'TransactionCanceledException'
     ? (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [] : []).map((r) => r.Code);
   let ended = 0;
+  let failed = 0;
   for (const m of memberships) {
     const began = (m.beginDate ?? m.enrolledAt)?.slice(0, 10);
     // The student left the school before joining this classroom: endDate stays on or after the begin date, and the row covers no day.
@@ -114,23 +118,29 @@ export async function endStudentSectionAssociations(
       after: { isActive: false, endDate, dropReason: reason, ...(endedBeforeBegin && { endedBeforeBegin }) },
       reason,
     };
-    try {
-      await deps.audit().commit(client, context, [association, counter], [event]);
-      ended++;
-    } catch (err) {
-      const failed = codes(err);
-      if (failed[0] === 'ConditionalCheckFailed') continue;
+    // Another write to the same classroom's counter can cancel the transaction, so it is tried again.
+    let writes = [association, counter];
+    for (let attempt = 1; ; attempt++) {
       try {
-        // A counter already at zero has drifted (SECTION_COUNTER_DRIFT repairs it); the membership still ends.
-        if (failed[1] !== 'ConditionalCheckFailed') throw err;
-        await deps.audit().commit(client, context, [association], [event]);
+        await deps.audit().commit(client, context, writes, [event]);
         ended++;
-      } catch (again) {
-        if (codes(again)[0] === 'ConditionalCheckFailed') continue;
-        logger.error({ action: 'exit_cascade.end_failed', error: again instanceof Error ? again.message : String(again) });
+        break;
+      } catch (err) {
+        const cancelled = codes(err);
+        if (cancelled[0] === 'ConditionalCheckFailed') break;
+        // A counter already at zero has drifted (SECTION_COUNTER_DRIFT repairs it); the membership still ends.
+        if (writes.length === 2 && cancelled[1] === 'ConditionalCheckFailed') {
+          writes = [association];
+          continue;
+        }
+        if (attempt < EXIT_END_ATTEMPTS) continue;
+        logger.error({ action: 'exit_cascade.end_failed', error: err instanceof Error ? err.message : String(err) });
         recordCoreMetric('AcadExitCascadeFailed', { Service: 'academics', step: 'end' });
+        failed++;
+        break;
       }
     }
   }
   if (ended > 0) logger.log(`Ended ${ended} section association(s) for student ${studentId}`);
+  return { ended, failed };
 }
