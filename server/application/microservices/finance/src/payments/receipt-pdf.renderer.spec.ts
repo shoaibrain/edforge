@@ -234,7 +234,7 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
         templateConfig: pabsonReceiptTemplate(),
         locale: 'ne-NP',
         studentNumber: 'STU-2026-0042',
-        emisStudentId: '1708400128200043',
+        emisStudentId: '1708400129999002',
       });
 
       expectValidPdf(buffer);
