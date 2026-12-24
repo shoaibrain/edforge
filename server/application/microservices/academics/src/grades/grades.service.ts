@@ -616,7 +616,10 @@ export class GradesService {
     }
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
-      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
+      if (
+        !(await this.dataScopeService.checkStudentInScope(scope, studentId, context)) ||
+        (scope.type === 'student' && !grade.isFinal)
+      ) {
         throw new NotFoundException(
           `Grade for student ${studentId}, course ${courseId}, term ${termId} not found`,
         );
@@ -753,7 +756,10 @@ export class GradesService {
       return []; // Out of scope — return empty for graceful degradation
     }
 
-    const rows = context.role === 'TenantAdmin' && !schoolId ? allRows : allRows.filter((g) => g.schoolId === schoolId);
+    const atSchool = context.role === 'TenantAdmin' && !schoolId ? allRows : allRows.filter((g) => g.schoolId === schoolId);
+    // A parent or student sees marks and teacher comments only once the mark is final.
+    const family = !!schoolId && (await this.dataScopeService.resolveScope(context.userId, schoolId, context)).type === 'student';
+    const rows = family ? atSchool.filter((g) => g.isFinal) : atSchool;
     const dtos = rows.map(gradeEntityToDto);
 
     // Backfill null letterGrade/gpaPoints from numericGrade for stale data, by each row's own school policy
@@ -1160,7 +1166,9 @@ export class GradesService {
         values, undefined, limit, true, startKey,
       );
       return {
-        items: this.dataScopeService.filterByStudentScope(scope, page.items),
+        items: this.dataScopeService
+          .filterByStudentScope(scope, page.items)
+          .filter((g) => scope.type !== 'student' || g.isFinal),
         lastEvaluatedKey: decodeKey(page.lastEvaluatedKey),
       };
     });

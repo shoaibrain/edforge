@@ -112,6 +112,21 @@ describe('handler — Sprint 1', () => {
       expect(JSON.parse(r.body)).toEqual([]);
     });
 
+    it.each([
+      '/analytics/tenants/tenant-A',
+      '/analytics/tenants/tenant-A/adoption-report',
+      '/analytics/tenants/tenant-A/export-csv-url',
+    ])('a signed-in user who is not the tenant admin → 403 on own-tenant %s', async (path) => {
+      const handler = freshHandler();
+      const r = await handler(
+        evt('GET', path, { ...tenantAdminA, 'custom:userRole': 'TenantUser' },
+          { from: '2026-04-01', to: '2026-04-14', granularity: 'day', week: '2026-W15' }),
+      );
+      expect(r.statusCode).toBe(403);
+      expect(s3Send).not.toHaveBeenCalled();
+      expect(presignMock).not.toHaveBeenCalled();
+    });
+
     it('TenantAdmin → 403 on /analytics/fleet', async () => {
       const handler = freshHandler();
       const r = await handler(

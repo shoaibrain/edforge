@@ -21,6 +21,7 @@ export function isSystemAdmin(claims: JwtClaims): boolean {
   return Boolean(claims.userId) && allow.includes(claims.userId);
 }
 
+/** Tenant usage (series, adoption report, CSV export): the tenant's own admin, or a system admin. */
 export function requireOwnTenantOrSystemAdmin(
   claims: JwtClaims,
   pathTenantId: string,
@@ -28,6 +29,9 @@ export function requireOwnTenantOrSystemAdmin(
   if (isSystemAdmin(claims)) return;
   if (claims.tenantId !== pathTenantId) {
     throw new ForbiddenError('Cannot read analytics for a different tenant');
+  }
+  if (claims.globalRole !== 'TenantAdmin') {
+    throw new ForbiddenError('TenantAdmin required');
   }
 }
 
