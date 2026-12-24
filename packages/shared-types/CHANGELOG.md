@@ -6,6 +6,9 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added
+- Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
+
 ## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
 
 Contracts for backend release 2. Additive except for the items under Changed. Every new feature is behind a switch that is off unless a school has it on.

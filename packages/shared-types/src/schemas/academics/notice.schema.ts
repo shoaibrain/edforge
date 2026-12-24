@@ -162,5 +162,9 @@ export const noticeRemindResultSchema = z.object({
   /** The school-day the reminder belongs to (school time zone). */
   date: z.string(),
   count: z.number().int().min(0),
+  /** #2421, with `acadFormRemind` on: people reminded by this call (equals `count`). */
+  sent: z.number().int().min(0).optional(),
+  /** #2421: people still to read or acknowledge who were already reminded today, so not sent again. */
+  skipped: z.number().int().min(0).optional(),
 });
 export type NoticeRemindResultDto = z.infer<typeof noticeRemindResultSchema>;
