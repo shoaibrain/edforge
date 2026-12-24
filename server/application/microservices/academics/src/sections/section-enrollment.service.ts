@@ -50,6 +50,7 @@ import {
   isGradeInList,
 } from '@aibrains/shared-types';
 import { assertStudentAtGuardSchool } from '../students/student-school-binding';
+import { assertFamilyOwnStudent } from '../students/family-own-student';
 import { SectionRulesService, effectiveDateIssue, todayIso } from './section-rules.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { SECTION_OPEN, assertSectionOpen, sectionClosedException, sectionLockEnforced, sectionWriteBlock } from '../common/section-state';
@@ -1012,6 +1013,7 @@ export class SectionEnrollmentService {
   ): Promise<StudentSectionResponseDto[]> {
     this.logger.debug(`getStudentSections: entry, studentId=${studentId}, academicYearId=${academicYearId}`);
     await assertStudentAtGuardSchool(this.dynamoDBClient, context, studentId, guardSchoolId, 'sections', this.logger);
+    await assertFamilyOwnStudent(this.dataScopeService, context, studentId, guardSchoolId, 'sections', this.logger);
     // No year named: the school's current year, as the attendance reads do. Never the
     // literal "undefined" key prefix, which matched nothing and answered [] silently.
     academicYearId ||= (guardSchoolId && this.identityClient

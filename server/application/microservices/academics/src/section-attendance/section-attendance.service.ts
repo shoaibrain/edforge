@@ -1,3 +1,4 @@
+import { withoutStaffNotes } from '../common/mappers/enrollment.mapper';
 /**
  * Section Attendance Service (Ed-Fi: StudentSectionAttendanceEvent)
  *
@@ -114,6 +115,11 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
     new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms); }),
   ]).finally(() => clearTimeout(timer));
 }
+
+
+/** A parent or student reads the mark and the reason, not staff's notes. */
+const forScope = <T extends { notes?: string }>(scope: { type: string }, dto: T): T =>
+  scope.type === 'student' ? withoutStaffNotes(dto) : dto;
 
 @Injectable()
 export class SectionAttendanceService {
@@ -577,7 +583,7 @@ export class SectionAttendanceService {
 
     this.logger.debug(`getSectionAttendanceByDate: found ${result.items.length} records, ${filtered.length} after scope filter`);
     return {
-      items: filtered.map(entity => sectionAttendanceEntityToDto(entity)),
+      items: filtered.map(entity => forScope(scope, sectionAttendanceEntityToDto(entity))),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
@@ -626,7 +632,7 @@ export class SectionAttendanceService {
         date,
         items: perDate[i]
           .filter((item) => this.dataScopeService.isStudentInScope(scopeOn(date), item.studentId))
-          .map((item) => sectionAttendanceEntityToDto(item)),
+          .map((item) => forScope(scopeOn(date), sectionAttendanceEntityToDto(item))),
       }))
       .filter((d) => d.items.length > 0);
     this.logger.debug(`getSectionAttendanceRange: sectionId=${sectionId} ${from}..${to} dates=${grouped.length}`);
@@ -972,7 +978,7 @@ export class SectionAttendanceService {
     }
 
     this.logger.debug(`getStudentSectionAttendance: returning ${items.length} records`);
-    return items.map(entity => sectionAttendanceEntityToDto(entity));
+    return items.map(entity => forScope(scope, sectionAttendanceEntityToDto(entity)));
   }
 
   // ============================================================================
