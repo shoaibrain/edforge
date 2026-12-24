@@ -183,7 +183,7 @@ export class CollectorsService {
       this.collectorRows(client, schoolId, studentId, context),
       this.neverHandToRows(client, schoolId, studentId, context),
     ]);
-    const all = [...guardianCollectors(student), ...rows.filter((r) => counts(r, today)).map((r) => toDto(r))].map((c) => checked(c, never));
+    const all = [...guardianCollectors(student), ...rows.filter((r) => counts(r, today)).map((r) => entry(r, student))].map((c) => checked(c, never));
     if (caller.kind === 'warden') {
       return {
         studentId,
@@ -303,7 +303,7 @@ export class CollectorsService {
         },
       });
     }
-    const dtoOut = checked(toDto(row), never);
+    const dtoOut = checked(entry(row, student), never);
     try {
       await this.audit.commit(client, context, items, [{
         schoolId,
@@ -322,7 +322,7 @@ export class CollectorsService {
       if (again) return again;
       throw error;
     }
-    return { collector: stripContact(dtoOut), alreadyChosen: alreadyChosen.map((r) => stripContact(checked(toDto(r), never))) };
+    return { collector: stripContact(dtoOut), alreadyChosen: alreadyChosen.map((r) => stripContact(checked(entry(r, student), never))) };
   }
 
   /** A staging target for a new person's photo; the scanner checks it and strips its metadata before anyone can read it. */
@@ -360,7 +360,8 @@ export class CollectorsService {
     if (!row || row.isActive === false || !row.photoKey || !row.photoVersion) throw photoNotFound();
     if (caller.kind === 'warden') {
       const never = await this.neverHandToRows(client, schoolId, studentId, context);
-      if (checked(toDto(row), never).status === 'needsOfficeCheck') throw photoNotFound();
+      const student = await this.student(client, schoolId, studentId, context);
+      if (checked(entry(row, student), never).status === 'needsOfficeCheck') throw photoNotFound();
     }
     return this.photoAnswer(client, schoolId, studentId, row, size, context);
   }
@@ -376,7 +377,8 @@ export class CollectorsService {
     const row = await this.dynamoDb.getItem<CollectorRow>(client, context.tenantId, CollectorKeys.collector(schoolId, studentId, collectorId));
     if (!row || row.isActive === false || !row.photoKey || !row.photoVersion) throw photoNotFound();
     const never = await this.neverHandToRows(client, schoolId, studentId, context);
-    if (checked(toDto(row), never).status === 'needsOfficeCheck') throw photoNotFound();
+    const student = await this.student(client, schoolId, studentId, context);
+    if (checked(entry(row, student), never).status === 'needsOfficeCheck') throw photoNotFound();
     return this.photoAnswer(client, schoolId, studentId, row, size, context);
   }
 
@@ -622,7 +624,7 @@ export class CollectorsService {
       this.collectorRows(client, schoolId, studentId, context),
       this.neverHandToRows(client, schoolId, studentId, context),
     ]);
-    const items = [...guardianCollectors(student ?? undefined), ...rows.filter((r) => r.status === 'active' && counts(r, date, true)).map((r) => toDto(r))]
+    const items = [...guardianCollectors(student ?? undefined), ...rows.filter((r) => r.status === 'active' && counts(r, date, true)).map((r) => entry(r, student ?? undefined))]
       .map((c) => checked(c, never))
       .filter((c) => c.status !== 'needsOfficeCheck')
       .map(stripContact);
@@ -682,14 +684,16 @@ export class CollectorsService {
     ]);
     const today = await this.today(context);
     const alreadyChosen = row.validOn ? existing.filter((r) => r.collectorId !== row.collectorId && sharesDate(r, row.validOn!, today) && r.addedBy.userId !== context.userId) : [];
-    return { collector: stripContact(checked(toDto(row), never)), alreadyChosen: alreadyChosen.map((r) => stripContact(checked(toDto(r), never))) };
+    const student = await this.student(client, schoolId, studentId, context);
+    return { collector: stripContact(checked(entry(row, student), never)), alreadyChosen: alreadyChosen.map((r) => stripContact(checked(entry(r, student), never))) };
   }
 
   private async callerFor(schoolId: string, studentId: string, context: RequestContext): Promise<Caller> {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const role = scope.role ?? context.role;
     if (role === 'Parent') {
-      if (await this.dataScope.checkStudentInScope(scope, studentId, context)) return { kind: 'guardian', role };
+      // A restricted guardian is answered as if the child were not there, as on the bus view.
+      if ((await this.dataScope.checkStudentInScope(scope, studentId, context)) && !(await this.isRestricted(studentId, context))) return { kind: 'guardian', role };
       throw studentNotFound(studentId);
     }
     if (role && ADMIN_ROLES.has(role) && scope.type === 'school') {
@@ -699,6 +703,12 @@ export class CollectorsService {
     const kept = await this.wardens.wardenOf(context, schoolId);
     if (kept.size && (await this.boardsIn(schoolId, studentId, kept, context))) return { kind: 'warden', role: role ?? 'Staff' };
     throw studentNotFound(studentId);
+  }
+
+  private async isRestricted(studentId: string, context: RequestContext): Promise<boolean> {
+    const client = await this.client(context);
+    const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    return !student || restrictedUsers(student).has(context.userId);
   }
 
   private async assertAdmin(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
@@ -798,10 +808,19 @@ function stripContact(c: CheckedCollector): CollectorDto {
   return out;
 }
 
+function restrictedUsers(student: Student | undefined): Set<string> {
+  return new Set((student?.guardians ?? []).filter((g) => g.contactRestricted && g.userId).map((g) => g.userId as string));
+}
+
+/** An added entry; what a since-restricted guardian added waits for an office check. */
+function entry(r: CollectorRow, student: Student | undefined): CheckedCollector {
+  return restrictedUsers(student).has(r.addedBy.userId) ? { ...toDto(r), status: 'needsOfficeCheck' } : toDto(r);
+}
+
 /** Guardians on the student's record marked as able to collect, without their contact details. */
 function guardianCollectors(student: Student | undefined): CheckedCollector[] {
   if (!student) return [];
-  return (student.guardians ?? []).filter((g) => g.canPickup).map((g) => ({
+  return (student.guardians ?? []).filter((g) => g.canPickup && !g.contactRestricted).map((g) => ({
     collectorId: g.guardianId,
     contactId: g.guardianId,
     name: `${g.firstName} ${g.lastName}`.trim(),

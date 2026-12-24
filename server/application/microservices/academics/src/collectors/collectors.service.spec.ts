@@ -134,6 +134,45 @@ describe('CollectorsService (#2431)', () => {
     expect(audit.commit).not.toHaveBeenCalled();
   });
 
+  // A guardian under a custody or no-contact restriction (`contactRestricted`).
+  const restrictedStudent = () => {
+    const row = studentRow(CHILD);
+    row.guardians.push({ guardianId: 'g-3', relationship: 'father', firstName: 'Ray', lastName: 'Lind', isPrimary: false, hasPortalAccess: true, canPickup: true, userId: 'parent-3', contactRestricted: true } as never);
+    return { [`STUDENT#${CHILD}`]: row };
+  };
+
+  it('refuses a restricted guardian everything, as if the child were not there', async () => {
+    const { service, audit } = setup(guardianOf(CHILD), { stored: restrictedStudent(), rows: [collector()] });
+    const parent = ctx('Parent', 'parent-3');
+    const calls = [
+      () => service.list(SCHOOL, CHILD, parent),
+      () => service.add(SCHOOL, CHILD, oneDay, parent),
+      () => service.createPhotoUpload(SCHOOL, CHILD, { fileType: 'image/jpeg', fileSize: 2048 } as never, parent),
+      () => service.requests(SCHOOL, CHILD, parent),
+      () => service.friendCandidates(SCHOOL, CHILD, parent),
+      () => service.remove(SCHOOL, CHILD, ENTRY, parent),
+    ];
+    for (const call of calls) await expect(call()).rejects.toMatchObject({ response: { code: 'STUDENT_NOT_FOUND' } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('leaves a restricted guardian out of who can collect', async () => {
+    const { service } = setup(principal, { stored: restrictedStudent() });
+    const out = await service.list(SCHOOL, CHILD, ctx('Principal'));
+    expect(out.items.map((c) => c.name)).toEqual(['Mara Lind']);
+    const riders = await service.listCollectorsForRiders(SCHOOL, [CHILD], '2026-12-17', ctx('Staff'));
+    expect(riders[CHILD].items.map((c) => c.name)).toEqual(['Mara Lind']);
+  });
+
+  it('holds for an office check what a guardian added before they were restricted', async () => {
+    const rows = [collector({ addedBy: { userId: 'parent-3', name: 'Ray Lind', relation: 'Father' } })];
+    const { service } = setup(principal, { stored: restrictedStudent(), rows });
+    const out = await service.list(SCHOOL, CHILD, ctx('Principal'));
+    expect(out.items.find((c) => c.name === 'Pat Moss')?.status).toBe('needsOfficeCheck');
+    const riders = await service.listCollectorsForRiders(SCHOOL, [CHILD], '2026-12-17', ctx('Staff'));
+    expect(riders[CHILD].items.map((c) => c.name)).toEqual(['Mara Lind']);
+  });
+
   it('refuses a teacher who is neither guardian, administration nor warden', async () => {
     const { service } = setup(teacher);
     await expect(service.list(SCHOOL, CHILD, ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'STUDENT_NOT_FOUND' } });
