@@ -165,13 +165,13 @@ describe('AttendanceService.getFollowUps', () => {
     expect(attendanceFollowUpsResponseSchema.safeParse(out).error?.issues).toBeUndefined();
   });
 
-  it.each(['Teacher', 'Staff', 'VicePrincipal', 'Nurse', 'Parent', 'Student', 'TenantAdmin'])('refuses %s', async (role) => {
+  it.each(['Teacher', 'Staff', 'VicePrincipal', 'Nurse', 'Parent', 'Student'])('refuses %s', async (role) => {
     svc.dataScopeService.resolveScope.mockResolvedValue({ type: 'school', schoolId: 'sch', role });
     await expect((svc as AttendanceService).getFollowUps('sch', 5, { limit: 50, offset: 0 }, ctx)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('allows the principal', async () => {
-    svc.dataScopeService.resolveScope.mockResolvedValue({ type: 'school', schoolId: 'sch', role: 'Principal' });
+  it.each(['Principal', 'TenantAdmin'])('allows %s', async (role) => {
+    svc.dataScopeService.resolveScope.mockResolvedValue({ type: 'school', schoolId: 'sch', role });
     await expect((svc as AttendanceService).getFollowUps('sch', 5, { limit: 50, offset: 0 }, ctx)).resolves.toMatchObject({ total: 2 });
   });
 
