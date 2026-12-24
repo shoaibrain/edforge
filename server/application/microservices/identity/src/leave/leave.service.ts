@@ -30,6 +30,7 @@ import {
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateLeaveRequestDto,
@@ -42,6 +43,7 @@ import type {
 } from '@aibrains/shared-types';
 
 const SCHOOL_LEAVE_MAX_PAGES = 10;
+const LEAVE_WAITING_DAYS = 90;
 
 /** Works at `schoolId` now: primary school, or an assignment without an end date. */
 function worksAt(staff: Pick<Staff, 'primarySchoolId' | 'schoolAssignments'>, schoolId: string): boolean {
@@ -249,6 +251,18 @@ export class LeaveService {
 
     items.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
     return { items: items.map((l) => this.toLeaveResponse(l)), truncated: !!cursor };
+  }
+
+  /**
+   * Pending requests from the school's today to 90 days on. Undefined when the
+   * read stopped at the page cap, so a part count is never given.
+   */
+  async schoolLeaveWaiting(schoolId: string, context: RequestContext, now: Date = new Date()): Promise<number | undefined> {
+    const timeZone = await tenantTimeZone(this.dynamoDBClient, context);
+    const from = new Intl.DateTimeFormat('en-CA', { timeZone }).format(now);
+    const to = new Date(Date.parse(from) + LEAVE_WAITING_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const { items, truncated } = await this.listSchoolLeave(schoolId, { from, to, status: 'pending' }, context);
+    return truncated ? undefined : items.length;
   }
 
   /**
