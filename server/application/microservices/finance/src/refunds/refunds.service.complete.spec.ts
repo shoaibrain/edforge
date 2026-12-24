@@ -60,6 +60,7 @@ describe('RefundsService.complete', () => {
       SCHOOL, 'pay-1',
       expect.objectContaining({ amount: 1000, idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/) }),
       ctx,
+      expect.objectContaining({ closes: expect.objectContaining({ refundRequestId: 'refund-1' }) }),
     );
     expect(dynamoDBClient.updateItemWithAudit).toHaveBeenCalled();
   });
@@ -197,7 +198,8 @@ describe('RefundsService.complete — one refund closes one request (#536)', () 
       afterRefund: { refunds: [refund(1000), refund(1000)] },
     });
     await service.complete(SCHOOL, 'refund-1', ctx);
-    expect(payments.refund).toHaveBeenCalledWith(SCHOOL, 'pay-1', expect.objectContaining({ amount: 1000 }), ctx);
+    expect(payments.refund).toHaveBeenCalledWith(SCHOOL, 'pay-1', expect.objectContaining({ amount: 1000 }), ctx,
+      { closes: expect.objectContaining({ refundRequestId: 'refund-1' }) });
     expect(claimOf(dynamoDBClient).ExpressionAttributeValues).toEqual({ ':closed': 200000, ':before': 100000 });
   });
 
