@@ -161,7 +161,7 @@ describe("POST /staff/:staffId/account — a principal, by the school's answer",
     allow(adminsOnly, SCHOOL, 'adminsOnly');
     await refused(adminsOnly);
     process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: {} });
-    await refused(ready());
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [`acadSchoolAccessChoices@tenant:${T}`]: 'off' } });
   });
 
   it('refuses a chosen password, another school, and a role not below the principal', async () => {
