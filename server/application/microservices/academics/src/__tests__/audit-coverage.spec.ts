@@ -80,6 +80,7 @@ const covered: Covered[] = [
   { controller: SectionsController, handler: 'enrollStudents', service: SectionEnrollmentService, method: 'enrollStudents', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_STUDENT_ENROLLED'] },
   { controller: SectionsController, handler: 'dropStudent', service: SectionEnrollmentService, method: 'dropStudent', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_STUDENT_DROPPED'] },
   { controller: SectionsController, handler: 'moveStudent', service: SectionEnrollmentService, method: 'moveStudent', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_STUDENT_MOVED'] },
+  { controller: SectionsController, handler: 'correctBeginDate', service: SectionEnrollmentService, method: 'correctBeginDate', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_STUDENT_BEGIN_DATE_CORRECTED'] },
   { controller: SectionsController, handler: 'setRollNumbers', service: SectionEnrollmentService, method: 'setRollNumbers', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_ROLL_NUMBERS_SET'] },
   { controller: EnrollmentController, handler: 'createEnrollment', service: EnrollmentService, method: 'createEnrollment', file: 'enrollment/enrollment.service.ts', actions: ['STUDENT_ENROLLED'] },
   { controller: EnrollmentController, handler: 'reEnrollStudent', service: EnrollmentService, method: 'reEnrollStudent', file: 'enrollment/enrollment.service.ts', actions: ['STUDENT_REENROLLED'] },
