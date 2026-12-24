@@ -237,6 +237,11 @@ describe('RolesService — permission matrix', () => {
       );
     });
 
+    it('calendar-events:create: Principal, VicePrincipal, Accountant and Staff; the service limits the kinds (release 2 calendar add)', async () => {
+      for (const role of ['Principal', 'VicePrincipal', 'Accountant', 'Staff'] as const) expect([role, await permits(role, 'calendar-events', 'create')]).toEqual([role, true]);
+      await expectAllDenied(['Teacher', 'Counselor', 'Nurse', 'TransportCrew', 'Student', 'Parent'], 'calendar-events', 'create');
+    });
+
     it('Nurse is confined to health-records (full) + student view', async () => {
       expect(await permits('Nurse', 'health-records', 'manage')).toBe(true);
       expect(await permits('Nurse', 'students', 'view')).toBe(true);
