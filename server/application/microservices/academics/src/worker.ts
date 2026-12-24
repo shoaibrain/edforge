@@ -24,6 +24,7 @@ import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-f
 import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler } from './record-documents/paper-expiry-warning';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { PushAdapter } from './messaging/push/push-adapter';
+import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
 import { SystemMessagesService } from './messaging/system/system-messages.service';
 import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
@@ -256,7 +257,9 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
 /** The delivery channels this worker runs (#1798): in-app, browser push and the WhatsApp tap queue for system messages. */
 export function productionChannelAdapters(app: INestApplicationContext): Partial<Record<DeliveryChannel, ChannelAdapter>> {
   const ddb = app.get(DynamoDBClientService, { strict: false });
-  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore), whatsapp: new WhatsappQueueAdapter(ddb) };
+  const metadata = new TenantMetadataReaderService();
+  const tenantTag = async (tenantId: string) => (await metadata.getTenantMetadata(tenantId)).tenantTag;
+  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore, undefined, undefined, tenantTag), whatsapp: new WhatsappQueueAdapter(ddb) };
 }
 
 export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers, channelAdapters: productionChannelAdapters });

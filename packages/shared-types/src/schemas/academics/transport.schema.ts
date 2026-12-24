@@ -18,11 +18,14 @@ export const createVehicleSchema = z.object({
   label: z.string().trim().min(1).max(60),
   seats: z.number().int().min(1).max(120),
   driverStaffId: uuid.optional(),
+  /** The adult who rides the bus with the students (flag `acadBusAides`). */
+  aideStaffId: uuid.optional(),
 }).strict();
 export const updateVehicleSchema = z.object({
   label: z.string().trim().min(1).max(60).optional(),
   seats: z.number().int().min(1).max(120).optional(),
   driverStaffId: uuid.nullable().optional(),
+  aideStaffId: uuid.nullable().optional(),
   isActive: z.boolean().optional(),
   version: z.number().int().min(1),
 }).strict();
@@ -43,6 +46,8 @@ export const createRouteSchema = z.object({
   stops: z.array(routeStopSchema).min(1).max(60),
   vehicleId: uuid.optional(),
   driverStaffId: uuid.optional(),
+  /** Overrides the vehicle's aide for this route (flag `acadBusAides`). */
+  aideStaffId: uuid.optional(),
   /** The finance fee structure (type `transport`) that charges riders of this route. */
   feeStructureId: uuid.optional(),
 }).strict();
@@ -51,10 +56,19 @@ export const updateRouteSchema = z.object({
   stops: z.array(routeStopSchema).min(1).max(60).optional(),
   vehicleId: uuid.nullable().optional(),
   driverStaffId: uuid.nullable().optional(),
+  aideStaffId: uuid.nullable().optional(),
   feeStructureId: uuid.nullable().optional(),
   isActive: z.boolean().optional(),
   version: z.number().int().min(1),
 }).strict();
+
+export const BUS_TRIP_DIRECTIONS = ['to_school', 'from_school'] as const;
+export type BusTripDirection = (typeof BUS_TRIP_DIRECTIONS)[number];
+
+const riderDirectionsSchema = z.array(z.enum(BUS_TRIP_DIRECTIONS)).min(1).max(2)
+  .refine((d) => new Set(d).size === d.length, { message: 'Each direction once' });
+const riderDaysSchema = z.array(z.number().int().min(0).max(6)).min(1).max(7)
+  .refine((d) => new Set(d).size === d.length, { message: 'Each day once' });
 
 export const assignTransportSchema = z.object({
   schoolId: uuid,
@@ -64,7 +78,19 @@ export const assignTransportSchema = z.object({
   dropStopId: z.string().min(1).max(40).optional(),
   /** Defaults to the school's today. */
   startsOn: isoDate.optional(),
+  /** #2437 (acadTransportRiderDays): the trip directions the student rides; absent means both. */
+  directions: riderDirectionsSchema.optional(),
+  /** #2437: weekdays the student rides, 0 Sunday to 6 Saturday (as day routines count them); absent means every day. */
+  days: riderDaysSchema.optional(),
 }).strict();
+
+/** #2437: the riders of one direction of the route, on one date's weekday. Both need acadTransportRiderDays. */
+export const transportRidersQuerySchema = z.object({
+  schoolId: uuid,
+  direction: z.enum(BUS_TRIP_DIRECTIONS).optional(),
+  date: isoDate.optional(),
+});
+export type TransportRidersQueryDto = z.infer<typeof transportRidersQuerySchema>;
 
 export type CreateVehicleDto = z.infer<typeof createVehicleSchema>;
 export type UpdateVehicleDto = z.infer<typeof updateVehicleSchema>;
@@ -88,6 +114,7 @@ export const transportVehicleResponseSchema = z.object({
   label: z.string(),
   seats: z.number().int(),
   driverStaffId: z.string().optional(),
+  aideStaffId: z.string().optional(),
   isActive: z.boolean(),
   ...stamp,
 });
@@ -100,8 +127,16 @@ export const transportRouteResponseSchema = z.object({
   stops: z.array(routeStopSchema),
   vehicleId: z.string().optional(),
   driverStaffId: z.string().optional(),
+  aideStaffId: z.string().optional(),
   feeStructureId: z.string().optional(),
   riderCount: z.number().int(),
+  /** #2437 (only while acadTransportRiderDays is on): everyone assigned who rides each direction, on any day. */
+  ridersByDirection: z.object({ to_school: z.number().int(), from_school: z.number().int() }).optional(),
+  /**
+   * #2437: riders of each direction on each weekday (index 0 Sunday to 6 Saturday), counting everyone
+   * assigned; free seats on a date are the vehicle's seats less that weekday's count.
+   */
+  ridersByDay: z.object({ to_school: z.array(z.number().int()).length(7), from_school: z.array(z.number().int()).length(7) }).optional(),
   isActive: z.boolean(),
   ...stamp,
 });
@@ -114,6 +149,10 @@ export const transportAssignmentResponseSchema = z.object({
   pickupStopId: z.string(),
   dropStopId: z.string(),
   startsOn: z.string(),
+  /** #2437: absent means both directions. */
+  directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)).optional(),
+  /** #2437: 0 Sunday to 6 Saturday; absent means every day. */
+  days: z.array(z.number().int()).optional(),
   ...stamp,
 });
 export type TransportAssignmentResponseDto = z.infer<typeof transportAssignmentResponseSchema>;
@@ -124,6 +163,10 @@ export const transportRiderSchema = z.object({
   pickupStopId: z.string(),
   dropStopId: z.string(),
   startsOn: z.string(),
+  /** #2437: absent means both directions. */
+  directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)).optional(),
+  /** #2437: 0 Sunday to 6 Saturday; absent means every day. */
+  days: z.array(z.number().int()).optional(),
   /** #2432, with `acadTransportPlanChanges` on: the trips today the family said the child is not riding. */
   notRiding: z.array(z.lazy(() => notRidingEntrySchema)).optional(),
 });
@@ -137,8 +180,6 @@ export const transportRidersResponseSchema = z.object({ route: transportRouteRes
 
 /** The consent text a driver accepts; a new text gets a new version. */
 export const BUS_LOCATION_CONSENT_VERSION = 'bus-location-v1';
-export const BUS_TRIP_DIRECTIONS = ['to_school', 'from_school'] as const;
-export type BusTripDirection = (typeof BUS_TRIP_DIRECTIONS)[number];
 
 // ---- Plan changes from families (#2432, flag `acadTransportPlanChanges`) ----
 
@@ -222,15 +263,19 @@ export const tripLocationsSchema = z.object({
   fixes: z.array(locationFixSchema).min(1).max(20),
 }).strict();
 
-/** One card scanned on the bus: `boarded` when the child gets on, `dropped` when they get off. */
+/**
+ * One rider getting on (`boarded`) or off (`dropped`): a card scanned, or a
+ * tap on the child's face (`studentId`, flag `acadBusAides`). Exactly one of the two.
+ */
 export const boardingScanSchema = z.object({
   /** The student ID card's QR text (`edforge:student:<id>`), as at the gate. */
-  code: z.string().trim().min(1).max(200),
+  code: z.string().trim().min(1).max(200).optional(),
+  studentId: uuid.optional(),
   event: z.enum(['boarded', 'dropped']),
   at: z.string().datetime({ offset: true }),
   /** One per scan, sent again with every retry of the queued scan. */
   mutationId: uuid,
-}).strict();
+}).strict().refine((s) => (s.code === undefined) !== (s.studentId === undefined), { message: 'Send the card code or the studentId, not both' });
 
 export const BOARDING_SCAN_MAX = 50;
 
@@ -243,6 +288,18 @@ export type GrantBusConsentDto = z.infer<typeof grantBusConsentSchema>;
 export type StartTripDto = z.infer<typeof startTripSchema>;
 export type TripLocationsDto = z.infer<typeof tripLocationsSchema>;
 export type BoardingScansDto = z.infer<typeof boardingScansSchema>;
+
+/** One answer per scan sent, in order; `mutationId` makes a resent queue safe. */
+export const boardingScanResultSchema = z.object({
+  mutationId: z.string(),
+  studentId: z.string().optional(),
+  /** `recorded` wrote the time; `kept` means an earlier boarding (or a later drop) was already there. */
+  result: z.enum(['recorded', 'kept', 'refused']),
+  code: z.string().optional(),
+});
+export type BoardingScanResultDto = z.infer<typeof boardingScanResultSchema>;
+export const boardingScansResponseSchema = z.object({ results: z.array(boardingScanResultSchema) });
+export type BoardingScansResponseDto = z.infer<typeof boardingScansResponseSchema>;
 
 export const busConsentSchema = z.object({
   schoolId: z.string(),
@@ -302,3 +359,38 @@ export const studentBusViewSchema = z.object({
   notRiding: z.array(notRidingEntrySchema).optional(),
 });
 export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
+
+/**
+ * `GET /academics/transport/my-trips`: the routes the caller drives or rides
+ * as aide (flag `acadBusAides`), with what boarding needs and nothing more.
+ */
+export const myTripSchema = z.object({
+  routeId: z.string(),
+  routeName: z.string(),
+  vehicle: z.object({ vehicleId: z.string(), label: z.string() }).nullable(),
+  crewRole: z.enum(['driver', 'aide']),
+  stops: z.array(routeStopSchema),
+  riders: z.array(z.object({
+    studentId: z.string(),
+    /** The full name for the driver; the first name only for a bus aide. */
+    name: z.string(),
+    /** The student's current grade level, from the student record. */
+    gradeLevel: z.string().optional(),
+    /** The current photo's version, for `GET /academics/students/{id}/photo?v=`; absent when no photo is on file. */
+    photoVersion: z.string().optional(),
+    pickupStopId: z.string(),
+    dropStopId: z.string(),
+  })),
+  trip: tripViewSchema.nullable(),
+  /** On the running trip only: when each rider got on and off, tagged with that trip's id and direction. */
+  rides: z.array(z.object({
+    tripId: z.string(),
+    direction: z.enum(BUS_TRIP_DIRECTIONS),
+    studentId: z.string(),
+    boardedAt: z.string().optional(),
+    droppedAt: z.string().optional(),
+  })),
+});
+export type MyTripDto = z.infer<typeof myTripSchema>;
+export const myTripsResponseSchema = z.object({ items: z.array(myTripSchema) });
+export type MyTripsResponseDto = z.infer<typeof myTripsResponseSchema>;

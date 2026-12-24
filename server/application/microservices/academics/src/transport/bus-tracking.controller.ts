@@ -3,6 +3,7 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AlsoPermit } from '../common/decorators/also-permit.decorator';
 import type { RequestContext } from '../common/entities';
 import { BusTrackingService } from './bus-tracking.service';
 import { BoardingScansDto, BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, TripLocationsDto } from './bus-tracking.dto';
@@ -11,7 +12,9 @@ import { BoardingScansDto, BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, 
  * #1935 (C4.8) — live bus location from the driver's phone, behind
  * `acadBusTracking`. Driver routes need `transport:view` and then the route's
  * own driver; the student route needs `students:view` and then the student
- * in the caller's scope (a guardian's own child).
+ * in the caller's scope (a guardian's own child). A bus aide (#2403) holds
+ * `transport-crew` instead: `view` opens my-trips and `enter` the scans, and the
+ * service binds both to the aide's own bus.
  */
 @Controller('academics/transport')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -52,6 +55,7 @@ export class BusTrackingController {
   @Post('routes/:routeId/trips/:tripId/scans')
   @HttpCode(200)
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   recordBoarding(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: BoardingScansDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.recordBoarding(routeId, tripId, dto, contextOf(t, req));
   }
@@ -61,6 +65,14 @@ export class BusTrackingController {
   @RequirePermission({ resource: 'transport', action: 'view' })
   endTrip(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.endTrip(q.schoolId, routeId, tripId, contextOf(t, req));
+  }
+
+  /** #2403 — the caller's own bus as its driver or aide (acadBusAides). An aide holds transport-crew; a driver keeps transport:view. */
+  @Get('my-trips')
+  @RequirePermission({ resource: 'transport-crew', action: 'view' })
+  @AlsoPermit({ resource: 'transport', action: 'view' })
+  myTrips(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.myTrips(q.schoolId, contextOf(t, req));
   }
 
   @Get('live')

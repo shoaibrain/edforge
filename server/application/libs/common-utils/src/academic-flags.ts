@@ -57,6 +57,7 @@ export const ACADEMIC_FLAGS = {
   acadWhatsappQueue: 'academics',
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
+  acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
   acadSmsWallet: 'academics',
   acadStudentLeave: 'academics',
@@ -66,6 +67,7 @@ export const ACADEMIC_FLAGS = {
   acadVehicleDocuments: 'academics',
   acadPaperExpiryWarnings: 'academics',
   acadNotices: 'academics',
+  acadNoticeReaders: 'academics',
   acadPtm: 'academics',
   acadGuardianForms: 'academics',
   acadResidential: 'academics',
@@ -73,6 +75,7 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',
   acadInquiryReminders: 'academics',
@@ -81,6 +84,8 @@ export const ACADEMIC_FLAGS = {
   acadTransport: 'academics',
   acadBusTracking: 'academics',
   acadTransportFees: 'academics',
+  acadTransportRiderDays: 'academics',
+  acadBusAides: 'academics',
   acadTransportPlanChanges: 'academics',
   acadQrScan: 'academics',
   acadDevices: 'academics',
@@ -94,6 +99,7 @@ export const ACADEMIC_FLAGS = {
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
+  acadIncidents: 'academics',
   acadCounselorFollowUps: 'academics',
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
@@ -105,7 +111,11 @@ export const ACADEMIC_FLAGS = {
   acadStaffSelfLeave: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
+  // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.
+  acadTestSinkEmail: 'identity',
+  acadTestSinkPush: 'academics',
   acadCalendarEventDetail: 'identity',
+  acadStaffNamesRead: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
