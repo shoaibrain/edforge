@@ -131,5 +131,6 @@ permission GET /finance/schools/:schoolId/instalment-plans/waiting
 authn GET /finance/jobs/:jobId
 authn GET /finance/payments/verify/:sessionId
 internal POST /internal/webhooks/enrollment-completed
+internal POST /internal/webhooks/hostel-fee-preview
 internal POST /internal/webhooks/residential-fees
 internal POST /internal/webhooks/student-withdrawn
