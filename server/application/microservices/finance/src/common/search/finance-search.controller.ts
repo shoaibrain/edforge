@@ -24,8 +24,20 @@ export function invoiceRow(i: Invoice, schoolId: string): GlobalSearchRowDto {
     title: i.invoiceNumber,
     subtitle: [i.studentName, i.status].filter(Boolean).join(' · '),
     open: { invoiceId: i.id, studentId: i.studentId },
+    invoice: {
+      ...(i.studentName && { studentName: i.studentName }),
+      ...(i.billingPeriod && { billingPeriod: i.billingPeriod }),
+      amountDue: i.amountDue,
+      currency: i.currency,
+      dueDate: i.dueDate,
+      status: i.status,
+      ...(i.isOverdue !== undefined && { isOverdue: i.isOverdue }),
+    },
   };
 }
+
+/** The invoices a name search finds: the ones a family still owes on. */
+export const OPEN_INVOICE_STATUSES = ['issued', 'partially_paid', 'overdue'];
 
 export function receiptRow(p: Payment, schoolId: string): GlobalSearchRowDto {
   const subtitle = [p.studentName ?? p.payerName, p.status].filter(Boolean).join(' · ');
@@ -42,8 +54,9 @@ export function receiptRow(p: Payment, schoolId: string): GlobalSearchRowDto {
 /**
  * #2401 — the finance part of the school search: invoices and receipts by
  * number (`INV…`, `RCP…`, a prefix on GSI3), under the school-wide invoice
- * and payment lists' guards. Other text finds neither; a student's name is
- * the students group's.
+ * and payment lists' guards. Other text is a student's name or number: it
+ * finds that student's open invoices through the invoice list's own name
+ * search, and no receipts.
  */
 @Controller('finance/schools/:schoolId/search')
 @UseGuards(JwtAuthGuard, FinanceFlagGuard('acadSchoolSearch'))
@@ -81,7 +94,10 @@ export class FinanceSearchController {
       number?.kind === 'invoice'
         ? this.invoicesService.list(schoolId, context, { invoiceNumber: number.prefix, limit })
           .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId)), hasMore: page.hasMore }))
-        : Promise.resolve(EMPTY),
+        : number
+          ? Promise.resolve(EMPTY)
+          : this.invoicesService.list(schoolId, context, { search: q, status: OPEN_INVOICE_STATUSES, limit })
+            .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId)), hasMore: page.hasMore })),
       number?.kind === 'receipt'
         ? this.paymentsService.listBySchool(schoolId, context, { search: number.prefix, limit })
           .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((p) => receiptRow(p, schoolId)), hasMore: page.hasMore }))

@@ -4,7 +4,11 @@ import { FinanceSearchController, receiptRow } from './finance-search.controller
 const SCHOOL = '11111111-1111-4111-8111-111111111111';
 const tenant = { userId: 'u-1', tenantId: 't-1', email: 'x@example.test', globalRole: 'TenantAdmin' };
 const req = { headers: { authorization: 'Bearer jwt' } };
-const invoice = { id: 'inv-1', invoiceNumber: 'INV-2026-0042', studentId: 's-1', studentName: 'Maya Okafor', status: 'issued' };
+const invoice = {
+  id: 'inv-1', invoiceNumber: 'INV-2026-0042', studentId: 's-1', studentName: 'Maya Okafor', status: 'issued',
+  billingPeriod: 'January', amountDue: 4500, currency: 'USD', dueDate: '2027-01-10', isOverdue: true,
+};
+const invoiceFacts = { studentName: 'Maya Okafor', billingPeriod: 'January', amountDue: 4500, currency: 'USD', dueDate: '2027-01-10', status: 'issued', isOverdue: true };
 const payment = { id: 'pay-1', receiptNumber: 'RCP-2026-0007', studentId: 's-1', studentName: 'Maya Okafor', status: 'completed', payerName: 'Ruth Okafor' };
 
 function build() {
@@ -23,7 +27,7 @@ describe('FinanceSearchController (#2401)', () => {
       schoolId: SCHOOL,
       q: 'inv-2026',
       groups: {
-        invoices: { items: [{ id: 'inv-1', kind: 'invoice', schoolId: SCHOOL, title: 'INV-2026-0042', subtitle: 'Maya Okafor · issued', open: { invoiceId: 'inv-1', studentId: 's-1' } }], hasMore: false },
+        invoices: { items: [{ id: 'inv-1', kind: 'invoice', schoolId: SCHOOL, title: 'INV-2026-0042', subtitle: 'Maya Okafor · issued', open: { invoiceId: 'inv-1', studentId: 's-1' }, invoice: invoiceFacts }], hasMore: false },
         receipts: { items: [], hasMore: false },
       },
     });
@@ -41,12 +45,22 @@ describe('FinanceSearchController (#2401)', () => {
     expect(res.groups.invoices).toEqual({ items: [], hasMore: false });
   });
 
-  it('reads nothing for text that is not a document number', async () => {
+  it("finds a student's open invoices by name through the invoice list's name search, and no receipts", async () => {
     const { controller, invoicesService, paymentsService } = build();
+    invoicesService.list.mockResolvedValueOnce({ items: [invoice], hasMore: true });
     const res = await controller.search(SCHOOL, { q: 'maya' }, tenant as never, req as never);
-    expect(invoicesService.list).not.toHaveBeenCalled();
+    expect(invoicesService.list).toHaveBeenCalledWith(SCHOOL, expect.anything(), { search: 'maya', status: ['issued', 'partially_paid', 'overdue'], limit: 5 });
     expect(paymentsService.listBySchool).not.toHaveBeenCalled();
-    expect(res.groups).toEqual({ invoices: { items: [], hasMore: false }, receipts: { items: [], hasMore: false } });
+    expect(res.groups).toEqual({
+      invoices: { items: [expect.objectContaining({ id: 'inv-1', invoice: invoiceFacts })], hasMore: true },
+      receipts: { items: [], hasMore: false },
+    });
+  });
+
+  it('a receipt number reads no invoices', async () => {
+    const { controller, invoicesService } = build();
+    await controller.search(SCHOOL, { q: 'RCP-2026' }, tenant as never, req as never);
+    expect(invoicesService.list).not.toHaveBeenCalled();
   });
 
   it('marks a failed group unavailable', async () => {
