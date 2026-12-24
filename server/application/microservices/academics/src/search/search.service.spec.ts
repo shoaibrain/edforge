@@ -38,14 +38,14 @@ describe('AcademicsSearchService (#2401)', () => {
     const res = await service.search(SCHOOL, { q: 'okafor', limit: 5 }, ctx('TenantAdmin'));
 
     expect(identityClient.checkPermission).not.toHaveBeenCalled();
-    expect(students.listStudents).toHaveBeenCalledWith(SCHOOL, expect.objectContaining({ schoolId: SCHOOL }), 5, undefined, { search: 'okafor' });
+    expect(students.listStudents).toHaveBeenCalledWith(SCHOOL, expect.objectContaining({ schoolId: SCHOOL }), 5, undefined, { search: 'okafor' }, {});
     expect(directory.list).toHaveBeenCalledWith(SCHOOL, { search: 'okafor', limit: 5 }, expect.anything());
     expect(sections.listSections).toHaveBeenCalledWith(SCHOOL, expect.anything(), 5, undefined, { search: 'okafor', status: 'open' });
     expect(res).toEqual({
       schoolId: SCHOOL,
       q: 'okafor',
       groups: {
-        students: { items: [{ id: 's-1', kind: 'student', schoolId: SCHOOL, title: 'Maya Okafor', subtitle: '5 · S-1042', open: { studentId: 's-1' } }], hasMore: true },
+        students: { items: [{ id: 's-1', kind: 'student', schoolId: SCHOOL, title: 'Maya Okafor', subtitle: '5', open: { studentId: 's-1' }, student: { gradeLevel: '5', studentNumber: 'S-1042' } }], hasMore: true },
         contacts: { items: [{ id: 'k-1', kind: 'contact', schoolId: SCHOOL, title: 'Ruth Okafor', subtitle: 'Guardian of Maya Okafor', open: { studentId: 's-1', guardianId: 'g-1' } }], hasMore: false },
         sections: { items: [{ id: 'sec-1', kind: 'section', schoolId: SCHOOL, title: 'Mathematics 5A', subtitle: '5 · Ann Lee', open: { sectionId: 'sec-1' } }], hasMore: false },
       },
@@ -97,7 +97,7 @@ describe('AcademicsSearchService (#2401)', () => {
 
 describe('search rows', () => {
   it('a student row names a status other than active', () => {
-    expect(studentRow({ ...student, middleName: 'J', status: 'withdrawn' } as never, SCHOOL)).toMatchObject({ title: 'Maya J Okafor', subtitle: '5 · S-1042 · withdrawn' });
+    expect(studentRow({ ...student, middleName: 'J', status: 'withdrawn' } as never, SCHOOL)).toMatchObject({ title: 'Maya J Okafor', subtitle: '5 · withdrawn' });
   });
 
   it('a contact row names up to three children', () => {
@@ -153,6 +153,31 @@ describe('a typed phone number finds the contact, without the number (#2401, #24
   it('does not match on a phone for a role that sees contacts masked (the directory rule today)', async () => {
     const res = await withRealDirectory({ type: 'section', role: 'Teacher', studentIds: ['s-1'] }).search(SCHOOL, { q: '9801234567', limit: 5 }, ctx('Teacher'));
     expect(res.groups.contacts?.items).toEqual([]);
+  });
+});
+
+describe('student rows name the class', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  afterEach(() => { if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved; });
+
+  it('asks for the class section when class sections are on, and writes the class', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { 'acadStudentClassSection@tenant:t-1': 'on' } });
+    const { service, students } = build();
+    students.listStudents.mockResolvedValueOnce({ items: [{ ...student, currentGradeLevel: 'Grade 8', classSection: 'B' }], hasMore: false });
+    const res = await service.search(SCHOOL, { q: 'maya', limit: 5 }, ctx('TenantAdmin'));
+    expect(students.listStudents).toHaveBeenCalledWith(SCHOOL, expect.anything(), 5, undefined, { search: 'maya' }, { include: ['classSection'] });
+    expect(res.groups.students?.items[0]).toMatchObject({
+      subtitle: 'Grade 8 B', student: { gradeLevel: 'Grade 8', classSection: 'B', studentNumber: 'S-1042' },
+    });
+  });
+
+  it('falls back to the grade when there is no class section, and never asks while they are off', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({});
+    const { service, students } = build();
+    const res = await service.search(SCHOOL, { q: 'maya', limit: 5 }, ctx('TenantAdmin'));
+    expect(students.listStudents).toHaveBeenCalledWith(SCHOOL, expect.anything(), 5, undefined, { search: 'maya' }, {});
+    expect(res.groups.students?.items[0].subtitle).toBe('5');
+    expect(res.groups.students?.items[0].student).not.toHaveProperty('classSection');
   });
 });
 

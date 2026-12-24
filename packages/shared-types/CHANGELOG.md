@@ -6,6 +6,9 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added
+- School search (#2401): optional `student` facts (`gradeLevel`, `classSection`, `studentNumber`) and `invoice` facts (`studentName`, `billingPeriod`, `amountDue`, `currency`, `dueDate`, `status`, `isOverdue`, `daysLate`) on `globalSearchRowSchema` rows, so the page writes the row's second line in the reader's language.
+
 ## [0.128.0] — prepared 2026-12-24 (publish is an owner action)
 
 Contracts for backend release 1. Additive except for the items under Changed. Every new feature is behind a switch that is off unless a school has it on.

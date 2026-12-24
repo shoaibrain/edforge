@@ -331,6 +331,8 @@ export class TenantLifecycleLambdas extends Construct {
         MACHINE_CLIENT_SCOPE: signup.machineClientScope,
         MACHINE_USER_POOL_ID: signup.machineUserPoolId,
         PROVISIONING_ALERT_TOPIC_ARN: alertTopicArn,
+        // #2396: operator test sign-up addresses, tagged internal-dev-rehearsal. Unset = every sign-up is production.
+        ...(process.env.CDK_PARAM_TEST_SIGNUP_EMAILS ? { TEST_SIGNUP_EMAILS: process.env.CDK_PARAM_TEST_SIGNUP_EMAILS } : {}),
       },
     });
 

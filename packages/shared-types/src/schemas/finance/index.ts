@@ -27,3 +27,4 @@ export * from './approvals.schema';
 export * from './money-request.schema';
 export * from './year-dues.schema';
 export * from './billed-twice.schema';
+export * from './draft-duplicates.schema';

@@ -156,6 +156,12 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'health',
   },
   {
+    resource: 'incidents',
+    actions: ['view', 'create', 'edit', 'manage'],
+    description: 'Student incidents (discipline and care); manage closes one and tells the family',
+    category: 'student-management',
+  },
+  {
     resource: 'student-portal',
     actions: ['grades', 'attendance', 'schedule', 'assignments'],
     description: 'Student self-service portal',
