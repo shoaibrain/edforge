@@ -1,4 +1,5 @@
 import { localIsoDate } from '@app/common-utils';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -218,7 +219,7 @@ export class CreditNotesService {
     dto: ApplyCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
-    if (process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+    if (!(await financeSwitchOn('finChargeAdjustments', context.tenantId))) {
       this.logger.warn(
         `apply refused (disabled): creditNote=${creditNoteId} invoice=${dto.invoiceId} ` +
           `school=${schoolId} user=${context.userId}`,
