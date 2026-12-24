@@ -165,6 +165,7 @@ import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
 import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
 import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
+import { GuardianFormRemindService } from '../guardian-forms/guardian-form-remind.service';
 import { IdentityLeaveReader } from '../approvals/identity-leave-reader';
 import { FinanceApprovalsReader } from '../approvals/finance-approvals-reader';
 import { DashboardService } from '../dashboard/dashboard.service';
@@ -934,6 +935,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [NoticeReadersService, NoticeAnnouncerService, SystemMessagesService, DynamoDBClientService, DataScopeService, IdentityClientService, AcademicAuditService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', NoticesModule)).toContain(NoticesController);
       expect(Reflect.getMetadata('design:paramtypes', NoticeReadersService)).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, AcademicAuditService, NoticeAnnouncerService, SystemMessagesService]);
+    });
+
+    it('GuardianFormsModule provides the form reminder with what it injects (#2421)', () => {
+      const providers = getModuleProviders(GuardianFormsModule);
+      for (const dep of [GuardianFormRemindService, GuardianFormsService, SystemMessagesService, DynamoDBClientService, AcademicAuditService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('design:paramtypes', GuardianFormRemindService)).toEqual([GuardianFormsService, DynamoDBClientService, AcademicAuditService, SystemMessagesService]);
     });
 
     it('ExamSetupPreviewModule provides the read-only preview with its table and identity readers (#1865)', () => {

@@ -11,6 +11,7 @@ import { createAccessHarness, PERSONAS, roleTable } from '../../../../test/acces
 import { StaffController } from './staff.controller';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { staffSummary } from './staff-summary';
+import { LeaveService } from '../leave/leave.service';
 
 const SCHOOL = '33333333-3333-4333-8333-333333333333';
 
@@ -201,5 +202,79 @@ describe('GET /staff/summary (CORE-7.B05)', () => {
       if (/Parent|Student/.test(p)) expect([p, table[p]]).toEqual([p, 403]);
     }
     expect(table.TenantAdmin).toBe('allow');
+  });
+});
+
+describe('GET /staff/summary leaveWaiting', () => {
+  const context = { tenantId: 't1', userId: 'caller', jwtToken: '' };
+
+  function build(roles: { lead?: string[]; principal?: string[] }, waiting: () => Promise<number | undefined>) {
+    const staffService = { schoolStaff: jest.fn().mockResolvedValue([]) };
+    const readScope = {
+      leadSchools: jest.fn().mockResolvedValue(new Set(roles.lead ?? [])),
+      principalSchools: jest.fn().mockResolvedValue(new Set(roles.principal ?? [])),
+    };
+    const access = { withAccess: jest.fn().mockResolvedValue([]) };
+    const leave = { schoolLeaveWaiting: jest.fn(waiting) };
+    const controller = new StaffController(staffService as never, {} as never, readScope as never, {} as never, {} as never, access as never, {} as never, {} as never, undefined, leave as never);
+    const call = (globalRole: string) =>
+      controller.getStaffSummary({ schoolId: SCHOOL } as never, { ...context, globalRole } as never, { headers: {} } as never);
+    return { call, leave };
+  }
+
+  it('TenantAdmin and the school\'s Principal get the count, a real zero included', async () => {
+    await expect(build({}, async () => 3).call('TenantAdmin')).resolves.toMatchObject({ leaveWaiting: 3 });
+    const principal = await build({ lead: [SCHOOL], principal: [SCHOOL] }, async () => 0).call('TenantUser');
+    expect(principal.leaveWaiting).toBe(0);
+    expect(staffSummarySchema.parse(principal)).toEqual(principal);
+  });
+
+  it('a VicePrincipal, also one who is Principal elsewhere, gets no count and it is not read', async () => {
+    for (const principal of [[], ['another-school']]) {
+      const { call, leave } = build({ lead: [SCHOOL], principal }, async () => 3);
+      expect(await call('TenantUser')).not.toHaveProperty('leaveWaiting');
+      expect(leave.schoolLeaveWaiting).not.toHaveBeenCalled();
+    }
+  });
+
+  it('anyone else is refused before any leave is read', async () => {
+    const { call, leave } = build({}, async () => 3);
+    await expect(call('TenantUser')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(leave.schoolLeaveWaiting).not.toHaveBeenCalled();
+  });
+
+  it('a failed or cut-short read leaves the field out and keeps the summary', async () => {
+    for (const waiting of [async () => { throw new Error('down'); }, async () => undefined]) {
+      const summary = await build({}, waiting).call('TenantAdmin');
+      expect(summary).toMatchObject({ total: 0 });
+      expect(summary).not.toHaveProperty('leaveWaiting');
+    }
+  });
+
+  function leaveService(pages: number) {
+    let page = 0;
+    const db = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue({ regional: { defaultTimezone: 'Asia/Kathmandu' } }),
+      queryGSI: jest.fn(async () => {
+        page += 1;
+        const row = { tenantId: 't1', staffName: 'A', startDate: '2026-12-25', status: 'pending' };
+        return { items: [row, row], lastEvaluatedKey: page < pages ? Buffer.from('{"k":1}').toString('base64') : undefined };
+      }),
+    };
+    return { service: new LeaveService(db as never, {} as never), db };
+  }
+
+  it('counts every page, from the school\'s today to 90 days on', async () => {
+    const { service, db } = leaveService(3);
+    await expect(service.schoolLeaveWaiting(SCHOOL, context as never, new Date('2026-12-24T20:00:00Z'))).resolves.toBe(6);
+    expect(db.queryGSI).toHaveBeenCalledTimes(3);
+    const [, , , sortKey, , , values] = db.queryGSI.mock.calls[0] as unknown[];
+    expect(sortKey).toContain('2027-03-25');
+    expect(values).toMatchObject({ ':from': '2026-12-25', ':to': '2027-03-25', ':status': 'pending' });
+  });
+
+  it('gives no part count when the page cap is hit', async () => {
+    await expect(leaveService(11).service.schoolLeaveWaiting(SCHOOL, context as never)).resolves.toBeUndefined();
   });
 });
