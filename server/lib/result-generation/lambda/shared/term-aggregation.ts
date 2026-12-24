@@ -19,7 +19,7 @@
  * Sync anchor: `aggregateTermResults` in academics src ~line 165.
  */
 
-import { letterBandFor, numericBands, roundPercent, type LetterGradeEntryDto, type RoundingRule } from '@aibrains/shared-types';
+import { letterBandFor, numericBands, roundPercent, subjectPassed, type LetterGradeEntryDto, type RoundingRule } from '@aibrains/shared-types';
 
 // ============================================================================
 // Local types (decoupled from NestJS / academics service)
@@ -477,7 +477,7 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
     let division: string | null | undefined;
     let result: 'pass' | 'fail' | undefined;
     if (gradingPolicy.schemeType === 'division') {
-      const allPassed = courseScores.every((cs) => cs.pass === true);
+      const allPassed = courseScores.every((cs) => subjectPassed(cs, 'division'));
       result = allPassed ? 'pass' : 'fail';
       division = allPassed
         ? deriveDivision(overallPercentage, gradingPolicy.divisions ?? [])
