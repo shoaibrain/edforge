@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, UnprocessableEntityException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, encodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -82,6 +82,7 @@ export interface InquirySummary {
 }
 
 const PAGE = 500;
+const LIST_PAGE = 50;
 
 const SOURCE_WORDS: Record<InquirySource, string> = {
   walk_in: 'walk-in', phone: 'phone', referral: 'referral', social: 'social media', website: 'website', event: 'event', other: 'other',
@@ -132,7 +133,7 @@ export class InquiriesService {
     private readonly admissions: AdmissionsService,
   ) {}
 
-  async list(query: InquiryListQueryDto, context: RequestContext): Promise<{ items: Inquiry[] }> {
+  async list(query: InquiryListQueryDto, context: RequestContext): Promise<{ items: Inquiry[]; hasMore?: boolean; lastEvaluatedKey?: string }> {
     const client = await this.open(query.schoolId, context);
     const today = query.due ? await this.today(context) : undefined;
     const items = (await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(query.schoolId)))
@@ -140,10 +141,20 @@ export class InquiriesService {
       .filter((i) => !query.source || i.source === query.source)
       .filter((i) => !query.assignedStaffId || i.assignedStaffId === query.assignedStaffId)
       .filter((i) => !today || (INQUIRY_OPEN_STAGES.includes(i.stage) && !!i.nextFollowUpOn && i.nextFollowUpOn <= today));
-    items.sort(today
-      ? (a, b) => (a.nextFollowUpOn ?? '').localeCompare(b.nextFollowUpOn ?? '') || a.createdAt.localeCompare(b.createdAt)
-      : (a, b) => b.createdAt.localeCompare(a.createdAt));
-    return { items };
+    // The due list runs oldest follow-up first; the whole list newest first. The id breaks ties.
+    const position = (i: Inquiry) => ({ ...(today && { d: i.nextFollowUpOn ?? '' }), c: i.createdAt, id: i.inquiryId });
+    const order = (a: Record<string, string>, b: Record<string, string>) => today
+      ? a.d.localeCompare(b.d) || a.c.localeCompare(b.c) || a.id.localeCompare(b.id)
+      : b.c.localeCompare(a.c) || b.id.localeCompare(a.id);
+    items.sort((a, b) => order(position(a), position(b)));
+    if (query.limit === undefined && !query.cursor) return { items };
+
+    // The cursor is the last row's place in the order, so a new inquiry does not repeat or skip rows.
+    const after = decodeKey(query.cursor, { keys: today ? ['d', 'c', 'id'] : ['c', 'id'] }) as Record<string, string> | undefined;
+    const rest = after ? items.filter((i) => order(position(i), after) > 0) : items;
+    const page = rest.slice(0, Number(query.limit ?? LIST_PAGE));
+    const hasMore = rest.length > page.length;
+    return { items: page, hasMore, ...(hasMore && { lastEvaluatedKey: encodeKey(position(page[page.length - 1])) }) };
   }
 
   async summary(schoolId: string, context: RequestContext): Promise<InquirySummary> {

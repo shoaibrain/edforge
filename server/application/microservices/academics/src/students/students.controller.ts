@@ -487,7 +487,7 @@ export class StudentsController {
    */
   @Get('import/jobs')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async listGenericImportJobs(
     @Query('schoolId') schoolId: string,
     @Query('since') since: string | undefined,
@@ -514,7 +514,7 @@ export class StudentsController {
    */
   @Get('import/jobs/:jobId')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async getGenericImportJob(
     @Param('jobId') jobId: string,
     @Query('schoolId') schoolId: string,
@@ -681,7 +681,7 @@ export class StudentsController {
    */
   @Get('import/iemis/jobs')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async listIemisImportJobs(
     @Query('schoolId') schoolId: string,
     @Query('since') since: string | undefined,
@@ -725,7 +725,7 @@ export class StudentsController {
    */
   @Get('import/iemis/jobs/:jobId')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async getIemisImportJob(
     @Param('jobId') jobId: string,
     @TenantCredentials() tenant: TenantContext,

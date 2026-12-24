@@ -25,6 +25,7 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { RequestContext } from '../common/entities';
 import { PromotionBatchService } from './promotion-batch.service';
 import { PromotionCommitService } from './promotion-commit.service';
@@ -56,7 +57,7 @@ export class PromotionBatchController {
    */
   @Post('promote-from')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'grades', action: 'view' })
   async evaluate(
     @Param('schoolId') schoolId: string,

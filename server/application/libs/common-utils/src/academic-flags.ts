@@ -59,6 +59,7 @@ export const ACADEMIC_FLAGS = {
   acadAbsenceQueueRoles: 'academics',
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
+  acadPushTitleOnly: 'academics',
   acadConversationRecipients: 'academics',
   acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
@@ -67,6 +68,7 @@ export const ACADEMIC_FLAGS = {
   acadSmsWallet: 'academics',
   acadStudentLeave: 'academics',
   acadDayState: 'academics',
+  acadConversationMute: 'academics',
   acadDiary: 'academics',
   acadRecordDocuments: 'academics',
   acadVehicleDocuments: 'academics',
@@ -77,6 +79,7 @@ export const ACADEMIC_FLAGS = {
   acadFormRemind: 'academics',
   acadPtm: 'academics',
   acadGuardianForms: 'academics',
+  acadTeacherNotices: 'academics',
   acadResidential: 'academics',
   acadHostelFees: 'academics',
   acadRollCall: 'academics',
@@ -93,9 +96,11 @@ export const ACADEMIC_FLAGS = {
   acadTransportTripEvents: 'academics',
   acadTransportFees: 'academics',
   acadCollectors: 'academics',
+  acadTransportStopTimes: 'academics',
   acadTransportRiderDays: 'academics',
   acadBusAides: 'academics',
   acadTransportPlanChanges: 'academics',
+  acadTransportPush: 'academics',
   acadQrScan: 'academics',
   acadDevices: 'academics',
   acadLibrary: 'academics',
@@ -119,7 +124,9 @@ export const ACADEMIC_FLAGS = {
   acadClassroomStream: 'academics',
   acadLessonPlan: 'academics',
   acadIncidents: 'academics',
+  acadHealthRoom: 'academics',
   acadCounselorFollowUps: 'academics',
+  acadWatchList: 'academics',
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
   acadFamilyCount: 'academics',
@@ -137,6 +144,7 @@ export const ACADEMIC_FLAGS = {
   acadCalendarEventDetail: 'identity',
   acadStaffNamesRead: 'identity',
   acadCalendarAddEvent: 'identity',
+  acadCalendarFamilyVisibility: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
@@ -198,6 +206,7 @@ export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadTransportPlanChanges',
   'acadTransportTripEvents',
   'acadIncidents',
+  'acadHealthRoom',
 ]);
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;

@@ -5,11 +5,13 @@ import { TenantContext, TenantCredentials } from '@app/auth';
 import {
   assignConversationSchema, closeConversationSchema, type ConversationSummaryDto,
   createConversationAttachmentSchema, markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
+  leaveConversationSchema, muteConversationSchema, type LeaveConversationResultDto,
   type ConversationAttachmentDownloadDto, type ConversationAttachmentThumbnailDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationRecipientsDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
 import {
   AssignConversationDtoZ, CloseConversationDtoZ,
+  LeaveConversationDtoZ, MuteConversationDtoZ,
   ConversationAttachmentQueryDtoZ, ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, ConversationRecipientsQueryDtoZ, CreateConversationAttachmentDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
 } from '../../common/dto/zod-dtos';
 import type { RequestContext } from '../../common/entities';
@@ -99,6 +101,22 @@ export class ConversationsController {
   @Get(':conversationId/attachments/:attachmentId')
   attachment(@Param('conversationId', ParseUUIDPipe) id: string, @Param('attachmentId', ParseUUIDPipe) attachmentId: string, @Query() q: ConversationAttachmentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentDownloadDto> {
     return this.conversations.attachmentDownload(id, attachmentId, q, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/mute — the caller's own mute, on or off (#2424, acadConversationMute) */
+  @Post(':conversationId/mute')
+  @HttpCode(200)
+  @StrictBody(muteConversationSchema, 'messages.conversations.mute')
+  mute(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: MuteConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationSummaryDto> {
+    return this.conversations.mute(id, dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/leave — the caller leaves a staff group (#2424, acadConversationMute) */
+  @Post(':conversationId/leave')
+  @HttpCode(200)
+  @StrictBody(leaveConversationSchema, 'messages.conversations.leave')
+  leave(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: LeaveConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<LeaveConversationResultDto> {
+    return this.conversations.leave(id, dto, contextOf(tenant, req));
   }
 
   /** GET /messages/conversations/:conversationId/attachments/:attachmentId/thumbnail?schoolId= — #2372: a short-lived link to an image's 96px copy */
