@@ -71,6 +71,7 @@ import {
   resolveViewerScopeFromDynamoDB,
   type FamilyViewerScope,
 } from '../common/utils/calendar-audience';
+import { hasHiddenEvent, keepFamilyMarks } from '../common/utils/calendar-family-marks';
 import { assertValidHolidaySeedProvenance } from '../common/utils/holiday-seed-provenance';
 import type {
   CreateCalendarBlockDto,
@@ -302,6 +303,11 @@ export class CalendarBlockService {
       source: validatedSource,
       subEvents: dto.subEvents,
     }, childDates, schoolDays, now);
+
+    for (const old of overlapping.filter((r) => hasHiddenEvent(r.calendarEvents))) {
+      const next = childRows.find((r) => r.date === old.date);
+      if (next) next.calendarEvents = keepFamilyMarks(old.calendarEvents, next.calendarEvents);
+    }
 
     // 7. Two-phase write (IAM-aware split — matches C3.8 generate-calendar
     //    merge-mode pattern):
@@ -784,6 +790,13 @@ export class CalendarBlockService {
       source,
       subEvents,
     }, newDates, schoolDays, now);
+    const ownRows = own.items.filter((cd) => cd.blockId === existing.blockId);
+    const wholeBlockHidden = ownRows.length > 0 && ownRows.every((cd) => hasHiddenEvent(cd.calendarEvents));
+    for (const next of childRows) {
+      const old = [...ownRows, ...rows.items].find((r) => r.date === next.date);
+      if (hasHiddenEvent(old?.calendarEvents)) next.calendarEvents = keepFamilyMarks(old!.calendarEvents, next.calendarEvents);
+      else if (wholeBlockHidden && !ownDates.has(next.date)) next.calendarEvents = next.calendarEvents.map((e) => ({ ...e, familiesSee: false }));
+    }
     const table = this.dynamoDBClient.getTableName();
     try {
       await this.dynamoDBClient.transactWrite(client, [

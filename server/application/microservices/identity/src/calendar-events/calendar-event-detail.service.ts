@@ -16,6 +16,7 @@ import { queryEveryPage } from '../common/services/query-pages';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/role-assignment.entity';
 import { resolveFamilyViewerScope, type FamilyViewerScope } from '../common/utils/calendar-audience';
+import { assertMayHide } from '../common/utils/calendar-family-marks';
 import { CalendarDateKeyBuilder, type CalendarDate } from '../common/entities/calendar-date.entity';
 import { StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
 import { CalendarDateService } from '../schools/calendar-date.service';
@@ -95,7 +96,9 @@ export class CalendarEventDetailService {
       ...(dto.startTime && { startTime: dto.startTime }),
       ...(dto.endTime && { endTime: dto.endTime }),
       audience: dto.audience === 'staff' ? 'faculty' : 'all',
+      ...(dto.familiesSee === false && dto.audience !== 'staff' && { familiesSee: false }),
     };
+    await assertMayHide(context.tenantId, [], [event]);
     const now = new Date().toISOString();
     const dayKey = CalendarDateKeyBuilder.calendarDate(schoolId, dto.date);
     let updated: CalendarDate | undefined;
@@ -158,6 +161,7 @@ export class CalendarEventDetailService {
       changes: [
         { field: 'event.kind', oldValue: null, newValue: dto.kind },
         { field: 'event.audience', oldValue: null, newValue: event.audience },
+        { field: 'event.familiesSee', oldValue: null, newValue: event.familiesSee ?? true },
         { field: 'event.timed', oldValue: null, newValue: !dto.isAllDay },
         { field: 'event.location', oldValue: null, newValue: dto.location ? '[present]' : null },
       ],
