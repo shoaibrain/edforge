@@ -10,9 +10,11 @@
  */
 
 import { Module } from '@nestjs/common';
-import { OpaqueCursorInterceptor } from '@app/common-utils';
+import { OpaqueCursorInterceptor, setAllOnTagReader } from '@app/common-utils';
+import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { RevokedSessionGuard } from './common/guards/revoked-session.guard';
+import { ReadOnlyAccessGuard } from './common/guards/read-only-access.guard';
 import { PlanGuard } from './common/guards/plan.guard';
 import { ConfigModule } from '@nestjs/config';
 import { HttpClientModule } from '@app/http-client';
@@ -41,6 +43,7 @@ import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { DiaryModule } from './diary/diary.module';
 import { NoticesModule } from './notices/notices.module';
+import { ClassroomStreamModule } from './stream/stream.module';
 import { PtmModule } from './ptm/ptm.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { TransportModule } from './transport/transport.module';
@@ -53,7 +56,9 @@ import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { RecordDocumentsModule } from './record-documents/record-documents.module';
 import { IssuedDocumentsModule } from './issued-documents/issued-documents.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
+import { IncidentsModule } from './incidents/incidents.module';
 import { FeatureSwitchesModule } from './flags/flags.module';
+import { AcademicsSearchModule } from './search/search.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
 import { AcademicsEventsService } from './common/services/academics-events.service';
@@ -90,6 +95,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     MessagingModule,
     DiaryModule,
     NoticesModule,
+    ClassroomStreamModule,
     PtmModule,
     GuardianFormsModule,
     TransportModule,
@@ -102,7 +108,9 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     RecordDocumentsModule,
     IssuedDocumentsModule,
     StudentLeaveModule,
+    IncidentsModule,
     FeatureSwitchesModule,
+    AcademicsSearchModule,
   ],
   providers: [
     DynamoDBClientService,
@@ -119,10 +127,18 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
     // CORE-9.B02 — a revoked identity session is refused here too.
     { provide: APP_GUARD, useClass: RevokedSessionGuard },
+    // #2395 — 403 READ_ONLY_ACCESS on any write by a read-only (review) account; audits its reads.
+    { provide: APP_GUARD, useClass: ReadOnlyAccessGuard },
     // #1958 — 403 PLAN_READ_ONLY / PLAN_SUSPENDED by the tenant's plan row.
     { provide: APP_GUARD, useClass: PlanGuard },
   ],
   exports: [DynamoDBClientService, IdentityClientService, AcademicsEventsService],
 })
-export class AcademicsModule {}
+export class AcademicsModule {
+  /** #2394 — the test-tenant all-on list applies only to a tenant whose tag reads internal-*. */
+  constructor() {
+    const metadata = new TenantMetadataReaderService();
+    setAllOnTagReader(async (tenantId) => (await metadata.getTenantMetadata(tenantId)).tenantTag);
+  }
+}
 

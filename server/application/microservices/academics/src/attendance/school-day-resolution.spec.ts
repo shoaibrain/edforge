@@ -20,6 +20,12 @@ describe('school-level resolution of a direct day (#1660)', () => {
     expect(plan.before).toEqual({ status: 'absent', derivedFrom: 'direct', version: 3 });
   });
 
+  it('use_sections stores whether the class day was a half day', () => {
+    const half = { ...sections, schoolDay: { status: 'present' as const, weight: 0.5, halfDay: true } };
+    expect(planSchoolDayResolution(direct, SCHOOL, dto(), half, 'leader', 'now').values[':half']).toBe(true);
+    expect(planSchoolDayResolution(direct, SCHOOL, dto(), sections, 'leader', 'now').values[':half']).toBe(false);
+  });
+
   it('keep_direct leaves the status and records the decision', () => {
     const plan = planSchoolDayResolution(direct, SCHOOL, dto({ resolution: 'keep_direct' }), sections, 'leader', 'now');
     expect(plan.updateExpression).not.toContain('#status');

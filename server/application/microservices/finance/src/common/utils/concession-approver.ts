@@ -2,11 +2,13 @@ import { ForbiddenException } from '@nestjs/common';
 import type { RequestContext } from '../entities/base.entity';
 import type { IdentityClientService } from '../services/identity-client.service';
 import { FinanceErrors } from '../errors/finance-errors';
+import { moneyRulesOn } from './money-approval';
 
 /**
  * Concessions policy (owner, 2026-11-13): anything that lowers what a family
  * owes without money changing hands needs a Principal at the school or a
- * TenantAdmin, whatever the amount.
+ * TenantAdmin, whatever the amount. While `finMoneyApprovals` is on (#2357) a
+ * TenantAdmin acting alone is recorded as `noSecondPerson`.
  */
 export const CONCESSION_APPROVER_ROLES: ReadonlySet<string> = new Set(['Principal']);
 
@@ -27,12 +29,15 @@ export async function assertConcessionApprover(
   context: RequestContext,
   action: ConcessionAction,
 ): Promise<void> {
-  if (context.role === 'TenantAdmin') return;
+  if (context.role === 'TenantAdmin') {
+    if (!context.moneyRequestId && (await moneyRulesOn(context))) context.noSecondPerson = true;
+    return;
+  }
   const roles = await identity.getSchoolRoles(context.userId, schoolId, context);
   if (roles.some((role) => CONCESSION_APPROVER_ROLES.has(role))) return;
   throw new ForbiddenException({
     code: FinanceErrors.APPROVER_REQUIRED,
-    message: 'Only a Principal or a tenant administrator can approve this concession.',
+    message: 'Only the principal at this school can approve this concession.',
     params: { action },
   });
 }

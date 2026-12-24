@@ -9,15 +9,23 @@
  * Staged behind `acadSectionStaffWrite`: off never grants, warn logs and
  * counts `AcadSectionStaffWrite` for each would-be grant but still refuses,
  * enforce grants.
+ *
+ * #2392: a teacher covering the classroom today (accepted cover, while
+ * `acadCoverOffers` is on) is on it for classwork and section attendance
+ * routes only — never grades, the lesson log or the diary.
  */
 import { Injectable, Logger } from '@nestjs/common';
-import { flaggedRefusal, academicFlag, localIsoDate } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { IdentityClientService } from './identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../entities/base.entity';
 import type { CourseSection } from '../entities/course.entity';
 import { requestedRoleContext } from '../role-context';
 import { teachesOnDate } from '../../sections/section-staff';
+import { readCoverLinks } from '../../sections/cover-offer.entity';
+
+/** #2392 — the only routes a cover grants: classwork and section attendance. */
+const COVER_ROUTE = /^(ClassworkController|ClassworkAttachmentsController|SectionAttendanceController)\./;
 
 const STAFF_ROLES = new Set(['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff']);
 
@@ -65,6 +73,24 @@ export class SectionStaffAuthorityService {
     );
     if (!section || section.isActive === false || section.schoolId !== request.schoolId) return false;
     if (request.courseId && section.courseId !== request.courseId) return false;
-    return teachesOnDate(section, staffId, today);
+    if (teachesOnDate(section, staffId, today)) return true;
+    return COVER_ROUTE.test(request.route) && this.coversToday(client, context, request, staffId, today);
+  }
+
+  private async coversToday(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    request: SectionStaffWriteRequest,
+    staffId: string,
+    today: string,
+  ): Promise<boolean> {
+    if (!(await academicFlagOn('acadCoverOffers', context.tenantId))) return false;
+    try {
+      const links = await readCoverLinks(this.dynamoDBClient, client, context.tenantId, request.schoolId, today, staffId);
+      return links.some((l) => l.sectionId === request.sectionId && l.staffId === staffId);
+    } catch (error) {
+      this.logger.warn(`section staff write: cover links unavailable route=${request.route}: ${(error as Error)?.message}`);
+      return false;
+    }
   }
 }

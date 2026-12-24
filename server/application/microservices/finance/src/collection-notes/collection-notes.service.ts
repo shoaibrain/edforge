@@ -1,11 +1,11 @@
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { CollectionNoteEntity, COLLECTION_NOTE_PREFIX, createCollectionNoteEntity } from '../common/entities/collection-note.entity';
+import { CollectionNoteEntity, COLLECTION_NOTE_PREFIX, createCollectionNoteEntity, isLiveNote } from '../common/entities/collection-note.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { addDays, daysBetween } from '../common/utils/school-days';
-import { collectionOf, noteToDto } from './promise-state';
+import { collectionOf, noteToDto, type CollectionNoteDto } from './promise-state';
 import { localIsoDate } from '@app/common-utils';
 import type { CollectionNote, CreateCollectionNoteDto } from '@aibrains/shared-types';
 
@@ -27,7 +27,7 @@ export async function readSchoolNotes(
     const page = await dynamo.queryGSI<CollectionNoteEntity>(
       client, 'GSI1', pk, COLLECTION_NOTE_PREFIX, 'begins_with', undefined, undefined, undefined, 500, true, decodeCursor(cursor),
     );
-    out.push(...page.items);
+    out.push(...page.items.filter(isLiveNote));
     if (out.length > ceiling) return undefined;
     cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
   } while (cursor);
@@ -72,7 +72,7 @@ export class CollectionNotesService {
   }
 
   /** A student's notes, newest first, with each promise's state today. */
-  async list(schoolId: string, studentId: string, context: RequestContext, limit = 50): Promise<{ items: CollectionNote[] }> {
+  async list(schoolId: string, studentId: string, context: RequestContext, limit = 50): Promise<{ items: CollectionNoteDto[] }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const [notes, account, tz] = await Promise.all([
       this.studentNotes(client, context.tenantId, schoolId, studentId),
@@ -100,7 +100,7 @@ export class CollectionNotesService {
         client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `${COLLECTION_NOTE_PREFIX}${studentId}#`, 'begins_with',
         undefined, undefined, undefined, 200, true, decodeCursor(cursor),
       );
-      out.push(...page.items);
+      out.push(...page.items.filter(isLiveNote));
       cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
     } while (cursor && out.length < 1000);
     return out;

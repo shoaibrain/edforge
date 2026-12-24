@@ -14,6 +14,7 @@
 import { requireApiBase } from './lib/api-base';
 import { requireEnv } from './lib/require-env';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ── config ─────────────────────────────────────────────────────────────────
 
@@ -68,6 +69,7 @@ async function main() {
   }
   console.log(`IEMIS Sprints 0-3 smoke @ ${BASE_URL}\n`);
 
+  await requireDevTenant(BASE_URL, ADMIN_TOKEN);
   // S1.5 — verify-school-code format-only validator
   let r = await call(ADMIN_TOKEN, 'GET', '/iemis/verify-school-code/12345678');
   check('S1.5 — 8-digit code → valid=true', r.status === 200 && r.body?.valid === true, r);

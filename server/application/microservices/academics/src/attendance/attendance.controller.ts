@@ -49,6 +49,7 @@ import { RequestContext } from '../common/entities';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { MonthlyReportService } from './monthly-report.service';
+import type { FollowUpsResponse } from './follow-ups';
 
 export const DIRECT_WRITE_REPLACEMENT = '/academics/section-attendance';
 
@@ -477,6 +478,9 @@ export class AttendanceController {
     @Req() req: Request
   ): Promise<AttendanceAlertsResponseDto> {
     this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '[policy]'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'} limit=${limit || '20'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    if (!startDate || !endDate) {
+      throw new BadRequestException('startDate and endDate are required');
+    }
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getAttendanceAlerts(
       schoolId,
@@ -486,6 +490,29 @@ export class AttendanceController {
       endDate,
       context,
       { limit: Math.min(Math.max(parseInt(limit || '20', 10) || 20, 1), 200), offset: decodeOffset(cursor, 'offset') },
+    );
+  }
+
+  /**
+   * #2393 — the counselor's follow-ups: absences over the last school days with no note.
+   * GET /academics/attendance/follow-ups?schoolId=&days=&limit=&cursor=
+   * `students:view`, not `attendance:view`: a Counselor holds only the former; the service allows Counselor and Principal.
+   */
+  @Get('follow-ups')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getFollowUps(
+    @Query('schoolId') schoolId: string,
+    @Query('days') days: string,
+    @Query('limit') limit: string,
+    @Query('cursor') cursor: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<FollowUpsResponse> {
+    if (!schoolId) throw new BadRequestException('schoolId is required');
+    const pageSize = Math.min(Math.max(parseInt(limit || '50', 10) || 50, 1), 200);
+    return this.attendanceService.getFollowUps(
+      schoolId, days ? parseInt(days, 10) : undefined, { limit: pageSize, offset: decodeOffset(cursor, 'offset') }, this.buildContext(tenant, req),
     );
   }
 

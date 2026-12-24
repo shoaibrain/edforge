@@ -14,7 +14,7 @@
  */
 
 import {
-  decodeKey, encodeKey, gsiItemKey, gsiKeyNames, localIsoDate, matchesSearch, queryEveryPage, queryMatches, searchTerm,
+  academicFlagOn, decodeKey, encodeKey, gsiItemKey, gsiKeyNames, localIsoDate, matchesSearch, queryEveryPage, queryMatches, searchTerm,
 } from '@app/common-utils';
 import {
   Injectable,
@@ -26,7 +26,13 @@ import {
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { ENDED_EMPLOYMENT, IdentityClientService, type StaffResponse } from '../common/services/identity-client.service';
+import {
+  ENDED_EMPLOYMENT,
+  IdentityClientService,
+  type ClassPeriodResponse,
+  type LocationResponse,
+  type StaffResponse,
+} from '../common/services/identity-client.service';
 import {
   Course,
   CourseSection,
@@ -50,6 +56,7 @@ import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
+import { classTeachers, type ClassTeacherItem } from './class-teachers';
 import { periodFitsShiftBell, periodsOutsideGradeBell } from './period-hours';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
 
@@ -143,13 +150,18 @@ export class SectionsService {
 
     // Class period (optional)
     const periodPromiseIdx = dto.classPeriodId ? conditionalPromises.push(
-      this.identityClient.getClassPeriod(dto.schoolId, dto.classPeriodId, identityCtx).catch(() => null),
+      this.requireClassPeriod(dto.schoolId, dto.classPeriodId, identityCtx),
     ) - 1 : -1;
 
     // Location (optional)
     const locationPromiseIdx = dto.locationId ? conditionalPromises.push(
-      this.identityClient.getLocation(dto.schoolId, dto.locationId, identityCtx).catch(() => null),
+      this.requireLocation(dto.schoolId, dto.locationId, identityCtx),
     ) - 1 : -1;
+
+    // Meeting periods other than the top-level one (#2573)
+    conditionalPromises.push(
+      this.requireMeetingPeriods(dto.schoolId, dto.meetings, [dto.classPeriodId], identityCtx),
+    );
 
     // Co-teachers (optional)
     const coTeacherStartIdx = conditionalPromises.length;
@@ -166,24 +178,11 @@ export class SectionsService {
       : [];
 
     // Extract results
-    let periodName: string | undefined;
-    let resolvedPeriod: any = null;
-    if (periodPromiseIdx >= 0) {
-      resolvedPeriod = conditionalResults[periodPromiseIdx];
-      periodName = resolvedPeriod?.classPeriodName;
-      if (!resolvedPeriod) {
-        this.logger.warn(`Could not resolve class period ${dto.classPeriodId}, storing without name`);
-      }
-    }
-
-    let locationRoomNumber: string | undefined;
-    if (locationPromiseIdx >= 0) {
-      const location = conditionalResults[locationPromiseIdx];
-      locationRoomNumber = location?.roomNumber;
-      if (!location) {
-        this.logger.warn(`Could not resolve location ${dto.locationId}, storing without room number`);
-      }
-    }
+    const resolvedPeriod = periodPromiseIdx >= 0 ? conditionalResults[periodPromiseIdx] as ClassPeriodResponse : null;
+    const periodName: string | undefined = resolvedPeriod?.classPeriodName;
+    const locationRoomNumber: string | undefined = locationPromiseIdx >= 0
+      ? (conditionalResults[locationPromiseIdx] as LocationResponse).roomNumber
+      : undefined;
 
     if (dto.coTeacherIds && dto.coTeacherIds.length > 0) {
       for (let i = 0; i < dto.coTeacherIds.length; i++) {
@@ -311,6 +310,42 @@ export class SectionsService {
     return sectionEntityToDto(section);
   }
 
+  /** #2573 — identity answers 404 with null; any other lookup failure passes through. */
+  private async requireClassPeriod(
+    schoolId: string,
+    classPeriodId: string,
+    context: Parameters<IdentityClientService['getClassPeriod']>[2],
+  ): Promise<ClassPeriodResponse> {
+    const period = await this.identityClient.getClassPeriod(schoolId, classPeriodId, context);
+    if (!period) {
+      throw new NotFoundException({ code: 'CLASS_PERIOD_NOT_FOUND', message: `Class period ${classPeriodId} not found` });
+    }
+    return period;
+  }
+
+  /** #2573 — every period a meeting names, except those in `checked`, must exist; each is read once. */
+  private async requireMeetingPeriods(
+    schoolId: string,
+    meetings: ReadonlyArray<{ classPeriodId: string }> | undefined,
+    checked: ReadonlyArray<string | undefined>,
+    context: Parameters<IdentityClientService['getClassPeriod']>[2],
+  ): Promise<void> {
+    const ids = new Set((meetings ?? []).map((m) => m.classPeriodId).filter((id) => id && !checked.includes(id)));
+    await Promise.all([...ids].map((id) => this.requireClassPeriod(schoolId, id, context)));
+  }
+
+  private async requireLocation(
+    schoolId: string,
+    locationId: string,
+    context: Parameters<IdentityClientService['getLocation']>[2],
+  ): Promise<LocationResponse> {
+    const location = await this.identityClient.getLocation(schoolId, locationId, context);
+    if (!location) {
+      throw new NotFoundException({ code: 'LOCATION_NOT_FOUND', message: `Location ${locationId} not found` });
+    }
+    return location;
+  }
+
   /**
    * Creates `count` classrooms (A, B, C, ...) of a grade from the one course
    * that carries it, each through createSection so every rule still applies.
@@ -425,6 +460,55 @@ export class SectionsService {
     return sections
       .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed')
       .map((s) => ({ sectionId: s.sectionId, gradeLevel: s.gradeLevel, sectionName: s.sectionName, sectionNumber: s.sectionNumber }));
+  }
+
+  /**
+   * #2376: who is class teacher of which classes in a school year (the current
+   * one unless named), as of today, or for another year as of the day nearest
+   * today inside it. School-wide on purpose: staff read it about colleagues,
+   * so a Teacher's section scope does not narrow it. Off (404) until
+   * `acadClassTeacherRead` is on.
+   */
+  async listClassTeachers(
+    schoolId: string,
+    context: RequestContext,
+    filters: { academicYearId?: string; staffId?: string } = {},
+  ): Promise<{ academicYearId: string | null; items: ClassTeacherItem[] }> {
+    if (!(await academicFlagOn('acadClassTeacherRead', context.tenantId))) {
+      throw new NotFoundException({ code: 'CLASS_TEACHER_READ_DISABLED', message: 'The class teacher list is not turned on for this school', meta: { flag: 'acadClassTeacherRead' } });
+    }
+    const currentYearId = (await this.identityClient.getCurrentAcademicYear(schoolId, context))?.yearId;
+    const academicYearId = filters.academicYearId ?? currentYearId;
+    if (!academicYearId) return { academicYearId: null, items: [] };
+    let date = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (academicYearId !== currentYearId) {
+      const year = await this.identityClient.getAcademicYear(schoolId, academicYearId, context);
+      if (!year?.startDate || !year.endDate) {
+        throw new BadRequestException({ code: 'ACADEMIC_YEAR_DATES_MISSING', message: 'That school year has no start and end date', meta: { fields: ['academicYearId'] } });
+      }
+      const [start, end] = [year.startDate.slice(0, 10), year.endDate.slice(0, 10)];
+      date = date < start ? start : date > end ? end : date;
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const rows = await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        'attribute_exists(courseId) AND isActive = :live AND academicYearId = :year',
+        { ':live': true, ':year': academicYearId },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    const sections = rows.filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed');
+    const courseIds = [...new Set(sections.filter((s) => !s.gradeLevel).map((s) => s.courseId!))];
+    const courses = courseIds.length
+      ? await this.dynamoDBClient.batchGetItems<Course>(
+        client,
+        courseIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.course(schoolId, id) })),
+      )
+      : [];
+    const items = classTeachers(sections, new Map(courses.map((c) => [c.courseId, c.gradeLevels ?? []])), date);
+    return { academicYearId, items: filters.staffId ? items.filter((i) => i.staffId === filters.staffId) : items };
   }
 
   /**
@@ -713,33 +797,27 @@ export class SectionsService {
     // Resolve period name when period changes
     let newPeriodName: string | undefined;
     if (dto.classPeriodId && dto.classPeriodId !== existing.classPeriodId) {
-      try {
-        const period = await this.identityClient.getClassPeriod(
-          schoolId, dto.classPeriodId,
-          { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
-        );
-        if (period) {
-          newPeriodName = period.classPeriodName;
-        }
-      } catch {
-        this.logger.warn(`Could not resolve class period ${dto.classPeriodId}`);
-      }
+      const period = await this.requireClassPeriod(
+        schoolId, dto.classPeriodId,
+        { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
+      );
+      newPeriodName = period.classPeriodName;
     }
+    // #2573 — and every period a meeting newly names.
+    await this.requireMeetingPeriods(
+      schoolId, dto.meetings,
+      [dto.classPeriodId, existing.classPeriodId, ...(existing.meetings ?? []).map((m) => m.classPeriodId)],
+      { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
+    );
 
     // Resolve location room number when location changes
     let newLocationRoomNumber: string | undefined;
     if (dto.locationId && dto.locationId !== existing.locationId) {
-      try {
-        const location = await this.identityClient.getLocation(
-          schoolId, dto.locationId,
-          { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
-        );
-        if (location) {
-          newLocationRoomNumber = location.roomNumber;
-        }
-      } catch {
-        this.logger.warn(`Could not resolve location ${dto.locationId}`);
-      }
+      const location = await this.requireLocation(
+        schoolId, dto.locationId,
+        { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
+      );
+      newLocationRoomNumber = location.roomNumber;
     }
 
     const numberChanged = !!dto.sectionNumber && dto.sectionNumber !== existing.sectionNumber;

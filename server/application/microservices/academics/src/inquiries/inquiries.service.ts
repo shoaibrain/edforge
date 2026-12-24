@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, UnprocessableEntityException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, encodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -23,6 +23,8 @@ import {
   type AdmitInquiryDto,
   type CreateInquiryDto,
   type InquiryListQueryDto,
+  type InquiryLostReasonCode,
+  type InquirySource,
   type InquiryStage,
   type UpdateInquiryDto,
 } from '@aibrains/shared-types';
@@ -39,6 +41,7 @@ export interface Inquiry {
   guardian: { name: string; phone: string; email?: string; relation?: string };
   source: string;
   stage: InquiryStage;
+  lostReasonCode?: InquiryLostReasonCode;
   lostReason?: string;
   nextFollowUpOn?: string;
   assignedStaffId?: string;
@@ -66,6 +69,7 @@ export interface InquiryActivity {
   occurredOn: string;
   createdAt: string;
   createdBy: string;
+  createdByName?: string;
 }
 
 export interface InquirySummary {
@@ -78,6 +82,35 @@ export interface InquirySummary {
 }
 
 const PAGE = 500;
+const LIST_PAGE = 50;
+
+const SOURCE_WORDS: Record<InquirySource, string> = {
+  walk_in: 'walk-in', phone: 'phone', referral: 'referral', social: 'social media', website: 'website', event: 'event', other: 'other',
+};
+
+const RELATIONS: Record<string, string> = {
+  mother: 'mother', mom: 'mother', mum: 'mother', father: 'father', dad: 'father', guardian: 'guardian',
+  grandparent: 'grandparent', grandmother: 'grandparent', grandfather: 'grandparent', sibling: 'sibling', brother: 'sibling', sister: 'sibling',
+  aunt: 'aunt', uncle: 'uncle', 'local guardian': 'local_guardian', 'elder brother': 'elder_sibling', 'elder sister': 'elder_sibling',
+};
+
+/** The inquiry holds one name; the last word is taken as the family name, and a single word takes the child's. */
+function guardianFromLead(lead: Inquiry) {
+  const words = lead.guardian.name.trim().split(/\s+/);
+  const lastName = words.length > 1 ? words.pop()! : lead.child.familyName;
+  const relation = lead.guardian.relation?.trim().toLowerCase();
+  return {
+    relationship: relation ? RELATIONS[relation] ?? 'other' : 'guardian',
+    firstName: words.join(' ').slice(0, 50),
+    lastName: lastName.slice(0, 50),
+    phone: lead.guardian.phone.slice(0, 20),
+    ...(lead.guardian.email ? { email: lead.guardian.email } : {}),
+    isPrimary: true,
+    // An inquiry can come from the public website, so nobody has checked who
+    // this is yet: the office confirms pickup during admission.
+    canPickup: false,
+  };
+}
 
 /**
  * #1938 (C7, slice 1) — a school's admissions inquiries: the lead, its stage
@@ -100,17 +133,28 @@ export class InquiriesService {
     private readonly admissions: AdmissionsService,
   ) {}
 
-  async list(query: InquiryListQueryDto, context: RequestContext): Promise<{ items: Inquiry[] }> {
+  async list(query: InquiryListQueryDto, context: RequestContext): Promise<{ items: Inquiry[]; hasMore?: boolean; lastEvaluatedKey?: string }> {
     const client = await this.open(query.schoolId, context);
     const today = query.due ? await this.today(context) : undefined;
     const items = (await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(query.schoolId)))
       .filter((i) => !query.stage || i.stage === query.stage)
+      .filter((i) => !query.source || i.source === query.source)
       .filter((i) => !query.assignedStaffId || i.assignedStaffId === query.assignedStaffId)
       .filter((i) => !today || (INQUIRY_OPEN_STAGES.includes(i.stage) && !!i.nextFollowUpOn && i.nextFollowUpOn <= today));
-    items.sort(today
-      ? (a, b) => (a.nextFollowUpOn ?? '').localeCompare(b.nextFollowUpOn ?? '') || a.createdAt.localeCompare(b.createdAt)
-      : (a, b) => b.createdAt.localeCompare(a.createdAt));
-    return { items };
+    // The due list runs oldest follow-up first; the whole list newest first. The id breaks ties.
+    const position = (i: Inquiry) => ({ ...(today && { d: i.nextFollowUpOn ?? '' }), c: i.createdAt, id: i.inquiryId });
+    const order = (a: Record<string, string>, b: Record<string, string>) => today
+      ? a.d.localeCompare(b.d) || a.c.localeCompare(b.c) || a.id.localeCompare(b.id)
+      : b.c.localeCompare(a.c) || b.id.localeCompare(a.id);
+    items.sort((a, b) => order(position(a), position(b)));
+    if (query.limit === undefined && !query.cursor) return { items };
+
+    // The cursor is the last row's place in the order, so a new inquiry does not repeat or skip rows.
+    const after = decodeKey(query.cursor, { keys: today ? ['d', 'c', 'id'] : ['c', 'id'] }) as Record<string, string> | undefined;
+    const rest = after ? items.filter((i) => order(position(i), after) > 0) : items;
+    const page = rest.slice(0, Number(query.limit ?? LIST_PAGE));
+    const hasMore = rest.length > page.length;
+    return { items: page, hasMore, ...(hasMore && { lastEvaluatedKey: encodeKey(position(page[page.length - 1])) }) };
   }
 
   async summary(schoolId: string, context: RequestContext): Promise<InquirySummary> {
@@ -146,6 +190,7 @@ export class InquiriesService {
       }
     }
     const today = body.note ? await this.today(context) : undefined;
+    const authorName = body.note ? await this.identityClient.getUserDisplayName(context.userId, context) : undefined;
     const now = new Date().toISOString();
     const inquiryId = randomUUID();
     const inquiry: Inquiry = {
@@ -170,7 +215,7 @@ export class InquiriesService {
     const items: Parameters<AcademicAuditService['commit']>[2] = [
       { Put: { TableName: this.table(), Item: inquiry, ConditionExpression: 'attribute_not_exists(entityKey)' } },
     ];
-    if (body.note) items.push({ Put: { TableName: this.table(), Item: this.activityRow(context, body.schoolId, inquiryId, 'note', body.note, today!, now), ConditionExpression: 'attribute_not_exists(entityKey)' } });
+    if (body.note) items.push({ Put: { TableName: this.table(), Item: this.activityRow(context, body.schoolId, inquiryId, 'note', body.note, today!, now, authorName), ConditionExpression: 'attribute_not_exists(entityKey)' } });
     items.push(...(await this.followUpPut(context, body.schoolId, inquiryId, body.nextFollowUpOn)));
     await this.audit.commit(client, context, items, [{
       schoolId: body.schoolId, action: 'INQUIRY_CREATED', target: { type: 'Inquiry', id: inquiryId },
@@ -208,8 +253,14 @@ export class InquiriesService {
       if (value === null) delete next[field];
       else if (value !== undefined) next[field] = value;
     }
-    if (stage === 'lost') next.lostReason = body.lostReason;
-    else delete next.lostReason;
+    if (stage !== 'lost') {
+      delete next.lostReasonCode;
+      delete next.lostReason;
+    } else if (body.stage === 'lost') {
+      next.lostReasonCode = body.lostReasonCode as InquiryLostReasonCode;
+      if (body.lostReason) next.lostReason = body.lostReason;
+      else delete next.lostReason;
+    }
 
     const reminder = next.nextFollowUpOn !== current.nextFollowUpOn || next.assignedStaffId !== current.assignedStaffId
       ? await this.followUpPut(context, schoolId, inquiryId, next.nextFollowUpOn)
@@ -221,7 +272,7 @@ export class InquiriesService {
       } }, ...reminder], [{
         schoolId, action: current.stage === stage ? 'INQUIRY_UPDATED' : 'INQUIRY_STAGE_CHANGED', target: { type: 'Inquiry', id: inquiryId },
         before: { stage: current.stage, nextFollowUpOn: current.nextFollowUpOn ?? null, assignedStaffId: current.assignedStaffId ?? null },
-        after: { stage, nextFollowUpOn: next.nextFollowUpOn ?? null, assignedStaffId: next.assignedStaffId ?? null },
+        after: { stage, nextFollowUpOn: next.nextFollowUpOn ?? null, assignedStaffId: next.assignedStaffId ?? null, ...(stage === 'lost' && { lostReasonCode: next.lostReasonCode ?? null }) },
       }]);
     } catch (error) {
       if (failedAt(error, 0)) throw this.changed();
@@ -245,7 +296,7 @@ export class InquiriesService {
     const occurredOn = (body.occurredOn as string | undefined) ?? today;
     if (occurredOn > today) throw new BadRequestException({ code: 'INQUIRY_ACTIVITY_FUTURE', message: 'An activity is recorded on or after the day it happened', meta: { occurredOn, today } });
     const now = new Date().toISOString();
-    const row = this.activityRow(context, schoolId, inquiryId, body.kind as string, body.note as string, occurredOn, now);
+    const row = this.activityRow(context, schoolId, inquiryId, body.kind as string, body.note as string, occurredOn, now, await this.identityClient.getUserDisplayName(context.userId, context));
 
     const sets = ['activityCount = if_not_exists(activityCount, :zero) + :one', 'updatedAt = :now', 'updatedBy = :by', '#v = #v + :one'];
     const values: Record<string, unknown> = { ':zero': 0, ':one': 1, ':now': now, ':by': context.userId };
@@ -279,19 +330,22 @@ export class InquiriesService {
    * requestId, then the inquiry is marked admitted with the student it made.
    * A retry after either step finishes the job without a second student.
    */
-  async admit(schoolId: string, inquiryId: string, body: AdmitInquiryDto, context: RequestContext): Promise<{ inquiry: Inquiry; admission: AdmissionResponseDto }> {
+  async admit(schoolId: string, inquiryId: string, body: AdmitInquiryDto, context: RequestContext): Promise<{ inquiry: Inquiry; admission: AdmissionResponseDto; guardianPickupToConfirm: boolean }> {
     const client = await this.open(schoolId, context);
     const current = await this.load(client, schoolId, inquiryId, context);
     if (current.stage === 'lost') {
       throw new ConflictException({ code: 'INQUIRY_LOST', message: 'Reopen the inquiry before admitting it', meta: { inquiryId } });
     }
-    const request = body.fromLead ? this.admissionFromLead(current, schoolId, body.fromLead) : body.admission as AdmissionDto;
+    const request = body.fromLead
+      ? this.admissionFromLead(current, schoolId, body.fromLead, await this.intakeNote(client, current, context))
+      : body.admission as AdmissionDto;
     const admission = await this.admissions.admit(schoolId, body.academicYearId as string, { ...request, requestId: inquiryId }, { ...context, schoolId });
+    const guardianPickupToConfirm = !!body.fromLead;
     if (current.stage === 'admitted') {
       if (current.admittedStudentId !== admission.studentId) {
         this.logger.error(`inquiry ${inquiryId} admitted twice with different students: ${current.admittedStudentId} then ${admission.studentId}`);
       }
-      return { inquiry: current, admission };
+      return { inquiry: current, admission, guardianPickupToConfirm };
     }
     const now = new Date().toISOString();
     const next: Inquiry = {
@@ -314,7 +368,7 @@ export class InquiriesService {
       throw error;
     }
     this.logger.log(`inquiry admitted: inquiryId=${inquiryId} studentId=${admission.studentId} outcome=${admission.outcome}`);
-    return { inquiry: next, admission };
+    return { inquiry: next, admission, guardianPickupToConfirm };
   }
 
   /**
@@ -324,7 +378,7 @@ export class InquiriesService {
    * admission rules need that the lead lacks comes back as one 422 naming the
    * fields, so the office fills them on the same screen.
    */
-  admissionFromLead(lead: Inquiry, schoolId: string, f: AdmitFromLeadDto): AdmissionDto {
+  admissionFromLead(lead: Inquiry, schoolId: string, f: AdmitFromLeadDto, intakeNote?: string): AdmissionDto {
     const gradeLevel = f.gradeLevel ?? lead.gradeSought;
     const candidate = {
       student: {
@@ -334,8 +388,14 @@ export class InquiriesService {
         dateOfBirth: f.dateOfBirth ?? lead.child.dateOfBirth,
         gender: f.gender ?? lead.child.gender,
         currentGradeLevel: gradeLevel,
+        guardians: [guardianFromLead(lead)],
       },
-      enrollment: { gradeLevel, enrollmentDate: f.enrollmentDate, ...(f.sectionId ? { sectionId: f.sectionId } : {}) },
+      enrollment: {
+        gradeLevel,
+        enrollmentDate: f.enrollmentDate,
+        ...(f.sectionId ? { sectionId: f.sectionId } : {}),
+        notes: [`Inquiry source: ${SOURCE_WORDS[lead.source as InquirySource] ?? lead.source}`, intakeNote].filter(Boolean).join('\n').slice(0, 2000),
+      },
       family: f.familyId
         ? { familyId: f.familyId }
         : { create: { name: `${lead.child.familyName} family`.slice(0, 120), primaryContact: { name: lead.guardian.name, phone: lead.guardian.phone.slice(0, 20), ...(lead.guardian.email ? { email: lead.guardian.email } : {}) } } },
@@ -346,6 +406,12 @@ export class InquiriesService {
       throw new UnprocessableEntityException({ code: 'INQUIRY_ADMIT_DETAILS_MISSING', message: 'The lead lacks details the admission needs; add them and admit again', meta: { fields: missing } });
     }
     return parsed.data;
+  }
+
+  /** The note taken with the inquiry itself (written in the same instant), not the later call log. */
+  private async intakeNote(client: DynamoDBDocumentClient, lead: Inquiry, context: RequestContext): Promise<string | undefined> {
+    const rows = await this.every<InquiryActivity>(client, context, InquiryKeys.activityPrefix(lead.schoolId, lead.inquiryId));
+    return rows.find((a) => a.createdAt === lead.createdAt)?.note;
   }
 
   /**
@@ -360,7 +426,7 @@ export class InquiriesService {
     return [new AcademicsOutbox(this.dynamoDb).transactPut(item)];
   }
 
-  private activityRow(context: RequestContext, schoolId: string, inquiryId: string, kind: string, note: string, occurredOn: string, now: string): InquiryActivity {
+  private activityRow(context: RequestContext, schoolId: string, inquiryId: string, kind: string, note: string, occurredOn: string, now: string, createdByName?: string): InquiryActivity {
     const activityId = randomUUID();
     return {
       tenantId: context.tenantId,
@@ -368,6 +434,7 @@ export class InquiriesService {
       entityType: 'INQUIRY_ACTIVITY',
       schoolId, inquiryId, activityId, kind, note, occurredOn,
       createdAt: now, createdBy: context.userId,
+      ...(createdByName && { createdByName }),
     };
   }
 

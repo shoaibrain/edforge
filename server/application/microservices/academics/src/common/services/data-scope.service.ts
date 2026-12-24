@@ -23,12 +23,13 @@
 
 import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flaggedRefusal, queryEveryPage, recordCoreMetric, academicFlag, localIsoDate } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, queryEveryPage, recordCoreMetric, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import { teachesOnDate } from '../../sections/section-staff';
+import { readCoverLinks } from '../../sections/cover-offer.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
 import type { GuardianLink } from '../entities/guardian-link.entity';
@@ -52,6 +53,25 @@ export interface DataScope {
   sections?: Array<{ sectionId: string; courseId?: string; studentIds: string[] }>;
   /** Section scope: the teacher's staff id, for checks on their position in a classroom. */
   staffId?: string;
+  /** #2392: set only on a `withCover` result — the one day the added classroom is held. */
+  coverDate?: string;
+}
+
+/**
+ * #2392 — `DataScopeService.withCover` for its only consumers (section
+ * attendance, classwork). A school scope, or a classroom already held, needs
+ * no cover lookup.
+ */
+export function coverScope(
+  service: Pick<DataScopeService, 'withCover'>,
+  scope: DataScope,
+  schoolId: string,
+  sectionId: string,
+  context: RequestContext,
+  date?: string,
+): Promise<DataScope> {
+  if (scope.type !== 'section' || scope.sectionIds?.includes(sectionId)) return Promise.resolve(scope);
+  return service.withCover(scope, schoolId, sectionId, context, date);
 }
 
 /** Roles that get full school-level data access */
@@ -290,6 +310,8 @@ export class DataScopeService {
       // `teachesOnDate` (staff[] plus dated staffHistory), the same rule the
       // section-staff write grant and the "sections I teach" reads use.
       const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
+      // #2392: a classroom covered today is NOT added here. Section scope feeds
+      // grades, records and exams; cover reaches only `withCover` consumers.
       const sections = (await this.everyGSI1Page<CourseSection>(
         client,
         GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
@@ -345,6 +367,50 @@ export class DataScopeService {
       throw this.scopeUnavailable('Teacher', staffId, error);
     }
   }
+  /**
+   * #2392 — cover scope. A teacher who accepted a cover for `sectionId` today
+   * gets that one classroom (and its active students) added to `scope`, for
+   * the caller's use only: the result is never cached and never joins
+   * `resolveScope`. Only section attendance and classwork call this, so a
+   * cover never reaches grades, gradebook, assessments, exams, results,
+   * student records or the lesson log.
+   *
+   * `date`, when given, is the day the request is about (an attendance date):
+   * it must be the cover day, which is always today. Flag `acadCoverOffers`
+   * off, another role, another day or a failed read: `scope` is returned as is.
+   */
+  async withCover(scope: DataScope, schoolId: string, sectionId: string, context: RequestContext, date?: string): Promise<DataScope> {
+    if (scope.type !== 'section' || !scope.staffId || scope.schoolId !== schoolId || this.isSectionInScope(scope, sectionId)) return scope;
+    if (!(await academicFlagOn('acadCoverOffers', context.tenantId))) return scope;
+    const staffId = scope.staffId;
+    try {
+      const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
+      if (date !== undefined && date !== today) return scope;
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const links = await readCoverLinks(this.dynamoDBClient, client, context.tenantId, schoolId, today, staffId);
+      if (!links.some((l) => l.sectionId === sectionId && l.staffId === staffId)) return scope;
+      const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+      if (!section || section.isActive === false || section.schoolId !== schoolId) return scope;
+      const enrolled = (await this.everyGSI1Page<SectionEnrollment>(
+        client,
+        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+        `SEC_ENROLL#${sectionId}#`,
+        'isActive = :isActive',
+        { ':isActive': true },
+      )).map((e) => e.studentId).filter((id): id is string => !!id);
+      return {
+        ...scope,
+        sectionIds: [...(scope.sectionIds ?? []), sectionId],
+        studentIds: [...new Set([...(scope.studentIds ?? []), ...enrolled])],
+        sections: [...(scope.sections ?? []), { sectionId, courseId: section.courseId, studentIds: enrolled }],
+        coverDate: today,
+      };
+    } catch (error) {
+      this.logger.warn(`Teacher ${staffId} cover scope unavailable: ${(error as Error)?.message}`);
+      return scope;
+    }
+  }
+
   /**
    * A parent's children at the school (CORE-5.B05, GP-04): the parent's own
    * `GUARDIAN_LINK#{userId}#` rows, each checked against the student row: the
@@ -534,6 +600,8 @@ export class DataScopeService {
     context: RequestContext,
     route: string,
     scope?: DataScope,
+    /** #2392: admit a classroom the caller covers today (section attendance and classwork only). */
+    cover?: boolean,
   ): Promise<void> {
     const mode = await academicFlag('acadSectionWriteScope', context.tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return;
@@ -541,6 +609,7 @@ export class DataScopeService {
     let writable: boolean;
     try {
       resolved = scope ?? await this.resolveScope(context.userId, schoolId, context);
+      if (cover) resolved = await coverScope(this, resolved, schoolId, sectionId, context);
       writable = await this.sectionWritable(resolved, schoolId, sectionId, context);
     } catch (error) {
       // Warn must never refuse a write that succeeded before the check existed.

@@ -340,7 +340,9 @@ export class DashboardService {
     const includeDrafts = filters.excludeDrafts === false;
     filters = await this.resolvePeriod(schoolId, context, filters);
     const bySectionOn = await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
-    const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}:${bySectionOn}`;
+    const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`
+      // #2365: bySection is read with the caller's own academics scope, so one caller's copy is never another's.
+      + (bySectionOn ? `:bySection:${context.userId}` : '');
     const cached = this.cache.get(cacheKey);
 
     if (cached && cached.expiresAt > Date.now()) {
@@ -481,8 +483,8 @@ export class DashboardService {
         // headline invoiced/outstanding figures only (never overdue, never
         // the breakdowns/aging/monthly, which stay issued-and-later).
         if (includeDrafts) {
-          invoicedPaisa += toPaisa(inv.grandTotal ?? 0);
-          outstandingPaisa += toPaisa(inv.amountDue ?? 0);
+          invoicedPaisa += this.paisaOrZero(inv.grandTotal, inv);
+          outstandingPaisa += this.paisaOrZero(inv.amountDue, inv);
         }
       }
 
@@ -506,9 +508,9 @@ export class DashboardService {
       if (isActive) {
         // #2365: one set of paisa amounts feeds the headline, the grade rows
         // and the section rows, so the three agree to the cent.
-        const billedPaisa = toPaisa(netCharge);
-        const paidPaisa = toPaisa(inv.amountPaid ?? 0);
-        const owedPaisa = inv.status !== 'paid' ? toPaisa(inv.amountDue ?? 0) : 0;
+        const billedPaisa = this.paisaOrZero(netCharge, inv);
+        const paidPaisa = this.paisaOrZero(inv.amountPaid, inv);
+        const owedPaisa = inv.status !== 'paid' ? this.paisaOrZero(inv.amountDue, inv) : 0;
         invoicedPaisa += billedPaisa;
         invoiceCollectedPaisa += paidPaisa;
         outstandingPaisa += owedPaisa;
@@ -885,6 +887,14 @@ export class DashboardService {
       }
     }
     return out;
+  }
+
+  /** One bad stored amount counts as 0 and is logged; it never fails the whole summary. */
+  private paisaOrZero(value: number | undefined, inv: InvoiceEntity): number {
+    if (value === undefined || value === null) return 0;
+    if (Number.isFinite(value)) return toPaisa(value);
+    this.logger.warn({ action: 'dashboard.non_finite_amount', invoiceId: inv.invoiceId });
+    return 0;
   }
 
   /**

@@ -419,6 +419,8 @@ export const studentResponseSchema = z.object({
 
   // Enrollment
   enrollmentDate: dateSchema.optional(),
+  /** Flag `acadStudentEntrySource`, staff readers: how this year's enrollment began. */
+  entrySource: z.enum(['admission', 'transfer', 'import']).optional(),
   previousSchool: z.string().optional(),
 
   // ACAD-5.B10
@@ -540,6 +542,15 @@ export const studentListItemSchema = studentResponseSchema
      * `students:view`.
      */
     classSection: z.string().optional(),
+    /**
+     * Flag `acadStudentListPhone`, staff readers only: the phone of the
+     * primary guardian (else the first) not marked contactRestricted, in full
+     * for office and leadership roles and masked to its last three digits for
+     * the rest. Left out when there is no such guardian or they have no phone.
+     */
+    guardianPhone: z.string().optional(),
+    /** Set when `guardianPhone` is masked. */
+    guardianPhoneMasked: z.literal(true).optional(),
   });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 

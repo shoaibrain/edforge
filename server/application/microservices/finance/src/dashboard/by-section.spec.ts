@@ -97,6 +97,54 @@ describe('dashboard bySection (#2365)', () => {
     ]);
   });
 
+  // Flips the switch and changes the caller inside the 5-minute cache window.
+  it('a switch flipped inside the cache window changes the shape at once', async () => {
+    const { svc } = service([inv({})], new Map([['s1', 'A']]));
+    flagOn.mockResolvedValue(false);
+    expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toBeUndefined();
+    flagOn.mockResolvedValue(true);
+    expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toHaveLength(1);
+    flagOn.mockResolvedValue(false);
+    expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toBeUndefined();
+  });
+
+  it('never serves one caller the breakdown read with another caller\u2019s scope', async () => {
+    const { svc, identity } = service([inv({})], new Map([['s1', 'A']]));
+    const narrow = { ...CTX, userId: 'narrow' };
+    identity.getStudentClassSections.mockImplementation(async (...args: unknown[]) =>
+      (args[2] as RequestContext).userId === 'narrow' ? null : new Map([['s1', 'A']]));
+    expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toHaveLength(1);
+    expect((await svc.getSummary(SCHOOL, narrow, { academicYearId: 'y2' })).bySection).toBeUndefined();
+    expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toHaveLength(1);
+    expect(identity.getStudentClassSections).toHaveBeenCalledTimes(2);
+  });
+
+  describe('with the switch off', () => {
+    const FIXTURE = () => [
+      inv({ invoiceId: '1', studentId: 's1', grandTotal: 100.1, amountPaid: 50.05, amountDue: 50.05, status: 'partially_paid' }),
+      inv({ invoiceId: '2', studentId: 's2', grandTotal: 200.2, amountPaid: 200.2, amountDue: 0, status: 'paid' }),
+      inv({ invoiceId: '3', studentId: 's3', grandTotal: 0.3, amountDue: 0.3 }),
+      inv({ invoiceId: '4', studentId: 's4', gradeLevel: '4', grandTotal: 10.1, amountDue: 10.1 }),
+    ];
+
+    it('keeps the headline and grade figures', async () => {
+      flagOn.mockResolvedValue(false);
+      const res = await service(FIXTURE(), null).svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' });
+      expect([res.totalInvoiced, res.collectedOnBills, res.outstanding]).toEqual([310.7, 250.25, 60.45]);
+      expect(res.byGradeLevel).toEqual([
+        { gradeLevel: '3', invoiceCount: 3, totalInvoiced: 300.6, totalCollected: 250.25, outstanding: 50.35 },
+        { gradeLevel: '4', invoiceCount: 1, totalInvoiced: 10.1, totalCollected: 0, outstanding: 10.1 },
+      ]);
+    });
+
+    it('counts a non-finite stored amount as 0 instead of failing', async () => {
+      flagOn.mockResolvedValue(false);
+      const bad = inv({ invoiceId: '5', studentId: 's5', grandTotal: Number.NaN, amountPaid: Number.POSITIVE_INFINITY, amountDue: Number.NaN });
+      const res = await service([...FIXTURE(), bad], null).svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' });
+      expect([res.totalInvoiced, res.collectedOnBills, res.outstanding]).toEqual([310.7, 250.25, 60.45]);
+    });
+  });
+
   it('adds up exactly to the grade rows and the headline, in every generated case', async () => {
     let seed = 2365;
     const rand = () => {

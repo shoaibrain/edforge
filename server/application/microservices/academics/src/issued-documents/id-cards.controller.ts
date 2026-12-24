@@ -5,7 +5,7 @@ import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StrictBody } from '../common/dto/strict-body';
 import { bulkGradeSheetsSchema, type BulkGradeSheetsResponseDto } from '@aibrains/shared-types';
-import { BulkGradeSheetsDtoZ, ClassGradeSheetsQueryDtoZ, IssuedDocumentQueryDtoZ, AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
+import { BulkGradeSheetsDtoZ, ClassGradeSheetsQueryDtoZ, IssuedDocumentQueryDtoZ, AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, ExamRoutineQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { GradeSheetBatchService } from './grade-sheet-batch.service';
@@ -14,6 +14,7 @@ import { StaffIdCardsService } from './staff-id-cards.service';
 import { AdmitCardsService } from './admit-cards.service';
 import { SeatPlanService } from './seat-plan.service';
 import { InvigilationRosterService } from './invigilation-roster.service';
+import { ExamRoutineService } from './exam-routine.service';
 
 /**
  * #1858 B6 — a classroom's student ID cards as a PDF. The guard asks for the
@@ -196,6 +197,30 @@ export class InvigilationRosterController {
   ): Promise<void> {
     this.logger.log(`GET /academics/exams/${examId}/invigilation.pdf — schoolId=${query.schoolId} rooms=${query.rooms.length}`);
     const { buffer, fileName } = await this.rosters.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+/** #2387 — the printable exam routine. */
+@Controller('academics/exams')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class ExamRoutineController {
+  private readonly logger = new Logger(ExamRoutineController.name);
+
+  constructor(private readonly routines: ExamRoutineService) {}
+
+  /** GET /academics/exams/:examId/routine.pdf?schoolId (send `Accept: application/pdf`). */
+  @Get(':examId/routine.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getExamRoutine(
+    @Param('examId') examId: string,
+    @Query() query: ExamRoutineQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/exams/${examId}/routine.pdf — schoolId=${query.schoolId}`);
+    const { buffer, fileName } = await this.routines.render(examId, query, contextOf(tenant, req));
     sendPdf(res, buffer, fileName);
   }
 }

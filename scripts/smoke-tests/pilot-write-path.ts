@@ -51,6 +51,7 @@ import {
 } from '@aws-sdk/client-dynamodb';
 
 import { loadPilotFixture } from '@edforge/pilot-fixtures';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ── config ─────────────────────────────────────────────────────────────────
 
@@ -216,6 +217,7 @@ async function main(): Promise<void> {
     endDate: '2026-05-16',
     hours: 1,
   };
+  await requireDevTenant(BASE, RAW_TOKEN);
   const post = await http(
     'POST',
     `/staff/${STAFF_ID}/trainings`,

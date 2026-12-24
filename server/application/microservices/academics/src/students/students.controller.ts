@@ -52,7 +52,10 @@ import {
   studentDuplicateCheckSchema,
   StudentDuplicateCheckDto,
   StudentDuplicateCheckResponseDto,
-  DuplicateCandidatesResponseDto,
+  type DuplicateCandidatesWithSectionResponseDto,
+  duplicateDismissSchema,
+  type DuplicateDismissDto,
+  type DuplicateDismissResponseDto,
   studentMergeSchema,
   StudentMergeResultDto,
   studentTestRecordSchema,
@@ -376,19 +379,44 @@ export class StudentsController {
    */
   @Get('duplicate-candidates')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'create' })
+  @RequirePermission({ resource: 'students', action: 'edit' })
   async listDuplicateCandidates(
     @Query('schoolId') schoolId: string,
     @Query('limit') limit: string,
     @Query('cursor') cursor: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<DuplicateCandidatesResponseDto> {
+  ): Promise<DuplicateCandidatesWithSectionResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId is required');
     this.logger.log(`GET /academics/students/duplicate-candidates — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     context.schoolId = schoolId;
     return this.studentsService.findDuplicateCandidates(schoolId, context, limit ? parseInt(limit, 10) : 50, cursor);
+  }
+
+  /**
+   * "Not the same student": the pair is never offered again.
+   * POST /academics/students/duplicate-candidates/dismiss
+   * Leaders only (the service checks the acting role); behind `acadDuplicateDismiss`.
+   */
+  @Post('duplicate-candidates/dismiss')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(duplicateDismissSchema, 'students.dismissDuplicate')
+  async dismissDuplicate(
+    @Body() body: DuplicateDismissDto,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<DuplicateDismissResponseDto> {
+    const parsed = duplicateDismissSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'schoolId and two different studentIds are required', meta: { field: parsed.error.issues[0]?.path[0] } });
+    }
+    this.logger.log(`POST /academics/students/duplicate-candidates/dismiss — schoolId=${parsed.data.schoolId}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = parsed.data.schoolId;
+    return this.studentsService.dismissDuplicate(parsed.data, context);
   }
 
   /**
@@ -459,7 +487,7 @@ export class StudentsController {
    */
   @Get('import/jobs')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async listGenericImportJobs(
     @Query('schoolId') schoolId: string,
     @Query('since') since: string | undefined,
@@ -486,7 +514,7 @@ export class StudentsController {
    */
   @Get('import/jobs/:jobId')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async getGenericImportJob(
     @Param('jobId') jobId: string,
     @Query('schoolId') schoolId: string,
@@ -653,7 +681,7 @@ export class StudentsController {
    */
   @Get('import/iemis/jobs')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async listIemisImportJobs(
     @Query('schoolId') schoolId: string,
     @Query('since') since: string | undefined,
@@ -697,7 +725,7 @@ export class StudentsController {
    */
   @Get('import/iemis/jobs/:jobId')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async getIemisImportJob(
     @Param('jobId') jobId: string,
     @TenantCredentials() tenant: TenantContext,
@@ -725,13 +753,13 @@ export class StudentsController {
   @RequirePermission({ resource: 'students', action: 'view' })
   async getStudentProfile(
     @Param('id') studentId: string,
-    @Query('schoolId') _schoolId: string, // extracted by PermissionGuard
+    @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StudentProfileDto> {
-    this.logger.log(`GET /academics/students/${studentId}/profile — schoolId=${_schoolId}`);
+    this.logger.log(`GET /academics/students/${studentId}/profile — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
-    return this.studentsService.getStudentProfile(studentId, context);
+    return this.studentsService.getStudentProfile(studentId, context, schoolId || undefined);
   }
 
   /**
@@ -856,8 +884,8 @@ export class StudentsController {
     const grades = await this.gradesService.getStudentGrades(studentId, academicYearId, context, termId, schoolId);
 
     let gpa: GpaResult | null = null;
-    if (academicYearId) {
-      gpa = await this.gpaCalculatorService.calculateGpa(studentId, academicYearId, context);
+    if (academicYearId && (await this.gradesService.canReadStudentGrades(studentId, context, schoolId))) {
+      gpa = await this.gpaCalculatorService.calculateGpa(studentId, academicYearId, context, schoolId);
     }
 
     return { studentId, academicYearId, grades, gpa };

@@ -38,7 +38,12 @@ import { SECTION_STAFF_WRITE_KEY } from '../decorators/section-staff-write.decor
 import { RESIDENCE_WARDEN_AUTHORITY, RESIDENCE_WARDEN_ACCESS_KEY, type ResidenceWardenAuthority } from '../decorators/residence-warden-access.decorator';
 import { SectionStaffAuthorityService } from '../services/section-staff-authority.service';
 import { PORTAL_TIMETABLE_READ_KEY } from '../decorators/portal-timetable-read.decorator';
-import { DataScopeService } from '../services/data-scope.service';
+import { ALSO_PERMIT_KEY, type AlternativePermission } from '../decorators/also-permit.decorator';
+import { DataScopeService, type DataScope } from '../services/data-scope.service';
+import { PORTAL_RESULTS_READ_KEY } from '../decorators/portal-results-read.decorator';
+import { ABSENCE_QUEUE_ACCESS_KEY } from '../decorators/absence-queue-access.decorator';
+import { absenceQueueRolesOn, officeStaffAt } from '../../messaging/absence-access';
+import { academicFlagOn } from '@app/common-utils';
 
 /** Permission decision cache entry */
 interface PermissionCacheEntry {
@@ -54,6 +59,8 @@ interface GuardRequest {
   headers?: { authorization?: string };
   /** Set when the section-staff grant let the request through (ACAD-4.B01). */
   sectionStaffGrant?: string;
+  /** Set when `@PortalResultsRead` let the request through: the service must keep to this scope. */
+  portalResultsScope?: DataScope;
 }
 
 const PERMISSION_CACHE_TTL_MS = parseInt(process.env.PERMISSION_CACHE_TTL_MS || '300000', 10); // 5 min default
@@ -87,6 +94,8 @@ function archivedStateOf(result: { allowed: boolean; reason?: string }): boolean
   return false;
 }
 
+
+const BODYLESS_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 @Injectable()
 export class PermissionGuard implements CanActivate {
   private readonly logger = new Logger(PermissionGuard.name);
@@ -187,7 +196,10 @@ export class PermissionGuard implements CanActivate {
         if (isWrite) await this.assertSchoolNotArchived(user.userId, permission, schoolId, httpContextFor());
         if (await this.sectionStaffGrants(context, request, schoolId)) return true;
         if (await this.portalTimetableGrants(context, request, schoolId)) return true;
+        if (await this.portalResultsGrants(context, request, schoolId)) return true;
         if (await this.wardenGrants(context, request, schoolId)) return true;
+        if (await this.absenceQueueGrants(context, request, schoolId)) return true;
+        if (await this.alternativeGrants(context, request, schoolId)) return true;
         throw new ForbiddenException(
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
@@ -223,7 +235,10 @@ export class PermissionGuard implements CanActivate {
     if (!result.allowed) {
       if (await this.sectionStaffGrants(context, request, schoolId)) return true;
       if (await this.portalTimetableGrants(context, request, schoolId)) return true;
+      if (await this.portalResultsGrants(context, request, schoolId)) return true;
       if (await this.wardenGrants(context, request, schoolId)) return true;
+      if (await this.absenceQueueGrants(context, request, schoolId)) return true;
+      if (await this.alternativeGrants(context, request, schoolId)) return true;
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -296,6 +311,51 @@ export class PermissionGuard implements CanActivate {
     }
   }
 
+  /** A refused read on a `@PortalResultsRead()` route, granted to a Parent, Student or Teacher with `acadResultsRead` on. */
+  private async portalResultsGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    if (!this.dataScope) return false;
+    if (!this.reflector.getAllAndOverride<boolean>(PORTAL_RESULTS_READ_KEY, [context.getHandler(), context.getClass()])) return false;
+    const user = request.user;
+    try {
+      if (!(await academicFlagOn('acadResultsRead', user.tenantId))) return false;
+      const scope = await this.dataScope.resolveScope(user.userId, schoolId, {
+        userId: user.userId,
+        tenantId: user.tenantId,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        role: user.globalRole,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      });
+      if (scope.type !== 'student' && scope.role !== 'Teacher') return false;
+      request.portalResultsScope = scope;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** #2403: a refused request on an `@AlsoPermit()` route, granted when the caller holds the alternative permission at the school. */
+  private async alternativeGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    const alt = this.reflector.getAllAndOverride<AlternativePermission | undefined>(ALSO_PERMIT_KEY, [context.getHandler(), context.getClass()]);
+    if (!alt) return false;
+    const user = request.user;
+    const cacheKey = `${user.userId}:${schoolId}:${alt.resource}:${alt.action}`;
+    const cached = this.permissionCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < PERMISSION_CACHE_TTL_MS) return cached.allowed;
+    try {
+      const result = await this.identityClient.checkPermission(user.userId, alt.resource, alt.action, schoolId, {
+        tenantId: user.tenantId,
+        userId: user.userId,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+        userRole: user.globalRole,
+      });
+      this.cachePermissionDecision(cacheKey, result.allowed);
+      return result.allowed;
+    } catch {
+      return false;
+    }
+  }
+
   /** #1947: a refused request on a `@ResidenceWardenAccess()` route, granted to a warden of a residence at the school. */
   private async wardenGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
     if (!this.wardens) return false;
@@ -310,6 +370,30 @@ export class PermissionGuard implements CanActivate {
         role: user.globalRole,
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       }, schoolId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** #2373: a refused request on an `@AbsenceQueueAccess()` route, granted with acadAbsenceQueueRoles on to the roles it names; Staff only when office staff. */
+  private async absenceQueueGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    if (!this.dataScope) return false;
+    const roles = this.reflector.getAllAndOverride<readonly string[] | undefined>(ABSENCE_QUEUE_ACCESS_KEY, [context.getHandler(), context.getClass()]);
+    if (!roles?.length) return false;
+    const user = request.user;
+    try {
+      if (!(await absenceQueueRolesOn(user))) return false;
+      const scopeContext = {
+        userId: user.userId,
+        tenantId: user.tenantId,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        role: user.globalRole,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      };
+      const scope = await this.dataScope.resolveScope(user.userId, schoolId, scopeContext);
+      if (!roles.includes(scope.role ?? '')) return false;
+      return scope.role !== 'Staff' || await officeStaffAt(this.identityClient, schoolId, scopeContext);
     } catch {
       return false;
     }
@@ -397,13 +481,14 @@ export class PermissionGuard implements CanActivate {
    * disagreement between sources to prevent cross-school IDOR writes (B1).
    */
   private extractConsistentSchoolId(
-    request: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: Record<string, unknown> },
+    request: { method?: string; params?: Record<string, unknown>; query?: Record<string, unknown>; body?: Record<string, unknown> },
     schoolIdParam: string,
   ): string | undefined {
+    // A read's handler takes the school from the route or the query, so the body never names it.
     const rawValues = [
       request.params?.[schoolIdParam],
       request.query?.[schoolIdParam],
-      request.body?.[schoolIdParam],
+      ...(BODYLESS_METHODS.has(String(request.method ?? '').toUpperCase()) ? [] : [request.body?.[schoolIdParam]]),
     ];
     const distinct = new Set<string>();
     for (const raw of rawValues) {

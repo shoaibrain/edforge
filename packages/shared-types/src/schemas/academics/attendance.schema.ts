@@ -161,6 +161,8 @@ export const attendanceResponseSchema = z.object({
   excuseType: excuseTypeSchema.optional(),
   excuseReason: z.string().optional(),
   excuseDocumentUrl: z.string().optional(),
+  /** #2554: present, and true, only on an excused late. */
+  excused: z.boolean().optional(),
   
   // Communication
   notes: z.string().optional(),

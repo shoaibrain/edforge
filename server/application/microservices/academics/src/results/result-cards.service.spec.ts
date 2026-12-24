@@ -23,7 +23,8 @@ const mockDynamo = {
   getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
   getItem: jest.fn(),
   putItem: jest.fn(),
-  queryGSI: jest.fn(),
+  queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+  batchGetItems: jest.fn().mockResolvedValue([]),
 };
 
 const mockEvents = {
@@ -123,7 +124,7 @@ describe('ResultCardsService', () => {
   describe('getResultCard', () => {
     it('returns the card DTO when found and active', async () => {
       mockDynamo.getItem.mockResolvedValue(buildCard());
-      const result = await service.getResultCard('card-1', 'enroll-1', ctx);
+      const result = await service.getResultCard('card-1', 'enroll-1', ctx, 'school-1');
       expect(result.cardId).toBe('card-1');
       expect(result.studentId).toBe('student-real-1');
       // R42: must NOT be 'unknown'
@@ -138,6 +139,21 @@ describe('ResultCardsService', () => {
     it('throws 404 when isActive=false (soft-deleted)', async () => {
       mockDynamo.getItem.mockResolvedValue(buildCard({ isActive: false }));
       await expect(service.getResultCard('card-1', 'enroll-1', ctx)).rejects.toThrow(NotFoundException);
+    });
+
+    it('reads another school\'s card as missing', async () => {
+      mockDynamo.getItem.mockResolvedValue(buildCard());
+      await expect(service.getResultCard('card-1', 'enroll-1', ctx, 'school-2')).rejects.toThrow(NotFoundException);
+    });
+
+    it('reads as missing when a caller who is not a tenant admin names no school', async () => {
+      mockDynamo.getItem.mockResolvedValue(buildCard());
+      await expect(service.getResultCard('card-1', 'enroll-1', ctx)).rejects.toThrow(NotFoundException);
+    });
+
+    it('lets a tenant admin read without naming a school', async () => {
+      mockDynamo.getItem.mockResolvedValue(buildCard());
+      await expect(service.getResultCard('card-1', 'enroll-1', { ...ctx, role: 'TenantAdmin' })).resolves.toMatchObject({ cardId: 'card-1' });
     });
   });
 

@@ -26,6 +26,9 @@ function fakeDdb() {
   const k = (t: string, e: string) => `${t}|${e}`;
   const cond = (row: Row | undefined, expr: string | undefined, values: Record<string, unknown> = {}): boolean => {
     if (!expr) return true;
+    if (expr.includes(' AND ')) return expr.split(' AND ').every((part) => cond(row, part, values));
+    if (expr === '(attribute_not_exists(officeVersion) OR officeVersion = :ov)') return !!row && (row.officeVersion === undefined || row.officeVersion === values[':ov']);
+    if (expr === 'officeVersion = :ov') return !!row && row.officeVersion === values[':ov'];
     if (expr === 'attribute_not_exists(entityKey)') return !row;
     if (expr === 'attribute_exists(entityKey)') return !!row;
     if (expr === 'attState = :pending') return !!row && row.attState === values[':pending'];
@@ -96,6 +99,7 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
   const staffAt = opts.staffAtSchool ?? new Set([sid(1), sid(2), sid(3), sid(4)]);
   const identity = {
     getStaffIfExists: jest.fn(async (id: string) => (staffAt.has(id) ? { staffId: id, firstName: `Name${id.slice(-2)}`, lastSurname: 'Teacher', primarySchoolId: SCHOOL, employmentStatus: 'Active' } : null)),
+    getStaffNames: jest.fn(async (_school: string, ids: string[]) => new Map(ids.filter((id) => staffAt.has(id)).map((id) => [id, { name: `Name${id.slice(-2)} Teacher`, role: 'teacher' }]))),
   };
   const systemMessages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 'x', recipients: 1 }) };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
@@ -104,6 +108,7 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
     downloadUrl: jest.fn(async () => 'https://download.example/x'),
     head: jest.fn(async () => ({ contentType: 'application/pdf', contentLength: 1000 }) as { contentType?: string; contentLength?: number } | null),
     scanState: jest.fn(async () => 'clean' as 'clean' | 'pending' | 'rejected' | null),
+    copy: jest.fn(async () => undefined),
   };
   const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never, audit as never, storage as never);
   /** Acts as someone else on the next calls. */
@@ -348,12 +353,45 @@ describe('families and students', () => {
     expect(systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`staff:${T}`], body: 'New message' });
   });
 
+  it('a family caller gets the teacher name from the names read, never the staff record', async () => {
+    const { svc, identity } = family();
+    const r = await startFamily(svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.members.find((m) => m.party.kind === 'staff')?.label).toBe(`Name${T.slice(-2)} Teacher`);
+    expect(identity.getStaffNames).toHaveBeenCalledWith(SCHOOL, [T], expect.anything());
+    expect(identity.getStaffIfExists).not.toHaveBeenCalled();
+  });
+
+  it('a names read that fails is 503 STAFF_NAMES_UNAVAILABLE, and a teacher it does not name is not at the school', async () => {
+    const h = family();
+    h.identity.getStaffNames.mockRejectedValueOnce(new Error('disabled'));
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ status: 503, response: { code: 'STAFF_NAMES_UNAVAILABLE' } });
+    h.identity.getStaffNames.mockResolvedValueOnce(new Map());
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT, 2)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_UNKNOWN' } });
+  });
+
   it('refuses a child who is not theirs, a teacher who does not teach the child, and a missing child', async () => {
     const { svc, teachers } = family();
     await expect(startFamily(svc, { kind: 'staff', id: T }, OTHER_CHILD)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_YOUR_CHILD' } });
     await expect(startFamily(svc, { kind: 'staff', id: T }, undefined)).rejects.toMatchObject({ response: { code: 'CONVERSATION_STUDENT_REQUIRED' } });
     teachers.set = new Set([sid(3)]);
     await expect(startFamily(svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
+  });
+
+  it('a guardian starts a conversation only when their own entry allows it', async () => {
+    const h = family();
+    const key = `${TENANT}|${EntityKeyBuilder.student(STUDENT)}`;
+    const row = h.rows.get(key) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians = row.guardians.map((g) => (g.userId === G1 ? { ...g, contactRestricted: true } : g));
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    expect(h.identity.getStaffNames).not.toHaveBeenCalled();
+  });
+
+  it('every entry the person has on the child must allow it', async () => {
+    const h = family();
+    const key = `${TENANT}|${EntityKeyBuilder.student(STUDENT)}`;
+    const row = h.rows.get(key) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians = [...row.guardians, { userId: G1, firstName: 'Gita', lastName: 'Rai', contactRestricted: true }];
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
   });
 
   it('a student messages their own teacher; each guardian with a login watches read-only and is not pushed', async () => {
@@ -370,6 +408,31 @@ describe('families and students', () => {
     h.as(`staff:${T}`);
     await h.svc.send(id, { schoolId: SCHOOL, text: 'Hi Sam', clientMessageId: cid(10) }, context('t'), T0);
     expect(h.systemMessages.send.mock.calls[1][1].recipients).toEqual([`student:${STUDENT}`]);
+  });
+
+  it('a teacher is refused a guardian under a custody or no-contact restriction, even when the id is sent directly', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    const key = `${TENANT}|${EntityKeyBuilder.student(STUDENT)}`;
+    const row = h.rows.get(key) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians = row.guardians.map((g) => (g.userId === G2 ? { ...g, contactRestricted: true } : g));
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G2 }, STUDENT, 1)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 2)).resolves.toBeDefined();
+    const r = await startFamily(h.svc, { kind: 'student', id: STUDENT }, STUDENT, 3);
+    expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id)).toEqual([G1]);
+  });
+
+  it('a teacher cannot start a conversation about a child who has left the school', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    (h.rows.get(`${TENANT}|${EntityKeyBuilder.student(STUDENT)}`) as unknown as { status: string }).status = 'withdrawn';
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 1)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_UNKNOWN' } });
+  });
+
+  it('a guardian with a contact restriction does not watch the child\'s conversation', async () => {
+    const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([T]) });
+    const row = h.rows.get(`${TENANT}|${EntityKeyBuilder.student(STUDENT)}`) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians[1].contactRestricted = true;
+    const r = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id)).toEqual([G1]);
   });
 
   it('a teacher of the child messages the child or one of their guardians, and no one else', async () => {
@@ -693,3 +756,310 @@ describe('attachments on messages', () => {
   });
 });
 
+
+describe('#2372 a file on the first message, and image thumbnails', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  const flags = (on: Partial<Record<'acadMessageAttachments' | 'acadFirstMessageFiles' | 'acadImageThumbnails' | 'acadOfficeInbox', boolean>>) => {
+    const all = { acadMessageAttachments: true, acadFirstMessageFiles: true, acadImageThumbnails: false, acadOfficeInbox: true, ...on };
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: Object.fromEntries(Object.entries(all).map(([k, v]) => [`${k}@tenant:${TENANT}`, v ? 'on' : 'off'])) });
+  };
+  beforeEach(() => flags({}));
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const pdf = { schoolId: SCHOOL, fileName: 'form.pdf', fileType: 'application/pdf' as const, fileSize: 1000 };
+  const photo = { schoolId: SCHOOL, fileName: 'rash.jpg', fileType: 'image/jpeg' as const, fileSize: 1000 };
+  const family = () => build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+  const toOffice = (svc: ConversationsService, attachmentIds: string[], n = 1) =>
+    svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'The signed form', clientMessageId: cid(n), attachmentIds }, context(), T0);
+
+  it('a guardian announces a file before the office conversation exists, and the first message carries it to the office', async () => {
+    const h = family();
+    const up = await h.svc.createDraftAttachment(pdf, context(), T0);
+    expect(up).toMatchObject({ uploadUrl: 'https://upload.example/x', uploadExpiresIn: 300 });
+    expect(h.storage.uploadUrl).toHaveBeenCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${up.attachmentId}`, 'application/pdf', 1000, 'documents');
+    h.storage.scanState.mockResolvedValueOnce('pending');
+    expect(await h.svc.draftAttachmentDownload(up.attachmentId, { schoolId: SCHOOL }, context())).toMatchObject({ scan: 'pending', fileName: 'form.pdf' });
+    h.as(`guardian:${G2}`, [STUDENT]);
+    await expect(h.svc.draftAttachmentDownload(up.attachmentId, { schoolId: SCHOOL }, context('g2'))).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+    await expect(toOffice(h.svc, [up.attachmentId], 2)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+    h.as(`guardian:${G1}`, [STUDENT]);
+
+    const r = await toOffice(h.svc, [up.attachmentId]);
+    expect(r.message.attachments).toEqual([{ attachmentId: up.attachmentId, fileName: 'form.pdf', fileType: 'application/pdf', fileSize: 1000 }]);
+    const id = r.conversation.conversationId;
+    const draft = h.rows.get(`${TENANT}|${EntityKeyBuilder.conversationDraftAttachment(SCHOOL, `guardian:${G1}`, up.attachmentId)}`);
+    expect(draft).toMatchObject({ attState: 'sent', conversationId: id });
+    const sentKey = `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${up.attachmentId}`;
+    expect(h.storage.copy).toHaveBeenCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${up.attachmentId}`, sentKey, 'documents');
+    expect(h.rows.get(`${TENANT}|${EntityKeyBuilder.conversationAttachment(SCHOOL, id, up.attachmentId)}`)).toMatchObject({ storageKey: sentKey, attState: 'sent' });
+    await expect(h.svc.draftAttachmentDownload(up.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+
+    h.as(`staff:${sid(2)}`);
+    h.scope.role = 'Staff';
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('s2'))).items[0].attachments).toHaveLength(1);
+    expect(await h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('s2'))).toMatchObject({ scan: 'clean', downloadUrl: 'https://download.example/x' });
+    h.as(`guardian:${G1}`, [STUDENT]);
+    h.scope.role = undefined;
+    await expect(toOffice(h.svc, [up.attachmentId], 3)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+  });
+
+  it('a retried start answers the first result; a start into an existing conversation puts the file on the new message', async () => {
+    const h = build();
+    await startDirect(h.svc);
+    const up = await h.svc.createDraftAttachment(pdf, context(), T0);
+    const args = { schoolId: SCHOOL, kind: 'direct' as const, parties: [{ kind: 'staff' as const, id: sid(2) }], text: 'Rota attached', clientMessageId: cid(5), attachmentIds: [up.attachmentId] };
+    const r = await h.svc.start(args, context(), T0);
+    expect(r.message).toMatchObject({ seq: 2, attachments: [{ attachmentId: up.attachmentId }] });
+    expect(h.storage.copy).toHaveBeenCalledTimes(1);
+    expect(h.storage.copy).toHaveBeenCalledWith('j', expect.stringContaining('/drafts/'), `tenants/${TENANT}/documents/messages/${SCHOOL}/${r.conversation.conversationId}/${up.attachmentId}`, 'documents');
+    expect(await h.svc.start(args, context(), T0)).toMatchObject({ message: { seq: 2 } });
+    h.as(`staff:${sid(2)}`);
+    expect(await h.svc.attachmentDownload(r.conversation.conversationId, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toMatchObject({ scan: 'clean' });
+  });
+
+  it('only a file the scanner passed starts a conversation, and a refused start writes nothing', async () => {
+    const h = family();
+    const up = await h.svc.createDraftAttachment(pdf, context(), T0);
+    h.storage.scanState.mockResolvedValueOnce(null);
+    await expect(toOffice(h.svc, [up.attachmentId], 1)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_UPLOADED' } });
+    h.storage.scanState.mockResolvedValueOnce('pending');
+    await expect(toOffice(h.svc, [up.attachmentId], 2)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_SCANNING' } });
+    h.storage.scanState.mockResolvedValueOnce('rejected');
+    await expect(toOffice(h.svc, [up.attachmentId], 3)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_REJECTED' } });
+    h.storage.head.mockResolvedValueOnce({ contentType: 'application/pdf', contentLength: 6 * 1024 * 1024 });
+    await expect(toOffice(h.svc, [up.attachmentId], 4)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_UPLOAD_MISMATCH' } });
+    await expect(toOffice(h.svc, [cid(98)], 5)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+    expect([...h.rows.keys()].some((x) => x.includes('|CONV#'))).toBe(false);
+    expect(h.storage.copy).not.toHaveBeenCalled();
+  });
+
+  it('is off with either switch, and a start without files works as before', async () => {
+    const h = family();
+    flags({ acadFirstMessageFiles: false });
+    await expect(h.svc.createDraftAttachment(pdf, context(), T0)).rejects.toMatchObject({ response: { code: 'FIRST_MESSAGE_FILES_DISABLED' } });
+    await expect(toOffice(h.svc, [cid(97)])).rejects.toMatchObject({ response: { code: 'FIRST_MESSAGE_FILES_DISABLED' } });
+    expect((await toOffice(h.svc, [], 2)).message.attachments).toBeUndefined();
+    flags({ acadMessageAttachments: false });
+    await expect(h.svc.createDraftAttachment(pdf, context(), T0)).rejects.toMatchObject({ response: { code: 'MESSAGE_ATTACHMENTS_DISABLED' } });
+  });
+
+  it('with thumbnails on, an image is stored for the scanner to make its 96px copy, and members get a link once it is there', async () => {
+    flags({ acadImageThumbnails: true });
+    const h = build();
+    const id = (await startDirect(h.svc)).conversation.conversationId;
+    const up = await h.svc.createAttachment(id, photo, context());
+    const key = `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${up.attachmentId}/original`;
+    expect(h.storage.uploadUrl).toHaveBeenLastCalledWith('j', key, 'image/jpeg', 1000, 'documents');
+    const doc = await h.svc.createAttachment(id, pdf, context());
+    expect(h.storage.uploadUrl).toHaveBeenLastCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${doc.attachmentId}`, 'application/pdf', 1000, 'documents');
+    h.storage.head.mockResolvedValueOnce({ contentType: 'image/jpeg', contentLength: 900 });
+    const sent = await h.svc.send(id, { schoolId: SCHOOL, text: 'Photo and form', clientMessageId: cid(50), attachmentIds: [up.attachmentId, doc.attachmentId] }, context(), T0);
+    expect(sent.attachments).toEqual([
+      { attachmentId: up.attachmentId, fileName: 'rash.jpg', fileType: 'image/jpeg', fileSize: 900, thumbnail: true },
+      { attachmentId: doc.attachmentId, fileName: 'form.pdf', fileType: 'application/pdf', fileSize: 1000 },
+    ]);
+
+    h.as(`staff:${sid(2)}`);
+    const thumbKey = `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${up.attachmentId}/derived/w96.jpg`;
+    (h.storage.scanState as jest.Mock).mockImplementation(async (_j: string, k: string) => (k === thumbKey ? null : 'clean'));
+    expect(await h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toEqual({ attachmentId: up.attachmentId, scan: 'pending' });
+    h.storage.scanState.mockImplementation(async () => 'clean');
+    expect(await h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toEqual({ attachmentId: up.attachmentId, scan: 'clean', thumbnailUrl: 'https://download.example/x' });
+    expect(h.storage.downloadUrl).toHaveBeenLastCalledWith('j', thumbKey, `${up.attachmentId}.jpg`, 'documents', 'inline');
+    await expect(h.svc.attachmentThumbnail(id, doc.attachmentId, { schoolId: SCHOOL }, context('u2'))).rejects.toMatchObject({ response: { code: 'THUMBNAIL_NOT_AVAILABLE' } });
+    h.as(`staff:${sid(4)}`);
+    await expect(h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u4'))).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_FOUND' } });
+    h.as(`staff:${sid(2)}`);
+    flags({ acadImageThumbnails: false });
+    await expect(h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).rejects.toMatchObject({ response: { code: 'IMAGE_THUMBNAILS_DISABLED' } });
+  });
+
+  it('an unsent image is the uploader\'s alone; a draft image gets a thumbnail too; an image announced before the switch has none', async () => {
+    const h = build();
+    const id = (await startDirect(h.svc)).conversation.conversationId;
+    const before = await h.svc.createAttachment(id, photo, context());
+    flags({ acadImageThumbnails: true });
+    const pending = await h.svc.createAttachment(id, photo, context());
+    h.as(`staff:${sid(2)}`);
+    await expect(h.svc.attachmentThumbnail(id, pending.attachmentId, { schoolId: SCHOOL }, context('u2'))).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+    h.as(ME);
+    h.storage.head.mockResolvedValue({ contentType: 'image/jpeg', contentLength: 1000 });
+    const old = await h.svc.send(id, { schoolId: SCHOOL, text: 'old', clientMessageId: cid(60), attachmentIds: [before.attachmentId] }, context(), T0);
+    expect(old.attachments?.[0].thumbnail).toBeUndefined();
+    await expect(h.svc.attachmentThumbnail(id, before.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'THUMBNAIL_NOT_AVAILABLE' } });
+
+    const draft = await h.svc.createDraftAttachment(photo, context(), T0);
+    expect(h.storage.uploadUrl).toHaveBeenLastCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${draft.attachmentId}/original`, 'image/jpeg', 1000, 'documents');
+    const r = await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(3) }], text: 'Photo', clientMessageId: cid(61), attachmentIds: [draft.attachmentId] }, context(), T0);
+    expect(r.message.attachments?.[0]).toMatchObject({ attachmentId: draft.attachmentId, thumbnail: true });
+    const sentKey = `tenants/${TENANT}/documents/messages/${SCHOOL}/${r.conversation.conversationId}/${draft.attachmentId}/original`;
+    expect(h.storage.copy).toHaveBeenLastCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${draft.attachmentId}/original`, sentKey, 'documents');
+    h.as(`staff:${sid(3)}`);
+    (h.storage.scanState as jest.Mock).mockClear();
+    expect(await h.svc.attachmentThumbnail(r.conversation.conversationId, draft.attachmentId, { schoolId: SCHOOL }, context('u3'))).toMatchObject({ scan: 'clean', thumbnailUrl: 'https://download.example/x' });
+    expect(h.storage.scanState).toHaveBeenCalledWith('j', sentKey.replace(/original$/, 'derived/w96.jpg'));
+  });
+
+  it('the controller serves the draft and thumbnail routes behind the conversations switch', () => {
+    const guards = Reflect.getMetadata(GUARDS_METADATA, ConversationsController) as unknown[];
+    expect(guards).toEqual([JwtAuthGuard, ConversationsFlagGuard]);
+    for (const m of ['createDraftAttachment', 'draftAttachment', 'thumbnail'] as const) expect(typeof ConversationsController.prototype[m]).toBe('function');
+  });
+});
+
+describe('#2371 assigning and closing office conversations', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  const flags = (assign: boolean) => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadOfficeInbox@tenant:${TENANT}`]: 'on', [`acadOfficeAssign@tenant:${TENANT}`]: assign ? 'on' : 'off' } });
+  };
+  beforeEach(() => flags(true));
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const roles: Record<string, string> = { [sid(2)]: 'admin_staff', [sid(3)]: 'principal', [sid(4)]: 'teacher' };
+  async function setup() {
+    const h = build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+    h.identity.getStaffIfExists.mockImplementation(async (id: string) => (roles[id]
+      ? { staffId: id, firstName: `Name${id.slice(-2)}`, lastSurname: 'Office', primarySchoolId: SCHOOL, employmentStatus: 'Active', role: roles[id] }
+      : null) as never);
+    h.audit.commit.mockImplementation(async (c: unknown, _ctx: unknown, items: never[]) => { await h.ddb.transactWrite(c, items); return 'committed'; });
+    const id = (await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'Is Sam excused on Friday?', clientMessageId: cid(1) }, context(), T0)).conversation.conversationId;
+    const asOffice = (n: number) => { h.as(`staff:${sid(n)}`); h.scope.role = 'Staff'; };
+    const asFamily = () => { h.as(`guardian:${G1}`, [STUDENT]); h.scope.role = undefined; };
+    return { ...h, id, asOffice, asFamily };
+  }
+
+  it('off: the routes answer 409 and nobody sees an office block', async () => {
+    flags(false);
+    const h = await setup();
+    h.asOffice(2);
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0)).rejects.toMatchObject({ response: { code: 'OFFICE_ASSIGN_DISABLED', meta: { flag: 'acadOfficeAssign' } } });
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0)).rejects.toBeInstanceOf(ConflictException);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s2'), T0)).items[0].office).toBeUndefined();
+    expect((await h.svc.messages(h.id, { schoolId: SCHOOL }, context('s2'))).office).toBeUndefined();
+    expect(h.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('a staff member takes it; the whole office sees who has it on the list and the detail; the family never does', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s2'), T0)).items[0].office).toEqual({ state: 'open', version: 0 });
+    const taken = await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    expect(taken.office).toEqual({
+      state: 'open', version: 1, assignee: { party: { kind: 'staff', id: sid(2) }, label: 'Name02 Office' },
+      assignedBy: { kind: 'staff', id: sid(2) }, assignedAt: T0.toISOString(),
+    });
+    expect(h.audit.commit.mock.calls[0][3][0]).toMatchObject({
+      schoolId: SCHOOL, action: 'CONVERSATION_ASSIGNED', target: { type: 'conversation', id: h.id },
+      before: { assigneeStaffId: null, version: 0 }, after: { assigneeStaffId: sid(2), version: 1 },
+    });
+    h.asOffice(3);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0)).items[0].office?.assignee?.party).toEqual({ kind: 'staff', id: sid(2) });
+    expect((await h.svc.messages(h.id, { schoolId: SCHOOL }, context('s3'))).office).toMatchObject({ version: 1, assignee: { label: 'Name02 Office' } });
+    h.asFamily();
+    const mine = await h.svc.list({ schoolId: SCHOOL }, context(), T0);
+    expect(mine.items[0].office).toBeUndefined();
+    expect(JSON.stringify(mine)).not.toContain('Name02');
+    const page = await h.svc.messages(h.id, { schoolId: SCHOOL }, context());
+    expect(page.office).toBeUndefined();
+    expect(JSON.stringify(page)).not.toContain(sid(2));
+  });
+
+  it('assigns to a colleague in the office, never to a teacher or someone not at the school', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    const r = await h.svc.assign(h.id, { schoolId: SCHOOL, staffId: sid(3), version: 0 }, context('s2'), T0);
+    expect(r.office).toMatchObject({ assignee: { party: { kind: 'staff', id: sid(3) } }, assignedBy: { kind: 'staff', id: sid(2) }, version: 1 });
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, staffId: sid(4), version: 1 }, context('s2'), T0)).rejects.toMatchObject({ response: { code: 'OFFICE_ASSIGNEE_INVALID' } });
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, staffId: sid(9), version: 1 }, context('s2'), T0)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('two people taking it at once: one wins, the other gets 409 with who has it', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    h.asOffice(3);
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s3'), T0))
+      .rejects.toMatchObject({ response: { code: 'CONVERSATION_VERSION_CONFLICT', meta: { office: { version: 1, assignee: { party: { kind: 'staff', id: sid(2) } } } } } });
+  });
+
+  it('a write that loses the race after reading the same version is refused by the conditional write', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    const realCommit = h.audit.commit.getMockImplementation()!;
+    // Someone else takes it between this request's read and its write.
+    h.audit.commit.mockImplementationOnce(async (c: unknown, ctx: unknown, items: never[], events: never[]) => {
+      const key = `${TENANT}|${EntityKeyBuilder.conversation(SCHOOL, h.id)}`;
+      h.rows.set(key, { ...h.rows.get(key)!, officeVersion: 1, assignee: { party: `staff:${sid(3)}` } });
+      return realCommit(c, ctx, items, events);
+    });
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0))
+      .rejects.toMatchObject({ response: { code: 'CONVERSATION_VERSION_CONFLICT', meta: { office: { assignee: { party: { id: sid(3) } } } } } });
+  });
+
+  it('closes; the family writing again reopens it and keeps the assignee; a stale or repeated close is refused', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    const closed = await h.svc.close(h.id, { schoolId: SCHOOL, version: 1 }, context('s2'), T0);
+    expect(closed.office).toMatchObject({ state: 'closed', closedBy: { kind: 'staff', id: sid(2) }, closedAt: T0.toISOString(), version: 2 });
+    expect(h.audit.commit.mock.calls[1][3][0]).toMatchObject({ action: 'CONVERSATION_CLOSED', before: { state: 'open', version: 1 }, after: { state: 'closed', version: 2 } });
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 2 }, context('s2'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_ALREADY_CLOSED' } });
+    h.asFamily();
+    await h.svc.send(h.id, { schoolId: SCHOOL, text: 'One more thing', clientMessageId: cid(30) }, context(), T0);
+    h.asOffice(3);
+    const office = (await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0)).items[0].office;
+    expect(office).toMatchObject({ state: 'open', version: 3, assignee: { party: { kind: 'staff', id: sid(2) } } });
+    expect(office?.closedAt).toBeUndefined();
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 2 }, context('s3'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_VERSION_CONFLICT' } });
+    expect((await h.svc.close(h.id, { schoolId: SCHOOL, version: 3 }, context('s3'), T0)).office?.state).toBe('closed');
+  });
+
+  it('a close that lands while a family message is being written cannot hide it: the send retries and reopens', async () => {
+    const h = await setup();
+    const real = h.ddb.transactWrite.getMockImplementation()!;
+    h.asFamily();
+    h.ddb.transactWrite.mockImplementationOnce(async (c: unknown, items: never[]) => {
+      const key = `${TENANT}|${EntityKeyBuilder.conversation(SCHOOL, h.id)}`;
+      h.rows.set(key, { ...h.rows.get(key)!, officeState: 'closed', officeVersion: 1, closedAt: T0.toISOString(), closedBy: `staff:${sid(2)}` });
+      return real(c, items);
+    });
+    await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Still waiting', clientMessageId: cid(32) }, context(), T0);
+    h.asOffice(3);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0)).items[0]).toMatchObject({ lastSeq: 2, office: { state: 'open', version: 2 } });
+  });
+
+  it('an office reply after assigning still goes out in the school name, never the staff member', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    const reply = await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Yes, noted.', clientMessageId: cid(31) }, context('s2'), T0);
+    expect(reply.sender).toEqual({ kind: 'office', id: SCHOOL });
+    expect(h.systemMessages.send.mock.calls.at(-1)![1]).toMatchObject({ recipients: [`guardian:${G1}`], title: 'School office' });
+    h.asFamily();
+    const seen = (await h.svc.messages(h.id, { schoolId: SCHOOL }, context())).items.find((m) => m.seq === 2)!;
+    expect(seen).toEqual({ seq: 2, sender: { kind: 'office', id: SCHOOL }, text: 'Yes, noted.', sentAt: T0.toISOString() });
+  });
+
+  it('only office staff on an office conversation: teachers, families and staff-only conversations are 404', async () => {
+    const h = await setup();
+    h.as(`staff:${sid(4)}`);
+    h.scope.role = 'Teacher';
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('t'), T0)).rejects.toBeInstanceOf(NotFoundException);
+    h.asFamily();
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 0 }, context(), T0)).rejects.toBeInstanceOf(NotFoundException);
+    h.asOffice(2);
+    const staffOnly = (await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(3) }], text: 'Hi', clientMessageId: cid(40) }, context('s2'), T0)).conversation.conversationId;
+    await expect(h.svc.assign(staffOnly, { schoolId: SCHOOL, version: 0 }, context('s2'), T0)).rejects.toBeInstanceOf(NotFoundException);
+    expect(h.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('the controller exposes assign and close under the same guards', () => {
+    const proto = ConversationsController.prototype as unknown as Record<string, unknown>;
+    expect(typeof proto.assign).toBe('function');
+    expect(typeof proto.close).toBe('function');
+  });
+});

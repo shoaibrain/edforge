@@ -52,12 +52,25 @@ describe('NoticeAnnouncerService (#1798)', () => {
     expect(input.recipients).toEqual(['guardian:g1', 'guardian:g2', 'guardian:g3', `student:${sid(3)}`]);
   });
 
+  it('leaves out guardians with a contact restriction and the families of students who have left', async () => {
+    const { svc, systemMessages } = setup({ students: [
+      { ...student(1, '5', []), guardians: [{ userId: 'g1' }, { userId: 'g2', contactRestricted: true }] },
+      student(2, '5', ['g3'], { status: 'withdrawn', portalUserId: 'p2' }),
+      student(3, '5', ['g4'], { status: 'graduated' }),
+      student(4, '5', ['g5'], { status: 'transferred' }),
+      student(5, '5', ['g6'], { mergedIntoStudentId: sid(1) }),
+      student(6, '5', ['g7'], { primarySchoolId: 'another-school' }),
+    ] });
+    await svc.announce(notice(), ctx, NOW);
+    expect(systemMessages.send.mock.calls[0][1].recipients).toEqual(['guardian:g1']);
+  });
+
   it('follows the notice board\'s filters: a grade, a classroom, or a tag audience each reach their students', async () => {
     const grade = setup({ students });
     await grade.svc.announce(notice({ gradeLevels: ['6'] }), ctx, NOW);
     expect(grade.systemMessages.send.mock.calls[0][1].recipients).toEqual(['guardian:g3']);
 
-    const room = setup({ students, enrolments: { 's-1': [{ studentId: sid(1), isActive: true, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(2), isActive: false, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(3), isActive: true, enrolledAt: '2027-01-01T00:00:00.000Z' }] } });
+    const room = setup({ students, enrolments: { 's-1': [{ studentId: sid(1), isActive: true, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(2), isActive: false, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(3), isActive: true, enrolledAt: '2999-01-01T00:00:00.000Z' }] } });
     await room.svc.announce(notice({ sectionIds: ['s-1'] }), ctx, NOW);
     expect(room.systemMessages.send.mock.calls[0][1].recipients).toEqual(['guardian:g1', 'guardian:g2']);
 
