@@ -95,6 +95,7 @@
 import axios, { AxiosInstance } from 'axios';
 import { randomUUID } from 'crypto';
 import { examCourseFixture } from './lib/exam-fixtures';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================================================
 // Configuration
@@ -184,6 +185,7 @@ async function main() {
   // ──────────────────────────────────────────────────────────
   console.log('--- Pre-flight: fetch existing courses + enrollments ---');
 
+  await requireDevTenant(BASE_URL, TOKEN);
   // Real enrollments (Phase 4 §8 #1 decision: NOT synthetic UUIDs).
   // Lambda processes ALL enrollments for the school+AY when generating
   // ResultCards. If we use synthetic UUIDs in ExamScores, the cards

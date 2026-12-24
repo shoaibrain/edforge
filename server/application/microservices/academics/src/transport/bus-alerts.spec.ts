@@ -83,6 +83,21 @@ describe('BusAlertsService', () => {
     expect(messages.send.mock.calls[1][1]).toMatchObject({ dedupeKey: `${TRIP}:${KID}:dropped`, title: 'Off the bus' });
   });
 
+  it('with acadTransportPush on, also pushes a lock-screen line that names no child, route or stop', async () => {
+    flags({ acadSystemMessages: 'on', acadTransportPush: 'on' });
+    const rows = { [studentKey(KID)]: student(KID, [{ userId: 'mum' }]), [TransportKeys.route(SCHOOL, ROUTE)]: route };
+    const { service, messages, client } = build(rows, { riders: [{ studentId: KID, pickupStopId: 'chowk', dropStopId: 'chowk' }] });
+    await service.rideRecorded(client, ctx, trip(), KID, 'boarded', '2027-01-05T01:30:00.000Z');
+    await service.fixKept(client, ctx, trip(), { latitude: 28.96, longitude: 80.18, recordedAt: '' });
+    const pushes = messages.send.mock.calls.map((c: any[]) => c[1]).filter((i: any) => i.channels[0] === 'push');
+    expect(pushes.map((i: any) => i.dedupeKey)).toEqual([`${TRIP}:${KID}:boarded:push`, `${TRIP}:chowk:near:push`]);
+    for (const input of pushes) {
+      expect(input).toMatchObject({ recipients: ['guardian:mum'], title: 'School bus', body: 'There is an update about the school bus.' });
+      expect(JSON.stringify([input.title, input.body])).not.toMatch(/Asha|Route A|Chowk/);
+    }
+    expect(messages.send).toHaveBeenCalledTimes(4);
+  });
+
   it('no linked guardian or a failing send never throws', async () => {
     flags({ acadSystemMessages: 'on' });
     const none = build({ [studentKey(KID)]: student(KID, [{}]) });

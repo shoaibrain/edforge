@@ -48,14 +48,14 @@ export class BusAlertsService {
       const time = await this.localTime(at, context);
       const name = student.preferredName || student.firstName;
       const routeName = route?.name ?? 'the school bus';
-      await this.systemMessages.send(context, {
+      await this.send(context, {
         schoolId: trip.schoolId, source: SOURCE, category: 'transport',
         dedupeKey: `${trip.tripId}:${studentId}:${event}`,
         recipients,
         title: event === 'boarded' ? 'On the bus' : 'Off the bus',
         body: event === 'boarded' ? `${name} got on ${routeName} at ${time}.` : `${name} got off ${routeName} at ${time}.`,
         link: `/transport/students/${studentId}/bus`,
-        channels: ['in_app'], retentionDays: RIDE_RETENTION_DAYS,
+        retentionDays: RIDE_RETENTION_DAYS,
       });
     } catch (error) {
       this.logger.warn({ action: 'bus_alert.failed', kind: event, tripId: trip.tripId, error: error instanceof Error ? error.message : String(error) });
@@ -83,18 +83,30 @@ export class BusAlertsService {
         const recipients = [...new Set(inTenant.flatMap((s) => alertGuardians(s)))];
         this.logger.log({ action: 'bus_alert.recipients', kind: 'near_stop', sent: recipients.length, skipped: skippedRecipients(inTenant) });
         if (recipients.length === 0) continue;
-        await this.systemMessages.send(context, {
+        await this.send(context, {
           schoolId: trip.schoolId, source: SOURCE, category: 'transport',
           dedupeKey: `${trip.tripId}:${stop.stopId}:near`,
           recipients,
           title: 'Bus near your stop',
           body: `${route.name} is close to ${stop.name}.`,
-          channels: ['in_app'], retentionDays: RIDE_RETENTION_DAYS,
+          retentionDays: RIDE_RETENTION_DAYS,
         });
       }
     } catch (error) {
       this.logger.warn({ action: 'bus_alert.failed', kind: 'near_stop', tripId: trip.tripId, error: error instanceof Error ? error.message : String(error) });
     }
+  }
+
+  /**
+   * In-app, and with `acadTransportPush` on a push too. A lock screen may be
+   * read by anyone holding the phone, so the push names no child, route or stop.
+   */
+  private async send(context: RequestContext, alert: Omit<Parameters<SystemMessagesService['send']>[1], 'channels'>): Promise<void> {
+    await this.systemMessages.send(context, { ...alert, channels: ['in_app'] });
+    if (!(await academicFlagOn('acadTransportPush', context.tenantId))) return;
+    await this.systemMessages.send(context, {
+      ...alert, dedupeKey: `${alert.dedupeKey}:push`, title: 'School bus', body: 'There is an update about the school bus.', channels: ['push'],
+    });
   }
 
   /** Marks the stop as alerted on this trip; false when another ping got there first or the trip changed. */

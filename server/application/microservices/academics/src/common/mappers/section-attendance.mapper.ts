@@ -40,6 +40,7 @@ export function sectionAttendanceEntityToDto(
     durationMinutes: entity.sectionAttendanceDuration,
     excuseType: undefined, // mapped from reason structure in Sprint 4
     excuseReason: entity.reason,
+    ...(entity.excused && { excused: true }),
     notes: entity.note,
     parentNotified: entity.parentNotified ?? false,
     ...(entity.recordedContext ? { recordedContext: entity.recordedContext } : {}),

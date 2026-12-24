@@ -23,6 +23,7 @@ import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { NoticeAnnouncerService } from './notice-announcer.service';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { noticeGoLiveItem } from './notice-go-live';
+import { onlyOwnClassrooms, ownClassItem, teacherNoticesOn } from '../common/teacher-class-audience';
 import { reviewLocked } from '../common/guards/read-only-access.guard';
 
 export interface NoticeEntity extends BaseEntity {
@@ -82,7 +83,7 @@ const MAX_PAGES = 10;
 const MAX_AUDIENCE_STUDENTS = 3000;
 
 type Caller =
-  | { kind: 'manager' | 'staff'; scope: DataScope; role?: string }
+  | { kind: 'manager' | 'teacher' | 'staff'; scope: DataScope; role?: string }
   | { kind: 'family'; scope: DataScope; role?: string; studentIds: string[] };
 
 /** What a family reader's linked students are in: their grades and current classrooms. */
@@ -94,7 +95,9 @@ type FamilyReach = { gradeLevels: Set<string>; sectionIds: Set<string> };
  * or from a later time, with an optional expiry and acknowledgement. Staff
  * read every published notice; guardians and students only those meant for
  * a child they are linked to. A notice the caller may not read is 404, so ids
- * cannot be probed. Off (404) until `acadNotices` is on.
+ * cannot be probed. Off (404) until `acadNotices` is on. With
+ * `acadTeacherNotices` (#2423) a teacher also posts, to the families of their
+ * own classrooms only, and edits, withdraws and sees receipts of their own.
  */
 @Injectable()
 export class NoticesService {
@@ -119,7 +122,8 @@ export class NoticesService {
 
   async create(schoolId: string, dto: CreateNoticeDto, context: RequestContext): Promise<NoticeResponseDto> {
     await this.assertOn(context);
-    await this.requireManager(schoolId, context);
+    const author = await this.requireAuthor(schoolId, context);
+    if (author.kind === 'teacher') assertTeacherAudience(dto.audience, dto, author.scope);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
     const noticeId = randomUUID();
@@ -178,10 +182,14 @@ export class NoticesService {
 
   async update(schoolId: string, noticeId: string, dto: UpdateNoticeDto, context: RequestContext): Promise<NoticeResponseDto> {
     await this.assertOn(context);
-    await this.requireManager(schoolId, context);
+    const author = await this.requireAuthor(schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const notice = await this.load(client, schoolId, noticeId, context);
     const now = new Date().toISOString();
+    if (author.kind === 'teacher' && notice.createdBy !== context.userId) {
+      if (!isPublishedBy(notice, now)) throw notFound(noticeId);
+      throw new ForbiddenException({ code: 'NOTICE_TEACHER_OWN_ONLY', message: 'A teacher edits only the notices they wrote', meta: { noticeId } });
+    }
 
     let status = notice.status;
     if (dto.action === 'publish') {
@@ -214,6 +222,10 @@ export class NoticesService {
     if (next.expiresAt && next.expiresAt <= (next.publishAt ?? now)) {
       throw new BadRequestException({ code: 'NOTICE_EXPIRES_BEFORE_PUBLISH', message: 'A notice must expire after it is published' });
     }
+    // Withdrawing or rewording stays open to a teacher who no longer teaches the classroom; reaching anyone new does not.
+    const audienceTouched = dto.action === 'publish' || dto.audience !== undefined || dto.gradeLevels !== undefined
+      || dto.sectionIds !== undefined || dto.tagIds !== undefined || dto.groupIds !== undefined;
+    if (author.kind === 'teacher' && audienceTouched) assertTeacherAudience(next.audience, next, author.scope);
     // Tag and group members are taken again when the notice is published or its filters change.
     const retarget = dto.action === 'publish' || dto.tagIds !== undefined || dto.groupIds !== undefined;
     if (retarget) await this.writeAudience(client, next, await this.resolveAudience(next, context), context);
@@ -255,12 +267,14 @@ export class NoticesService {
     const now = new Date().toISOString();
 
     if (query.view === 'manage') {
-      if (caller.kind !== 'manager') {
+      const teacher = caller.kind === 'teacher' && await teacherNoticesOn(context.tenantId);
+      if (caller.kind !== 'manager' && !teacher) {
         throw new ForbiddenException({ code: 'NOTICE_MANAGERS_ONLY', message: 'Only notice managers see drafts and withdrawn notices' });
       }
       const { rows, partial } = await this.range(client, query.schoolId, context.tenantId, GSIKeyBuilder.entitySort('NOTICE', ''), GSIKeyBuilder.entitySort('NOTICE', '~'));
-      const review = rows.some((n) => n.tagIds || n.groupIds) && (await this.isReviewLocked(context.jwtToken));
-      return { items: rows.map((n) => toDto(n, undefined, !(review && (n.tagIds || n.groupIds)))), ...(partial && { partial: true }) };
+      const mine = teacher ? rows.filter((n) => n.createdBy === context.userId) : rows;
+      const review = mine.some((n) => n.tagIds || n.groupIds) && (await this.isReviewLocked(context.jwtToken));
+      return { items: mine.map((n) => toDto(n, undefined, !(review && (n.tagIds || n.groupIds)))), ...(partial && { partial: true }) };
     }
 
     // The range ends at now, so a notice scheduled for later is not read at all.
@@ -284,8 +298,9 @@ export class NoticesService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const notice = await this.load(client, schoolId, noticeId, context);
     const now = new Date().toISOString();
-    await this.assertReadable(client, caller, notice, context, now);
-    const manager = caller.kind === 'manager' && (await this.managerView(notice, context));
+    const own = await this.ownTeacherNotice(caller, notice, context);
+    if (!own) await this.assertReadable(client, caller, notice, context, now);
+    const manager = own || (caller.kind === 'manager' && (await this.managerView(notice, context)));
     if (!isPublishedBy(notice, now)) return toDto(notice, undefined, manager);
     const receipt = await this.recordReceipt(client, notice, caller, context, now, false);
     return toDto(notice, receipt, manager);
@@ -307,12 +322,15 @@ export class NoticesService {
     return toDto(notice, receipt);
   }
 
-  /** Who read and acknowledged a notice; managers only. */
+  /** Who read and acknowledged a notice: managers, and with `acadTeacherNotices` a teacher for their own class notice. */
   async receipts(schoolId: string, noticeId: string, context: RequestContext): Promise<NoticeReceiptsDto> {
     await this.assertOn(context);
-    await this.requireManager(schoolId, context);
+    const caller = await this.callerFor(schoolId, context);
+    const teacher = caller.kind === 'teacher' && await teacherNoticesOn(context.tenantId);
+    if (caller.kind !== 'manager' && !teacher) throw managersOnly();
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const notice = await this.load(client, schoolId, noticeId, context);
+    if (teacher && !ownClassItem(notice, caller.scope, context.userId)) throw managersOnly();
     if (!(await this.managerView(notice, context))) {
       throw new ForbiddenException({ code: 'READ_ONLY_HIDDEN', message: 'A review account cannot open this.' });
     }
@@ -408,15 +426,21 @@ export class NoticesService {
       return { kind: 'family', scope, role, studentIds: scope.studentIds ?? [] };
     }
     if (role && MANAGER_ROLES.has(role)) return { kind: 'manager', scope, role };
+    if (role === 'Teacher' && scope.type === 'section') return { kind: 'teacher', scope, role };
     return { kind: 'staff', scope, role };
   }
 
-  private async requireManager(schoolId: string, context: RequestContext): Promise<Caller> {
+  /** Managers write notices; a teacher too while `acadTeacherNotices` is on. */
+  private async requireAuthor(schoolId: string, context: RequestContext): Promise<Caller> {
     const caller = await this.callerFor(schoolId, context);
-    if (caller.kind !== 'manager') {
-      throw new ForbiddenException({ code: 'NOTICE_MANAGERS_ONLY', message: 'Only school leaders and office staff manage notices' });
-    }
-    return caller;
+    if (caller.kind === 'manager') return caller;
+    if (caller.kind === 'teacher' && await teacherNoticesOn(context.tenantId)) return caller;
+    throw managersOnly();
+  }
+
+  /** A teacher reads a notice they wrote in any status, as its manager would. */
+  private async ownTeacherNotice(caller: Caller, notice: NoticeEntity, context: RequestContext): Promise<boolean> {
+    return caller.kind === 'teacher' && notice.createdBy === context.userId && await teacherNoticesOn(context.tenantId);
   }
 
   private async load(client: DynamoDBDocumentClient, schoolId: string, noticeId: string, context: RequestContext): Promise<NoticeEntity> {
@@ -557,6 +581,17 @@ function setOrDrop<K extends 'gradeLevels' | 'sectionIds' | 'tagIds' | 'groupIds
 
 function statusConflict(noticeId: string, status: NoticeStatus, to: NoticeStatus): ConflictException {
   return new ConflictException({ code: 'NOTICE_STATUS_CONFLICT', message: `A ${status} notice cannot be ${to}`, meta: { noticeId, status } });
+}
+
+function managersOnly(): ForbiddenException {
+  return new ForbiddenException({ code: 'NOTICE_MANAGERS_ONLY', message: 'Only school leaders and office staff manage notices' });
+}
+
+/** A teacher's notice goes to the families of one or more of their own classrooms and nobody else. */
+function assertTeacherAudience(audience: NoticeAudience, filters: Pick<NoticeEntity, 'gradeLevels' | 'sectionIds' | 'tagIds' | 'groupIds'>, scope: DataScope): void {
+  if (audience !== 'families' || !onlyOwnClassrooms(filters, scope)) {
+    throw new ForbiddenException({ code: 'NOTICE_TEACHER_OWN_CLASSES_ONLY', message: 'A teacher sends notices only to the families of their own classrooms' });
+  }
 }
 
 function notFound(noticeId: string): NotFoundException {

@@ -134,6 +134,7 @@ family GET /finance/schools/:schoolId/student-accounts/:accountId/statement/pdf
 permission GET /finance/schools/:schoolId/instalment-plans/waiting
 
 # Other
+authn GET /finance/flags/my
 authn GET /finance/jobs/:jobId
 authn GET /finance/payments/verify/:sessionId
 internal POST /internal/webhooks/enrollment-completed

@@ -22,6 +22,7 @@ import { Request, Response } from 'express';
 import { EnrollmentService, type CloseYearResult } from './enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
@@ -131,7 +132,7 @@ export class EnrollmentController {
    * GET /academics/schools/:schoolId/years/:yearId/enrollments/summary
    */
   @Get('schools/:schoolId/years/:yearId/enrollments/summary')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'enrollment', action: 'view' })
   @UseInterceptors(CacheHeaderInterceptor)
   @CacheTTL(300)

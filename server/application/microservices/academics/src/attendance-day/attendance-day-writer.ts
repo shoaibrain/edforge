@@ -30,6 +30,7 @@ import { SECTION_OPEN } from '../common/section-state';
 import type { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { associationCoversDate } from '../sections/roster-as-of';
+import { excusedAfter } from '../section-attendance/excused-late';
 import { markEvent } from '../section-attendance/mark-event';
 import { queryEveryPage, decodeKey } from '@app/common-utils';
 import { applySectionMutation, DayStateKeys, seedDayState, type DayState } from './day-state';
@@ -51,6 +52,8 @@ export interface DayWriteRow {
   reason?: string;
   note?: string;
   checkInTime?: string;
+  /** #2554: on a late mark; omitted keeps what the mark has. */
+  excused?: boolean;
   /** Denormalized for lists; not part of what makes two saves the same. */
   studentName?: string;
   /**
@@ -109,12 +112,14 @@ export function payloadHash(req: Pick<DayWriteRequest, 'schoolId' | 'sectionId' 
     row.status ?? null, row.reason?.trim() || null, row.note ?? null, row.expectedVersion ?? 0, row.checkInTime ?? null,
     // Appended only for a scan, so the hash of every other save (and its stored mutation record) is unchanged.
     ...(row.source ? [row.source] : []),
+    ...(row.excused !== undefined ? [{ excused: row.excused }] : []),
   ]);
   return createHash('sha256').update(canonical).digest('hex');
 }
 
-const sameMark = (a: Pick<SectionAttendance, 'status' | 'reason' | 'note' | 'checkInTime'>, row: DayWriteRow) =>
-  a.status === row.status && (a.reason || null) === (row.reason?.trim() || null) && (a.note || null) === (row.note || null)
+const sameMark = (a: Pick<SectionAttendance, 'status' | 'reason' | 'note' | 'checkInTime' | 'excused'>, row: DayWriteRow) =>
+  (a.excused === true) === excusedAfter(row.status!, row.excused, a.excused)
+  && a.status === row.status && (a.reason || null) === (row.reason?.trim() || null) && (a.note || null) === (row.note || null)
   && (a.checkInTime || null) === (row.checkInTime || null);
 
 type DdbError = { name?: string; CancellationReasons?: Array<{ Code?: string }> };
@@ -294,7 +299,8 @@ export class AttendanceDayWriter {
       return refuse({ studentId: row.studentId, result: 'unchanged', version: current, ownerSectionId: day?.ownerSectionId });
     }
 
-    const edfi = row.op === 'set' ? populateEdFiDescriptors(row.status as AttendanceStatus, row.reason?.trim() || undefined) : undefined;
+    const excused = row.op === 'set' && excusedAfter(row.status!, row.excused, mark?.excused);
+    const edfi = row.op === 'set' ? populateEdFiDescriptors(row.status as AttendanceStatus, row.reason?.trim() || undefined, excused) : undefined;
     const before = day ?? seedDayState(
       { schoolId: req.schoolId, studentId: row.studentId, date: req.date, academicYearId: req.academicYearId },
       req.policy,
@@ -325,7 +331,7 @@ export class AttendanceDayWriter {
       const recordedContext = await req.recordedContext?.();
       const entity = createSectionAttendanceEntity(t, uuid(), row.studentId, req.schoolId, req.sectionId, req.date, {
         status: row.status!, courseName: section.courseName, academicYearId: req.academicYearId,
-        studentName: row.studentName, checkInTime: row.checkInTime, note: row.note, reason: row.reason?.trim() || undefined, ...edfi!,
+        studentName: row.studentName, checkInTime: row.checkInTime, note: row.note, reason: row.reason?.trim() || undefined, ...(excused && { excused }), ...edfi!,
         ...(recordedContext ? { recordedContext } : {}),
         ...(row.source ? { source: row.source } : {}),
         recordedBy: context.userId, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
@@ -333,6 +339,7 @@ export class AttendanceDayWriter {
       items.push({ Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } });
       outcome = { studentId: row.studentId, result: 'created', version: 1, ownerSectionId: state.ownerSectionId };
     } else {
+      const removed = [...(mark.source ? ['#source'] : []), ...(mark.excused && !excused ? ['excused'] : [])];
       items.push({
         Update: {
           TableName: table,
@@ -340,7 +347,7 @@ export class AttendanceDayWriter {
           UpdateExpression: 'SET #status = :status, note = :note, reason = :reason, checkInTime = :cit, attendanceEventCategory = :aec, '
             + 'educationalEnvironment = :ee, attendanceEventReason = :aer, updatedAt = :now, updatedBy = :by, #version = :next'
             + (row.studentName ? ', studentName = :name' : '') + (!mark.academicYearId && req.academicYearId ? ', academicYearId = :year' : '')
-            + (mark.source ? ' REMOVE #source' : ''),
+            + (excused ? ', excused = :excused' : '') + (removed.length ? ` REMOVE ${removed.join(', ')}` : ''),
           ConditionExpression: markVersion.cond,
           ExpressionAttributeNames: { '#status': 'status', '#version': 'version', ...(mark.source && { '#source': 'source' }) },
           ExpressionAttributeValues: {
@@ -348,6 +355,7 @@ export class AttendanceDayWriter {
             ':aec': edfi!.attendanceEventCategory, ':ee': edfi!.educationalEnvironment, ':aer': edfi!.attendanceEventReason ?? null,
             ':now': now, ':by': context.userId, ':v': current, ':next': current + 1, ':cit': row.checkInTime ?? null,
             ...(row.studentName && { ':name': row.studentName }),
+            ...(excused && { ':excused': true }),
             ...(!mark.academicYearId && req.academicYearId && { ':year': req.academicYearId }),
           },
         },
@@ -402,7 +410,7 @@ export class AttendanceDayWriter {
         before: Object.fromEntries(Object.entries(mark!).filter(([k]) => k !== 'tenantId' && k !== 'entityKey' && !/^gsi\d+(pk|sk)$/.test(k))),
         mutationId,
       }
-      : { ...markEvent(req.schoolId, markKey, mark ?? undefined, { status: row.status, reason: row.reason?.trim() || undefined, note: row.note, source: row.source }), mutationId };
+      : { ...markEvent(req.schoolId, markKey, mark ?? undefined, { status: row.status, reason: row.reason?.trim() || undefined, note: row.note, source: row.source, excused }), mutationId };
     return { items, events: [event], outcome, alwaysAudit: row.op === 'clear' };
   }
 }
