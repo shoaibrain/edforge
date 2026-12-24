@@ -67,7 +67,9 @@ const DATE_READ_BATCH = 10;
  * ACAD-7.B05 (#1250.5) — each `format=auto` download is logged (who, which
  * month, when) before the file is returned; a log that cannot be written
  * fails the download rather than leave it unrecorded.
- */
+ */import { countedStatus, markHalfDays } from './counted-day';
+import { drainSectionAttendanceForDate } from '../common/services/section-attendance-granular.util';
+
 @Injectable()
 export class MonthlyReportService {
   private readonly logger = new Logger(MonthlyReportService.name);
@@ -175,7 +177,8 @@ export class MonthlyReportService {
     const missingClassroomDays = withMissingClassrooms
       ? await this.missingClassroomDays(client, context, schoolId, calendar.academicYearId, instructional, calendar.schoolWeek, scope)
       : [];
-    const records = allRecords.filter((r) => !r.academicYearId || r.academicYearId === calendar.academicYearId);
+    const records = await this.withHalfDays(client, context, schoolId,
+      allRecords.filter((r) => !r.academicYearId || r.academicYearId === calendar.academicYearId));
     const students = await this.students(client, context.tenantId, [...new Set([...enrollments.map((e) => e.studentId), ...records.map((r) => r.studentId)])]);
     const membership = resolveAttendanceMembership(enrollments, {
       testStudentIds: [...students.values()].filter((s) => s.isTestRecord).map((s) => s.studentId),
@@ -188,7 +191,9 @@ export class MonthlyReportService {
     const offCalendar = new Map<string, string[]>();
     const built = members.map((m) => {
       const own = byStudent.get(m.studentId) ?? [];
-      const metrics = studentAttendanceMetrics(expectedDatesFor(instructionalDates, m.spans), own, policy);
+      const metrics = studentAttendanceMetrics(
+        expectedDatesFor(instructionalDates, m.spans), own.map((r) => ({ date: r.date, status: countedStatus(r) })), policy,
+      );
       if (metrics.offCalendarRecords) {
         const expected = new Set(expectedDatesFor(instructionalDates, m.spans));
         offCalendar.set(m.studentId, own.filter((r) => !expected.has(r.date)).map((r) => r.date).sort());
@@ -417,6 +422,20 @@ export class MonthlyReportService {
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
+  }
+
+  /** Days saved before `halfDay` was recorded get it from that date's classroom marks. */
+  private async withHalfDays(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, records: SchoolAttendance[]): Promise<SchoolAttendance[]> {
+    const dates = [...new Set(records
+      .filter((r) => r.status === 'present' && r.halfDay === undefined && r.derivedFrom === 'section_attendance')
+      .map((r) => r.date))];
+    const marks: Array<{ date: string; studentId: string; status: string }> = [];
+    for (let i = 0; i < dates.length; i += DATE_READ_BATCH) {
+      const batch = await Promise.all(dates.slice(i, i + DATE_READ_BATCH).map((date) =>
+        drainSectionAttendanceForDate(this.dynamoDBClient, client, context.tenantId, schoolId, date, this.logger)));
+      marks.push(...batch.flat());
+    }
+    return markHalfDays(records, marks);
   }
 
   private async schoolDayRecords(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, dates: string[]): Promise<SchoolAttendance[]> {
