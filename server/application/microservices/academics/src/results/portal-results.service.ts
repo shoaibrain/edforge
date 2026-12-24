@@ -16,6 +16,7 @@ import type { ResultCard } from '../common/entities/result-card.entity';
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { classTeachers } from '../sections/class-teachers';
 import { withPositions } from './card-positions';
+import { cardsAt, cardsOfStudent } from './student-cards';
 
 interface Readable {
   /** The caller's own children, or the caller as a student. */
@@ -59,10 +60,10 @@ export class PortalResultsService {
 
     let cards: ResultCard[] = [];
     if (students.length && filter.examId) {
-      cards = await this.cardsAt(client, 'GSI3', `exam#${filter.examId}`, context);
+      cards = await cardsAt(this.dynamoDBClient, client, 'GSI3', `exam#${filter.examId}`, context);
     } else {
       for (let i = 0; i < students.length; i += PARALLEL) {
-        const found = await Promise.all(students.slice(i, i + PARALLEL).map((id) => this.cardsOfStudent(client, id, filter, context)));
+        const found = await Promise.all(students.slice(i, i + PARALLEL).map((id) => cardsOfStudent(this.dynamoDBClient, client, id, filter, context)));
         cards.push(...found.flat());
       }
     }
@@ -144,30 +145,5 @@ export class PortalResultsService {
       classYearId,
       classStudents: new Set(scope.sections.filter((s) => rooms.has(s.sectionId)).flatMap((s) => s.studentIds)),
     };
-  }
-
-  private async cardsOfStudent(client: DynamoDBDocumentClient, studentId: string, filter: { schoolId: string; enrollmentId?: string }, context: RequestContext): Promise<ResultCard[]> {
-    const enrollments = await queryEveryPage<{ enrollmentId: string }>(async (startKey, limit) => {
-      const page = await this.dynamoDBClient.queryGSI<{ enrollmentId: string }>(
-        client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with',
-        'tenantId = :tenantId AND schoolId = :schoolId',
-        { ':tenantId': context.tenantId, ':schoolId': filter.schoolId },
-        undefined, limit, true, startKey,
-      );
-      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-    });
-    const ids = [...new Set(enrollments.map((e) => e.enrollmentId))].filter((id) => !filter.enrollmentId || id === filter.enrollmentId);
-    const cards = await Promise.all(ids.map((id) => this.cardsAt(client, 'GSI2', `enrollment#${id}`, context)));
-    return cards.flat();
-  }
-
-  private cardsAt(client: DynamoDBDocumentClient, index: 'GSI2' | 'GSI3', partition: string, context: RequestContext): Promise<ResultCard[]> {
-    return queryEveryPage<ResultCard>(async (startKey, limit) => {
-      const page = await this.dynamoDBClient.queryGSI<ResultCard>(
-        client, index, partition, 'result-card#', 'begins_with',
-        'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, limit, true, startKey,
-      );
-      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-    });
   }
 }

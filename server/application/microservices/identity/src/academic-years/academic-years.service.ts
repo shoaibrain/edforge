@@ -2758,6 +2758,7 @@ export class AcademicYearsService {
     academicYearId: string,
     term: { termId: string; name: string; examStartDate?: string; examEndDate?: string },
     context: RequestContext,
+    options: { hidden?: boolean } = {},
   ): Promise<{ added: number; removed: number; skipped: number; updated: number }> {
     if (!term.examStartDate || !term.examEndDate) {
       return { added: 0, removed: 0, skipped: 0, updated: 0 };
@@ -2772,6 +2773,7 @@ export class AcademicYearsService {
       term.examStartDate,
       term.examEndDate,
       context,
+      options,
     );
   }
 
@@ -2947,7 +2949,7 @@ export class AcademicYearsService {
     newExamStart: string | undefined,
     newExamEnd: string | undefined,
     context: RequestContext,
-    options: { termRenamed?: boolean } = {},
+    options: { termRenamed?: boolean; hidden?: boolean } = {},
   ): Promise<{ added: number; removed: number; skipped: number; updated: number }> {
     const enumerateRange = (start?: string, end?: string): string[] => {
       if (!start || !end) return [];
@@ -2977,10 +2979,22 @@ export class AcademicYearsService {
     let removed = 0;
     let skipped = 0;
     let updated = 0;
+    let hidden = options.hidden ?? false;
 
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       let resolvedSchoolDays: DayOfWeek[] | undefined;
+
+      // A term's exam days hidden from families stay hidden when the dates move.
+      // Days that leave are seen in the removals below; the days staying (or, on
+      // a re-sync, the whole window) are read here.
+      if (toAdd.length > 0) {
+        for (const date of oldDates.size > 0 ? [...newDates].filter(d => oldDates.has(d)) : newDates) {
+          if (hidden) break;
+          const row = await this.dynamoDBClient.getItem<CalendarDate>(client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, date));
+          hidden = !!row?.calendarEvents?.some(e => e.sourceTermId === termId && e.familiesSee === false);
+        }
+      }
 
       // === REMOVALS ===
       for (const date of toRemove) {
@@ -2997,6 +3011,7 @@ export class AcademicYearsService {
           const filteredEvents = existing.calendarEvents.filter(
             e => !(e.eventType === 'exam_window' && e.sourceTermId === termId),
           );
+          hidden ||= existing.calendarEvents.some(e => e.sourceTermId === termId && e.familiesSee === false);
           if (filteredEvents.length === existing.calendarEvents.length) {
             skipped++;
             continue;
@@ -3075,6 +3090,7 @@ export class AcademicYearsService {
             isAllDay: true,
             sourceTermId: termId,
             category: 'assessment',
+            ...(hidden && { familiesSee: false }),
           };
 
           if (!existing) {

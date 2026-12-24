@@ -36,7 +36,7 @@ function contextOf(tenant: TenantContext, req: Request): RequestContext {
 /**
  * #2392 — cover a class for one day. Offering, withdrawing and "who is free"
  * are the leaders' (`scheduling:edit`: tenant admin, principal, vice
- * principal); a teacher reads and accepts the offers made to them
+ * principal; `release` is narrower, checked in the service); a teacher reads and accepts the offers made to them
  * (`scheduling:view`, then the service checks the offer names them).
  * Never cached: an accept must show at once. Off (404) until `acadCoverOffers` is on.
  */
@@ -71,7 +71,7 @@ export class CoverOffersController {
     return this.cover.create(dto, contextOf(tenant, req));
   }
 
-  /** PATCH /academics/cover-offers/:offerId?schoolId= — `{ action: 'accept' | 'withdraw' }`. */
+  /** PATCH /academics/cover-offers/:offerId?schoolId= — `{ action: 'accept' | 'withdraw' | 'release' }`. */
   @Patch(':offerId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'view' })
@@ -82,6 +82,6 @@ export class CoverOffersController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<CoverOfferResponseDto> {
-    return this.cover.act(q.schoolId, offerId, dto.action, contextOf(tenant, req));
+    return this.cover.act(q.schoolId, offerId, dto.action, contextOf(tenant, req), dto.version);
   }
 }

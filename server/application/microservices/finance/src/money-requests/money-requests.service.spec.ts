@@ -189,6 +189,25 @@ describe('asking', () => {
   });
 });
 
+describe('void requests still waiting for a bill', () => {
+  const row = (id: string, kind: string, targetId: string, status: string) => [
+    moneyRequestKey(S, id),
+    { entityKey: moneyRequestKey(S, id), entityType: 'MONEY_REQUEST', schoolId: S, requestId: id, kind, targetId, status, gsi1sk: `MONEY_REQUEST#${status}#2026-12-01` },
+  ] as const;
+
+  it('returns the pending and approving voids of those bills only', async () => {
+    const { service } = build(roles, Object.fromEntries([
+      row('r1', 'invoice_void', 'a', 'pending'),
+      row('r2', 'invoice_void', 'b', 'approving'),
+      row('r3', 'invoice_void', 'a', 'declined'),
+      row('r4', 'invoice_void', 'z', 'pending'),
+      row('r5', 'payment_void', 'a', 'pending'),
+    ]));
+    const found = await service.openVoidRequests(S, ['a', 'b'], ctx('acct-1'));
+    expect(found.map((r) => r.requestId).sort()).toEqual(['r1', 'r2']);
+  });
+});
+
 describe('deciding', () => {
   async function asked() {
     const b = build(roles);
