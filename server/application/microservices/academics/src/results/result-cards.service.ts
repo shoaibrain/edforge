@@ -292,7 +292,7 @@ export class ResultCardsService {
         ),
       );
 
-    return resultCardEntityToDto(entity);
+    return this.withReadPositions(resultCardEntityToDto(entity), context);
   }
 
   // ==========================================================================
@@ -307,8 +307,8 @@ export class ResultCardsService {
     // #2381 — the scheduled publish runs on the worker's own client (no operator token).
     systemClient?: DynamoDBDocumentClient,
   ): Promise<ResultCardResponseDto> {
-    this.logger.debug(`publishResultCard: cardId=${cardId}`);
     const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    this.logger.debug(`publishResultCard: cardId=${cardId}`);
 
     const entity = await this.dynamoDBClient.getItem<ResultCard>(
       client,
@@ -430,6 +430,22 @@ export class ResultCardsService {
   // ==========================================================================
   // Helpers
   // ==========================================================================
+
+  /**
+   * The reply to a write, with positions as a read would show them. The write
+   * stands, so a failed position read answers with the stored figures. Not used
+   * inside bulk publish, which would read the exam once per card.
+   */
+  async withReadPositions(card: ResultCardResponseDto, context: RequestContext): Promise<ResultCardResponseDto> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const [positioned] = await withPositions(this.dynamoDBClient, client, context.tenantId, [card as unknown as ResultCard]);
+      return positioned as unknown as ResultCardResponseDto;
+    } catch (err) {
+      this.logger.warn(`positions not read for card ${card.cardId}: ${(err as Error).message}`);
+      return card;
+    }
+  }
 
   /**
    * Build a DDB FilterExpression covering filter fields not already

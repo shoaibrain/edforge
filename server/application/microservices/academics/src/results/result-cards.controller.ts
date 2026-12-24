@@ -263,12 +263,9 @@ export class ResultCardsController {
       });
     }
     this.logger.log(`PATCH /academics/result-cards/${cardId}/publish`);
-    return this.resultCardsService.publishResultCard(
-      cardId,
-      enrollmentId,
-      dto,
-      this.buildContext(tenant, req),
-    );
+    const context = this.buildContext(tenant, req);
+    const published = await this.resultCardsService.publishResultCard(cardId, enrollmentId, dto, context);
+    return this.resultCardsService.withReadPositions(published, context);
   }
 
   // ==========================================================================

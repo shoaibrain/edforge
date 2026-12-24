@@ -12,10 +12,13 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { ResultCard } from '../common/entities/result-card.entity';
 import { applyCohortStats, type AggregatedEnrollmentRow } from './term-aggregation.service';
 
-async function gradeOf(db: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, card: ResultCard): Promise<string | undefined> {
-  if (card.studentIdentity?.gradeLevel) return card.studentIdentity.gradeLevel;
-  const enrollment = await db.getItem<Enrollment>(client, tenantId, EntityKeyBuilder.enrollment(card.schoolId, card.academicYearId, card.studentId));
-  return enrollment?.gradeLevel;
+/** Each card's grade: the one it carries, else its enrollment's, read in one batch. */
+async function gradesOf(db: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, cards: ResultCard[]) {
+  const keyOf = (card: ResultCard) => EntityKeyBuilder.enrollment(card.schoolId, card.academicYearId, card.studentId);
+  const keys = [...new Set(cards.filter((c) => !c.studentIdentity?.gradeLevel).map(keyOf))];
+  const found = await db.batchGetItems<Enrollment>(client, keys.map((entityKey) => ({ tenantId, entityKey })));
+  const enrolled = new Map(found.map((e) => [e.entityKey, e.gradeLevel]));
+  return (card: ResultCard) => card.studentIdentity?.gradeLevel ?? enrolled.get(keyOf(card));
 }
 
 /** The exam's figures per enrollment. An enrollment carded twice counts once, by its newest card. */
@@ -35,9 +38,10 @@ async function examFigures(db: DynamoDBClientService, client: DynamoDBDocumentCl
   }
   const grades = new Map<string | undefined, AggregatedEnrollmentRow[]>();
   const rows = new Map<string, AggregatedEnrollmentRow>();
+  const gradeOf = await gradesOf(db, client, tenantId, [...newest.values()]);
   for (const card of newest.values()) {
     const row = { ...card, classRank: null, courseScores: card.courseScores.map((s) => ({ ...s })) } as unknown as AggregatedEnrollmentRow;
-    const grade = await gradeOf(db, client, tenantId, card);
+    const grade = gradeOf(card);
     rows.set(card.enrollmentId, row);
     grades.set(grade, [...(grades.get(grade) ?? []), row]);
   }

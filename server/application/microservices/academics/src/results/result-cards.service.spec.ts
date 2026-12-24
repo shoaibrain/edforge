@@ -24,6 +24,7 @@ const mockDynamo = {
   getItem: jest.fn(),
   putItem: jest.fn(),
   queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+  batchGetItems: jest.fn().mockResolvedValue([]),
 };
 
 const mockEvents = {
