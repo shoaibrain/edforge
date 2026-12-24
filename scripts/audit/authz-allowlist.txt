@@ -121,6 +121,11 @@ GET /schools/:schoolId/users
 # active, unexpired Principal/VicePrincipal role at the school; otherwise 403
 # SCHOOL_USER_LOOKUP_FORBIDDEN. Returns only { userId, accountStatus } or 404.
 GET /schools/:schoolId/users/lookup
+# Enforced in StaffNamesService: TenantAdmin, or any active, unexpired role at
+# the school (families included), else 403 STAFF_NAMES_SCHOOL_SCOPE; behind
+# acadStaffNamesRead. Answers name and role only, for at most 50 named ids that
+# are current staff at that school; no listing, no contact or HR field.
+GET /schools/:schoolId/staff/names
 GET /school-years
 GET /school-years/current
 GET /school-years/current-all
@@ -138,6 +143,7 @@ GET /education-organizations/networks/:networkId
 GET /education-organizations/networks/:networkId/members
 GET /education-organizations/hierarchy
 GET /finance/payments/verify/:sessionId
+GET /finance/flags/my                 # on/off of the caller's own tenant's exposed fin* switches only (tenant from the verified token); the handler refuses Parent/Student and no-role callers at ?schoolId (403 SWITCHES_STAFF_ONLY)
 # IEMIS snapshot reads (SEC-08) are not reference data: they expose school
 # rosters to any tenant user. Moved to authz-baseline.txt until CORE-1.B02.
 # The academics dashboard overview (SEC-17) is guard-enforced (CORE-2.B09,
@@ -145,6 +151,10 @@ GET /finance/payments/verify/:sessionId
 # any caller without a staff role at the school (403
 # ACADEMIC_AGGREGATES_STAFF_ONLY). The audit does not know that guard.
 GET /academics/dashboard/overview
+# Who is class teacher of which classes (#2376): the same staff-only guard and
+# nothing else, because every staff role reads it about colleagues and Nurse and
+# Accountant hold no scheduling:view.
+GET /academics/sections/class-teachers
 # The approvals inbox (#1601) has the same guard, and each source answers only
 # for a caller it would answer on its own route: staff leave is read from
 # identity with the caller's token (identity's lead-only rule), results to
@@ -153,6 +163,11 @@ GET /academics/approvals/inbox
 # Today nudges (#1601): same guard and flag; the service refuses anyone whose
 # data scope at the school is not school-wide (403 NUDGE_LEADER_ONLY).
 POST /academics/approvals/nudges
+# School search (#2401), flag acadSchoolSearch: the service refuses a student or
+# parent scope (403 SEARCH_STAFF_ONLY) and anyone holding neither students:view
+# nor scheduling:view at the school (403 SEARCH_NOT_PERMITTED); each group then
+# reads through its own list service with that permission's scope.
+GET /academics/schools/:schoolId/search
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of
@@ -211,6 +226,25 @@ GET /academics/school-documents/expiring       # catalog read in the service; fi
 GET /messages/system/inbox
 POST /messages/system/read
 
+# ── Fee reminder delivery (#2359): finance asks for a recorded reminder by id ──
+# FeeReminderDeliveryService resolves the caller's role at the body's school
+# through DataScopeService and allows TenantAdmin, Principal and Accountant
+# only (a reminder is a money job: the vice principal gets 403, RULES 9). The body carries
+# ids only (unknown fields 400); every figure is read from finance's recorded
+# reminder under the caller's token (404 when finance has none waiting), and the
+# student must belong to that school (404). Flag acadFeeReminders hides it (404).
+POST /messages/fee-reminders
+
+# ── A family's own incident notices (#2419): acts only on the caller's child ──
+# A Parent holds no `incidents` permission. IncidentsService.family() resolves
+# the caller's scope at the named child's own school (DataScopeService), then
+# admits only a guardian row on the child with the caller's userId, no contact
+# restriction, and a live GUARDIAN_LINK#{userId}#{studentId}; anything else is
+# 404 STUDENT_NOT_FOUND. It reads only that child's notices, as sent. Flag
+# acadIncidents hides both (404).
+GET /academics/incidents/family
+POST /academics/incidents/:incidentId/acknowledge
+
 # ── The caller's own message settings and push devices (#1798) ─────────────────
 # The party is resolved from the verified token and the role the request acts
 # in at the school (SystemInboxService.party: 403 without a role there, 404
@@ -231,9 +265,19 @@ POST /messages/conversations
 GET /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/read
+# Recipients: who the caller may start a conversation with, from the caller's own staff or family record at that school; flag acadConversationRecipients off = 404.
+GET /messages/conversations/recipients
 # Attachments (#1798 M6): members only (404 otherwise); a send must name files the sender announced; flag acadMessageAttachments off = 409.
 POST /messages/conversations/:conversationId/attachments
 GET /messages/conversations/:conversationId/attachments/:attachmentId
+# #2372: the thumbnail follows the download's rule (members only, an unsent file only its uploader); flag acadImageThumbnails off = 409.
+GET /messages/conversations/:conversationId/attachments/:attachmentId/thumbnail
+# #2372 draft files for a first message: the row key holds the caller's own party, so only the uploader reads or sends one; flag acadFirstMessageFiles off = 409.
+POST /messages/conversations/draft-attachments
+GET /messages/conversations/draft-attachments/:attachmentId
 # Supervised view: school leaders only (checked in the service from the live role); each page read is audited.
 GET /messages/conversations/supervised
 GET /messages/conversations/supervised/:conversationId/messages
+# Office assign/close (#2371): office staff only (OFFICE_ROLES from the live role at the school, checked in the service); 404 unless the conversation is held by the school office; flag acadOfficeAssign off = 409.
+POST /messages/conversations/:conversationId/assign
+POST /messages/conversations/:conversationId/close

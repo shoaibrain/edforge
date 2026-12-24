@@ -30,7 +30,12 @@ import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
 import { ResultCardsController } from './result-cards.controller';
 import { ResultCardsService } from './result-cards.service';
+import { PortalResultsService } from './portal-results.service';
+import { DataScopeService } from '../common/services/data-scope.service';
 import { TermAggregationService } from './term-aggregation.service';
+import { ResultsScheduleController } from './results-schedule.controller';
+import { ResultsScheduleService } from './results-schedule.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -45,9 +50,11 @@ import { EnrollmentFlipService } from '../enrollment/enrollment-flip.service';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [ResultCardsController],
+  controllers: [ResultCardsController, ResultsScheduleController],
   providers: [
     ResultCardsService,
+    PortalResultsService,
+    DataScopeService,
     TermAggregationService,
     DynamoDBClientService,
     AcademicsEventsService,
@@ -63,6 +70,9 @@ import { EnrollmentFlipService } from '../enrollment/enrollment-flip.service';
     // Sprint D.2.9 cross-year handoff trigger.
     EnrollmentTransitionHandlerService,
     EnrollmentFlipService,
+    // #2381 — scheduled results publish.
+    ResultsScheduleService,
+    AcademicAuditService,
   ],
   exports: [ResultCardsService, TermAggregationService],
 })

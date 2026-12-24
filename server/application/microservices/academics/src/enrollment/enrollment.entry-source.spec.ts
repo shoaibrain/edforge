@@ -42,7 +42,7 @@ function harness(existing: Record<string, unknown> | null = null) {
   const service = new EnrollmentService(ddb as any, http as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
   (service as any).identityClient = {
     getAcademicYears: jest.fn().mockResolvedValue([
-      { yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2026-12-31' },
+      { yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2099-12-31' },
     ]),
   };
   service.financeWebhooks = new FinanceWebhooks(http as any, { INTERNAL_API_KEY: 'key' });

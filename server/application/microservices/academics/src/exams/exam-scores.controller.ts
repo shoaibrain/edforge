@@ -162,7 +162,13 @@ export class ExamScoresController {
   ): Promise<void> {
     requireSchool(schoolId);
     this.logger.log(`DELETE /academics/exams/${examId}/scores/${scoreId}`);
-    await this.examScoresService.deleteScore(examId, scoreId, schoolId, this.buildContext(tenant, req));
+    // #2380 — `?expectedVersion=`, the version read; required while acadScoreSheets is on.
+    const raw = req.query?.expectedVersion;
+    const version = typeof raw === 'string' && raw ? Number(raw) : undefined;
+    if (version !== undefined && (!Number.isInteger(version) || version < 1)) {
+      throw new BadRequestException('expectedVersion must be a positive integer');
+    }
+    await this.examScoresService.deleteScore(examId, scoreId, schoolId, this.buildContext(tenant, req), version);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

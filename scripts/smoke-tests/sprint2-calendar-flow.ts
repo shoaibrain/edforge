@@ -24,6 +24,7 @@ import { requireApiBase } from './lib/api-base';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -913,6 +914,7 @@ async function main() {
   const logFile = path.join(__dirname, '..', '..', 'logs', `sprint2-calendar-${new Date().toISOString().slice(0, 10)}.log`);
   const api = new ApiClient(BASE_URL, ID_TOKEN, logFile, LOG_LEVEL);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     const test = new Sprint2CalendarTest(api);
     await test.run();

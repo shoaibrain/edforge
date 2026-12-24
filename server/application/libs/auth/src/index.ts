@@ -15,3 +15,4 @@ export * from './session-revocation';
 export * from './stable-user-id';
 export * from './plan-gate';
 export * from './student-cap';
+export * from './read-only-access';

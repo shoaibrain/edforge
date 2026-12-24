@@ -30,6 +30,7 @@ import {
   approveRefundSchema,
   rejectRefundSchema,
   createCreditNoteSchema,
+  setCreditNoteReasonLabelsSchema,
   applyCreditNoteSchema,
   createDiscountRuleSchema,
   updateDiscountRuleSchema,
@@ -80,6 +81,7 @@ export class RejectRefundDtoZ extends createZodDto(rejectRefundSchema) {}
 // Credit Note DTOs
 export class CreateCreditNoteDtoZ extends createZodDto(createCreditNoteSchema) {}
 export class ApplyCreditNoteDtoZ extends createZodDto(applyCreditNoteSchema) {}
+export class SetCreditNoteReasonLabelsDtoZ extends createZodDto(setCreditNoteReasonLabelsSchema) {}
 
 // Discount Rule DTOs
 export class CreateDiscountRuleDtoZ extends createZodDto(createDiscountRuleSchema) {}

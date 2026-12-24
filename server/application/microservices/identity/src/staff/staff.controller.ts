@@ -31,10 +31,12 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffLifecycleService } from './staff-lifecycle.service';
 import { StaffAccountService } from './staff-account.service';
 import { StaffAccessService } from './staff-access.service';
+import { StaffNamesService, type StaffNamesResponseDto } from './staff-names.service';
 import { LoginReissueService } from '../users/login-reissue.service';
 import { IdempotencyConflictError, IdempotencyService } from '../common/services/idempotency.service';
 import { staffSummary } from './staff-summary';
 import { StaffAttendanceTodayService } from './staff-attendance-today.service';
+import { LeaveService } from '../leave/leave.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { StaffRecordWrite, StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
@@ -87,6 +89,7 @@ export class StaffController {
     private readonly idempotency: IdempotencyService,
     private readonly loginReissue: LoginReissueService,
     @Optional() private readonly staffToday?: StaffAttendanceTodayService,
+    @Optional() private readonly leave?: LeaveService,
   ) {}
 
   // ============================================
@@ -213,7 +216,7 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    const page = await this.staffService.listStaff(context, filter);
+    const page = await this.staffService.listStaff(context, filter, await this.staffReadScope.visibility(context));
     return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
@@ -226,6 +229,8 @@ export class StaffController {
    * the same population as the school's directory. Counts by employment
    * status are HR detail the directory projection leaves out (POL-03), so
    * only TenantAdmin and the school's Principal or VicePrincipal get them.
+   * `leaveWaiting` is only for those who decide staff leave, so not the
+   * VicePrincipal; it is left out when the read fails.
    */
   @Get('summary')
   @UseGuards(StaffReadGuard)
@@ -242,8 +247,18 @@ export class StaffController {
     const access = await this.access.withAccess(rows.map((r) => ({ userId: r.staff.userId })), context);
     const summary = staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, assignment: r.assignment, accessStatus: access[i].accessStatus })));
     const onStaff = Object.values(summary.byAccessStatus).reduce((n, c) => n + c, 0);
-    const today = await this.staffToday?.forSchool(query.schoolId, onStaff, context).catch(() => undefined);
-    return today ? { ...summary, ...today } : summary;
+    const [today, leaveWaiting] = await Promise.all([
+      this.staffToday?.forSchool(query.schoolId, onStaff, context).catch(() => undefined),
+      this.leaveWaiting(query.schoolId, context).catch(() => undefined),
+    ]);
+    return { ...summary, ...today, ...(leaveWaiting === undefined ? {} : { leaveWaiting }) };
+  }
+
+  /** The same people StaffWriteScopeGuard lets approve or reject a school's leave. */
+  private async leaveWaiting(schoolId: string, context: RequestContext): Promise<number | undefined> {
+    if (!this.leave) return undefined;
+    if (context.globalRole !== 'TenantAdmin' && !(await this.staffReadScope.principalSchools(context)).has(schoolId)) return undefined;
+    return this.leave.schoolLeaveWaiting(schoolId, context);
   }
 
   @Get('by-email')
@@ -261,7 +276,11 @@ export class StaffController {
     if (!staff) {
       throw new NotFoundException(`No staff member found with email: ${email}`);
     }
-    return (await this.access.withAccess(await this.staffReadScope.view([staff], context), context))[0];
+    const [visible] = await this.staffReadScope.view([staff], context);
+    if (!visible) {
+      throw new NotFoundException(`No staff member found with email: ${email}`);
+    }
+    return (await this.access.withAccess([visible], context))[0];
   }
 
   // ============================================
@@ -277,7 +296,7 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    const page = await this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20);
+    const page = await this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20, await this.staffReadScope.visibility(context));
     return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
@@ -294,6 +313,7 @@ export class StaffController {
   ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
     const context = this.buildContext(tenant, req);
     const [item] = await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context);
+    if (!item) throw new NotFoundException('Staff member not found');
     return (await this.access.withAccess([item], context, { cognito: true }))[0];
   }
 
@@ -437,6 +457,7 @@ export class SchoolStaffController {
     private readonly staffService: StaffService,
     private readonly staffReadScope: StaffReadScopeService,
     private readonly access: StaffAccessService,
+    private readonly staffNames: StaffNamesService,
   ) {}
 
   // ============================================
@@ -476,6 +497,21 @@ export class SchoolStaffController {
     return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
+  /**
+   * GET /schools/:schoolId/staff/names?ids=a,b — name and role only, for up to
+   * 50 named staff who are current staff at the school. Any active role at
+   * the school may ask, families included; checked in StaffNamesService.
+   */
+  @Get('names')
+  async staffNamesAtSchool(
+    @Param('schoolId') schoolId: string,
+    @Query('ids') ids: unknown,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StaffNamesResponseDto> {
+    return this.staffNames.names(schoolId, ids, this.buildContext(tenant, req));
+  }
+
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
     return {
       userId: tenant.userId,
@@ -495,7 +531,17 @@ export class SchoolStaffController {
 @Controller('staff/:staffId/assignments')
 @UseGuards(JwtAuthGuard)
 export class StaffAssignmentController {
-  constructor(private readonly assignmentService: StaffAssignmentService) {}
+  constructor(
+    private readonly assignmentService: StaffAssignmentService,
+    private readonly staffService: StaffService,
+    private readonly staffReadScope: StaffReadScopeService,
+  ) {}
+
+  /** A staff member's assignments are read only by someone who may see that staff member. */
+  private async assertVisible(staffId: string, context: RequestContext): Promise<void> {
+    const [visible] = await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context);
+    if (!visible) throw new NotFoundException('Staff member not found');
+  }
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -519,6 +565,7 @@ export class StaffAssignmentController {
     @Req() req: Request
   ): Promise<StaffAssignmentListResponseDto> {
     const context = this.buildContext(tenant, req);
+    await this.assertVisible(staffId, context);
     return this.assignmentService.listAssignmentsForStaff(staffId, context);
   }
 
@@ -531,6 +578,7 @@ export class StaffAssignmentController {
     @Req() req: Request
   ): Promise<StaffAssignmentResponseDto> {
     const context = this.buildContext(tenant, req);
+    await this.assertVisible(staffId, context);
     return this.assignmentService.getAssignment(staffId, assignmentId, context);
   }
 

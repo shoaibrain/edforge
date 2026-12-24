@@ -1,7 +1,7 @@
 /**
  * #2358 — a school switches counter ways of paying (cash, cheque, bank
  * transfer) on or off; the counter refuses a switched-off one, but only while
- * `finCounterMethods` is on and a setting is saved.
+ * `finCounterMethods` is on for the tenant and the school has a saved setting.
  */
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { BadRequestException, ConflictException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
@@ -109,6 +109,20 @@ describe('saving the counter ways of paying', () => {
     expect((lost as ConflictException).getResponse()).toMatchObject({ code: 'CONCURRENT_UPDATE' });
   });
 
+  it('an update is conditional on the version it read; a failed condition is 409', async () => {
+    flagOn();
+    const { svc, ddb } = setup(storedRow(allOn(), 1));
+    ddb.updateItem.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('ccf'), { name: 'ConditionalCheckFailedException' });
+    });
+    const err = await errorOf(svc.saveCounterMethods(S, { methods: allOn() }, context));
+    expect((err as ConflictException).getResponse()).toMatchObject({ code: 'CONCURRENT_UPDATE' });
+    const [, , , , values, condition, names] = ddb.updateItem.mock.calls[0];
+    expect(condition).toBe('#v = :currentVersion');
+    expect(names).toEqual({ '#v': 'version' });
+    expect(values).toMatchObject({ ':currentVersion': 1 });
+  });
+
   it('the body needs all three switches and nothing else', () => {
     expect(saveCounterMethodsSchema.safeParse({ methods: { cash: true, cheque: true } }).success).toBe(false);
     expect(saveCounterMethodsSchema.safeParse({ methods: { ...allOn(), esewa: true } }).success).toBe(false);
@@ -208,6 +222,20 @@ describe('recordManualPayment and the switch', () => {
     const { service } = build(gateways.svc);
     await expect(service.recordManualPayment(S, dto('cash'), context)).rejects.toBe(REACHED);
     expect(gateways.ddb.getItem).not.toHaveBeenCalled();
+  });
+
+  it('a retry of an accepted payment still replays after its method was switched off', async () => {
+    flagOn();
+    const gateways = setup(storedRow({ cash: false, cheque: true, bank_transfer: true }));
+    const { service, ddb } = build(gateways.svc);
+    const prior = { paymentId: 'payment-a', status: 'completed', gateway: 'cash' };
+    jest.spyOn(service as any, 'findByIdempotencyKey').mockResolvedValue(prior);
+    jest.spyOn(service as any, 'withCurrentAmountDue').mockImplementation(async (_s: unknown, payment: unknown) => payment);
+
+    await expect(service.recordManualPayment(S, { ...dto('cash'), idempotencyKey: 'key-a' }, context))
+      .resolves.toMatchObject({ id: 'payment-a' });
+    expect(gateways.ddb.getItem).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 
   it('flag on, nothing saved: the payment goes on', async () => {

@@ -6,7 +6,7 @@
  */
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
-import type { ResidenceOccupancyResponseDto, ResidenceResponseDto, ResidencyResponseDto, ResidentialLeaveResponseDto } from '@aibrains/shared-types';
+import type { HostelFeePreviewResponseDto, ResidenceOccupancyResponseDto, ResidenceResponseDto, ResidencyResponseDto, ResidentialLeaveResponseDto } from '@aibrains/shared-types';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -20,6 +20,7 @@ import {
   ListResidentialLeavesQueryDtoZ,
   ResidentialLeaveMovementDtoZ,
   EndResidencyDtoZ,
+  HostelFeePreviewQueryDtoZ,
   ListResidenciesQueryDtoZ,
   MoveResidencyDtoZ,
   SaveResidenceRoomDtoZ,
@@ -93,6 +94,17 @@ export class ResidentialController {
   @ResidenceWardenAccess()
   listResidencies(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Query() query: ListResidenciesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidencyResponseDto[]> {
     return this.residential.listResidencies(schoolId, query, contextOf(tenant, req));
+  }
+
+  /** #2391 — a boarder's hostel fee for one billing period, before it is billed. */
+  @Get('residential/students/:studentId/hostel-fee-preview')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  @ResidenceWardenAccess()
+  hostelFeePreview(
+    @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('studentId', ParseUUIDPipe) studentId: string,
+    @Query() query: HostelFeePreviewQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
+  ): Promise<HostelFeePreviewResponseDto> {
+    return this.residential.hostelFeePreview(schoolId, studentId, query, contextOf(tenant, req));
   }
 
   @Post('residencies')

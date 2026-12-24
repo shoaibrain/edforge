@@ -10,11 +10,12 @@ import {
   BadRequestException,
   ForbiddenException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { DataScopeService } from '../common/services/data-scope.service';
+import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { HttpClientService } from '@app/http-client';
 import { PlatformStudentCapReader, StudentCapGate } from '@app/auth';
@@ -51,6 +52,7 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { AcademicYearResponse } from '../common/services/identity-client.service';
 import {
   enrollmentEntityToDto,
+  withoutStaffNotes,
   transferDtoToTransferData,
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
@@ -747,7 +749,7 @@ export class EnrollmentService {
       throw new NotFoundException('Enrollment not found');
     }
 
-    return this.toEnrollmentResponse(enrollment);
+    return this.toEnrollmentResponse(enrollment, scope);
   }
 
   /**
@@ -879,7 +881,7 @@ export class EnrollmentService {
 
     this.logger.debug(`listEnrollments: returning ${pagedItems.length} enrollments, scope=${scope.type}, hasMore=${hasMore}`);
     return {
-      items: pagedItems.map(e => this.toEnrollmentResponse(e)),
+      items: pagedItems.map(e => this.toEnrollmentResponse(e, scope)),
       lastEvaluatedKey: nextKey,
       hasMore,
       ...(partial ? { partial } : {}),
@@ -912,8 +914,9 @@ export class EnrollmentService {
   ): Promise<EnrollmentResponseDto[]> {
     this.logger.debug(`getStudentEnrollmentHistory: entry, studentId=${studentId}, schoolId=${schoolId || 'all'}`);
     // Row-level security: if schoolId is available, check scope
+    let scope: DataScope | undefined;
     if (schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+      scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
       if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         return []; // Out of scope — return empty instead of 403 for graceful degradation
       }
@@ -940,7 +943,7 @@ export class EnrollmentService {
       ? result.items.filter(e => e.schoolId === schoolId)
       : result.items;
     this.logger.debug(`getStudentEnrollmentHistory: returning ${items.length} of ${result.items.length} enrollment records`);
-    return items.map(e => this.toEnrollmentResponse(e));
+    return items.map(e => this.toEnrollmentResponse(e, scope));
   }
 
   /**
@@ -1069,6 +1072,9 @@ export class EnrollmentService {
       throw new NotFoundException('Enrollment not found');
     }
 
+    const finished = await this.finishedExit(client, context, enrollment, 'withdrawn', withdrawDto.withdrawalDate, `Student withdrawn: ${withdrawDto.reason}`);
+    if (finished) return finished;
+
     // Validate status transition via state machine
     try {
       validateTransition(enrollment.status, 'withdrawn');
@@ -1131,7 +1137,7 @@ export class EnrollmentService {
     };
     await this.scheduleAccessExpiry(client, context.tenantId, studentId, schoolId, 'withdrawn', withdrawDto.withdrawalDate);
 
-    await this.endSectionAssociations(
+    const classrooms = await this.endSectionAssociations(
       client, context, schoolId, studentId, academicYearId, withdrawDto.withdrawalDate, `Student withdrawn: ${withdrawDto.reason}`,
     );
 
@@ -1163,6 +1169,7 @@ export class EnrollmentService {
       context,
     ).catch(() => {});
 
+    this.assertClassroomsEnded(classrooms);
     return this.toEnrollmentResponse(updatedEnrollment);
   }
 
@@ -1200,6 +1207,9 @@ export class EnrollmentService {
     if (!currentEnrollment) {
       throw new NotFoundException('Current enrollment not found');
     }
+
+    const finished = await this.finishedExit(client, context, currentEnrollment, 'transferred', transferData.effectiveDate, 'Student transferred to another school');
+    if (finished) return finished;
 
     // Validate status transition via state machine
     try {
@@ -1324,7 +1334,7 @@ export class EnrollmentService {
       throw err;
     }
 
-    await this.endSectionAssociations(
+    const classrooms = await this.endSectionAssociations(
       client, context, schoolId, studentId, academicYearId, transferData.effectiveDate, 'Student transferred to another school',
     );
 
@@ -1355,6 +1365,7 @@ export class EnrollmentService {
       context,
     ).catch(() => {});
 
+    this.assertClassroomsEnded(classrooms);
     return this.toEnrollmentResponse(newEnrollment);
   }
 
@@ -1481,6 +1492,34 @@ export class EnrollmentService {
     }
   }
 
+  /** The exit is stored but a classroom place is still open: the request is not finished. */
+  private assertClassroomsEnded(result: { failed: number }): void {
+    if (result.failed === 0) return;
+    throw new ServiceUnavailableException({
+      code: 'CLASSROOMS_NOT_ENDED',
+      message: 'The student has left the school but is still in a classroom. Send the same request again to finish.',
+    });
+  }
+
+  /**
+   * The same exit sent again, after it was stored but left a classroom place
+   * open, ends what is left. With nothing left, the caller goes on to the
+   * usual refusal.
+   */
+  private async finishedExit(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    enrollment: Enrollment,
+    status: Enrollment['status'],
+    exitDate: string | undefined,
+    reason: string,
+  ): Promise<EnrollmentResponseDto | undefined> {
+    if (enrollment.status !== status || !exitDate || enrollment.exitWithdrawDate !== exitDate) return undefined;
+    const result = await this.endSectionAssociations(client, context, enrollment.schoolId, enrollment.studentId, enrollment.academicYearId, exitDate, reason);
+    this.assertClassroomsEnded(result);
+    return result.ended > 0 ? this.toEnrollmentResponse(enrollment) : undefined;
+  }
+
   /** `endStudentSectionAssociations` on this service's table and audit writer. */
   private endSectionAssociations(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
@@ -1490,7 +1529,7 @@ export class EnrollmentService {
     academicYearId: string,
     exitDate: string,
     reason: string,
-  ): Promise<void> {
+  ): Promise<{ ended: number; failed: number }> {
     return endStudentSectionAssociations(
       { dynamoDBClient: this.dynamoDBClient, audit: () => this.auditService(), logger: this.logger },
       client, context, schoolId, studentId, academicYearId, exitDate, reason,
@@ -1521,6 +1560,10 @@ export class EnrollmentService {
     );
     if (!enrollment) throw new NotFoundException('Enrollment not found');
 
+    const noShowDate = enrollment.notes?.startsWith('Marked as no-show') ? enrollment.exitWithdrawDate : undefined;
+    const finished = await this.finishedExit(client, context, enrollment, 'withdrawn', noShowDate, 'No-show withdrawal');
+    if (finished) return finished;
+
     try {
       validateTransition(enrollment.status, 'withdrawn');
     } catch (err: any) {
@@ -1548,7 +1591,7 @@ export class EnrollmentService {
       notes, endDate: today, updatedAt: now, updatedBy: context.userId, version: (enrollment.version ?? 0) + 1,
     };
 
-    await this.endSectionAssociations(client, context, schoolId, studentId, academicYearId, today, 'No-show withdrawal');
+    const classrooms = await this.endSectionAssociations(client, context, schoolId, studentId, academicYearId, today, 'No-show withdrawal');
 
     this.logger.log(`Enrollment marked no-show: student=${studentId}, school=${schoolId}, year=${academicYearId}`);
 
@@ -1559,6 +1602,7 @@ export class EnrollmentService {
       context,
     ).catch(() => {});
 
+    this.assertClassroomsEnded(classrooms);
     return this.toEnrollmentResponse(updated);
   }
 
@@ -1799,8 +1843,10 @@ export class EnrollmentService {
   /**
    * Convert Enrollment entity to response DTO using mapper
    */
-  private toEnrollmentResponse(enrollment: Enrollment): EnrollmentResponseDto {
-    return enrollmentEntityToDto(enrollment);
+  private toEnrollmentResponse(enrollment: Enrollment, scope?: { type: string }): EnrollmentResponseDto {
+    const dto = enrollmentEntityToDto(enrollment);
+    // A guardian or student reads without the school's notes.
+    return scope?.type === 'student' ? withoutStaffNotes(dto) : dto;
   }
 }
 

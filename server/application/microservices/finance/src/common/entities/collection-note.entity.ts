@@ -28,20 +28,51 @@ export interface CollectionNoteEntity extends BaseEntity {
   totalPaidAtPromise?: number;
   /** For `promise_cancelled`: the promise it ends. */
   promiseId?: string;
+  /** #2359: a reminder sent from finance, with the bills it named and who it was queued for. */
+  reminder?: FeeReminderRecord;
   gsi1pk: string;
   gsi1sk: string;
 }
+
+export interface FeeReminderBill {
+  invoiceId: string;
+  invoiceNumber: string;
+  amountDuePaisa: number;
+  dueDate?: string;
+}
+
+/** `waiting`: on the school's WhatsApp list, not yet opened. `queued`: it reached the family. */
+export type FeeReminderDeliveryState = 'pending' | 'waiting' | 'queued' | 'not_delivered';
+
+/** Why the school's WhatsApp list cannot reach a family. */
+export type FeeReminderUnreachable =
+  | 'no_consent' | 'consent_withdrawn' | 'consent_phone_changed' | 'no_phone' | 'phone_needs_country_code'
+  | 'contact_restricted' | 'whatsapp_off' | 'skipped';
+
+export interface FeeReminderRecord {
+  idempotencyKey: string;
+  currency?: string;
+  totalPaisa: number;
+  bills: FeeReminderBill[];
+  /** Written `pending` before messaging is asked; messaging reads the figures from this record. */
+  delivery: FeeReminderDeliveryState;
+  reason?: 'messaging_off' | 'no_family' | 'messaging_unavailable' | FeeReminderUnreachable;
+  reach?: { inApp: number; push: number; whatsapp: number };
+}
+
+/** A reminder that has not reached the family (yet, or at all) is kept for the record but is not a notice on the account. */
+export const isLiveNote = (n: Pick<CollectionNoteEntity, 'reminder'>): boolean => n.reminder?.delivery !== 'not_delivered' && n.reminder?.delivery !== 'waiting';
 
 export const COLLECTION_NOTE_PREFIX = 'COLLECTION#';
 
 export function createCollectionNoteEntity(
   tenantId: string,
   schoolId: string,
-  data: Pick<CollectionNoteEntity, 'kind' | 'studentId' | 'channel' | 'text' | 'amount' | 'promisedDate' | 'totalPaidAtPromise' | 'promiseId'>,
+  data: Pick<CollectionNoteEntity, 'kind' | 'studentId' | 'channel' | 'text' | 'amount' | 'promisedDate' | 'totalPaidAtPromise' | 'promiseId' | 'reminder'>,
   userId: string,
+  noteId: string = uuid(),
+  now: string = new Date().toISOString(),
 ): CollectionNoteEntity {
-  const noteId = uuid();
-  const now = new Date().toISOString();
   const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
   return {
     tenantId,

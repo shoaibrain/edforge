@@ -383,6 +383,8 @@ export interface AgreementAuditEntity {
   /** Fallback display for the actor when identity cannot name them at read time. */
   actorEmail?: string;
   actorRole?: string;
+  /** A tenant admin changed what a family owes and nobody else saw it. */
+  noSecondPerson?: true;
   occurredAt: string;
   reason?: string;
   termsHash: string;
@@ -407,6 +409,7 @@ export function createAgreementAuditEntity(
     actorId: string;
     actorEmail?: string;
     actorRole?: string;
+    noSecondPerson?: boolean;
     termsHash: string;
     termsVersion?: number;
     reason?: string;
@@ -429,6 +432,7 @@ export function createAgreementAuditEntity(
     actorId: data.actorId,
     ...(data.actorEmail ? { actorEmail: data.actorEmail } : {}),
     ...(data.actorRole ? { actorRole: data.actorRole } : {}),
+    ...(data.noSecondPerson ? { noSecondPerson: true as const } : {}),
     occurredAt,
     ...(data.reason ? { reason: data.reason } : {}),
     termsHash: data.termsHash,
@@ -445,7 +449,7 @@ export function agreementAuditFor(
   tenantId: string,
   agreement: BillingAgreementEntity,
   action: AgreementAuditAction,
-  actor: { userId: string; email?: string; role?: string },
+  actor: { userId: string; email?: string; role?: string; noSecondPerson?: boolean },
   extra: { reason?: string; studentId?: string; invoiceId?: string; occurredAt?: string } = {},
 ): AgreementAuditEntity {
   return createAgreementAuditEntity(tenantId, {
@@ -456,6 +460,7 @@ export function agreementAuditFor(
     actorId: actor.userId,
     actorEmail: actor.email,
     actorRole: actor.role,
+    noSecondPerson: actor.noSecondPerson,
     termsHash: agreementTermsHash(agreement),
     // A never-activated draft has no terms version yet.
     ...(agreement.approvedBy ? { termsVersion: agreementTermsVersionOf(agreement) } : {}),

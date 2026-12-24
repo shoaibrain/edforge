@@ -76,16 +76,50 @@ export const approvalInboxResponseSchema = z.object({
   counts: z.record(approvalInboxKindSchema, z.number().int().min(0)),
   /** Oldest first. */
   items: z.array(approvalInboxItemSchema),
-  /** Kinds whose read failed: their count is unknown, not zero. */
+  /**
+   * A kind is in at most one of `unavailable`, `notForCaller` and `switchedOff`.
+   * A kind in any of them has no items, and its `counts` entry is not a true 0.
+   * Kinds whose read failed: their count is unknown.
+   */
   unavailable: z.array(approvalInboxKindSchema),
+  /** Kinds this caller's role does not decide at this school (the source refused them, or the inbox's own role rule): not shown. */
+  notForCaller: z.array(approvalInboxKindSchema).optional(),
+  /** Kinds whose source is switched off for the tenant: not checked, so not a 0. */
+  switchedOff: z.array(approvalInboxKindSchema).optional(),
 });
 export type ApprovalInboxResponseDto = z.infer<typeof approvalInboxResponseSchema>;
 
-/** POST /academics/approvals/nudges?schoolId= — the school comes from the query, never the body. */
-export const approvalNudgeRequestSchema = z.object({
+/** Marks still to enter for one open exam (#1601). */
+export const marksNudgeRequestSchema = z.object({
   reason: z.literal('marks_not_entered'),
   examId: z.string().min(1).max(100),
   academicYearId: z.string().min(1).max(100),
   sectionIds: z.array(z.string().min(1).max(100)).min(1).max(50),
 });
+export type MarksNudgeRequestDto = z.infer<typeof marksNudgeRequestSchema>;
+
+/** #2420 — a classroom's attendance register not taken on `date` (the school's today or an earlier school day). */
+export const attendanceNudgeRequestSchema = z.object({
+  reason: z.literal('attendance_not_taken'),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  sectionIds: z.array(z.string().min(1).max(100)).min(1).max(50),
+});
+export type AttendanceNudgeRequestDto = z.infer<typeof attendanceNudgeRequestSchema>;
+
+/** POST /academics/approvals/nudges?schoolId= — the school comes from the query, never the body. */
+export const approvalNudgeRequestSchema = z.discriminatedUnion('reason', [marksNudgeRequestSchema, attendanceNudgeRequestSchema]);
 export type ApprovalNudgeRequestDto = z.infer<typeof approvalNudgeRequestSchema>;
+
+/** One classroom's answer. `marksLeft` on marks nudges, `date` and `teacherId` on attendance nudges. */
+export const approvalNudgeOutcomeSchema = z.union([
+  z.object({ sectionId: z.string(), status: z.enum(['queued', 'duplicate', 'disabled']), marksLeft: z.number().int().min(0) }),
+  z.object({ sectionId: z.string(), status: z.enum(['queued', 'duplicate', 'disabled']), date: z.string(), teacherId: z.string() }),
+  z.object({
+    sectionId: z.string(),
+    status: z.literal('skipped'),
+    why: z.enum(['no_marks_left', 'no_teacher', 'not_found', 'not_due', 'already_taken']),
+  }),
+]);
+export type ApprovalNudgeOutcomeDto = z.infer<typeof approvalNudgeOutcomeSchema>;
+export const approvalNudgeResponseSchema = z.object({ results: z.array(approvalNudgeOutcomeSchema) });
+export type ApprovalNudgeResponseDto = z.infer<typeof approvalNudgeResponseSchema>;

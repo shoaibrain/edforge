@@ -22,9 +22,11 @@ staff DELETE /finance/schools/:schoolId/fee-structures/:feeStructureId/assignmen
 staff PATCH /finance/schools/:schoolId/discount-rules/:id
 staff PATCH /finance/schools/:schoolId/fee-structures/:id
 staff POST /finance/schools/:schoolId/collection-notes
+staff POST /finance/schools/:schoolId/billed-twice/decisions
 staff POST /finance/schools/:schoolId/credit-notes
 staff POST /finance/schools/:schoolId/credit-notes/:id/apply
 staff POST /finance/schools/:schoolId/discount-rules
+staff POST /finance/schools/:schoolId/fee-reminders
 staff POST /finance/schools/:schoolId/fee-structures
 staff POST /finance/schools/:schoolId/fee-structures/:feeStructureId/assignments/bulk
 staff POST /finance/schools/:schoolId/instalment-plans
@@ -54,13 +56,21 @@ staff POST /finance/schools/:schoolId/payments/:paymentId/reconcile
 staff POST /finance/schools/:schoolId/payments/:paymentId/refund
 staff POST /finance/schools/:schoolId/payments/:paymentId/void
 staff POST /finance/schools/:schoolId/payments/:paymentId/clearance
+staff PUT /finance/schools/:schoolId/credit-note-reasons
 staff PUT /finance/schools/:schoolId/payment-gateways/:gateway
 staff PUT /finance/schools/:schoolId/payment-gateways/counter-methods
 staff PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance
 staff POST /finance/schools/:schoolId/student-accounts/opening-balances/import
+staff POST /finance/schools/:schoolId/money-requests
+staff POST /finance/schools/:schoolId/money-requests/:id/approve
+staff POST /finance/schools/:schoolId/money-requests/:id/decline
+staff POST /finance/schools/:schoolId/money-requests/:id/withdraw
+staff POST /finance/schools/:schoolId/refunds/:id/withdraw
 family POST /finance/schools/:schoolId/payments/initiate
+permission POST /finance/schools/:schoolId/instalment-plans/:planId/agree
 
 # School-wide reads
+staff GET /finance/schools/:schoolId/billed-twice/decisions
 staff GET /finance/audit/bulk-export
 staff GET /finance/schools/:schoolId/audit
 staff GET /finance/schools/:schoolId/credit-notes
@@ -69,7 +79,9 @@ staff GET /finance/schools/:schoolId/dashboard/summary
 staff GET /finance/schools/:schoolId/families/:familyId/open-invoices
 staff GET /finance/schools/:schoolId/families/:familyId/summary
 staff GET /finance/schools/:schoolId/invoices/bulk-preview
+staff GET /finance/schools/:schoolId/invoices/draft-duplicates
 staff GET /finance/schools/:schoolId/collection-notes
+staff GET /finance/schools/:schoolId/fee-reminders/:noteId
 staff GET /finance/schools/:schoolId/instalment-plans
 staff GET /finance/schools/:schoolId/invoices/export
 staff GET /finance/schools/:schoolId/invoices/totals
@@ -77,6 +89,9 @@ staff GET /finance/schools/:schoolId/payments
 staff GET /finance/schools/:schoolId/payments/export
 staff GET /finance/schools/:schoolId/payments/summary
 staff GET /finance/schools/:schoolId/approvals
+staff GET /finance/schools/:schoolId/search
+staff GET /finance/schools/:schoolId/money-requests
+staff GET /finance/schools/:schoolId/money-requests/:id
 staff GET /finance/schools/:schoolId/refunds
 staff GET /finance/schools/:schoolId/refunds/:id
 staff GET /finance/schools/:schoolId/student-accounts
@@ -89,6 +104,7 @@ staff GET /finance/students/:studentId/agreements/summary
 
 # School configuration (no family's money)
 staff GET /finance/schools/:schoolId/payment-gateways/counter-methods
+staff GET /finance/schools/:schoolId/credit-note-reasons
 permission GET /finance/schools/:schoolId/agreements
 permission GET /finance/schools/:schoolId/agreements/:agreementId
 permission GET /finance/schools/:schoolId/agreements/:agreementId/versions
@@ -115,10 +131,13 @@ family GET /finance/schools/:schoolId/student-accounts/:accountId
 family GET /finance/schools/:schoolId/student-accounts/:accountId/ledger
 family GET /finance/schools/:schoolId/student-accounts/:accountId/statement
 family GET /finance/schools/:schoolId/student-accounts/:accountId/statement/pdf
+permission GET /finance/schools/:schoolId/instalment-plans/waiting
 
 # Other
+authn GET /finance/flags/my
 authn GET /finance/jobs/:jobId
 authn GET /finance/payments/verify/:sessionId
 internal POST /internal/webhooks/enrollment-completed
+internal POST /internal/webhooks/hostel-fee-preview
 internal POST /internal/webhooks/residential-fees
 internal POST /internal/webhooks/student-withdrawn

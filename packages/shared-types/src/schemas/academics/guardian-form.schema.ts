@@ -185,3 +185,20 @@ export const guardianFormResponsesListSchema = z.object({
   nextCursor: z.string().optional(),
 });
 export type GuardianFormResponsesListDto = z.infer<typeof guardianFormResponsesListSchema>;
+
+/** #2421 — POST /academics/forms/:formId/remind: the guardians of students with no answer, at most once a school day each. */
+export const GUARDIAN_FORM_REMIND_STATUSES = ['sent', 'already_sent', 'nobody', 'disabled'] as const;
+export const guardianFormRemindResultSchema = z.object({
+  status: z.enum(GUARDIAN_FORM_REMIND_STATUSES),
+  /** The school day the reminder belongs to (school time zone). */
+  date: z.string(),
+  /** Students the form is for with no answer yet. */
+  missingTotal: z.number().int().min(0),
+  /** Guardians reminded by this call. */
+  sent: z.number().int().min(0),
+  /** Guardians already reminded today, so not sent again. */
+  skipped: z.number().int().min(0),
+  /** Students with no answer and no guardian who signs in, so no reminder can reach them in the app. */
+  unreachable: z.number().int().min(0),
+});
+export type GuardianFormRemindResultDto = z.infer<typeof guardianFormRemindResultSchema>;

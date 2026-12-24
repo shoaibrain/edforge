@@ -73,6 +73,7 @@ export * from './utils/date-format';
 export * from './utils/csv';
 export * from './utils/school-hours';
 export * from './utils/session-gap-detector';
+export * from './utils/subject-result';
 
 // ============================================
 // Domain Event Taxonomy (Sprint C0.c.2)
