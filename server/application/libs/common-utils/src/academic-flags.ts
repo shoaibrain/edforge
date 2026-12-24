@@ -105,6 +105,9 @@ export const ACADEMIC_FLAGS = {
   acadStaffSelfLeave: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
+  // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.
+  acadTestSinkEmail: 'identity',
+  acadTestSinkPush: 'academics',
   acadCalendarEventDetail: 'identity',
 } as const;
 

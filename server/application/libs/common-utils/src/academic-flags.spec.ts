@@ -80,6 +80,7 @@ describe('academic flags: on and enforce both mean the full behaviour', () => {
       for (const { text } of files) {
         for (const m of text.matchAll(/academicFlag(?:On)?\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
         for (const m of text.matchAll(/requireMessaging\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
+        for (const m of text.matchAll(/testSinkActive\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
         if (/\bsharedContactsEnabled\(/.test(text)) read.add('acadSharedContacts');
         if (/\bguardianDocumentsEnabled\(/.test(text)) read.add('acadGuardianDocuments');
         if (/\bSchoolSearchSwitchGuard\(/.test(text)) read.add('acadSchoolSearch');
