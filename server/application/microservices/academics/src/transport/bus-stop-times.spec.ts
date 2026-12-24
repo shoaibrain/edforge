@@ -62,7 +62,7 @@ function build(rows: Record<string, any>, opts: { scope?: any; history?: TripSto
   };
   const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
   const updates = () => send.mock.calls.map((c: any[]) => c[0]).filter((c: any) => c.type === 'UpdateCommand').map((c: any) => c.params);
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts), ddb, audit, send, updates };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts), ddb, audit, send, updates, identity };
 }
 
 describe('stop time rules', () => {
@@ -317,6 +317,22 @@ describe('trip views and learned times', () => {
     const running = build({ ...rideRows, [BusKeys.live(SCHOOL, ROUTE)]: live() }, { scope: { type: 'school', schoolId: SCHOOL, role: 'Principal' } });
     expect((await running.service.unaccounted(SCHOOL, ROUTE, TRIP, ctx)).running).toBe(true);
     expect(await code(build(rideRows).service.unaccounted(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
+    // Only the leaders, the transport office and that trip's crew see which children are unaccounted.
+    const school = (role: string) => ({ scope: { type: 'school', schoolId: SCHOOL, role } });
+    const accountant = build(rideRows, school('Accountant'));
+    expect(await code(accountant.service.unaccounted(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
+    for (const role of ['TenantAdmin', 'VicePrincipal']) {
+      expect((await build(rideRows, school(role)).service.unaccounted(SCHOOL, ROUTE, TRIP, ctx)).items).toHaveLength(2);
+    }
+    const manager = build(rideRows, school('TransportManager'));
+    manager.identity.checkPermission.mockResolvedValue({ allowed: true });
+    expect((await manager.service.unaccounted(SCHOOL, ROUTE, TRIP, ctx)).items).toHaveLength(2);
+    expect(manager.identity.checkPermission).toHaveBeenCalledWith(ctx.userId, 'transport', 'manage', SCHOOL, ctx);
+    const driving = build({ ...rideRows, [BusKeys.live(SCHOOL, ROUTE)]: live() });
+    expect((await driving.service.unaccounted(SCHOOL, ROUTE, TRIP, { ...ctx, userId: live().driverUserId })).items).toHaveLength(2);
+    // After the trip has ended, the driver who recorded its riders still sees who is left.
+    const ended = build({ ...rideRows, a: ride(STUDENT, { boardedAt: minutesAgo(20), driverUserId: 'the-driver' }) });
+    expect((await ended.service.unaccounted(SCHOOL, ROUTE, TRIP, { ...ctx, userId: 'the-driver' })).items.length).toBeGreaterThan(0);
     off();
     expect(await code(office.service.unaccounted(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_STOP_TIMES_DISABLED');
   });

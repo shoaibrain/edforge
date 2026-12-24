@@ -29,6 +29,8 @@ import {
 
 type Crew = 'driver' | 'aide';
 
+const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+
 const PHOTO_READS_AT_ONCE = 10;
 
 export interface BusConsent {
@@ -168,6 +170,8 @@ export interface Ride {
   direction: LiveTrip['direction'];
   boardedAt?: string;
   droppedAt?: string;
+  /** Who drove the trip, so they can still see who is left once it has ended. */
+  driverUserId?: string;
   ttl: number;
 }
 
@@ -551,12 +555,12 @@ export class BusTrackingService {
       const outcome = await this.audit.commit(client, context, [{ Update: {
         TableName: this.table(),
         Key: this.key(context, BusKeys.ride(trip.schoolId, trip.tripId, studentId)),
-        UpdateExpression: 'SET #f = :at, entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, #ttl = :ttl',
+        UpdateExpression: 'SET #f = :at, entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, driverUserId = :driver, #ttl = :ttl',
         ConditionExpression: `attribute_not_exists(#f) OR ${keeps}`,
         ExpressionAttributeNames: { '#f': field, '#ttl': 'ttl' },
         ExpressionAttributeValues: {
           ':at': at, ':type': 'TRANSPORT_RIDE', ':school': trip.schoolId, ':route': trip.routeId, ':trip': trip.tripId,
-          ':student': studentId, ':dir': trip.direction, ':ttl': rideExpiry(trip.startedAt),
+          ':student': studentId, ':dir': trip.direction, ':driver': trip.driverUserId, ':ttl': rideExpiry(trip.startedAt),
         },
       } }], [{
         schoolId: trip.schoolId, mutationId: scan.mutationId,
@@ -621,9 +625,6 @@ export class BusTrackingService {
   async unaccounted(schoolId: string, routeId: string, tripId: string, context: RequestContext): Promise<{ tripId: string; running: boolean; items: UnaccountedRider[] }> {
     const client = await this.openStopTimes(context);
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
-    if (scope.type !== 'school') {
-      throw new ForbiddenException({ code: 'TRANSPORT_LIVE_SCHOOL_ONLY', message: 'Only school-wide staff see who is not accounted for', meta: {} });
-    }
     const [rides, live] = await Promise.all([
       queryEveryPage<Ride>(async (startKey, pageSize) => {
         const r = await this.dynamoDb.query<Ride>(client, context.tenantId, BusKeys.ridePrefix(schoolId, tripId), undefined, undefined, undefined, pageSize, startKey);
@@ -631,6 +632,15 @@ export class BusTrackingService {
       }, 200),
       this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true),
     ]);
+    // Where a child is goes to the leaders, the transport office and that trip's crew, no other school-wide role.
+    const leader = scope.type === 'school' && !!scope.role && LEADER_ROLES.has(scope.role);
+    if (!leader && !(await this.identityClient.checkPermission(context.userId, 'transport', 'manage', schoolId, context)).allowed) {
+      // Once the trip has ended, its driver is the one its ride rows name.
+      const trip = live?.tripId === tripId ? live : { schoolId, routeId, driverUserId: rides.find((r) => r.routeId === routeId && r.driverUserId)?.driverUserId ?? '' };
+      if (!(await this.crewOfTrip(client, trip, await academicFlagOn('acadBusAides', context.tenantId), context))) {
+        throw new ForbiddenException({ code: 'TRANSPORT_LIVE_SCHOOL_ONLY', message: 'Only school leaders, the transport office and the trip\'s crew see who is not accounted for', meta: {} });
+      }
+    }
     const items = rides
       .filter((r) => r.routeId === routeId && r.boardedAt && !r.droppedAt)
       .map((r) => ({ studentId: r.studentId, boardedAt: r.boardedAt as string }))
@@ -915,7 +925,7 @@ export class BusTrackingService {
   }
 
   /** Who the caller is on this trip: the driver who started it, the route's current aide (under `acadBusAides`), or nobody. */
-  private async crewOfTrip(client: DynamoDBDocumentClient, trip: LiveTrip, aidesOn: boolean, context: RequestContext): Promise<Crew | null> {
+  private async crewOfTrip(client: DynamoDBDocumentClient, trip: Pick<LiveTrip, 'schoolId' | 'routeId' | 'driverUserId'>, aidesOn: boolean, context: RequestContext): Promise<Crew | null> {
     if (trip.driverUserId === context.userId) return 'driver';
     if (!aidesOn) return null;
     const route = await this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(trip.schoolId, trip.routeId), true);
