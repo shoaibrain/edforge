@@ -10,7 +10,7 @@
  */
 import { z } from 'zod';
 
-export const DOCUMENT_OWNER_TYPES = ['student', 'staff', 'school'] as const;
+export const DOCUMENT_OWNER_TYPES = ['student', 'staff', 'school', 'vehicle'] as const;
 export const documentOwnerTypeSchema = z.enum(DOCUMENT_OWNER_TYPES);
 export type DocumentOwnerType = z.infer<typeof documentOwnerTypeSchema>;
 
@@ -76,10 +76,19 @@ export const DOCUMENT_TYPE_CATALOG = {
   qualification: rule({ ownerType: 'staff', upload: ADMIN, read: ADMIN, readByRelation: ['self'], sensitive: true }),
   licence: rule({ ownerType: 'staff', upload: ADMIN, read: ADMIN, readByRelation: ['self'], sensitive: true, hasNumber: true, expires: true }),
   staff_other: rule({ ownerType: 'staff', upload: OWNERS, read: OWNERS, readByRelation: ['self'], sensitive: true }),
+  operating_licence: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
+  affiliation: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
+  fire_safety: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
+  building_permit: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
   school_registration: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
   tax_registration: rule({ ownerType: 'school', upload: ADMIN, read: [...ADMIN, 'Accountant'], hasNumber: true }),
   agreement: rule({ ownerType: 'school', upload: OWNERS, read: OWNERS, expires: true, sensitive: true }),
   school_other: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN }),
+  vehicle_inspection: rule({ ownerType: 'vehicle', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
+  vehicle_insurance: rule({ ownerType: 'vehicle', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
+  vehicle_permit: rule({ ownerType: 'vehicle', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
+  vehicle_registration: rule({ ownerType: 'vehicle', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
+  vehicle_other: rule({ ownerType: 'vehicle', upload: ADMIN, read: ADMIN }),
 } as const satisfies Record<string, DocumentTypeRule>;
 
 export type DocumentTypeId = keyof typeof DOCUMENT_TYPE_CATALOG;
@@ -88,6 +97,34 @@ export const documentTypeIdSchema = z.enum(DOCUMENT_TYPE_IDS);
 
 export const documentTypesFor = (ownerType: DocumentOwnerType): DocumentTypeId[] =>
   DOCUMENT_TYPE_IDS.filter((id) => DOCUMENT_TYPE_CATALOG[id].ownerType === ownerType);
+
+export const STAFF_DOCUMENT_TYPES = [
+  'staff_photo', 'appointment_letter', 'staff_id_copy', 'qualification', 'licence', 'staff_other',
+] as const satisfies readonly DocumentTypeId[];
+/** The school's own papers, in the order the paper settings list them. */
+export const SCHOOL_DOCUMENT_TYPES = [
+  'school_registration', 'operating_licence', 'affiliation', 'tax_registration', 'fire_safety', 'building_permit', 'agreement', 'school_other',
+] as const satisfies readonly DocumentTypeId[];
+export const VEHICLE_DOCUMENT_TYPES = [
+  'vehicle_registration', 'vehicle_inspection', 'vehicle_insurance', 'vehicle_permit', 'vehicle_other',
+] as const satisfies readonly DocumentTypeId[];
+
+/** Default English names of the school and vehicle paper kinds. */
+export const PAPER_KIND_LABELS: Readonly<Record<(typeof SCHOOL_DOCUMENT_TYPES)[number] | (typeof VEHICLE_DOCUMENT_TYPES)[number], string>> = {
+  school_registration: 'School registration',
+  operating_licence: 'Operating licence',
+  affiliation: 'Affiliation',
+  tax_registration: 'Tax registration',
+  fire_safety: 'Fire safety certificate',
+  building_permit: 'Building permit',
+  agreement: 'Agreement',
+  school_other: 'Other school paper',
+  vehicle_registration: 'Vehicle registration',
+  vehicle_inspection: 'Vehicle inspection',
+  vehicle_insurance: 'Vehicle insurance',
+  vehicle_permit: 'Route permit',
+  vehicle_other: 'Other vehicle paper',
+};
 
 const roleSet = (roles: readonly DocumentActorRole[]) => (r: DocumentActorRole) => roles.includes(r);
 

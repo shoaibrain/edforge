@@ -80,8 +80,10 @@ describe('academic flags: on and enforce both mean the full behaviour', () => {
       for (const { text } of files) {
         for (const m of text.matchAll(/academicFlag(?:On)?\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
         for (const m of text.matchAll(/requireMessaging\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
+        for (const m of text.matchAll(/testSinkActive\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
         if (/\bsharedContactsEnabled\(/.test(text)) read.add('acadSharedContacts');
         if (/\bguardianDocumentsEnabled\(/.test(text)) read.add('acadGuardianDocuments');
+        if (/\bSchoolSearchSwitchGuard\(/.test(text)) read.add('acadSchoolSearch');
       }
       expect([...read].filter((k) => !(k in ACADEMIC_FLAGS))).toEqual([]);
       expect(KEYS.filter((k) => !read.has(k))).toEqual([]);
@@ -215,11 +217,11 @@ describe('academic flags: the test-tenant all-on list (#2394)', () => {
     await expect(academicFlag('acadSchoolPaper', TENANT_A)).resolves.toBe('enforce');
   });
 
-  it('the never-on set holds every switch that sends outside the app or cannot be undone, staff email included', () => {
-    expect([...NEVER_ALL_ON].sort()).toEqual(['acadAbsenceTexts', 'acadInquiryPublicLink', 'acadInquiryReminders', 'acadRolloverSections', 'acadSmsWallet', 'acadStaffMessages', 'acadStudentMerge', 'acadWhatsappQueue', 'acadYearRollover']);
+  it('the never-on set holds every switch that sends outside the app, cannot be undone, or waits for a ruling', () => {
+    expect([...NEVER_ALL_ON].sort()).toEqual(['acadAbsenceTexts', 'acadIncidents', 'acadInquiryPublicLink', 'acadInquiryReminders', 'acadResidenceRoomRules', 'acadRolloverSections', 'acadSmsWallet', 'acadStaffMessages', 'acadStudentMerge', 'acadTransportPlanChanges', 'acadTransportTripEvents', 'acadWhatsappQueue', 'acadYearRollover']);
   });
 
-  it.each([...NEVER_ALL_ON])('never turns on %s, which reaches people outside the app or cannot be undone; a tenant key still can', async (key) => {
+  it.each([...NEVER_ALL_ON])('never turns on %s from the list; a tenant key still can', async (key) => {
     expect(KEYS).toContain(key);
     setFlags(both({}, TENANT_A));
     await expect(academicFlag(key as AcademicFlag, TENANT_A)).resolves.toBe('off');
@@ -271,6 +273,7 @@ describe('academic flags: every read passes the verified tenant', () => {
     switchesFor: 0,
     identitySwitches: 0,
     resolvedSwitches: 0,
+    scoreSheetsOn: 0,
   };
   const VERIFIED = /^(?:context|ctx|item|user|tenant)\.tenantId$|^req\?\.user\?\.tenantId$|^tenantId$/;
   const files = sources(MICROSERVICES).map((path) => ({ path, text: readFileSync(path, 'utf8') }));

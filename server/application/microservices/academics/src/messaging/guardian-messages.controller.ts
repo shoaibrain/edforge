@@ -12,6 +12,7 @@ import {
   type MessageConsentListDto,
 } from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AbsenceQueueAccess } from '../common/decorators/absence-queue-access.decorator';
 import { StrictBody } from '../common/dto/strict-body';
 import {
   MessageConsentQueryDtoZ,
@@ -37,6 +38,7 @@ export class GuardianMessagesController {
   @HttpCode(200)
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @AbsenceQueueAccess(['Staff'])
   @StrictBody(sendAbsenceTextSchema, 'messages.guardians.absence.send')
   async sendAbsence(@Body() dto: SendAbsenceTextDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AbsenceTextSendDto> {
     this.logger.log(`POST /messages/guardians/absence — schoolId=${dto.schoolId} date=${dto.date} students=${dto.studentIds.length} dryRun=${dto.dryRun === true}`);
@@ -47,6 +49,7 @@ export class GuardianMessagesController {
   @Get('guardians/absence/template')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @AbsenceQueueAccess(['Staff'])
   async getTemplate(@Query() q: MessagingSchoolQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AbsenceTemplateDto> {
     return this.absenceTexts.template(q.schoolId, contextOf(tenant, req));
   }
@@ -65,6 +68,7 @@ export class GuardianMessagesController {
   @Get('guardians/absence/:sendId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @AbsenceQueueAccess(['Staff', 'Teacher'])
   async getAbsenceSend(@Param('sendId') sendId: string, @Query() q: MessagingSchoolQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AbsenceTextSendDto> {
     return this.absenceTexts.get(q.schoolId, sendId, contextOf(tenant, req));
   }

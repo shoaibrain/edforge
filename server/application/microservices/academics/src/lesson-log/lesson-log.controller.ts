@@ -1,12 +1,20 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
-import { createLessonSchema, updateLessonSchema, type LessonListDto, type LessonResponseDto } from '@aibrains/shared-types';
+import {
+  createLessonSchema,
+  reorderLessonPlanSchema,
+  updateLessonSchema,
+  type LessonCoverageDto,
+  type LessonListDto,
+  type LessonPlanDto,
+  type LessonResponseDto,
+} from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { SectionStaffWrite } from '../common/decorators/section-staff-write.decorator';
 import { StrictBody } from '../common/dto/strict-body';
-import { CreateLessonDtoZ, LessonSchoolQueryDtoZ, UpdateLessonDtoZ } from '../common/dto/zod-dtos';
+import { CreateLessonDtoZ, LessonCoverageQueryDtoZ, LessonSchoolQueryDtoZ, ReorderLessonPlanDtoZ, UpdateLessonDtoZ } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
 import { LessonLogService } from './lesson-log.service';
 
@@ -45,6 +53,35 @@ export class LessonLogController {
     @Req() req: Request,
   ): Promise<LessonListDto> {
     return this.lessons.list(q.schoolId, sectionId, contextOf(tenant, req));
+  }
+
+  /** GET /academics/sections/:sectionId/lessons/plan?schoolId= (#2389) */
+  @Get('plan')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'classwork', action: 'view' })
+  async plan(
+    @Param('sectionId', ParseUUIDPipe) sectionId: string,
+    @Query() q: LessonSchoolQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<LessonPlanDto> {
+    return this.lessons.plan(q.schoolId, sectionId, contextOf(tenant, req));
+  }
+
+  /** PUT /academics/sections/:sectionId/lessons/order?schoolId= (#2389) */
+  @Put('order')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
+  @StrictBody(reorderLessonPlanSchema, 'lessons.reorder')
+  async reorder(
+    @Param('sectionId', ParseUUIDPipe) sectionId: string,
+    @Query() q: LessonSchoolQueryDtoZ,
+    @Body() dto: ReorderLessonPlanDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<LessonPlanDto> {
+    return this.lessons.reorder(q.schoolId, sectionId, dto, contextOf(tenant, req));
   }
 
   /** POST /academics/sections/:sectionId/lessons?schoolId= */
@@ -94,5 +131,24 @@ export class LessonLogController {
     @Req() req: Request,
   ): Promise<void> {
     await this.lessons.remove(q.schoolId, sectionId, lessonId, contextOf(tenant, req));
+  }
+}
+
+/** #2389 — the leaders' coverage summary across classrooms; the service admits school leaders only. */
+@Controller('academics/lesson-coverage')
+@UseGuards(JwtAuthGuard)
+export class LessonCoverageController {
+  constructor(private readonly lessons: LessonLogService) {}
+
+  /** GET /academics/lesson-coverage?schoolId=&academicYearId=&cursor=&limit= */
+  @Get()
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'classwork', action: 'view' })
+  async coverage(
+    @Query() q: LessonCoverageQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<LessonCoverageDto> {
+    return this.lessons.coverage(q.schoolId, q.academicYearId, contextOf(tenant, req), { cursor: q.cursor, limit: q.limit });
   }
 }

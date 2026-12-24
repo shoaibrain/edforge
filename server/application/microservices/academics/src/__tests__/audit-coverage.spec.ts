@@ -22,6 +22,8 @@ import { StudentsService } from '../students/students.service';
 import { StudentMergeService } from '../students/student-merge.service';
 import { ApprovalsController } from '../approvals/approvals.controller';
 import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
+import { IncidentsController } from '../incidents/incidents.controller';
+import { IncidentsService } from '../incidents/incidents.service';
 
 /**
  * ACAD-10.B01 (#1266.1) — every academic write on the audit list reaches the
@@ -48,6 +50,13 @@ interface Covered {
 
 const SRC = path.join(__dirname, '..');
 const covered: Covered[] = [
+  // incidents (#2419): report, edit, note, close, tell the family, the family's acknowledgement
+  { controller: IncidentsController, handler: 'create', service: IncidentsService, method: 'create', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_REPORTED'] },
+  { controller: IncidentsController, handler: 'update', service: IncidentsService, method: 'update', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_EDITED'] },
+  { controller: IncidentsController, handler: 'addNote', service: IncidentsService, method: 'addNote', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_NOTE_ADDED', 'INCIDENT_CORRECTED'] },
+  { controller: IncidentsController, handler: 'close', service: IncidentsService, method: 'close', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_CLOSED'] },
+  { controller: IncidentsController, handler: 'tellFamily', service: IncidentsService, method: 'tellFamily', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_FAMILY_TOLD'] },
+  { controller: IncidentsController, handler: 'acknowledge', service: IncidentsService, method: 'acknowledge', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_FAMILY_ACKNOWLEDGED'] },
   // Today nudges (#1601)
   { controller: ApprovalsController, handler: 'nudge', service: ApprovalsNudgesService, method: 'nudgeMarks', file: 'approvals/approvals-nudges.service.ts', actions: ['TODAY_NUDGE_SENT'] },
   // grade records, finalize and unfinalize
@@ -79,6 +88,7 @@ const covered: Covered[] = [
   { controller: EnrollmentController, handler: 'markNoShow', service: EnrollmentService, method: 'markNoShow', file: 'enrollment/enrollment.service.ts', actions: ['STUDENT_NO_SHOW'] },
   { controller: AdmissionsController, handler: 'admit', service: AdmissionsService, method: 'admit', file: 'students/admissions.service.ts', actions: [] },
   { controller: StudentsController, handler: 'mergeStudents', service: StudentMergeService, method: 'merge', file: 'students/student-merge.service.ts', actions: ['STUDENT_MERGED'] },
+  { controller: StudentsController, handler: 'dismissDuplicate', service: StudentsService, method: 'dismissDuplicate', file: 'students/students.service.ts', actions: ['STUDENT_DUPLICATE_DISMISSED'] },
   { controller: StudentsController, handler: 'setTestRecord', service: StudentsService, method: 'setTestRecord', file: 'students/students.service.ts', actions: ['STUDENT_TEST_RECORD_MARKED'] },
   // grading policy changes
   { controller: GradingPolicyController, handler: 'createGradingPolicy', service: GradingPolicyService, method: 'createGradingPolicy', file: 'grades/grading-policy.service.ts', actions: ['GRADING_POLICY_CREATED'] },
@@ -112,7 +122,7 @@ const exempt: Record<string, string> = {
   'StudentsController.undoGenericImport': 'undo of an import job; each removal is the one-student removal (deleteStudent, exempt above) and each enrollment it ends goes through withdrawStudent',
 };
 
-const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController, ApprovalsController];
+const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController, ApprovalsController, IncidentsController];
 const WRITES = new Set([RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE]);
 // The day-state writer (#1658) audits every transaction it commits (attendance-day-writer.spec.ts).
 const WRITER = /this\.(audit|auditService\(\)|academicAudit\(\))\.(commit|put|update|transact)\(|AttendanceDayWriter\(this\.dynamoDBClient, this\.audit\)/;

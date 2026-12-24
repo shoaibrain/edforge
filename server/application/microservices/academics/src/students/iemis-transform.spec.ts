@@ -7,23 +7,23 @@ function baseRow(overrides: Partial<IemisRow> = {}): IemisRow {
     'S.N': 1,
     'IEMIS Code': '170840012',
     'Current School': 'Saraswati English Boarding School',
-    'Student Id': '1708400128000841',
-    'FullName': 'Roshani Khatun',
+    'Student Id': '1708400129999001',
+    'FullName': 'Mira Lamsal',
     'Gender': 'Female',
-    'Father Name': 'Habib Rain',
-    'Mother Name': 'Kuresha Khatun',
+    'Father Name': 'Ramesh Lamsal',
+    'Mother Name': 'Sita Lamsal',
     'CurrentClass': '2',
     'Section': '',
     'Year': '2082',
-    'Permanent Address': 'Kshireshwarnath-9, Dhanusha',
-    'Temporary Address': 'Kshireshwarnath-9, Dhanusha',
+    'Permanent Address': 'Ramnagar-9, Dhanusha',
+    'Temporary Address': 'Ramnagar-9, Dhanusha',
     'DOB': '2072-3-13',
     'Is Transferred': 'No',
     'Mother Tongue': 'Nepali',
     'Disability Type': 'No Disability',
     'Age': 10,
-    'Guardian Name': 'Sahil Safi',
-    'Guardian Contact Number': '9825851510',
+    'Guardian Name': 'Hari Thapa',
+    'Guardian Contact Number': '9800000001',
     ...overrides,
   };
 }
@@ -38,12 +38,12 @@ describe('transformIemisRow — happy path', () => {
 
     expect(result.row).toBe(1);
     expect(result.dto).not.toBeNull();
-    expect(result.emisStudentId).toBe('1708400128000841');
-    expect(result.dto!.firstName).toBe('Roshani');
-    expect(result.dto!.lastName).toBe('Khatun');
+    expect(result.emisStudentId).toBe('1708400129999001');
+    expect(result.dto!.firstName).toBe('Mira');
+    expect(result.dto!.lastName).toBe('Lamsal');
     expect(result.dto!.gender).toBe('female');
     expect(result.dto!.currentGradeLevel).toBe('2');
-    expect(result.dto!.emisStudentId).toBe('1708400128000841');
+    expect(result.dto!.emisStudentId).toBe('1708400129999001');
     expect(result.dto!.schoolId).toBe(SAMPLE_SCHOOL_UUID);
     expect(result.findings.filter((f) => f.level === 'error')).toHaveLength(0);
   });
@@ -81,7 +81,7 @@ describe('transformIemisRow — happy path', () => {
     expect(result.dto!.guardians![2].relationship).toBe('guardian');
     expect(result.dto!.guardians![0].isPrimary).toBe(true);
     expect(result.dto!.guardians![1].isPrimary).toBe(false);
-    expect(result.dto!.guardians![2].phone).toBe('9825851510');
+    expect(result.dto!.guardians![2].phone).toBe('9800000001');
   });
 });
 
@@ -145,27 +145,27 @@ describe('transformIemisRow — data quality edge cases', () => {
 
   it('ALL CAPS names are normalized to Title Case', () => {
     const result = transformIemisRow(
-      baseRow({ 'FullName': 'ROSHANI KHATUN' }),
+      baseRow({ 'FullName': 'MIRA LAMSAL' }),
       1,
       { archetype: 'PABSON', schoolId: SAMPLE_SCHOOL_UUID },
     );
-    expect(result.dto!.firstName).toBe('Roshani');
-    expect(result.dto!.lastName).toBe('Khatun');
+    expect(result.dto!.firstName).toBe('Mira');
+    expect(result.dto!.lastName).toBe('Lamsal');
   });
 
   it('whitespace on every field does not change semantics', () => {
     const result = transformIemisRow(
       baseRow({
-        'FullName': '   Roshani   Khatun   ',
-        'Student Id': '  1708400128000841  ',
+        'FullName': '   Mira   Lamsal   ',
+        'Student Id': '  1708400129999001  ',
         'Gender': '  Female  ',
       }),
       1,
       { archetype: 'PABSON', schoolId: SAMPLE_SCHOOL_UUID },
     );
-    expect(result.dto!.firstName).toBe('Roshani');
-    expect(result.dto!.lastName).toBe('Khatun');
-    expect(result.emisStudentId).toBe('1708400128000841');
+    expect(result.dto!.firstName).toBe('Mira');
+    expect(result.dto!.lastName).toBe('Lamsal');
+    expect(result.emisStudentId).toBe('1708400129999001');
     expect(result.dto!.gender).toBe('female');
   });
 
@@ -308,15 +308,15 @@ describe('transformIemisRow — combined-band warning (Sprint C3 / BUG-S7)', () 
       'IEMIS Code': '170840012',
       'Current School': 'Saraswati English Boarding School',
       'Student Id': '9876543218200020',
-      'FullName': 'Aaditya Kumar Yadav',
+      'FullName': 'Arjun Kumar Gurung',
       'Gender': 'Male',
-      'Father Name': 'Hem Shankar Sah',
-      'Mother Name': 'Rukmani Devi Sah',
+      'Father Name': 'Gopal Prasad Gurung',
+      'Mother Name': 'Kamala Devi Gurung',
       'CurrentClass': currentClass,
       'Section': '',
       'Year': '2082',
-      'Permanent Address': 'Kshireshwarnath-5, Dhanusha',
-      'Temporary Address': 'Kshireshwarnath-5, Dhanusha',
+      'Permanent Address': 'Ramnagar-5, Dhanusha',
+      'Temporary Address': 'Ramnagar-5, Dhanusha',
       'DOB': '2076-01-01',
       'Is Transferred': 'No',
       'Mother Tongue': 'Nepali',
@@ -624,11 +624,11 @@ describe('transformIemisRow — Sprint D0a.2 Ed-Fi descriptor fields (ENG-2)', (
     // fields (firstName, lastName, dateOfBirth, gender, currentGradeLevel,
     // emisStudentId, guardians, contactInfo).
     const result = transformIemisRow(baseRow(), 1, baseOpts);
-    expect(result.dto!.firstName).toBe('Roshani');
-    expect(result.dto!.lastName).toBe('Khatun');
+    expect(result.dto!.firstName).toBe('Mira');
+    expect(result.dto!.lastName).toBe('Lamsal');
     expect(result.dto!.gender).toBe('female');
     expect(result.dto!.currentGradeLevel).toBe('2');
-    expect(result.dto!.emisStudentId).toBe('1708400128000841');
+    expect(result.dto!.emisStudentId).toBe('1708400129999001');
     expect(result.dto!.guardians).toHaveLength(3);
   });
 });
