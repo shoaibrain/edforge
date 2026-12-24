@@ -5,7 +5,7 @@ import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities';
 import { TransportService } from './transport.service';
-import { AssignTransportDto, CreateRouteDto, CreateVehicleDto, TransportSchoolQueryDto, UpdateRouteDto, UpdateVehicleDto } from './transport.dto';
+import { AssignTransportDto, CreateRouteDto, CreateVehicleDto, TransportRidersQueryDto, TransportSchoolQueryDto, UpdateRouteDto, UpdateVehicleDto } from './transport.dto';
 
 /** #1935 (C4.2, slice 1) — vehicles, routes and riders; every route answers 409 TRANSPORT_DISABLED until `acadTransport` is on. */
 @Controller('academics/transport')
@@ -57,8 +57,9 @@ export class TransportController {
 
   @Get('routes/:routeId/riders')
   @RequirePermission({ resource: 'transport', action: 'view' })
-  riders(@Param('routeId', ParseUUIDPipe) routeId: string, @Query() q: TransportSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
-    return this.transport.riders(q.schoolId, routeId, contextOf(t, req));
+  riders(@Param('routeId', ParseUUIDPipe) routeId: string, @Query() q: TransportRidersQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    const { schoolId, ...filters } = q;
+    return this.transport.riders(schoolId, routeId, contextOf(t, req), filters);
   }
 
   @Get('assignments/:studentId')

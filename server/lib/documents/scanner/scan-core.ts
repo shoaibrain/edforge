@@ -22,9 +22,19 @@ export function isMessageAttachment(key: string): boolean {
   return /^tenants\/[^/]+\/documents\/messages\//.test(key);
 }
 
-/** The tags an object gets for a scan result: the result itself, plus the lifecycle tag for a message attachment. */
+/**
+ * #2372: a file announced before its conversation exists sits under documents/messages/<school>/drafts/. Sending it
+ * copies it under the conversation, so the bytes left here are tagged to go after 7 days, sent or not.
+ */
+export const MESSAGE_DRAFT_LIFECYCLE = 'conv-drafts';
+export function isMessageDraft(key: string): boolean {
+  return /^tenants\/[^/]+\/documents\/messages\/[^/]+\/drafts\//.test(key);
+}
+
+/** The tags an object gets for a scan result: the result itself, plus the lifecycle tag for a message attachment or draft. */
 export function tagSetFor(key: string, scan: string): Array<{ Key: string; Value: string }> {
-  return [{ Key: SCAN_TAG_KEY, Value: scan }, ...(isMessageAttachment(key) ? [{ Key: LIFECYCLE_TAG_KEY, Value: MESSAGE_ATTACHMENT_LIFECYCLE }] : [])];
+  const lifecycle = isMessageDraft(key) ? MESSAGE_DRAFT_LIFECYCLE : isMessageAttachment(key) ? MESSAGE_ATTACHMENT_LIFECYCLE : undefined;
+  return [{ Key: SCAN_TAG_KEY, Value: scan }, ...(lifecycle ? [{ Key: LIFECYCLE_TAG_KEY, Value: lifecycle }] : [])];
 }
 
 /** The same tags as an x-amz-tagging string, with any extra pairs (for a PutObject). */

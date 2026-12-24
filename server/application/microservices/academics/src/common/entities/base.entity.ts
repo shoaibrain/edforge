@@ -627,6 +627,11 @@ export const EntityKeyBuilder = {
     warnIfMissing('conversationAttachment', { schoolId, conversationId, attachmentId });
     return `CONV_ATT#${schoolId}#${conversationId}#${attachmentId}`;
   },
+  /** #2372 — a file announced by a party before the conversation exists; bound to it by the start that names it. */
+  conversationDraftAttachment: (schoolId: string, party: string, attachmentId: string): string => {
+    warnIfMissing('conversationDraftAttachment', { schoolId, party, attachmentId });
+    return `CONV_DRAFT_ATT#${schoolId}#${party}#${attachmentId}`;
+  },
   /** #1798 — a staff member who reads the school office inbox: they are pushed when a family writes. ttl 30 days from their last visit. */
   officeWatch: (schoolId: string, staffId: string): string => {
     warnIfMissing('officeWatch', { schoolId, staffId });
