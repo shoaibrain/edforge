@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
@@ -7,6 +7,7 @@ import {
   submitGuardianFormResponseSchema,
   updateGuardianFormSchema,
   type GuardianFormListDto,
+  type GuardianFormRemindResultDto,
   type GuardianFormResponseDto,
   type GuardianFormResponsesListDto,
   type GuardianFormStudentResponseDto,
@@ -23,6 +24,7 @@ import {
 } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
 import { GuardianFormsService } from './guardian-forms.service';
+import { GuardianFormRemindService } from './guardian-form-remind.service';
 
 function contextOf(tenant: TenantContext, req: Request): RequestContext {
   return {
@@ -43,7 +45,7 @@ function contextOf(tenant: TenantContext, req: Request): RequestContext {
 @Controller('academics/forms')
 @UseGuards(JwtAuthGuard)
 export class GuardianFormsController {
-  constructor(private readonly forms: GuardianFormsService) {}
+  constructor(private readonly forms: GuardianFormsService, private readonly reminders: GuardianFormRemindService) {}
 
   /** GET /academics/forms?schoolId=&from= */
   @Get()
@@ -85,6 +87,15 @@ export class GuardianFormsController {
   @RequirePermission({ resource: 'students', action: 'view' })
   async listResponses(@Param('formId') formId: string, @Query() q: GuardianFormResponsesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<GuardianFormResponsesListDto> {
     return this.forms.listResponses(q.schoolId, formId, q, contextOf(tenant, req));
+  }
+
+  /** POST /academics/forms/:formId/remind?schoolId= — #2421: remind the guardians who have not answered, once a school day each. */
+  @Post(':formId/remind')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async remind(@Param('formId') formId: string, @Query() q: GuardianFormSchoolQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<GuardianFormRemindResultDto> {
+    return this.reminders.remind(q.schoolId, formId, contextOf(tenant, req));
   }
 
   /** GET /academics/forms/:formId/responses/:studentId?schoolId= */
