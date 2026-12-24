@@ -45,6 +45,34 @@ export const updateResidenceSchema = createResidenceSchema
   .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to change' });
 export type UpdateResidenceDto = z.infer<typeof updateResidenceSchema>;
 
+export const RESIDENCE_ROOM_SIDES = ['left', 'right'] as const;
+export const RESIDENCE_ROOM_RULES = ['gender', 'gradeLevel'] as const;
+export const RESIDENCE_ROOM_RULE_WARNINGS = ['ROOM_RULE_MISMATCH', 'ROOM_RULE_UNKNOWN'] as const;
+
+/**
+ * #2440 — where a room sits, who it suits and why it is out of use; behind
+ * `acadResidenceRoomRules`. A room that suits someone else is a warning when
+ * a bed is given, never a refusal. Grade levels are the school's own codes.
+ * On a save, null clears a field and leaving it out keeps what the room has.
+ */
+const residenceRoomRuleFields = {
+  floor: z.string().trim().min(1).max(40).nullable().optional(),
+  /** Its place along the corridor: which side, and the order from the stairs or entrance. */
+  position: z.object({ side: z.enum(RESIDENCE_ROOM_SIDES).optional(), order: z.number().int().min(0).max(999) }).nullable().optional(),
+  /** `gender` is judged like the residence's `restrictedTo`, on the student's gender. */
+  suits: z.object({
+    gender: genderSchema.optional(),
+    gradeLevels: z.array(z.string().trim().min(1).max(40)).min(1).max(20).optional(),
+  }).refine((v) => v.gender !== undefined || v.gradeLevels !== undefined, { message: 'Say who the room suits' }).nullable().optional(),
+  /**
+   * Saving it sets the room's status to maintenance. `until` is for display
+   * only: the room is back in use when it is saved as available, never by
+   * itself on that date. A save with status available and no `outOfUse`
+   * clears it.
+   */
+  outOfUse: z.object({ reason: z.string().trim().min(1).max(200), until: dateSchema.optional() }).nullable().optional(),
+};
+
 export const saveResidenceRoomSchema = z.object({
   name,
   /** Bed (place) labels in the room, unique within it. */
@@ -54,6 +82,7 @@ export const saveResidenceRoomSchema = z.object({
     .max(RESIDENCE_ROOM_MAX_BEDS)
     .refine((b) => new Set(b.map((x) => x.toUpperCase())).size === b.length, { message: 'Bed labels must be unique in the room' }),
   status: z.enum(RESIDENCE_ROOM_STATUSES).default('available'),
+  ...residenceRoomRuleFields,
 });
 export type SaveResidenceRoomDto = z.infer<typeof saveResidenceRoomSchema>;
 
@@ -116,6 +145,10 @@ export const residenceRoomResponseSchema = z.object({
   residenceId: z.string(),
   name: z.string(),
   status: z.enum(RESIDENCE_ROOM_STATUSES),
+  floor: z.string().optional(),
+  position: z.object({ side: z.enum(RESIDENCE_ROOM_SIDES).optional(), order: z.number().int() }).optional(),
+  suits: z.object({ gender: genderSchema.optional(), gradeLevels: z.array(z.string()).optional() }).optional(),
+  outOfUse: z.object({ reason: z.string(), until: z.string().optional() }).optional(),
   beds: z.array(z.object({
     bed: z.string(),
     residencyId: z.string().optional(),
@@ -158,10 +191,61 @@ export const residencyResponseSchema = z.object({
     /** The stay ended by a move to a residence with the same fee: the next stay carries it. */
     handedOn: z.boolean().optional(),
   }).optional(),
+  /**
+   * #2440 — on a start or move, the bed was given anyway: MISMATCH when the
+   * student does not meet the room's rule, UNKNOWN when their gender or grade
+   * could not be read to judge it.
+   */
+  warnings: z.array(z.object({
+    code: z.enum(RESIDENCE_ROOM_RULE_WARNINGS),
+    meta: z.object({ rule: z.enum(RESIDENCE_ROOM_RULES) }),
+  })).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type ResidencyResponseDto = z.infer<typeof residencyResponseSchema>;
+
+// ── Hostel fee preview (#2391) ───────────────────────────────────────────────
+
+/** A boarder's hostel fee for one billing period, worked out the way the invoice bills it. */
+export const hostelFeePreviewQuerySchema = z.object({
+  /** The academic year's name or id. */
+  academicYear: z.string().trim().min(1).max(50),
+  /** The same label an invoice carries: a month such as `2027-01` or `January 2027`, or a term name. */
+  billingPeriod: z.string().trim().min(1).max(50),
+});
+export type HostelFeePreviewQueryDto = z.infer<typeof hostelFeePreviewQuerySchema>;
+
+export const hostelFeePreviewItemSchema = z.object({
+  feeStructureId: z.string(),
+  feeName: z.string(),
+  frequency: z.string(),
+  /** The billing period's days, both ends included. */
+  period: z.object({ start: dateSchema, end: dateSchema }),
+  periodDays: z.number().int(),
+  /** Days of the period a stay covers, each day counted once. */
+  coveredDays: z.number().int(),
+  /** The covered days as date ranges inside the period. */
+  stays: z.array(z.object({ from: dateSchema, to: dateSchema })),
+  feeAmount: z.number(),
+  /** What the invoice bills for this fee: `feeAmount - discount`. */
+  amount: z.number(),
+  discount: z.number(),
+  /** The invoice that already bills this fee for the period, if any. */
+  billedOn: z.object({ invoiceId: z.string(), invoiceNumber: z.string() }).nullable(),
+});
+export type HostelFeePreviewItemDto = z.infer<typeof hostelFeePreviewItemSchema>;
+
+export const hostelFeePreviewResponseSchema = z.object({
+  studentId: z.string(),
+  academicYear: z.string(),
+  billingPeriod: z.string(),
+  currency: z.string(),
+  /** Empty when no stay touches the period. */
+  items: z.array(hostelFeePreviewItemSchema),
+  total: z.number(),
+});
+export type HostelFeePreviewResponseDto = z.infer<typeof hostelFeePreviewResponseSchema>;
 
 // ── Leave of absence (out-pass, exeat, home visit: labels only) ─────────────
 
