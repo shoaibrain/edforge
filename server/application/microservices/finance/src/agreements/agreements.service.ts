@@ -1847,11 +1847,12 @@ export class AgreementsService {
     return rows;
   }
 
-  private actor(context: RequestContext): { userId: string; email?: string; role?: string } {
+  private actor(context: RequestContext): { userId: string; email?: string; role?: string; noSecondPerson?: boolean } {
     return {
       userId: context.userId,
       ...(context.email ? { email: context.email } : {}),
       ...(context.role ? { role: context.role } : {}),
+      ...(context.noSecondPerson ? { noSecondPerson: true } : {}),
     };
   }
 
