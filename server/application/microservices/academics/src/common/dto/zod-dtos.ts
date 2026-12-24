@@ -62,6 +62,7 @@ import {
   updateSectionSchema,
   sectionFilterSchema,
   enrollStudentInSectionSchema,
+  correctSectionBeginDateSchema,
 
   // CourseOffering schemas
   createCourseOfferingSchema,
@@ -500,6 +501,7 @@ export class CreateSectionDtoZ extends createZodDto(createSectionSchema) {}
 export class UpdateSectionDtoZ extends createZodDto(updateSectionSchema) {}
 export class SectionFilterDtoZ extends createZodDto(sectionFilterSchema) {}
 export class EnrollStudentInSectionDtoZ extends createZodDto(enrollStudentInSectionSchema) {}
+export class CorrectSectionBeginDateDtoZ extends createZodDto(correctSectionBeginDateSchema) {}
 export class SectionEligibleStudentsQueryDtoZ extends createZodDto(sharedTypes.sectionEligibleStudentsQuerySchema) {}
 export class SectionRosterPdfQueryDtoZ extends createZodDto(sharedTypes.sectionRosterPdfQuerySchema) {}
 export class SectionGradeMismatchQueryDtoZ extends createZodDto(sharedTypes.sectionGradeMismatchQuerySchema) {}

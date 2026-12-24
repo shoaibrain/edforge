@@ -7,6 +7,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import { SystemMessagesService, type SystemMessageChannel } from '../messaging/system/system-messages.service';
+import { remindNotRecently } from '../messaging/system/recent-reminders';
 import { NoticeAnnouncerService } from './notice-announcer.service';
 import { MANAGER_ROLES, type NoticeEntity, type NoticeReadEntity } from './notices.service';
 
@@ -32,6 +33,7 @@ const STAFF_PAGE = 200;
 const STAFF_PAGES_MAX = 15;
 const SEND_CAP = 3000;
 const REMIND_BODY = 'Reminder: please read this notice.';
+const REMIND_ACK_BODY = 'Reminder: please read and acknowledge this notice.';
 
 /**
  * #2369 — who has and has not read a notice, by name and count, for the staff
@@ -94,6 +96,7 @@ export class NoticeReadersService {
     const date = localIsoDate(await this.identity.getTenantTimezone(context), now);
     const systemClient = this.dynamoDb.getSystemClient();
     const remindKey = EntityKeyBuilder.noticeRemind(schoolId, noticeId, date);
+    if (await academicFlagOn('acadFormRemind', context.tenantId)) return this.remindEachOnce(notice, date, context, now);
     const earlier = await this.dynamoDb.getItem<NoticeRemindEntity>(systemClient, context.tenantId, remindKey);
     if (earlier?.entityType === 'NOTICE_REMIND') return { status: 'already_sent', date, count: earlier.count };
 
@@ -133,6 +136,40 @@ export class NoticeReadersService {
     if (statuses.every((s) => s === 'duplicate')) return { status: 'already_sent', date, count };
     this.logger.log({ action: 'notices.reminded', noticeId, recipients: count });
     return { status: 'sent', date, count };
+  }
+
+  /**
+   * #2421 — with `acadFormRemind` on: everyone who has not read the notice, and
+   * when it asks for acknowledgement everyone who read it without
+   * acknowledging, each at most once a school day. The day row the readers
+   * report shows accumulates the day's count.
+   */
+  private async remindEachOnce(notice: NoticeEntity, date: string, context: RequestContext, now: Date): Promise<NoticeRemindResultDto> {
+    const { read, notRead } = await this.report(notice, context);
+    const pending = [...notRead, ...(notice.requiresAck ? read.filter((r) => !r.receipt.acknowledgedAt).map((r) => r.person) : [])];
+    const r = await remindNotRecently({ dynamoDb: this.dynamoDb, systemMessages: this.systemMessages }, {
+      tenantId: context.tenantId, userId: context.userId, kind: 'notice', refId: notice.noticeId, schoolId: notice.schoolId, date,
+      source: 'notices.reminder', category: 'notice', title: notice.title, body: notice.requiresAck ? REMIND_ACK_BODY : REMIND_BODY, link: `/notices/${notice.noticeId}`,
+      groups: [
+        { tag: 'f', parties: pending.filter((p) => p.kind !== 'staff').map((p) => p.party), channels: ['in_app', 'push'] },
+        { tag: 's', parties: pending.filter((p) => p.kind === 'staff').map((p) => p.party), channels: ['in_app'] },
+      ],
+    }, now);
+    if (r.sent > 0) {
+      const at = now.toISOString();
+      await this.audit.commit(this.dynamoDb.getSystemClient(), context, [{
+        Update: {
+          TableName: this.dynamoDb.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.noticeRemind(notice.schoolId, notice.noticeId, date) },
+          UpdateExpression: 'SET entityType = :t, noticeId = :n, schoolId = :s, #date = :d, sentAt = :at, updatedAt = :at, updatedBy = :u, '
+            + 'createdAt = if_not_exists(createdAt, :at), createdBy = if_not_exists(createdBy, :u) ADD #count :c, #version :one',
+          ExpressionAttributeNames: { '#date': 'date', '#count': 'count', '#version': 'version' },
+          ExpressionAttributeValues: { ':t': 'NOTICE_REMIND', ':n': notice.noticeId, ':s': notice.schoolId, ':d': date, ':at': at, ':u': context.userId, ':c': r.sent, ':one': 1 },
+        },
+      }], [{ schoolId: notice.schoolId, action: 'NOTICE_REMINDED', target: { type: 'notice', id: notice.noticeId }, after: { date, sent: r.sent, skipped: r.skipped } }]);
+      this.logger.log({ action: 'notices.reminded', noticeId: notice.noticeId, sent: r.sent, skipped: r.skipped });
+    }
+    return { status: r.status, date, count: r.sent, sent: r.sent, skipped: r.skipped };
   }
 
   private async authorize(schoolId: string, noticeId: string, context: RequestContext): Promise<NoticeEntity> {
