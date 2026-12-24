@@ -13,10 +13,22 @@ import { InvoicesService } from '../../invoices/invoices.service';
 import { PaymentsService } from '../../payments/payments.service';
 import { FinanceFlagGuard } from '../flags/finance-flag.guard';
 import { numberSearch } from './finance-search';
+import { isInvoiceOverdue } from '../mappers/invoice.mapper';
 
 const EMPTY: GlobalSearchGroupDto = { items: [], hasMore: false };
 
-export function invoiceRow(i: Invoice, schoolId: string): GlobalSearchRowDto {
+/** Whole days from `dueDate` to `today` (both YYYY-MM-DD). */
+export function daysBetween(dueDate: string, today: string): number {
+  return Math.round((Date.parse(`${today.slice(0, 10)}T00:00:00Z`) - Date.parse(`${dueDate.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
+}
+
+/**
+ * `today` is the school's day in the tenant's time zone. Overdue and
+ * `daysLate` both come from it, so they can never disagree with each other
+ * or depend on the reader's device clock.
+ */
+export function invoiceRow(i: Invoice, schoolId: string, today: string): GlobalSearchRowDto {
+  const overdue = isInvoiceOverdue(i, today);
   return {
     id: i.id,
     kind: 'invoice',
@@ -24,8 +36,21 @@ export function invoiceRow(i: Invoice, schoolId: string): GlobalSearchRowDto {
     title: i.invoiceNumber,
     subtitle: [i.studentName, i.status].filter(Boolean).join(' · '),
     open: { invoiceId: i.id, studentId: i.studentId },
+    invoice: {
+      ...(i.studentName && { studentName: i.studentName }),
+      ...(i.billingPeriod && { billingPeriod: i.billingPeriod }),
+      amountDue: i.amountDue,
+      currency: i.currency,
+      dueDate: i.dueDate,
+      status: i.status,
+      isOverdue: overdue,
+      ...(overdue && { daysLate: daysBetween(i.dueDate, today) }),
+    },
   };
 }
+
+/** The invoices a name search finds: the ones a family still owes on. */
+export const OPEN_INVOICE_STATUSES = ['issued', 'partially_paid', 'overdue'];
 
 export function receiptRow(p: Payment, schoolId: string): GlobalSearchRowDto {
   const subtitle = [p.studentName ?? p.payerName, p.status].filter(Boolean).join(' · ');
@@ -42,8 +67,9 @@ export function receiptRow(p: Payment, schoolId: string): GlobalSearchRowDto {
 /**
  * #2401 — the finance part of the school search: invoices and receipts by
  * number (`INV…`, `RCP…`, a prefix on GSI3), under the school-wide invoice
- * and payment lists' guards. Other text finds neither; a student's name is
- * the students group's.
+ * and payment lists' guards. Other text is a student's name or number: it
+ * finds that student's open invoices through the invoice list's own name
+ * search, and no receipts.
  */
 @Controller('finance/schools/:schoolId/search')
 @UseGuards(JwtAuthGuard, FinanceFlagGuard('acadSchoolSearch'))
@@ -76,12 +102,17 @@ export class FinanceSearchController {
     const { q, limit } = parsed.data;
     const context = buildRequestContext(tenant, req, schoolId);
     const number = numberSearch(q);
+    const readsInvoices = !number || number.kind === 'invoice';
+    const today = readsInvoices ? await this.invoicesService.schoolToday(context) : '';
 
     const [invoices, receipts] = await Promise.allSettled([
       number?.kind === 'invoice'
         ? this.invoicesService.list(schoolId, context, { invoiceNumber: number.prefix, limit })
-          .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId)), hasMore: page.hasMore }))
-        : Promise.resolve(EMPTY),
+          .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId, today)), hasMore: page.hasMore }))
+        : number
+          ? Promise.resolve(EMPTY)
+          : this.invoicesService.list(schoolId, context, { search: q, status: OPEN_INVOICE_STATUSES, limit })
+            .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId, today)), hasMore: page.hasMore })),
       number?.kind === 'receipt'
         ? this.paymentsService.listBySchool(schoolId, context, { search: number.prefix, limit })
           .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((p) => receiptRow(p, schoolId)), hasMore: page.hasMore }))

@@ -22,6 +22,8 @@ import { ACADEMICS_JOBS_QUEUE_URL_ENV } from '../students/academics-jobs-dispatc
  */
 export const FINANCE_WEBHOOKS = ['enrollment-completed', 'student-withdrawn', 'residential-fees'] as const;
 export type FinanceWebhook = (typeof FINANCE_WEBHOOKS)[number];
+/** Finance's internal reads: called inline only, never queued. */
+export type FinanceInternalRead = 'hostel-fee-preview';
 
 export interface FinanceWebhookJobMessage {
   version: 1;
@@ -80,7 +82,7 @@ export class FinanceWebhooks {
 
   /** One delivery attempt. Throws on failure; for a queued call the redelivery is the retry. */
   post(
-    webhook: FinanceWebhook,
+    webhook: FinanceWebhook | FinanceInternalRead,
     body: Record<string, unknown>,
     context: Pick<RequestContext, 'tenantId' | 'userId' | 'role' | 'jwtToken'>,
   ): Promise<unknown> {

@@ -17,6 +17,7 @@ export * from './identity-jobs';
 export * from './internal-api-key';
 export * from './optimistic-version';
 export * from './email';
+export * from './test-sink';
 export * from './opaque-cursor';
 export * from './academic-audit';
 export * from './local-date';

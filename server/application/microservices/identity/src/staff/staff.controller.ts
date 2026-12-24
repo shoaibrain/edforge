@@ -31,6 +31,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffLifecycleService } from './staff-lifecycle.service';
 import { StaffAccountService } from './staff-account.service';
 import { StaffAccessService } from './staff-access.service';
+import { StaffNamesService, type StaffNamesResponseDto } from './staff-names.service';
 import { LoginReissueService } from '../users/login-reissue.service';
 import { IdempotencyConflictError, IdempotencyService } from '../common/services/idempotency.service';
 import { staffSummary } from './staff-summary';
@@ -442,6 +443,7 @@ export class SchoolStaffController {
     private readonly staffService: StaffService,
     private readonly staffReadScope: StaffReadScopeService,
     private readonly access: StaffAccessService,
+    private readonly staffNames: StaffNamesService,
   ) {}
 
   // ============================================
@@ -479,6 +481,21 @@ export class SchoolStaffController {
     const context = this.buildContext(tenant, req);
     const page = await this.staffService.listStaffBySchool(schoolId, context, filter);
     return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
+  }
+
+  /**
+   * GET /schools/:schoolId/staff/names?ids=a,b — name and role only, for up to
+   * 50 named staff who are current staff at the school. Any active role at
+   * the school may ask, families included; checked in StaffNamesService.
+   */
+  @Get('names')
+  async staffNamesAtSchool(
+    @Param('schoolId') schoolId: string,
+    @Query('ids') ids: unknown,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StaffNamesResponseDto> {
+    return this.staffNames.names(schoolId, ids, this.buildContext(tenant, req));
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
