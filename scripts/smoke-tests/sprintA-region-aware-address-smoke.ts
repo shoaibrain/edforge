@@ -41,6 +41,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
@@ -150,6 +151,7 @@ async function main(): Promise<void> {
     phone: '9812345678',
     addresses: [NEPAL_ADDR_1],
   };
+  await requireDevTenant(BASE, TOKEN);
   const created = await call('POST', '/staff', createBody);
   check('POST /staff — 2xx', ok2xx(created.status), { status: created.status, body: created.body });
   const staffId = created.body?.staffId;

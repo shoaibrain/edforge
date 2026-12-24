@@ -19,7 +19,12 @@ const sharpFactory = jest.fn();
 // Mock sharp at the module boundary. The service does `require('sharp')`
 // lazily inside `optimize()`, so we mock the module and the require call
 // picks up our mock at call time.
-jest.mock('sharp', () => sharpFactory, { virtual: true });
+//
+// Not a `virtual` mock: sharp is installed. A Jest worker keeps each file's
+// resolved module ids across spec files, so after the runtime spec had loaded
+// the service, its `require('sharp')` no longer matched a virtual mock and the
+// real sharp ran.
+jest.mock('sharp', () => sharpFactory);
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const g = globalThis as any;

@@ -18,11 +18,13 @@ import {
   type LearnedStopTime, type TripStopTimes,
 } from './bus-tracking-rules';
 import { BusAlertsService } from './bus-alerts.service';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { addDaysUTC } from '../common/school-calendar';
 import { notRidingForStudent } from './plan-changes.service';
 import { TripEventKeys, firstNameOf, standInExpiry } from './trip-events-rules';
 import { tripEventsOn } from './trip-events-gate';
 import {
-  BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type ClearStandInDto, type GrantBusConsentDto, type LocationFix, type MyTripDto,
+  BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type ClearStandInDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type MyTripsResponseDto,
   type NotRidingEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
   type TripStopEventsDto,
 } from '@aibrains/shared-types';
@@ -75,7 +77,7 @@ export interface LiveTrip {
   helpAt?: string;
   standIn?: { vehicleId: string; label: string; registrationNumber: string };
   /** Snapshotted at the start: first name and plate only, so a family never needs a staff read. */
-  crew?: { driverFirstName?: string; plate?: string; busColour?: string };
+  crew?: { driverFirstName?: string; aideFirstName?: string; plate?: string; busColour?: string; busLabel?: string };
   ttl: number;
 }
 
@@ -187,7 +189,7 @@ export interface StudentBusView {
   trip: TripView | null;
   /** On the running trip: when the child got on and off, from the driver's card scans. */
   ride: { boardedAt?: string; droppedAt?: string } | null;
-  crew?: { driverFirstName?: string; aideFirstName?: string; plate?: string; busColour?: string } | null;
+  crew?: { driverFirstName?: string; aideFirstName?: string; plate?: string; busColour?: string; busLabel?: string } | null;
   /** #2432, with `acadTransportPlanChanges` on: the trips from today on the child is not riding. */
   notRiding?: NotRidingEntryDto[];
 }
@@ -208,6 +210,7 @@ export class BusTrackingService {
     private readonly audit: AcademicAuditService,
     private readonly identityClient: IdentityClientService,
     private readonly alerts: BusAlertsService,
+    private readonly calendar: SchoolCalendarService,
   ) {}
 
   // ── the driver's consent ────────────────────────────────────────────────
@@ -299,10 +302,14 @@ export class BusTrackingService {
         trip.standIn = { vehicleId: standInVehicle.vehicleId, label: standInVehicle.label, registrationNumber: standInVehicle.registrationNumber };
       }
       const driverFirstName = firstNameOf(await this.identityClient.getUserDisplayName(context.userId, context));
+      const aideStaffId = (await academicFlagOn('acadBusAides', context.tenantId)) ? route.aideStaffId ?? vehicle?.aideStaffId : undefined;
+      const aideFirstName = aideStaffId ? firstNameOf((await this.identityClient.staffNamesAtSchool(schoolId, [aideStaffId], context)).get(aideStaffId)) : undefined;
       trip.crew = {
         ...(driverFirstName && { driverFirstName }),
         ...(tripVehicle && { plate: tripVehicle.registrationNumber }),
         ...(tripVehicle?.busColour && { busColour: tripVehicle.busColour }),
+        ...(tripVehicle?.label && { busLabel: tripVehicle.label }),
+        ...(aideFirstName && { aideFirstName }),
       };
     }
     if (await this.stopTimesOn(context)) {
@@ -730,7 +737,7 @@ export class BusTrackingService {
    * what boarding needs: stops, riders' names and stops, the running trip and
    * its rides. No family contacts, no fees, no other bus.
    */
-  async myTrips(schoolId: string, context: RequestContext): Promise<{ items: MyTripDto[] }> {
+  async myTrips(schoolId: string, context: RequestContext): Promise<MyTripsResponseDto> {
     const client = await this.open(context);
     if (!(await academicFlagOn('acadBusAides', context.tenantId))) {
       throw new NotFoundException({ code: 'TRANSPORT_AIDES_DISABLED', message: 'Bus aides are not turned on for this school', meta: { flag: 'acadBusAides' } });
@@ -757,14 +764,21 @@ export class BusTrackingService {
       return { route, vehicle, crewRole, riders, running, rides };
     }));
     const riderIds = [...new Set(loaded.flatMap((l) => l.riders.map((r) => r.studentId)))];
-    const [students, photos] = await Promise.all([this.students(client, riderIds, context), this.photoVersions(client, schoolId, riderIds, context)]);
+    const crewIds = [...new Set(loaded.flatMap(({ route, vehicle }) => [route.driverStaffId ?? vehicle?.driverStaffId, route.aideStaffId ?? vehicle?.aideStaffId])
+      .filter((id): id is string => !!id))];
+    const [students, photos, names, today] = await Promise.all([
+      this.students(client, riderIds, context),
+      this.photoVersions(client, schoolId, riderIds, context),
+      crewIds.length ? this.identityClient.staffNamesAtSchool(schoolId, crewIds, context) : new Map<string, string>(),
+      this.today(schoolId, context),
+    ]);
     return {
       items: loaded.map(({ route, vehicle, crewRole, riders, running, rides }) => {
         const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
         return {
           routeId: route.routeId, routeName: route.name,
           vehicle: vehicle ? { vehicleId: vehicle.vehicleId, label: vehicle.label } : null,
-          crewRole, stops: route.stops,
+          crewRole, ...crewNames(names, route.driverStaffId ?? vehicle?.driverStaffId, route.aideStaffId ?? vehicle?.aideStaffId), stops: route.stops,
           riders: [...riders]
             .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId))
             .map((r) => {
@@ -785,6 +799,7 @@ export class BusTrackingService {
           })),
         };
       }),
+      ...(today && { today }),
     };
   }
 
@@ -914,6 +929,24 @@ export class BusTrackingService {
         ':start': trip.startedAt, ':empty': {}, ':by': endedBy, ':at': now.toISOString(), ':ttl': rideExpiry(trip.startedAt),
       },
     } };
+  }
+
+  /** The school's day from its calendar; absent rather than wrong when it cannot be read. */
+  private async today(schoolId: string, context: RequestContext): Promise<MyTripsResponseDto['today']> {
+    try {
+      const timeZone = await this.identityClient.getTenantTimezone(context);
+      if (!timeZone) return undefined;
+      const date = localIsoDate(timeZone);
+      const { days } = await this.calendar.range(schoolId, { from: date, to: addDaysUTC(date, 60) }, context);
+      const day = days.find((d) => d.date === date);
+      if (!day) return undefined;
+      if (day.isInstructionalDay) return { date, isSchoolDay: true };
+      const next = days.find((d) => d.date > date && d.isInstructionalDay);
+      return { date, isSchoolDay: false, ...(day.reason && { reason: day.reason }), ...(day.name && { name: day.name }), ...(next && { nextSchoolDate: next.date }) };
+    } catch (error) {
+      this.logger.warn({ action: 'transport.my_trips_day_unavailable', schoolId, error: (error as Error).message });
+      return undefined;
+    }
   }
 
   /** Left out while the switch is off, or when the school's day cannot be told. */
@@ -1134,6 +1167,12 @@ function crewRoleOf(route: TransportRoute, vehicle: TransportVehicle | null, sta
   if ((route.driverStaffId ?? vehicle?.driverStaffId) === staffId) return 'driver';
   if ((route.aideStaffId ?? vehicle?.aideStaffId) === staffId) return 'aide';
   return null;
+}
+
+function crewNames(names: Map<string, string>, driverStaffId?: string, aideStaffId?: string): { driverFirstName?: string; aideFirstName?: string } {
+  const driverFirstName = firstNameOf(driverStaffId ? names.get(driverStaffId) : undefined);
+  const aideFirstName = firstNameOf(aideStaffId ? names.get(aideStaffId) : undefined);
+  return { ...(driverFirstName && { driverFirstName }), ...(aideFirstName && { aideFirstName }) };
 }
 
 function fullName(s: Pick<Student, 'firstName' | 'middleName' | 'lastName'>): string {

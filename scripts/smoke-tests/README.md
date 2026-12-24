@@ -7,12 +7,26 @@ write data (fee structures, invoices, payments, credit notes) and do not clean
 up after themselves. Before a run, check that the token you export belongs to a
 dev-tenant user and that `SCHOOL_ID` and every other id belong to that tenant.
 
-`golden-thread-flow`, `rbac-smoke-test`, `parent-portal-smoke`,
-`identity-service-flow` and `finance-billing-flow` check this at run time: they
-read the token's tenant and exit 2 unless it is tagged `internal-dev` and
-`CONFIRM_TENANT` is its name exactly. `API_BASE_URL` has no default in any of
-them. `parent-portal-smoke` also needs `TENANT_ADMIN_TOKEN` (a TenantAdmin of
-the same tenant) for the check, since a parent token cannot read the tenant.
+Every suite here that writes checks this at run time, before its first write:
+it reads the token's tenant and stops unless it is tagged `internal-dev` (or
+`internal-dev-rehearsal`) and you have named it exactly.
+
+- Most call `requireDevTenant` (`lib/dev-tenant-guard.ts`): set `CONFIRM_TENANT`
+  to the tenant's name. The token must be able to read its own tenant (use a
+  TenantAdmin). `parent-portal-smoke` and `student-portal-smoke` also need
+  `TENANT_ADMIN_TOKEN` of the same tenant for the check, since a parent or
+  student token cannot read the tenant.
+- The wave-1, post-deploy, persona-journey, documents, scheduling and
+  term-rehearsal suites make the same check themselves and take the name in
+  their own way (a flag or an environment variable).
+- The check calls `GET /tenants/:id` on the suite's API base, so a suite pointed
+  at one local service that has no tenant route stops there.
+
+`dev-tenant-guard-coverage.spec.ts` names the scripts that need no check, with
+the reasons, and fails for a new writing script that has none:
+`npm run test:scripts -- scripts/smoke-tests`.
+
+`API_BASE_URL` has no default.
 
 Never commit a real URL, hostname, token, tenant id or school id: every value
 below comes from the environment. Tokens expire; export a fresh one per run.

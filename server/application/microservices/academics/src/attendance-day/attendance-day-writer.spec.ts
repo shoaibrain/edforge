@@ -74,7 +74,11 @@ function table({ inFlightMs = 0, auditCoverage = true }: { inFlightMs?: number; 
         if (it.Update) {
           const v = it.Update.ExpressionAttributeValues;
           const row = rows.get(it.Update.Key.entityKey)!;
-          rows.set(it.Update.Key.entityKey, { ...row, status: v[':status'], note: v[':note'], reason: v[':reason'], version: v[':next'] });
+          const next: Row = { ...row, status: v[':status'], note: v[':note'], reason: v[':reason'], version: v[':next'] };
+          if (':aer' in v) next.attendanceEventReason = v[':aer'];
+          if (':excused' in v) next.excused = v[':excused'];
+          if (/REMOVE.*excused/.test(it.Update.UpdateExpression)) delete next.excused;
+          rows.set(it.Update.Key.entityKey, next);
         }
       }
     }),
@@ -530,5 +534,36 @@ describe('AttendanceDayWriter — scan station marks (#1934)', () => {
     expect(payloadHash(r, set('stu-1', 'present'))).toBe(
       require('crypto').createHash('sha256').update(JSON.stringify([SCHOOL, 'sec-a', DATE, 'stu-1', 'set', 'present', null, null, 0, null])).digest('hex'),
     );
+  });
+});
+
+describe('AttendanceDayWriter — an excused late (#2554)', () => {
+  it('is stored beside the status, stays Tardy, and the day still counts as attended', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'late', undefined, { excused: true, reason: 'bus' })]));
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'late', excused: true, attendanceEventCategory: 'Tardy', attendanceEventReason: 'bus' });
+    expect(db.day('stu-1')).toMatchObject({ schoolDay: { status: 'present', weight: 1 } });
+    expect(db.events.at(-1)).toMatchObject({ after: expect.objectContaining({ status: 'late', excused: true }) });
+  });
+
+  it('changing only the flag is a change; a save without it keeps it; a status that is not late drops it', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'late')]));
+    expect(db.mark('sec-a', 'stu-1')).not.toHaveProperty('excused');
+
+    const [on] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [set('stu-1', 'late', 1, { excused: true })]));
+    expect(on).toMatchObject({ result: 'updated', version: 2 });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ excused: true });
+
+    const [kept] = await db.writer.write({} as never, ctx, req('sec-a', 'm3', [set('stu-1', 'late', 2)]));
+    expect(kept).toMatchObject({ result: 'unchanged', version: 2 });
+
+    const [off] = await db.writer.write({} as never, ctx, req('sec-a', 'm4', [set('stu-1', 'late', 2, { excused: false })]));
+    expect(off).toMatchObject({ result: 'updated', version: 3 });
+    expect(db.mark('sec-a', 'stu-1')).not.toHaveProperty('excused');
+
+    await db.writer.write({} as never, ctx, req('sec-a', 'm5', [set('stu-1', 'late', 3, { excused: true })]));
+    await db.writer.write({} as never, ctx, req('sec-a', 'm6', [set('stu-1', 'present', 4)]));
+    expect(db.mark('sec-a', 'stu-1')).not.toHaveProperty('excused');
   });
 });

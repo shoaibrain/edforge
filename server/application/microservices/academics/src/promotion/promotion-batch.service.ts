@@ -173,7 +173,7 @@ export class PromotionBatchService {
     }
 
     // 4. Per-enrollment: gather ResultCards + attendance% + evaluate.
-    const results: PromotionEvaluationOutput[] = [];
+    const results: PromotionEvaluationResponseDto['results'] = [];
     for (const enrollment of open) {
       const resultCards = await this.fetchTerminalResultCards(
         client,
@@ -226,7 +226,7 @@ export class PromotionBatchService {
         isFinalGrade,
       });
 
-      results.push(output);
+      results.push({ ...output, ...(enrollment.promotionHold && { held: enrollment.promotionHold }) });
     }
 
     // 5. Audit event with the suggestion-mix.

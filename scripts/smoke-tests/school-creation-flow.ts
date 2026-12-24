@@ -14,6 +14,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
@@ -65,6 +66,7 @@ async function run() {
 
   // ── Test 1: Create school with valid data ──
   console.log('\n📋 Test 1: Create school with valid schoolType/gradeRange');
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     const res = await api('post', '/schools', {
       name: `Smoke Test School ${testCode}`,

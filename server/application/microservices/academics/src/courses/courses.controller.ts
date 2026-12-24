@@ -215,7 +215,7 @@ export class CoursesController {
    * GET /academics/courses/:id/impact?schoolId=xxx
    */
   @Get(':id/impact')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'courses', action: 'view' })
   async getCourseImpact(
     @Param('id') courseId: string,

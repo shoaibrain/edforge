@@ -58,6 +58,7 @@ const ADD_KINDS_BY_ROLE: Record<string, readonly CalendarAddKind[]> = {
   VicePrincipal: ['school', 'club', 'drill', 'deadline', 'staff_meeting'],
   Accountant: ['fees'],
 };
+const ALL_ADD_KINDS: readonly CalendarAddKind[] = [...new Set(Object.values(ADD_KINDS_BY_ROLE).flat())];
 const sameEvent = (a: CalendarEvent, b: CalendarEvent) =>
   a.eventType === b.eventType && (a.description ?? '').trim().toLowerCase() === (b.description ?? '').trim().toLowerCase();
 
@@ -378,7 +379,7 @@ export class CalendarEventDetailService {
 
   /** The kinds this caller may add at the school, from their live role there. */
   private async adder(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<{ kinds: Set<CalendarAddKind>; leader: boolean }> {
-    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(ADD_KINDS_BY_ROLE.Principal), leader: true };
+    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(ALL_ADD_KINDS), leader: true };
     const roles = await this.liveRoles(client, schoolId, context);
     const kinds = new Set(roles.flatMap((r) => ADD_KINDS_BY_ROLE[r] ?? []));
     if (kinds.size === 0) {

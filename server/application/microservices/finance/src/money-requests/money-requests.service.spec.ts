@@ -213,6 +213,14 @@ describe('deciding', () => {
     expect(creditNotes.create).not.toHaveBeenCalled();
   });
 
+  it('an admin approving their own request is recorded as done without a second person', async () => {
+    const { service, creditNotes } = build(roles);
+    const admin = () => ({ ...ctx('admin-1'), role: 'TenantAdmin' });
+    const r = await service.create(S, creditNoteBody, admin());
+    await expect(service.approve(S, r.id, undefined, admin())).resolves.toMatchObject({ status: 'approved', decidedBy: 'admin-1' });
+    expect(creditNotes.create).toHaveBeenCalledWith(S, creditNoteBody.creditNote, expect.objectContaining({ noSecondPerson: true }), expect.anything());
+  });
+
   it('a principal never approves their own request', async () => {
     const { service, creditNotes } = build(roles);
     const r = await service.create(S, creditNoteBody, ctx('p-1'));

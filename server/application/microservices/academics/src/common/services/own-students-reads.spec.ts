@@ -23,7 +23,7 @@ const student = (studentId: string, guardianUserId: string) => ({
 const students = [student('class-kid', 'someone'), student('own-child', 'parent-1'), student('other-kid', 'someone-else')];
 
 function fakeDynamo() {
-  const rowFor = (studentId: string) => ({ tenantId: 't', studentId, schoolId: SCHOOL, academicYearId: YEAR, date: '2026-12-01', status: 'present', sectionId: 'sec-1', courseId: 'c-1', termId: 'term-1', numericGrade: 80, letterGrade: 'A', assignments: [] });
+  const rowFor = (studentId: string) => ({ tenantId: 't', studentId, schoolId: SCHOOL, academicYearId: YEAR, date: '2026-12-01', status: 'present', sectionId: 'sec-1', courseId: 'c-1', termId: 'term-1', numericGrade: 80, letterGrade: 'A', isFinal: true, assignments: [] });
   const named = (key: string) => students.find((s) => key.includes(s.studentId));
   return {
     getClient: jest.fn().mockResolvedValue({}),

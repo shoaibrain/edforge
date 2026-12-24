@@ -71,10 +71,11 @@ export function planSchoolDayResolution(
       ...(row.reason && { reason: row.reason }),
       ...(row.note && { note: row.note }),
     };
-    set += ', #status = :status, derivedFrom = :derived, derivedAt = :now, dayWeight = :weight';
+    set += ', #status = :status, derivedFrom = :derived, derivedAt = :now, dayWeight = :weight, halfDay = :half';
     values[':status'] = day.status;
     values[':derived'] = 'section_attendance';
     values[':weight'] = day.weight;
+    values[':half'] = day.halfDay ?? false;
     names['#status'] = 'status';
     if (sections.ownerSectionId) {
       set += ', ownerSectionId = :owner';
