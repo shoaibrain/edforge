@@ -18,6 +18,7 @@ export function examScoreEntityToDto(entity: ExamScore): ExamScoreResponseDto {
     componentScores: entity.componentScores,
     ...(entity.notTaking && { notTaking: true }),
     status: entity.status,
+    ...(entity.source && { source: entity.source }),
     correlationId: entity.correlationId,
     enteredBy: entity.enteredBy,
     enteredAt: entity.enteredAt,

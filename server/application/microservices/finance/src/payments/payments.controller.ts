@@ -19,6 +19,7 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { FamilyPayerGuard } from './family-payer.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import type { PaymentTargetKind } from './payments.service';
@@ -125,8 +126,8 @@ export class PaymentsController {
    */
   @Post('schools/:schoolId/payments/initiate-multi')
   @Idempotent()
-  @UseGuards(FinanceFlagGuard('finMultiBillPay'), PermissionGuard)
-  @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  @UseGuards(FinanceFlagGuard('finMultiBillPay'), PermissionGuard, FamilyPayerGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async initiateMultiPayment(
     @Param('schoolId') schoolId: string,
     @Body() dto: InitiateMultiPaymentDtoZ,
@@ -580,7 +581,7 @@ export class PaymentsController {
     @Req() req: Request,
   ): Promise<Payment> {
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.paymentsService.refund(schoolId, paymentId, dto, context);
+    return this.paymentsService.refundDirectly(schoolId, paymentId, dto, context);
   }
 
   // =========================================================================

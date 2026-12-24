@@ -608,9 +608,18 @@ export class GradesService {
 
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || grade.schoolId;
+    const otherSchool = !!(schoolId && grade.schoolId && grade.schoolId !== schoolId);
+    if ((!resolvedSchoolId || otherSchool) && context.role !== 'TenantAdmin') {
+      throw new NotFoundException(
+        `Grade for student ${studentId}, course ${courseId}, term ${termId} not found`,
+      );
+    }
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
-      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
+      if (
+        !(await this.dataScopeService.checkStudentInScope(scope, studentId, context)) ||
+        (scope.type === 'student' && !grade.isFinal)
+      ) {
         throw new NotFoundException(
           `Grade for student ${studentId}, course ${courseId}, term ${termId} not found`,
         );
@@ -710,6 +719,13 @@ export class GradesService {
   /**
    * Get all grades for a student in an academic year (report card / GPA)
    */
+  /** A caller reads a student's grades at a named school where the student is in their scope; a tenant admin may name none. */
+  async canReadStudentGrades(studentId: string, context: RequestContext, schoolId?: string): Promise<boolean> {
+    if (!schoolId) return context.role === 'TenantAdmin';
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    return this.dataScopeService.checkStudentInScope(scope, studentId, context);
+  }
+
   async getStudentGrades(
     studentId: string,
     academicYearId: string,
@@ -726,42 +742,36 @@ export class GradesService {
       ? `GRADE#${academicYearId}#${termId}#`
       : `GRADE#${academicYearId}#`;
 
-    const result = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI2',
-      studentId,
-      skPrefix,
-      'begins_with',
-      'tenantId = :tenantId',
-      { ':tenantId': context.tenantId },
-      undefined,
-      100,
-    );
+    const allRows = await queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI2', studentId, skPrefix, 'begins_with',
+        'tenantId = :tenantId', { ':tenantId': context.tenantId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
 
     // Row-level security: verify student is in user's data scope
-    const resolvedSchoolId = schoolId || result.items[0]?.schoolId;
-    if (resolvedSchoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
-      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
-        return []; // Out of scope — return empty for graceful degradation
-      }
+    if (!(await this.canReadStudentGrades(studentId, context, schoolId))) {
+      return []; // Out of scope — return empty for graceful degradation
     }
 
-    const dtos = result.items.map(gradeEntityToDto);
+    const atSchool = context.role === 'TenantAdmin' && !schoolId ? allRows : allRows.filter((g) => g.schoolId === schoolId);
+    // A parent or student sees marks and teacher comments only once the mark is final.
+    const family = !!schoolId && (await this.dataScopeService.resolveScope(context.userId, schoolId, context)).type === 'student';
+    const rows = family ? atSchool.filter((g) => g.isFinal) : atSchool;
+    const dtos = rows.map(gradeEntityToDto);
 
-    // Backfill null letterGrade/gpaPoints from numericGrade for stale data
-    if (dtos.some(d => d.numericGrade != null && d.letterGrade == null)) {
-      const schoolId = result.items[0]?.schoolId;
-      if (schoolId) {
-        const policy = await this.gradingPolicyService.getDefaultPolicyEntity(schoolId, context);
-        if (policy?.letterGrades?.length) {
-          for (const dto of dtos) {
-            if (dto.numericGrade != null && dto.letterGrade == null) {
-              dto.letterGrade = this.lookupLetterGrade(dto.numericGrade, policy.letterGrades);
-              dto.gpaPoints = this.lookupGpaPoints(dto.numericGrade, policy.letterGrades);
-            }
-          }
-        }
+    // Backfill null letterGrade/gpaPoints from numericGrade for stale data, by each row's own school policy
+    const policies = new Map<string, Promise<Awaited<ReturnType<GradingPolicyService['getDefaultPolicyEntity']>>>>();
+    for (const [i, dto] of dtos.entries()) {
+      const rowSchool = rows[i].schoolId;
+      if (dto.numericGrade == null || dto.letterGrade != null || !rowSchool) continue;
+      if (!policies.has(rowSchool)) policies.set(rowSchool, this.gradingPolicyService.getDefaultPolicyEntity(rowSchool, context));
+      const policy = await policies.get(rowSchool);
+      if (policy?.letterGrades?.length) {
+        dto.letterGrade = this.lookupLetterGrade(dto.numericGrade, policy.letterGrades);
+        dto.gpaPoints = this.lookupGpaPoints(dto.numericGrade, policy.letterGrades);
       }
     }
 
@@ -780,6 +790,7 @@ export class GradesService {
     courseId: string,
     termId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<GradeResponseDto> {
     this.logger.debug(
       `finalizeGrade: entry, studentId=${studentId}, courseId=${courseId}, termId=${termId}`,
@@ -799,10 +810,18 @@ export class GradesService {
       );
     }
 
-    // Write authorization: verify student is in user's data scope
-    if (grade.schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, grade.schoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+    // Write authorization: the permission was checked at the request's school,
+    // so the grade must belong to that school and its student be in scope there.
+    const gradeSchoolId = grade.schoolId || schoolId;
+    if (context.role !== 'TenantAdmin' && (!schoolId || gradeSchoolId !== schoolId)) {
+      throw new ForbiddenException('You do not have access to finalize this grade');
+    }
+    if (gradeSchoolId) {
+      const scope = await this.dataScopeService.resolveScope(context.userId, gradeSchoolId, context);
+      const inScope = grade.schoolId
+        ? this.dataScopeService.isStudentInScope(scope, studentId)
+        : await this.dataScopeService.checkStudentInScope(scope, studentId, context);
+      if (!inScope) {
         throw new ForbiddenException('You do not have access to finalize this grade');
       }
     }
@@ -887,7 +906,7 @@ export class GradesService {
       }
 
       try {
-        await this.finalizeGrade(grade.studentId, grade.courseId, grade.termId, context);
+        await this.finalizeGrade(grade.studentId, grade.courseId, grade.termId, context, schoolId);
         finalized++;
       } catch (err: any) {
         errors.push({
@@ -1147,7 +1166,9 @@ export class GradesService {
         values, undefined, limit, true, startKey,
       );
       return {
-        items: this.dataScopeService.filterByStudentScope(scope, page.items),
+        items: this.dataScopeService
+          .filterByStudentScope(scope, page.items)
+          .filter((g) => scope.type !== 'student' || g.isFinal),
         lastEvaluatedKey: decodeKey(page.lastEvaluatedKey),
       };
     });

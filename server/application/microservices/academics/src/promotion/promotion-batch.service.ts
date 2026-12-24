@@ -37,7 +37,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { getGradeIndex } from '@aibrains/shared-types';
+import { getGradeIndex, subjectPassed } from '@aibrains/shared-types';
 import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -173,7 +173,7 @@ export class PromotionBatchService {
     }
 
     // 4. Per-enrollment: gather ResultCards + attendance% + evaluate.
-    const results: PromotionEvaluationOutput[] = [];
+    const results: PromotionEvaluationResponseDto['results'] = [];
     for (const enrollment of open) {
       const resultCards = await this.fetchTerminalResultCards(
         client,
@@ -191,7 +191,7 @@ export class PromotionBatchService {
         courseScores: card.courseScores.map((cs) => ({
           courseId: cs.courseId,
           academicSubject: cs.academicSubject,
-          isPassing: cs.isPassing,
+          isPassing: subjectPassed(cs, card.result ? 'division' : 'letter'),
         })),
       }));
 
@@ -226,7 +226,7 @@ export class PromotionBatchService {
         isFinalGrade,
       });
 
-      results.push(output);
+      results.push({ ...output, ...(enrollment.promotionHold && { held: enrollment.promotionHold }) });
     }
 
     // 5. Audit event with the suggestion-mix.

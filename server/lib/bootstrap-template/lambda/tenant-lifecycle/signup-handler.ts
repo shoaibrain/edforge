@@ -198,6 +198,8 @@ export const deps: SignupDeps = {
     if (!ALERT_TOPIC_ARN) return;
     await sns.send(new PublishCommand({ TopicArn: ALERT_TOPIC_ARN, Subject: subject.slice(0, 100), Message: JSON.stringify(body, null, 2) }));
   },
+
+  testSignupEmails: (process.env.TEST_SIGNUP_EMAILS ?? '').split(',').map((e) => e.trim()).filter(Boolean),
 };
 
 export async function handler(event: EventBridgeEvent<string, { signupId?: string }>): Promise<void> {

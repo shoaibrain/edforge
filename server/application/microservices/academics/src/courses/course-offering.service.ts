@@ -70,10 +70,7 @@ export class CourseOfferingService {
 
     // Validate academic session exists via Identity service
     const identityContext = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
-    const sessionValid = await this.validateAcademicSession(dto.schoolId, dto.academicSessionId, identityContext);
-    if (!sessionValid.exists) {
-      throw new NotFoundException(`Academic session ${dto.academicSessionId} not found`);
-    }
+    const session = await this.requireAcademicSession(dto.schoolId, dto.academicSessionId, identityContext);
 
     // Check for duplicate offering (same course + session)
     await this.assertUniqueOffering(client, context.tenantId, dto.schoolId, dto.courseId, dto.academicSessionId);
@@ -90,7 +87,7 @@ export class CourseOfferingService {
         // Denormalize
         courseName: course.courseName,
         courseCode: course.courseCode,
-        sessionName: sessionValid.sessionName,
+        sessionName: session.sessionName,
         createdAt: now,
         createdBy: context.userId,
         updatedAt: now,
@@ -102,7 +99,7 @@ export class CourseOfferingService {
     await this.dynamoDBClient.putItem(client, entity);
     this.logger.debug(`createCourseOffering: courseOfferingId=${courseOfferingId}, courseId=${dto.courseId}, schoolId=${dto.schoolId} persisted`);
 
-    this.logger.log(`CourseOffering created: ${course.courseCode} in session ${sessionValid.sessionName} (${courseOfferingId})`);
+    this.logger.log(`CourseOffering created: ${course.courseCode} in session ${session.sessionName} (${courseOfferingId})`);
 
     return this.toResponse(entity);
   }
@@ -277,23 +274,26 @@ export class CourseOfferingService {
   // ============================================
 
   /**
-   * Validate academic session exists via Identity service
+   * The session from Identity. A session it answers 404 for is refused; any
+   * other lookup failure propagates, so an outage never reads as "not found".
    */
-  private async validateAcademicSession(
+  private async requireAcademicSession(
     schoolId: string,
     academicSessionId: string,
     identityContext: { userId: string; jwtToken: string; tenantId: string },
-  ): Promise<{ exists: boolean; sessionName?: string }> {
-    try {
-      const session = await this.identityClient.getAcademicSession(
-        schoolId,
-        academicSessionId,
-        identityContext as any,
-      );
-      return { exists: true, sessionName: session?.sessionName };
-    } catch {
-      return { exists: false };
+  ) {
+    const session = await this.identityClient.getAcademicSession(
+      schoolId,
+      academicSessionId,
+      identityContext as any,
+    );
+    if (!session) {
+      throw new NotFoundException({
+        code: 'ACADEMIC_SESSION_NOT_FOUND',
+        message: `Academic session ${academicSessionId} not found`,
+      });
     }
+    return session;
   }
 
   /**

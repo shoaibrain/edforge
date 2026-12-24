@@ -33,6 +33,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { trackPendingWork, decodeKey, queryEveryPage } from '@app/common-utils';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Exam } from '../common/entities/exam.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -55,6 +56,7 @@ import type {
 } from '@aibrains/shared-types';
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
+import { withPositions } from './card-positions';
 
 interface ResultCardListResult {
   items: ResultCardResponseDto[];
@@ -87,6 +89,7 @@ export class ResultCardsService {
     cardId: string,
     enrollmentId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<ResultCardResponseDto> {
     this.logger.debug(`getResultCard: cardId=${cardId} enrollmentId=${enrollmentId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -97,14 +100,17 @@ export class ResultCardsService {
       EntityKeyBuilder.resultCard(enrollmentId, cardId),
     );
 
-    if (!entity || !entity.isActive) {
+    // The card is keyed by enrollment alone, so it must belong to the school the caller was checked at.
+    const atSchool = schoolId ? entity?.schoolId === schoolId : context.role === 'TenantAdmin';
+    if (!entity || !entity.isActive || !atSchool) {
       throw new NotFoundException({
         errorCode: 'RESULT_CARD_NOT_FOUND',
         message: `ResultCard ${cardId} for enrollment ${enrollmentId} not found`,
       });
     }
 
-    return resultCardEntityToDto(entity);
+    const [positioned] = await withPositions(this.dynamoDBClient, client, context.tenantId, [entity]);
+    return resultCardEntityToDto(positioned!);
   }
 
   /**
@@ -185,8 +191,7 @@ export class ResultCardsService {
     }
 
     return {
-      items: result.items
-        .filter((e) => e.isActive)
+      items: (await withPositions(this.dynamoDBClient, client, context.tenantId, result.items.filter((e) => e.isActive)))
         .map((e) => resultCardEntityToDto(e)),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
@@ -287,7 +292,7 @@ export class ResultCardsService {
         ),
       );
 
-    return resultCardEntityToDto(entity);
+    return this.withReadPositions(resultCardEntityToDto(entity), context);
   }
 
   // ==========================================================================
@@ -299,9 +304,11 @@ export class ResultCardsService {
     enrollmentId: string,
     dto: ResultCardPublishDto,
     context: RequestContext,
+    // #2381 — the scheduled publish runs on the worker's own client (no operator token).
+    systemClient?: DynamoDBDocumentClient,
   ): Promise<ResultCardResponseDto> {
+    const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     this.logger.debug(`publishResultCard: cardId=${cardId}`);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const entity = await this.dynamoDBClient.getItem<ResultCard>(
       client,
@@ -381,8 +388,9 @@ export class ResultCardsService {
   async publishExamCards(
     dto: BulkPublishResultCardsDto,
     context: RequestContext,
+    systemClient?: DynamoDBDocumentClient,
   ): Promise<BulkPublishResultCardsResponseDto> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const exam = await this.dynamoDBClient.getItem<Exam>(
       client, context.tenantId, EntityKeyBuilder.exam(dto.schoolId, dto.examId),
     );
@@ -407,7 +415,7 @@ export class ResultCardsService {
     for (let i = 0; i < draft.length; i += 5) {
       await Promise.all(draft.slice(i, i + 5).map(async (card) => {
         try {
-          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context);
+          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, ...((systemClient ? [systemClient] : []) as [DynamoDBDocumentClient?]));
           out.published++;
         } catch (err) {
           const code = (err as { response?: { errorCode?: string } }).response?.errorCode ?? 'RESULT_PUBLISH_FAILED';
@@ -422,6 +430,22 @@ export class ResultCardsService {
   // ==========================================================================
   // Helpers
   // ==========================================================================
+
+  /**
+   * The reply to a write, with positions as a read would show them. The write
+   * stands, so a failed position read answers with the stored figures. Not used
+   * inside bulk publish, which would read the exam once per card.
+   */
+  async withReadPositions(card: ResultCardResponseDto, context: RequestContext): Promise<ResultCardResponseDto> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const [positioned] = await withPositions(this.dynamoDBClient, client, context.tenantId, [card as unknown as ResultCard]);
+      return positioned as unknown as ResultCardResponseDto;
+    } catch (err) {
+      this.logger.warn(`positions not read for card ${card.cardId}: ${(err as Error).message}`);
+      return card;
+    }
+  }
 
   /**
    * Build a DDB FilterExpression covering filter fields not already

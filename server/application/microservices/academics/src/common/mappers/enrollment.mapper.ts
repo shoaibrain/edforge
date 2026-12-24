@@ -220,3 +220,9 @@ export function createEnrollmentSummary(
     recentWithdrawals: counts.recentWithdrawals,
   };
 }
+
+/** A guardian or student reads an enrollment without the school's notes on it. */
+export function withoutStaffNotes<T extends { notes?: string; transferReason?: string }>(dto: T): T {
+  const { notes: _, transferReason: __, ...rest } = dto;
+  return rest as T;
+}

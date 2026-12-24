@@ -12,6 +12,7 @@ import {
   createSectionSchema,
   dropStudentFromSectionSchema,
   enrollStudentInSectionSchema,
+  correctSectionBeginDateSchema,
   moveStudentBetweenSectionsSchema,
   reopenSectionSchema,
   sectionRollNumbersSchema,
@@ -60,6 +61,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { SectionsService } from './sections.service';
+import type { ClassTeacherItem } from './class-teachers';
 import { SectionEnrollmentService } from './section-enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
@@ -84,6 +86,7 @@ import {
   CreateSectionDtoZ,
   UpdateSectionDtoZ,
   EnrollStudentInSectionDtoZ,
+  CorrectSectionBeginDateDtoZ,
   SectionAvailabilityQueryDtoZ,
   SectionIdentifierAvailabilityQueryDtoZ,
 } from '../common/dto/zod-dtos';
@@ -336,6 +339,31 @@ export class SectionsController {
   }
 
   /**
+   * #2376: who is class teacher of which classes; `staffId` narrows to one person.
+   * GET /academics/sections/class-teachers?schoolId&staffId&academicYearId
+   * Every staff role reads it, so no resource permission: Nurse and Accountant
+   * hold no `scheduling:view`. Declared before GET :id.
+   */
+  @Get('class-teachers')
+  @UseGuards(AcademicAggregatesStaffOnlyGuard)
+  async getClassTeachers(
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Query('staffId') staffId?: string,
+    @Query('academicYearId') academicYearId?: string,
+  ): Promise<{ academicYearId: string | null; items: ClassTeacherItem[] }> {
+    this.logger.log(`GET /academics/sections/class-teachers — schoolId=${schoolId} staffId=${staffId || '[all]'}`);
+    if (typeof schoolId !== 'string' || !schoolId) {
+      throw new BadRequestException({ code: 'INVALID_CLASS_TEACHER_QUERY', message: 'schoolId is required', meta: { fields: ['schoolId'] } });
+    }
+    return this.sectionsService.listClassTeachers(schoolId, this.buildContext(tenant, req), {
+      staffId: staffId || undefined,
+      academicYearId: academicYearId || undefined,
+    });
+  }
+
+  /**
    * Whether an identifier is free for a course this year, and the next free one.
    * GET /academics/sections/identifier-availability?schoolId&courseId&academicYearId&identifier
    * Declared before GET :id so the path is not read as a section id.
@@ -519,7 +547,7 @@ export class SectionsController {
   ): Promise<StudentSectionResponseDto> {
     this.logger.log(`POST /academics/sections/${sectionId}/students — schoolId=${schoolId} studentId=${dto.studentId}`);
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context);
+    return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context, dto.beginDate);
   }
 
   /**
@@ -539,7 +567,7 @@ export class SectionsController {
     @Req() req: Request,
   ): Promise<SectionBatchEnrollResponseDto> {
     this.logger.log(`POST /academics/sections/${sectionId}/students/batch — schoolId=${schoolId} count=${dto.studentIds.length}`);
-    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req));
+    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req), dto.beginDate);
   }
 
   /**
@@ -625,6 +653,25 @@ export class SectionsController {
   ): Promise<SectionRollNumbersResponseDto> {
     this.logger.log(`PUT /academics/sections/${sectionId}/roll-numbers — schoolId=${schoolId} items=${dto.items.length}`);
     return this.enrollmentService.setRollNumbers(sectionId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Correct when a student's place in the classroom began (school leaders).
+   * PATCH /academics/sections/:id/students/:studentId/begin-date?schoolId=xxx
+   */
+  @Patch(':id/students/:studentId/begin-date')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'delete' })
+  @StrictBody(correctSectionBeginDateSchema, 'sections.beginDate')
+  async correctBeginDate(
+    @Param('id') sectionId: string,
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: CorrectSectionBeginDateDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ sectionId: string; studentId: string; beginDate: string }> {
+    return this.enrollmentService.correctBeginDate(sectionId, schoolId, studentId, dto.beginDate, this.buildContext(tenant, req));
   }
 
   /**

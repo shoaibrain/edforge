@@ -39,6 +39,7 @@ import {
   DescribeLogGroupsCommand,
   FilterLogEventsCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ── config ─────────────────────────────────────────────────────────────────
 
@@ -154,6 +155,7 @@ async function main() {
   // ── Negative tests ──
   console.log('— Negative tests —');
 
+  await requireDevTenant(BASE_URL, ADMIN_TOKEN);
   // N1 — bad UUID on descriptor PATCH
   const n1 = await httpCall(
     'PATCH',

@@ -195,6 +195,16 @@ describe('verifyPayment for a several-bill session', () => {
     expect(h.events.publishPaymentCompleted).toHaveBeenCalledWith('tenant-1', SCHOOL, payment.paymentId, null, 4500.5, 'khalti');
   });
 
+  it('a stored split that does not sum to the payment is 409 and writes nothing', async () => {
+    const { h, payment, sessionId } = await started();
+    const applications = payment.applications.map((a: any, i: number) => (i === 0 ? { ...a, amount: a.amount - 0.01 } : a));
+    h.store.set(payment.entityKey, { ...payment, applications });
+    await expect(h.service.verifyPayment(sessionId, {}, ctx))
+      .rejects.toMatchObject({ response: { code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS } });
+    expect(h.dynamo.transactWrite).not.toHaveBeenCalled();
+    expect(h.dynamo.updateItem).not.toHaveBeenCalled();
+  });
+
   it('a repeated callback after completion writes nothing and answers the stored result', async () => {
     const { h, payment, sessionId } = await started();
     h.store.set(payment.entityKey, { ...payment, status: 'completed', receiptNumber: 'RCP-0001' });

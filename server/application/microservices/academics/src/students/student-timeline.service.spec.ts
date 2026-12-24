@@ -75,7 +75,7 @@ function makeService(opts: { years: Enrollment[]; identityYears?: Array<{ yearId
       }),
   };
   return {
-    service: new StudentTimelineService(ddb as never, identity as never),
+    service: new StudentTimelineService(ddb as never, identity as never, { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true } as never),
     ddb,
     identity,
   };

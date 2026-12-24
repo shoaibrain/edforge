@@ -1,4 +1,5 @@
 import { csvCell } from '@aibrains/shared-types';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
@@ -73,7 +74,7 @@ import {
   receiptIsAllocation,
   type ReceiptSourceLoaders,
 } from './receipt-sources';
-import { refundWouldStrandMoney } from './payment-shape';
+import { paidPerInvoice, refundWouldStrandMoney, refundedFromInvoice } from './payment-shape';
 import { resolvePaymentTargets, targetSummary, type PaymentTargetLoaders } from './payment-targets';
 import { addOpeningSettlement } from './opening-settlement';
 import { assertSplitStillFits, planMultiBillSplit, type SplitApplication } from './multi-bill-split';
@@ -84,6 +85,8 @@ import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { financeFlagOn } from '../common/flags/finance-flags';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { actDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
+import { drawerCloseKey } from './drawer-closes.service';
 import { invoiceAmountCredited, invoiceAmountDue } from '../common/utils/invoice-amounts';
 import { planCounterDiscount, type CounterDiscountPlan } from '../invoices/counter-discount';
 
@@ -3323,6 +3326,12 @@ export class PaymentsService {
     if (existing.status !== 'completed') {
       throw new BadRequestException({ code: FinanceErrors.PAYMENT_VOID_NOT_COMPLETED, message: `Cannot void a ${existing.status} payment` });
     }
+    if (await moneyRulesOn(context)) {
+      const standing = await moneyStanding(this.identityClient, schoolId, context);
+      if (standing !== 'asker' || (await this.isPastDayClose(client, schoolId, existing, context))) {
+        await actDirectly(this.identityClient, schoolId, context, 'payment_void');
+      }
+    }
 
     this.logger.log({
       action: 'payment.voiding',
@@ -3339,6 +3348,34 @@ export class PaymentsService {
     // paid exactly one invoice in full.
     const { invoiceLegs, openingLegs } = reversalLegsOf(existing);
     return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, reason, context);
+  }
+
+  /**
+   * #2357 — a payment is past the day's close once its school-local day has
+   * ended, or once the cashier who took it closed their drawer for that day.
+   */
+  async isPastDayClose(client: any, schoolId: string, payment: PaymentEntity, context: RequestContext): Promise<boolean> {
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    const at = new Date(payment.paidAt || payment.createdAt);
+    if (Number.isNaN(at.getTime())) return true;
+    const day = localIsoDate(timeZone, at);
+    if (day < localIsoDate(timeZone)) return true;
+    if (!payment.createdBy) return false;
+    const close = await this.dynamoDBClient.getItem(client, context.tenantId, drawerCloseKey(schoolId, day, payment.createdBy));
+    return !!close;
+  }
+
+  /** #2357 — the refund route that skips the request: the principal only, while finMoneyApprovals is on. */
+  async refundDirectly(
+    schoolId: string,
+    paymentId: string,
+    dto: CreateRefundWithModeDto,
+    context: RequestContext,
+  ): Promise<Payment> {
+    if (await moneyRulesOn(context)) {
+      await actDirectly(this.identityClient, schoolId, context, 'refund');
+    }
+    return this.refund(schoolId, paymentId, dto, context);
   }
 
   /**
@@ -3375,6 +3412,12 @@ export class PaymentsService {
     }
 
     if (dto.outcome === 'bounced') {
+      if (await moneyRulesOn(context)) {
+        const standing = await moneyStanding(this.identityClient, schoolId, context);
+        if (standing !== 'asker' || (await this.isPastDayClose(client, schoolId, existing, context))) {
+          await actDirectly(this.identityClient, schoolId, context, 'cheque_bounce');
+        }
+      }
       const { invoiceLegs, openingLegs } = reversalLegsOf(existing);
       return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, dto.reason!, context, true);
     }
@@ -3806,7 +3849,7 @@ export class PaymentsService {
     const discounted = dto.discounts !== undefined
       || (dto.applications ?? []).some(a => 'invoiceId' in a && a.discounts !== undefined);
     if (!discounted) return false;
-    if (process.env.FINANCE_COUNTER_DISCOUNTS_ENABLED !== 'true') {
+    if (!(await financeSwitchOn('finCounterDiscounts', context.tenantId))) {
       throw new NotFoundException({
         code: FinanceErrors.COUNTER_DISCOUNTS_DISABLED,
         message: 'Discounts while taking a payment are not enabled.',
@@ -3932,14 +3975,20 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * `options.invoiceLegs` (#2363, from an approved refund request only, never
+   * the client) names how much each invoice gets back, so a multi-invoice
+   * payment can be refunded in part.
+   */
   async refund(
     schoolId: string,
     paymentId: string,
     dto: CreateRefundWithModeDto,
     context: RequestContext,
+    options: { invoiceLegs?: Array<{ invoiceId: string; amount: number }> } = {},
   ): Promise<Payment> {
     const priceReduced = dto.mode === 'price_reduced';
-    if (priceReduced && process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+    if (priceReduced && !(await financeSwitchOn('finChargeAdjustments', context.tenantId))) {
       throw new NotFoundException({
         code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
         message: 'Refunds that lower the charge are not enabled.',
@@ -4026,7 +4075,9 @@ export class PaymentsService {
       (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
     );
     const isMultiTargetRefund = !existing.invoiceId && refundInvoiceApps.length >= 2;
-    if (isMultiTargetRefund && cmpMoney(dto.amount, refundable) < 0) {
+    const namedLegs = options.invoiceLegs;
+    if (namedLegs) this.assertRefundLegs(existing, namedLegs, dto.amount);
+    if (isMultiTargetRefund && !namedLegs && cmpMoney(dto.amount, refundable) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED,
         message:
@@ -4057,6 +4108,7 @@ export class PaymentsService {
       status: 'completed',
       refundedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
+      ...(namedLegs ? { legs: namedLegs } : {}),
     };
     const chargeAdjustment: InvoiceAdjustment | undefined = priceReduced
       ? {
@@ -4088,7 +4140,9 @@ export class PaymentsService {
     // Every refund is ONE transaction. A payment applied to several invoices
     // or to a previous balance is refunded in full (the guards above), so its
     // legs come back whole; a single-invoice payment returns what was asked.
-    const invoiceLegs: InvoiceLeg[] = isMultiTargetRefund || isSplitPayment
+    const invoiceLegs: InvoiceLeg[] = namedLegs && !isSplitPayment
+      ? namedLegs.map(l => ({ targetType: 'invoice' as const, invoiceId: l.invoiceId, amount: l.amount }))
+      : isMultiTargetRefund || isSplitPayment
       ? refundInvoiceApps
       : [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: dto.amount }];
     const openingLegs: OpeningLeg[] = (existing.applications ?? [])
@@ -4107,6 +4161,24 @@ export class PaymentsService {
       dto.idempotencyKey ? { key: dto.idempotencyKey, hash: refundHash } : undefined,
       chargeAdjustment,
     );
+  }
+
+  /** #2363 — named legs are bills this payment paid, each within what is left on it, adding up to the refund. */
+  private assertRefundLegs(existing: PaymentEntity, legs: Array<{ invoiceId: string; amount: number }>, amount: number): void {
+    const refuse = (message: string, params: Record<string, unknown> = {}) =>
+      new BadRequestException({ code: FinanceErrors.PAYMENT_REFUND_LEGS_INVALID, message, params });
+    if (cmpMoney(sumMoney(legs, l => l.amount), amount) !== 0) {
+      throw refuse(`The bills named add up to ${sumMoney(legs, l => l.amount)}, not the refund of ${amount}.`);
+    }
+    const paid = paidPerInvoice(existing);
+    for (const leg of legs) {
+      const onBill = paid.get(leg.invoiceId);
+      if (onBill === undefined) throw refuse(`Invoice ${leg.invoiceId} was not paid by this payment.`, { invoiceId: leg.invoiceId });
+      const left = subMoney(onBill, refundedFromInvoice(existing, leg.invoiceId));
+      if (cmpMoney(leg.amount, left) > 0) {
+        throw refuse(`Only ${Math.max(left, 0)} can still be refunded from this bill.`, { invoiceId: leg.invoiceId, left: Math.max(left, 0) });
+      }
+    }
   }
 
   /**

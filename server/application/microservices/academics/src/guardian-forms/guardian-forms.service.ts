@@ -22,6 +22,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { onlyOwnClassrooms, teacherNoticesOn } from '../common/teacher-class-audience';
 
 export interface GuardianFormEntity extends BaseEntity {
   entityType: 'GUARDIAN_FORM';
@@ -71,7 +72,9 @@ type Reach = Map<string, { grade?: string; sections: Set<string> }>;
  * classrooms) and publishes it; a guardian answers once per linked child and
  * may change the answer until the due date; staff see who answered and who
  * has not. A form, or a student the caller may not see or the form is not
- * for, is 404. Off (404) until `acadGuardianForms` is on.
+ * for, is 404. Off (404) until `acadGuardianForms` is on. With
+ * `acadTeacherNotices` (#2423) a teacher also writes forms for their own
+ * classrooms only, and edits and closes their own.
  */
 @Injectable()
 export class GuardianFormsService {
@@ -84,7 +87,8 @@ export class GuardianFormsService {
 
   async create(schoolId: string, dto: CreateGuardianFormDto, context: RequestContext): Promise<GuardianFormResponseDto> {
     await this.assertOn(context);
-    await this.requireManager(schoolId, context);
+    const author = await this.requireAuthor(schoolId, context);
+    if (author.kind === 'teacher') assertTeacherAudience(dto, author.scope);
     if (dto.publish && dto.dueDate < (await this.today(context))) throw pastDue('publish');
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -120,9 +124,13 @@ export class GuardianFormsService {
 
   async update(schoolId: string, formId: string, dto: UpdateGuardianFormDto, context: RequestContext): Promise<GuardianFormResponseDto> {
     await this.assertOn(context);
-    await this.requireManager(schoolId, context);
+    const author = await this.requireAuthor(schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const form = await this.load(client, schoolId, formId, context);
+    if (author.kind === 'teacher' && form.createdBy !== context.userId) {
+      if (form.status === 'draft') throw formNotFound(formId);
+      throw new ForbiddenException({ code: 'FORM_TEACHER_OWN_ONLY', message: 'A teacher edits only the forms they wrote', meta: { formId } });
+    }
     if (form.status !== 'draft' && (dto.questions !== undefined || dto.requiresSignature !== undefined)) {
       throw new ConflictException({ code: 'FORM_QUESTIONS_LOCKED', message: 'Questions and the signature cannot change once a form is published', meta: { formId } });
     }
@@ -148,6 +156,10 @@ export class GuardianFormsService {
       throw new BadRequestException({ code: 'FORM_EMPTY', message: 'A form needs a question or a signature' });
     }
     if (status === 'published' && next.dueDate < (await this.today(context))) throw pastDue('publish');
+    // Closing or rewording stays open to a teacher who no longer teaches the classroom; reaching anyone new does not.
+    if (author.kind === 'teacher' && (dto.action === 'publish' || dto.gradeLevels !== undefined || dto.sectionIds !== undefined)) {
+      assertTeacherAudience(next, author.scope);
+    }
     next.gsi1sk = formSort(`${next.dueDate}#${formId}`);
     const action = dto.action === 'publish' ? 'FORM_PUBLISHED' : dto.action === 'close' ? 'FORM_CLOSED' : 'FORM_UPDATED';
     try {
@@ -199,7 +211,9 @@ export class GuardianFormsService {
     const live = rows.filter((f) => f.entityType === 'GUARDIAN_FORM' && f.isActive !== false && f.schoolId === query.schoolId);
     const partialFlag = partial ? { partial: true } : {};
     if (caller.kind !== 'family') {
-      return { items: live.filter((f) => caller.kind === 'manager' || f.status !== 'draft').map((f) => toDto(f)), ...partialFlag };
+      const ownDrafts = caller.kind === 'teacher' && await teacherNoticesOn(context.tenantId);
+      const shownToStaff = (f: GuardianFormEntity) => caller.kind === 'manager' || f.status !== 'draft' || (ownDrafts && f.createdBy === context.userId);
+      return { items: live.filter(shownToStaff).map((f) => toDto(f)), ...partialFlag };
     }
     const shown = live.filter((f) => f.status !== 'draft');
     const reach = shown.some((f) => f.gradeLevels || f.sectionIds) ? await this.reachOf(client, caller.studentIds, query.schoolId, context, today) : undefined;
@@ -219,7 +233,9 @@ export class GuardianFormsService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const form = await this.load(client, schoolId, formId, context);
     if (caller.kind === 'manager') return toDto(form);
-    if (form.status === 'draft') throw formNotFound(formId);
+    if (form.status === 'draft' && !(caller.kind === 'teacher' && form.createdBy === context.userId && await teacherNoticesOn(context.tenantId))) {
+      throw formNotFound(formId);
+    }
     if (caller.kind !== 'family') return toDto(form);
     const children = await this.familyAudience(client, caller, form, context);
     if (children.length === 0) throw formNotFound(formId);
@@ -376,6 +392,30 @@ export class GuardianFormsService {
     };
   }
 
+  /**
+   * #2421 — for the form writers' "remind who has not answered": the open form
+   * and the current students it is for with no answer yet. A draft, closed or
+   * past-due form is 409.
+   */
+  async unanswered(schoolId: string, formId: string, context: RequestContext): Promise<{ form: GuardianFormEntity; today: string; students: Student[] }> {
+    await this.assertOn(context);
+    if ((await this.callerFor(schoolId, context)).kind !== 'manager') {
+      throw new ForbiddenException({ code: 'FORM_MANAGERS_ONLY', message: 'Only school leaders and office staff write guardian forms' });
+    }
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const form = await this.load(client, schoolId, formId, context);
+    const today = await this.today(context);
+    if (form.status !== 'published' || form.dueDate < today) {
+      throw new ConflictException({ code: 'FORM_NOT_OPEN', message: 'Only a published form that is not past due can be reminded', meta: { formId } });
+    }
+    const answered = new Set((await queryEveryPage<FormResponseEntity>(async (startKey, pageSize) => {
+      const r = await this.dynamoDb.query<FormResponseEntity>(client, context.tenantId, EntityKeyBuilder.formResponsePrefix(schoolId, formId), undefined, undefined, undefined, pageSize, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    })).map((row) => row.studentId));
+    const students = (await this.rosterStudents(client, form, context)).filter((s) => !answered.has(s.studentId));
+    return { form, today, students };
+  }
+
   private async assertOn(context: RequestContext): Promise<void> {
     if (!(await academicFlagOn('acadGuardianForms', context.tenantId))) {
       throw new NotFoundException({ code: 'FORMS_DISABLED', message: 'Guardian forms are not turned on for this school' });
@@ -393,10 +433,12 @@ export class GuardianFormsService {
     return { kind: 'staff', scope };
   }
 
-  private async requireManager(schoolId: string, context: RequestContext): Promise<void> {
-    if ((await this.callerFor(schoolId, context)).kind !== 'manager') {
-      throw new ForbiddenException({ code: 'FORM_MANAGERS_ONLY', message: 'Only school leaders and office staff write guardian forms' });
-    }
+  /** Managers write forms; a teacher too, for their own classrooms, while `acadTeacherNotices` is on. */
+  private async requireAuthor(schoolId: string, context: RequestContext): Promise<Caller> {
+    const caller = await this.callerFor(schoolId, context);
+    if (caller.kind === 'manager') return caller;
+    if (caller.kind === 'teacher' && caller.scope.type === 'section' && await teacherNoticesOn(context.tenantId)) return caller;
+    throw new ForbiddenException({ code: 'FORM_MANAGERS_ONLY', message: 'Only school leaders and office staff write guardian forms' });
   }
 
   private async requireResponseReader(caller: Caller, formId: string): Promise<void> {
@@ -453,6 +495,10 @@ export class GuardianFormsService {
 
   /** Every current student of the school the form is for. */
   private async roster(client: DynamoDBDocumentClient, form: GuardianFormEntity, context: RequestContext): Promise<string[]> {
+    return (await this.rosterStudents(client, form, context)).map((s) => s.studentId);
+  }
+
+  private async rosterStudents(client: DynamoDBDocumentClient, form: GuardianFormEntity, context: RequestContext): Promise<Student[]> {
     const students = await queryEveryPage<Student>(async (startKey, pageSize) => {
       const r = await this.dynamoDb.queryGSI<Student>(
         client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, form.schoolId), 'STUDENT#', 'begins_with',
@@ -461,10 +507,10 @@ export class GuardianFormsService {
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     });
     const current = students.filter((s) => s.entityType === 'STUDENT' && ROSTER_STATUSES.has(s.status) && !s.mergedIntoStudentId && !s.isTestRecord);
-    if (!form.gradeLevels && !form.sectionIds) return current.map((s) => s.studentId);
+    if (!form.gradeLevels && !form.sectionIds) return current;
     const inSections = await this.sectionMembers(client, form.schoolId, form.sectionIds ?? [], context);
     const grades = new Set(form.gradeLevels ?? []);
-    return current.filter((s) => grades.has(s.currentGradeLevel) || inSections.has(s.studentId)).map((s) => s.studentId);
+    return current.filter((s) => grades.has(s.currentGradeLevel) || inSections.has(s.studentId));
   }
 
   private async sectionMembers(client: DynamoDBDocumentClient, schoolId: string, sectionIds: string[], context: RequestContext): Promise<Set<string>> {
@@ -510,6 +556,13 @@ export function validAnswers(questions: GuardianFormQuestion[], given: Record<st
     if (q.required && !entries.some(([id]) => id === q.id)) throw badAnswer('FORM_ANSWER_REQUIRED', 'This question needs an answer', q.id);
   }
   return Object.fromEntries(entries);
+}
+
+/** A teacher's form is for one or more of their own classrooms and nobody else. */
+function assertTeacherAudience(filters: Pick<GuardianFormEntity, 'gradeLevels' | 'sectionIds'>, scope: DataScope): void {
+  if (!onlyOwnClassrooms(filters, scope)) {
+    throw new ForbiddenException({ code: 'FORM_TEACHER_OWN_CLASSES_ONLY', message: 'A teacher sends forms only to the families of their own classrooms' });
+  }
 }
 
 function audienceOf(f: GuardianFormEntity, studentIds: string[], reach: Reach | undefined): string[] {

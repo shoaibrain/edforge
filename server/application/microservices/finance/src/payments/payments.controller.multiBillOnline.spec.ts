@@ -8,6 +8,7 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { PaymentsController } from './payments.controller';
 import { IDEMPOTENT_METADATA } from '../common/interceptors/idempotent.interceptor';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FamilyPayerGuard } from './family-payer.guard';
 
 const SCHOOL = '44444444-4444-4444-8444-444444444444';
 const req = { headers: { authorization: 'Bearer jwt' } } as any;
@@ -46,8 +47,9 @@ describe('POST schools/:schoolId/payments/initiate-multi', () => {
   it('is behind the finance flag guard, then the permission guard, and is idempotent', () => {
     const handler = PaymentsController.prototype.initiateMultiPayment;
     const guards = Reflect.getMetadata(GUARDS_METADATA, handler) as any[];
-    expect(guards).toHaveLength(2);
+    expect(guards).toHaveLength(3);
     expect(guards[1]).toBe(PermissionGuard);
+    expect(guards[2]).toBe(FamilyPayerGuard);
     expect(Reflect.getMetadata(IDEMPOTENT_METADATA, handler)).toBe(true);
   });
 

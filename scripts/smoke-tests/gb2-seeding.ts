@@ -30,6 +30,7 @@
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import { readFileSync } from 'fs';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
@@ -187,6 +188,7 @@ async function run() {
     process.exit(2);
   }
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   await boardExamsSeedOnEmpty();
   await examPattern();
   await curriculumDefault();

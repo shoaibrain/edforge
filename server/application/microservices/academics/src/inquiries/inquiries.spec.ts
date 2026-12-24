@@ -2,7 +2,7 @@
  * #1938 (C7, slice 1) — inquiry rules and the service's writes against a mocked table.
  */
 import { InquiryKeys, likelyDuplicates, normalisePhone, phoneMatchKey, stageChangeProblem } from './inquiry-rules';
-import { addInquiryActivitySchema, createInquirySchema, publicInquirySubmitSchema, updateInquirySchema } from '@aibrains/shared-types';
+import { addInquiryActivitySchema, createInquirySchema, inquiryActivityResponseSchema, inquiryListQuerySchema, inquiryResponseSchema, publicInquirySubmitSchema, updateInquirySchema } from '@aibrains/shared-types';
 import { InquiriesService, type Inquiry } from './inquiries.service';
 import { InquiryPublicLinkService, INQLINK_PARTITION, PUBLIC_FORM_ACTOR, hashToken } from './inquiry-public-link.service';
 import { PublicInquiriesController } from './public-inquiries.controller';
@@ -49,7 +49,11 @@ describe('rules and bodies', () => {
     expect(createInquirySchema.safeParse({ ...createBody, source: 'billboard' }).success).toBe(false);
     expect(createInquirySchema.safeParse({ ...createBody, extra: 1 }).success).toBe(false);
     expect(updateInquirySchema.safeParse({ stage: 'lost', version: 1 }).success).toBe(false);
-    expect(updateInquirySchema.safeParse({ stage: 'lost', lostReason: 'chose another school', version: 1 }).success).toBe(true);
+    expect(updateInquirySchema.safeParse({ stage: 'lost', lostReasonCode: 'fees', lostReason: 'chose another school', version: 1 }).success).toBe(true);
+    expect(updateInquirySchema.safeParse({ stage: 'lost', lostReasonCode: 'fees', version: 1 }).success).toBe(true);
+    expect(updateInquirySchema.safeParse({ stage: 'lost', lostReason: 'free text only', version: 1 }).success).toBe(true);
+    expect(updateInquirySchema.safeParse({ stage: 'lost', lostReasonCode: 'bored', version: 1 }).success).toBe(false);
+    expect(updateInquirySchema.safeParse({ stage: 'offer', lostReasonCode: 'fees', version: 1 }).success).toBe(false);
     expect(updateInquirySchema.safeParse({ stage: 'offer', lostReason: 'x', version: 1 }).success).toBe(false);
     expect(updateInquirySchema.safeParse({ stage: 'admitted', version: 1 }).success).toBe(false);
     expect(addInquiryActivitySchema.safeParse({ kind: 'call', note: '' }).success).toBe(false);
@@ -69,9 +73,10 @@ describe('InquiriesService', () => {
     const identity: any = {
       getTenantTimezone: jest.fn().mockResolvedValue(opts.timeZone === undefined ? 'Asia/Kathmandu' : opts.timeZone),
       getStaffIfExists: jest.fn().mockResolvedValue(opts.staff === false ? null : { staffId: STAFF }),
+      getUserDisplayName: jest.fn().mockResolvedValue('Jordan Miller'),
     };
     const admissions: any = { admit: jest.fn().mockResolvedValue(opts.admitResult ?? { studentId: STUDENT, studentNumber: 'S-1', enrollmentId: 'en-1', outcome: 'admitted' }) };
-    return { service: new InquiriesService(ddb, scope, audit, identity, admissions), ddb, audit, admissions };
+    return { service: new InquiriesService(ddb, scope, audit, identity, admissions), ddb, audit, admissions, identity };
   }
   const at = (iso: string) => { jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); };
   const row = { [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry() };
@@ -104,8 +109,8 @@ describe('InquiriesService', () => {
   it('update moves the stage under a version check, records why a lead was lost, and clears a field with null', async () => {
     flags({ acadInquiries: 'on' });
     const { service, audit } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ nextFollowUpOn: '2026-12-20' }) });
-    const r = await service.update(SCHOOL, INQ, { stage: 'lost', lostReason: 'Moved away', nextFollowUpOn: null, version: 3 }, ctx);
-    expect(r).toMatchObject({ stage: 'lost', lostReason: 'Moved away', version: 4 });
+    const r = await service.update(SCHOOL, INQ, { stage: 'lost', lostReasonCode: 'moved_away', lostReason: 'Moved away', nextFollowUpOn: null, version: 3 }, ctx);
+    expect(r).toMatchObject({ stage: 'lost', lostReasonCode: 'moved_away', lostReason: 'Moved away', version: 4 });
     expect(r.nextFollowUpOn).toBeUndefined();
     expect(audit.commit.mock.calls[0][2][0].Put.ExpressionAttributeValues).toEqual({ ':v': 3 });
     expect(audit.commit.mock.calls[0][3][0].action).toBe('INQUIRY_STAGE_CHANGED');
@@ -158,6 +163,7 @@ describe('InquiriesService', () => {
     flags({ acadInquiries: 'on' });
     const { service, audit, admissions } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ stage: 'offer', nextFollowUpOn: '2026-12-20' }) });
     const r = await service.admit(SCHOOL, INQ, { academicYearId: YEAR, admission }, ctx);
+    expect(r.guardianPickupToConfirm).toBe(false);
     expect(admissions.admit).toHaveBeenCalledWith(SCHOOL, YEAR, expect.objectContaining({ requestId: INQ }), expect.objectContaining({ schoolId: SCHOOL }));
     expect(r.inquiry).toMatchObject({ stage: 'admitted', admittedStudentId: STUDENT, admittedEnrollmentId: 'en-1', academicYearId: YEAR, version: 4 });
     expect(r.inquiry.nextFollowUpOn).toBeUndefined();
@@ -205,6 +211,61 @@ describe('InquiriesService', () => {
     expect(filled.admissions.admit.mock.calls[0][2]).toMatchObject({ student: { dateOfBirth: '2018-05-01', gender: 'female', currentGradeLevel: '4' }, enrollment: { gradeLevel: '4' }, family: { familyId: YEAR } });
   });
 
+  it('the list filters by source', async () => {
+    flags({ acadInquiries: 'on' });
+    const items = [inquiry({ inquiryId: 'web', source: 'website' }), inquiry({ inquiryId: 'walk' })];
+    const { service } = build({}, { queryItems: items });
+    expect((await service.list({ schoolId: SCHOOL, source: 'website' }, ctx)).items.map((i) => i.inquiryId)).toEqual(['web']);
+    expect((await service.list({ schoolId: SCHOOL }, ctx)).items).toHaveLength(2);
+    expect(inquiryListQuerySchema.safeParse({ schoolId: SCHOOL, source: 'billboard' }).success).toBe(false);
+  });
+
+  it('a lost reason survives an unrelated edit, an old free-text row still reads, and reopening clears both', async () => {
+    flags({ acadInquiries: 'on' });
+    const coded = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ stage: 'lost', lostReasonCode: 'fees', lostReason: 'Too high' }) });
+    expect(await coded.service.update(SCHOOL, INQ, { gradeSought: '4', version: 3 }, ctx)).toMatchObject({ lostReasonCode: 'fees', lostReason: 'Too high' });
+    const reopened = await coded.service.update(SCHOOL, INQ, { stage: 'visit', version: 3 }, ctx);
+    expect(reopened.lostReasonCode).toBeUndefined();
+    expect(reopened.lostReason).toBeUndefined();
+
+    const old = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ stage: 'lost', lostReason: 'Old words' }) });
+    expect(inquiryResponseSchema.parse(await old.service.get(SCHOOL, INQ, ctx))).toMatchObject({ lostReason: 'Old words' });
+    expect(await old.service.update(SCHOOL, INQ, { gradeSought: '4', version: 3 }, ctx)).toMatchObject({ lostReason: 'Old words' });
+  });
+
+  it('each note and call carries who wrote it; a name that cannot be read is left out', async () => {
+    flags({ acadInquiries: 'on' });
+    const c = build({});
+    await c.service.create({ ...createBody, note: 'Asked about the bus' }, ctx);
+    expect(c.audit.commit.mock.calls[0][2][1].Put.Item).toMatchObject({ createdBy: 'office-1', createdByName: 'Jordan Miller' });
+    const a = await build(row).service.addActivity(SCHOOL, INQ, { kind: 'call', note: 'Called back' }, ctx);
+    expect(inquiryActivityResponseSchema.parse(a)).toMatchObject({ createdByName: 'Jordan Miller', createdAt: expect.any(String) });
+
+    const unnamed = build(row);
+    (unnamed.identity.getUserDisplayName as jest.Mock).mockResolvedValue(undefined);
+    expect(await unnamed.service.addActivity(SCHOOL, INQ, { kind: 'note', note: 'x' }, ctx)).not.toHaveProperty('createdByName');
+  });
+
+  it('admit fromLead carries the guardian with relation, the source and the note taken with the inquiry', async () => {
+    flags({ acadInquiries: 'on' });
+    const lead = inquiry({ source: 'walk_in', child: { givenName: 'Ava', familyName: 'Carter', dateOfBirth: '2018-05-01', gender: 'female' }, guardian: { name: 'Mary Jane Carter', phone: '5550100200', email: 'mary@example.test', relation: 'Mum' } });
+    const activities = [
+      { createdAt: '2026-12-04T00:00:00Z', note: 'Earlier call' },
+      { createdAt: lead.createdAt, note: 'Needs the bus' },
+      { createdAt: '2026-12-05T00:00:00Z', note: 'Later call' },
+    ];
+    const { service, admissions } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: lead }, { queryItems: activities });
+    const res = await service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }, ctx);
+    const sent = admissions.admit.mock.calls[0][2];
+    expect(sent.student.guardians).toEqual([expect.objectContaining({ firstName: 'Mary Jane', lastName: 'Carter', relationship: 'mother', phone: '5550100200', email: 'mary@example.test', isPrimary: true, hasPortalAccess: false, canPickup: false })]);
+    expect(res.guardianPickupToConfirm).toBe(true);
+    expect(sent.enrollment.notes).toBe('Inquiry source: walk-in\nNeeds the bus');
+
+    const one = build({}).service.admissionFromLead(inquiry({ child: lead.child, guardian: { name: 'Mary', phone: '5550100200' } }), SCHOOL, { enrollmentDate: '2027-04-14' });
+    expect(one.student!.guardians![0]).toMatchObject({ firstName: 'Mary', lastName: 'Carter', relationship: 'guardian' });
+    expect(one.enrollment.notes).toBe('Inquiry source: walk-in');
+  });
+
   it('admit body is either the full admission or fromLead, not both and not neither', async () => {
     const { admitInquirySchema } = await import('@aibrains/shared-types');
     expect(admitInquirySchema.safeParse({ academicYearId: YEAR }).success).toBe(false);
@@ -223,7 +284,7 @@ describe('#1938 follow-up reminders', () => {
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     const audit: any = { commit: jest.fn(async () => 'committed') };
-    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), getStaffIfExists: jest.fn().mockResolvedValue({ staffId: STAFF }) };
+    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), getStaffIfExists: jest.fn().mockResolvedValue({ staffId: STAFF }), getUserDisplayName: jest.fn().mockResolvedValue(undefined) };
     const service = new InquiriesService(ddb, { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }) } as any, audit, identity, {} as any);
     return { service, audit };
   }
@@ -376,6 +437,34 @@ describe('#1938 public inquiry link', () => {
     await expect(down.svc.form(TOKEN)).rejects.toThrow('ddb down');
   });
 
+  it('a website inquiry is in Call back today and followUpsDue on the school day, with a reminder when reminders are on', async () => {
+    const key = `${INQLINK_PARTITION}|TOKEN#${hashToken(TOKEN)}`;
+    const identity = { 'SETTINGS#WORKSPACE': { regional: { defaultTimezone: 'America/Chicago' } } };
+    const now = new Date('2026-12-22T03:00:00Z');
+    flags({ ...ON, acadInquiryReminders: 'on' });
+    const on = build({ [key]: tokenRow() }, { identity });
+    await on.svc.submit(TOKEN, body, 'ip', now);
+    const items = on.audit.commit.mock.calls[0][2];
+    expect(items[0].Put.Item.nextFollowUpOn).toBe('2026-12-21');
+    expect(items[2].Put.Item).toMatchObject({ kind: INQUIRY_FOLLOW_UP, payload: { followUpOn: '2026-12-21', dueAt: '2026-12-21T14:00:00.000Z' } });
+
+    jest.useFakeTimers({ now, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const desk = new InquiriesService(
+      { getClient: jest.fn(), query: jest.fn().mockResolvedValue({ items: [items[0].Put.Item] }) } as any,
+      { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }) } as any,
+      {} as any,
+      { getTenantTimezone: jest.fn().mockResolvedValue('America/Chicago') } as any,
+      {} as any,
+    );
+    expect((await desk.list({ schoolId: SCHOOL, due: 'true', source: 'website' }, ctx)).items).toHaveLength(1);
+    expect((await desk.summary(SCHOOL, ctx)).followUpsDue).toBe(1);
+
+    flags(ON);
+    const off = build({ [key]: tokenRow() }, { identity });
+    await off.svc.submit(TOKEN, body, 'ip', now);
+    expect(off.audit.commit.mock.calls[0][2]).toHaveLength(2);
+  });
+
   it('records a website inquiry under the system actor, joins a likely duplicate, drops bots quietly and limits per caller and link', async () => {
     flags(ON);
     const key = `${INQLINK_PARTITION}|TOKEN#${hashToken(TOKEN)}`;
@@ -449,5 +538,55 @@ describe('#1938 public inquiry link', () => {
     r = res();
     await c.submit(TOKEN, body, { headers: { 'content-length': '9000' } } as any, r);
     expect(r.code).toBe(413);
+  });
+});
+
+describe('the list is paged when asked (#2584)', () => {
+  const rows = ['2026-12-01', '2026-12-03', '2026-12-02', '2026-12-03', '2026-12-04'].map((day, n) =>
+    inquiry({ inquiryId: `id-${n}`, createdAt: `${day}T00:00:00Z`, nextFollowUpOn: day, entityKey: `k${n}` }));
+
+  function build(items: Inquiry[]) {
+    flags({ acadInquiries: 'on' });
+    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn(async () => ({ items, hasMore: false })) };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: 'Principal' }) };
+    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+    return new InquiriesService(ddb, scope, {} as any, identity, {} as any);
+  }
+  const walk = async (service: InquiriesService, extra: Record<string, unknown> = {}) => {
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await service.list({ schoolId: SCHOOL, limit: 2, cursor, ...extra } as any, ctx);
+      seen.push(...page.items.map((i) => i.inquiryId));
+      cursor = page.lastEvaluatedKey;
+      expect(page.hasMore).toBe(!!cursor);
+    } while (cursor);
+    return seen;
+  };
+
+  it('without limit or cursor the answer is the whole list and nothing else', async () => {
+    const res = await build([...rows]).list({ schoolId: SCHOOL } as any, ctx);
+    expect(Object.keys(res)).toEqual(['items']);
+    expect(res.items.map((i) => i.inquiryId)).toEqual(['id-4', 'id-3', 'id-1', 'id-2', 'id-0']);
+  });
+
+  it('pages give every row once, in the same order, newest or due first', async () => {
+    expect(await walk(build([...rows]))).toEqual(['id-4', 'id-3', 'id-1', 'id-2', 'id-0']);
+    expect(await walk(build([...rows]), { due: 'true' })).toEqual(['id-0', 'id-2', 'id-1', 'id-3', 'id-4']);
+  });
+
+  it('an inquiry added between pages does not repeat a row', async () => {
+    const items = [...rows];
+    const service = build(items);
+    const first = await service.list({ schoolId: SCHOOL, limit: 2 } as any, ctx);
+    items.push(inquiry({ inquiryId: 'new', createdAt: '2026-12-09T00:00:00Z', entityKey: 'kn' }));
+    const second = await service.list({ schoolId: SCHOOL, limit: 2, cursor: first.lastEvaluatedKey } as any, ctx);
+    expect(second.items.map((i) => i.inquiryId)).toEqual(['id-1', 'id-2']);
+  });
+
+  it('a cursor this list did not give out answers 400, and the limit is bounded', async () => {
+    await expect(build([...rows]).list({ schoolId: SCHOOL, cursor: 'nonsense' } as any, ctx)).rejects.toMatchObject({ status: 400 });
+    expect(inquiryListQuerySchema.safeParse({ schoolId: SCHOOL, limit: '25' }).success).toBe(true);
+    expect(inquiryListQuerySchema.safeParse({ schoolId: SCHOOL, limit: '101' }).success).toBe(false);
   });
 });

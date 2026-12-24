@@ -83,6 +83,8 @@ export const ENDED_EMPLOYMENT: ReadonlySet<string> = new Set(['terminated', 'res
 export interface StaffResponse {
   staffId: string;
   staffUniqueId?: string;
+  /** The staff member's login, when they have one. */
+  userId?: string;
   firstName: string;
   lastSurname: string;
   email: string;
@@ -93,10 +95,12 @@ export interface StaffResponse {
   title?: string;
   /** Set when the staff member has a profile photo (R4B-6). */
   photoVersion?: string;
+  photoUrl?: string;
   schoolAssignments?: Array<{
     schoolId: string;
     isPrimary: boolean;
     role?: string;
+    endDate?: string;
   }>;
 }
 
@@ -235,6 +239,22 @@ export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
 }
 
 /** Identity's `GET /schools/:schoolId/branding` (the fields printed documents use). */
+/** #2392 — identity's staff attendance range answer, narrowed to one date and read tolerantly. */
+export function parseStaffAttendanceDay(raw: unknown, date: string): { enabled: boolean; entries: Array<{ staffId: string; status: string }> | null } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const days = Array.isArray(r.days) ? r.days : [];
+  const day = days.find((d) => !!d && typeof d === 'object' && (d as Record<string, unknown>).date === date) as Record<string, unknown> | undefined;
+  const entries = day && Array.isArray(day.entries)
+    ? day.entries.flatMap((e) => {
+      const o = (e && typeof e === 'object' ? e : {}) as Record<string, unknown>;
+      const staffId = str(o.staffId);
+      const status = str(o.status);
+      return staffId && status ? [{ staffId, status }] : [];
+    })
+    : null;
+  return { enabled: r.enabled === true, entries };
+}
+
 export interface SchoolBrandingFetchResponse {
   branding: (NonNullable<SchoolBrandingSource['branding']> & { brandingVersionId?: string }) | null;
   urls?: SchoolBrandingSource['urls'];
@@ -395,6 +415,9 @@ export class RequestScopedSchoolCache {
 
 const TENANT_TIMEZONE_TTL_MS = 5 * 60_000;
 const tenantTimezoneCache = new Map<string, { timeZone: string; at: number }>();
+
+/** Identity's cap on `GET /schools/:schoolId/staff/names`. */
+const STAFF_NAMES_PER_CALL = 50;
 
 @Injectable()
 export class IdentityClientService {
@@ -790,6 +813,21 @@ export class IdentityClientService {
     }
   }
 
+  /** #2379 — a user's display name, to sign a comment with; undefined when it cannot be read. */
+  async displayNameOf(userId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName ?? undefined;
+    } catch (error) {
+      this.logger.warn(`displayNameOf: lookup failed for ${userId}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
   /**
    * Whether `userId` is a user of the caller's tenant (CORE-3.B02). Uses the
    * intra-tenant `GET /users/:id/display-name`, which any signed-in user may
@@ -810,6 +848,21 @@ export class IdentityClientService {
       if (failure.response?.status === 404) return false;
       this.logger.warn(`userExistsInTenant: lookup failed for ${userId}: ${failure.message}`);
       throw new ServiceUnavailableException('The user could not be looked up; try again');
+    }
+  }
+
+  /** A user's display name for labelling what they wrote; undefined when unknown or unreadable. */
+  async getUserDisplayName(userId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName ?? undefined;
+    } catch (error) {
+      this.logger.warn(`getUserDisplayName: lookup failed for ${userId}: ${(error as Error).message}`);
+      return undefined;
     }
   }
 
@@ -840,6 +893,20 @@ export class IdentityClientService {
   }
 
   /**
+   * #2381 — the userIds holding `role` at the school (identity's school users
+   * list, GSI3; any role a row holds matches). Readable by TenantAdmin and the
+   * school's Principal or VicePrincipal. Up to `max` users; throws on failure.
+   */
+  async listSchoolUserIds(schoolId: string, role: string, context: RequestContext, max = 50): Promise<string[]> {
+    const response = await this.httpClient.get<{ users?: Array<{ userId?: string }> }>(
+      `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/users`,
+      { params: { role, limit: max } },
+      context,
+    );
+    return (response.data?.users ?? []).map((u) => u.userId).filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, max);
+  }
+
+  /**
    * The staffId on the caller's own identity user record. `GET /users/:id`
    * allows self-access, and every scope is resolved for the caller.
    * `failed` is set when the lookup itself failed (anything but a 404).
@@ -857,6 +924,26 @@ export class IdentityClientService {
       this.logger.warn(`Own staff link lookup failed for ${userId}: ${error.message}`);
       return { failed: true };
     }
+  }
+
+  /**
+   * Names and roles of named staff, through identity's messaging-safe
+   * `GET /schools/:schoolId/staff/names` (any role at the school may ask,
+   * families included; only current staff there come back). 50 ids a call.
+   * Throws when identity cannot answer, including while its switch is off.
+   */
+  async getStaffNames(schoolId: string, staffIds: string[], context: RequestContext): Promise<Map<string, { name: string; role?: string }>> {
+    const out = new Map<string, { name: string; role?: string }>();
+    const ids = [...new Set(staffIds)];
+    for (let i = 0; i < ids.length; i += STAFF_NAMES_PER_CALL) {
+      const response = await this.httpClient.get<{ items?: Array<{ staffId: string; name: string; role?: string }> }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/staff/names`,
+        { params: { ids: ids.slice(i, i + STAFF_NAMES_PER_CALL).join(',') } },
+        context,
+      );
+      for (const item of response.data?.items ?? []) out.set(item.staffId, { name: item.name, ...(item.role ? { role: item.role } : {}) });
+    }
+    return out;
   }
 
   /**
@@ -924,6 +1011,24 @@ export class IdentityClientService {
       this.handleError(error, 'getStaffPhoto', staffId);
       throw error;
     }
+  }
+
+  /** Names of named staff who are current at the school; empty when it cannot be read (`acadStaffNamesRead` off included). */
+  async staffNamesAtSchool(schoolId: string, staffIds: string[], context: RequestContext): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    try {
+      for (let i = 0; i < staffIds.length; i += 50) {
+        const response = await this.httpClient.get<{ items: Array<{ staffId: string; name: string }> }>(
+          `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/staff/names?ids=${staffIds.slice(i, i + 50).map(encodeURIComponent).join(',')}`,
+          {},
+          context,
+        );
+        for (const item of response.data?.items ?? []) out.set(item.staffId, item.name);
+      }
+    } catch (error) {
+      this.logger.warn(`staffNamesAtSchool: lookup failed: ${(error as Error).message}`);
+    }
+    return out;
   }
 
   /** The staff member, or null when there is none (404). Other failures throw. */
@@ -1465,6 +1570,28 @@ export class IdentityClientService {
       return { rows: parseLeaveCoverRows(response.data?.items), truncated: !!response.data?.truncated };
     } catch (error) {
       this.handleError(error, 'listApprovedLeave', schoolId);
+    }
+  }
+
+  /**
+   * #2392 — the date's staff attendance (hajiri) from identity's
+   * `GET /schools/:id/staff-attendance?from=&to=`, a leaders' read.
+   * `entries` is null when the day is not marked yet.
+   */
+  async getStaffAttendanceDay(
+    schoolId: string,
+    date: string,
+    context: RequestContext,
+  ): Promise<{ enabled: boolean; entries: Array<{ staffId: string; status: string }> | null }> {
+    try {
+      const response = await this.httpClient.get<{ enabled?: unknown; days?: unknown }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/staff-attendance?from=${encodeURIComponent(date)}&to=${encodeURIComponent(date)}`,
+        {},
+        context,
+      );
+      return parseStaffAttendanceDay(response.data, date);
+    } catch (error) {
+      this.handleError(error, 'getStaffAttendanceDay', schoolId);
     }
   }
 

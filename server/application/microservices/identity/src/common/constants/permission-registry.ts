@@ -85,6 +85,12 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'scheduling',
   },
   {
+    resource: 'calendar-events',
+    actions: ['create'],
+    description: 'Add one event to the school calendar; the service limits which kinds each role may add',
+    category: 'scheduling',
+  },
+  {
     // Scoped section classwork & attachment reads (separated from scheduling:view
     // under BE-PERM-0 so Student/Parent portals read published classwork for their
     // enrolled sections without holding broad scheduling:view).
@@ -156,6 +162,12 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'health',
   },
   {
+    resource: 'incidents',
+    actions: ['view', 'create', 'edit', 'manage'],
+    description: 'Student incidents (discipline and care); manage closes one and tells the family',
+    category: 'student-management',
+  },
+  {
     resource: 'student-portal',
     actions: ['grades', 'attendance', 'schedule', 'assignments'],
     description: 'Student self-service portal',
@@ -216,6 +228,20 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     resource: 'inquiries',
     actions: ['view', 'create', 'edit'],
     description: 'Admissions inquiries: leads, stages, follow-ups and activity (admitting a lead needs students:create)',
+    category: 'academic',
+  },
+  {
+    // #2382 — copy a grade's courses and offerings from last session into the current one.
+    resource: 'course-copy',
+    actions: ['create'],
+    description: "Copy last year's courses and offerings into the current year",
+    category: 'academic',
+  },
+  {
+    // #2403 — the crew of one bus (aide): read their own trips, enter boarding scans.
+    resource: 'transport-crew',
+    actions: ['view', 'enter'],
+    description: 'Their own bus only: trips and boarding scans',
     category: 'academic',
   },
   {

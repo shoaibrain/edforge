@@ -5,9 +5,11 @@ import type {
   StaffAttendanceEntryDto,
   StaffAttendanceRangeResponseDto,
 } from '@aibrains/shared-types';
+import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { StaffService } from '../staff/staff.service';
+import { LeaveService } from '../leave/leave.service';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { SchoolConfiguration } from '../common/entities/department.entity';
@@ -28,6 +30,8 @@ export const StaffAttendanceKeys = {
 };
 
 const MAX_RANGE_DAYS = 62;
+/** Statuses that say the person worked that day, which approved full-day leave contradicts. */
+const AT_WORK = new Set<StaffAttendanceEntryDto['status']>(['present', 'late', 'half_day']);
 const DAY_MS = 86_400_000;
 
 @Injectable()
@@ -36,6 +40,7 @@ export class StaffAttendanceService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly scope: StaffReadScopeService,
     private readonly staff: StaffService,
+    private readonly leave: LeaveService,
   ) {}
 
   /** TenantAdmin, or a Principal / VicePrincipal of the school. */
@@ -77,7 +82,9 @@ export class StaffAttendanceService {
    * Replaces the day's entries. Refused while the school has staff attendance
    * turned off, for a day after today in the tenant's time zone, for anyone
    * not on the school's staff, and (with `expectedVersion`) when someone else
-   * marked the day since the client read it.
+   * marked the day since the client read it. While `acadStaffAttendanceLeaveCheck`
+   * is on, also refused when it marks someone on approved full-day leave that
+   * day as at work (#2429).
    */
   async markDay(
     schoolId: string,
@@ -101,6 +108,9 @@ export class StaffAttendanceService {
     const strangers = [...seen].filter((id) => !onStaff.has(id));
     if (strangers.length) {
       throw new BadRequestException({ code: 'STAFF_NOT_AT_SCHOOL', message: 'Some entries are not on this school\'s staff', staffIds: strangers });
+    }
+    if (await academicFlagOn('acadStaffAttendanceLeaveCheck', context.tenantId)) {
+      await this.assertNotOnApprovedLeave(schoolId, date, dto.entries, context);
     }
 
     const at = now.toISOString();
@@ -142,6 +152,39 @@ export class StaffAttendanceService {
         });
       }
       throw err;
+    }
+  }
+
+  /**
+   * Only entries that are new, or whose status differs from the stored day,
+   * are checked: a day saved before the leave was approved (or before the
+   * switch was on) can still be re-saved for everyone else without first
+   * correcting that person. Half-day and hours leave are not refused, since
+   * the person may well have worked the rest of the day.
+   */
+  private async assertNotOnApprovedLeave(
+    schoolId: string,
+    date: string,
+    entries: StaffAttendanceEntryDto[],
+    context: RequestContext,
+  ): Promise<void> {
+    const atWork = entries.filter((e) => AT_WORK.has(e.status));
+    if (!atWork.length) return;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const stored = await this.dynamoDBClient.getItem<StaffAttendanceDay>(client, context.tenantId, StaffAttendanceKeys.day(schoolId, date));
+    const before = new Map((stored?.entries ?? []).map((e) => [e.staffId, e.status]));
+    const changed = atWork.filter((e) => before.get(e.staffId) !== e.status);
+    if (!changed.length) return;
+    const { items } = await this.leave.listSchoolLeave(schoolId, { from: date, to: date, status: 'approved' }, context);
+    // A leave row without durationType predates the field and counts whole days (calculateLeaveDays).
+    const away = new Set(items.filter((l) => (l.durationType ?? 'full_day') === 'full_day').map((l) => l.staffId));
+    const staffIds = changed.map((e) => e.staffId).filter((id) => away.has(id));
+    if (staffIds.length) {
+      throw new ConflictException({
+        code: 'STAFF_ON_APPROVED_LEAVE',
+        message: 'Some staff are on approved leave that day. Mark them on leave, or cancel the leave first.',
+        staffIds,
+      });
     }
   }
 
