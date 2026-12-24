@@ -1,18 +1,36 @@
 import { createHash } from 'crypto';
-import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { v4 as uuid } from 'uuid';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
 import { addMoney, cmpMoney, fromPaisa, subMoney, sumMoney, toPaisa } from '../common/utils/money';
 import type { TransactItem } from '../common/services/dynamodb-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { refundWouldStrandMoney } from '../payments/payment-shape';
+import { paidPerInvoice, refundWouldStrandMoney, refundedFromInvoice } from '../payments/payment-shape';
 import { PaymentsService } from '../payments/payments.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { assertMayAsk, assertMayDecide, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import type { RefundRequest, CreateRefundRequestDto } from '@aibrains/shared-types';
+
+function assertRefundRequestShape(dto: CreateRefundRequestDto): void {
+  const problem = !dto.bills
+    ? (!dto.invoiceId || dto.amount === undefined ? 'Name the bill and the amount, or send bills.' : null)
+    : dto.invoiceId
+      ? 'Send either invoiceId or bills, not both.'
+      : !dto.returnMethod
+        ? 'Say how the money goes back.'
+        : new Set(dto.bills.map(b => b.invoiceId)).size !== dto.bills.length
+          ? 'Each bill appears once.'
+          : dto.amount !== undefined && cmpMoney(dto.amount, sumMoney(dto.bills, b => b.amount)) !== 0
+            ? 'The amount must equal the bills added up.'
+            : null;
+  if (problem) throw new BadRequestException({ code: FinanceErrors.REFUND_REQUEST_SHAPE_INVALID, message: problem });
+}
 
 @Injectable()
 export class RefundsService {
@@ -22,7 +40,13 @@ export class RefundsService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly paymentsService: PaymentsService,
+    private readonly identityClient: IdentityClientService,
   ) {}
+
+  /** #2357 — while finMoneyApprovals is on, who may ask, decide and pay out. */
+  private async standing(schoolId: string, context: RequestContext) {
+    return (await moneyRulesOn(context)) ? moneyStanding(this.identityClient, schoolId, context) : null;
+  }
 
   // ---------------------------------------------------------------------------
   // Status transition validation
@@ -31,11 +55,12 @@ export class RefundsService {
   private validateTransition(current: RefundStatus, target: RefundStatus): void {
     const allowed: Record<RefundStatus, RefundStatus[]> = {
       requested: ['pending_approval'],
-      pending_approval: ['approved', 'rejected'],
+      pending_approval: ['approved', 'rejected', 'withdrawn'],
       approved: ['processing'],
       processing: ['completed'],
       completed: [],
       rejected: [],
+      withdrawn: [],
     };
     if (!allowed[current]?.includes(target)) {
       throw new BadRequestException(`Cannot transition from ${current} to ${target}`);
@@ -51,7 +76,24 @@ export class RefundsService {
     dto: CreateRefundRequestDto,
     context: RequestContext,
   ): Promise<RefundRequest> {
+    const standing = await this.standing(schoolId, context);
+    if (!standing && (dto.bills || dto.returnMethod)) {
+      throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finMoneyApprovals' } });
+    }
+    if (standing) assertMayAsk(standing, 'refund');
+    assertRefundRequestShape(dto);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const amount = dto.bills ? sumMoney(dto.bills, b => b.amount) : (dto.amount as number);
+    const invoiceId = dto.bills ? dto.bills[0].invoiceId : (dto.invoiceId as string);
+
+    const bodyHash = dto.idempotencyKey
+      ? createHash('sha256').update(JSON.stringify({ ...dto, idempotencyKey: undefined })).digest('hex')
+      : undefined;
+    const refundId = dto.idempotencyKey ? this.requestIdFor(context, schoolId, dto.idempotencyKey) : uuid();
+    if (bodyHash) {
+      const replayed = await this.replay(client, context, schoolId, refundId, bodyHash);
+      if (replayed) return replayed;
+    }
 
     // Validate payment exists and amount is within bounds
     const paymentKey = EntityKeyBuilder.payment(schoolId, dto.paymentId);
@@ -63,23 +105,23 @@ export class RefundsService {
     if (!payment) {
       throw new NotFoundException(`Payment ${dto.paymentId} not found`);
     }
-    if (dto.amount > payment.amount) {
+    if (amount > payment.amount) {
       throw new BadRequestException(
-        `Refund amount (${dto.amount}) exceeds payment amount (${payment.amount})`,
+        `Refund amount (${amount}) exceeds payment amount (${payment.amount})`,
       );
     }
     // #1879: a request is capped by what the payment can still give back:
     // its amount, less refunds already made, less requests still in flight.
     const refundedAlready = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
-    const inFlight = await this.openAmountOnPayment(schoolId, dto.paymentId, context);
-    const refundable = subMoney(subMoney(payment.amount, refundedAlready), inFlight);
-    if (cmpMoney(dto.amount, refundable) > 0) {
+    const inFlight = await this.openOnPayment(schoolId, dto.paymentId, context);
+    const refundable = subMoney(subMoney(payment.amount, refundedAlready), inFlight.total);
+    if (cmpMoney(amount, refundable) > 0) {
       throw new BadRequestException({
         code: FinanceErrors.REFUND_REQUEST_EXCEEDS_REFUNDABLE,
         message:
           `Only ${Math.max(refundable, 0)} of this payment can still be refunded `
-          + `(${refundedAlready} already refunded, ${inFlight} in other open requests). Requested ${dto.amount}.`,
-        params: { requested: dto.amount, refundable: Math.max(refundable, 0), refundedAlready, inFlight },
+          + `(${refundedAlready} already refunded, ${inFlight.total} in other open requests). Requested ${amount}.`,
+        params: { requested: amount, refundable: Math.max(refundable, 0), refundedAlready, inFlight: inFlight.total },
       });
     }
     // Refused here, not when the request is later approved: the operator
@@ -93,6 +135,16 @@ export class RefundsService {
       });
     }
 
+    const targetInvoiceIds =
+      payment.applicationInvoiceIds ??
+      (payment.applications ?? [])
+        .filter(
+          (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> =>
+            a.targetType === 'invoice',
+        )
+        .map((a) => a.invoiceId);
+    if (dto.bills) this.assertBillsFit(payment, dto.bills, inFlight.byInvoice);
+
     // EPIC-FB FB-4.5 — a multi-target family payment has studentId=null;
     // the refund request still names ONE invoice (dto.invoiceId), so
     // resolve the student from that invoice instead.
@@ -102,32 +154,24 @@ export class RefundsService {
       // (and the downstream credit note), so it must actually be one of
       // THIS payment's settled targets; otherwise a typo'd invoiceId
       // silently mis-attributes the refund to an unrelated student.
-      const targetInvoiceIds =
-        payment.applicationInvoiceIds ??
-        (payment.applications ?? [])
-          .filter(
-            (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> =>
-              a.targetType === 'invoice',
-          )
-          .map((a) => a.invoiceId);
-      if (!targetInvoiceIds.includes(dto.invoiceId)) {
+      if (!targetInvoiceIds.includes(invoiceId)) {
         throw new BadRequestException({
           code: FinanceErrors.INVALID_REFUND_TARGET,
           message:
-            `Invoice ${dto.invoiceId} is not a target of payment ${dto.paymentId}; ` +
+            `Invoice ${invoiceId} is not a target of payment ${dto.paymentId}; ` +
             "the refund must name one of the payment's settled invoices.",
           paymentId: dto.paymentId,
-          invoiceId: dto.invoiceId,
+          invoiceId,
         });
       }
 
       const invoice = await this.dynamoDBClient.getItem<{ studentId: string }>(
         client,
         context.tenantId,
-        EntityKeyBuilder.invoice(schoolId, dto.invoiceId),
+        EntityKeyBuilder.invoice(schoolId, invoiceId),
       );
       if (!invoice) {
-        throw new NotFoundException(`Invoice ${dto.invoiceId} not found`);
+        throw new NotFoundException(`Invoice ${invoiceId} not found`);
       }
       studentId = invoice.studentId;
     }
@@ -137,39 +181,100 @@ export class RefundsService {
       schoolId,
       {
         paymentId: dto.paymentId,
-        invoiceId: dto.invoiceId,
+        invoiceId,
         studentId,
-        amount: dto.amount,
+        amount,
         currency: payment.currency,
         reason: dto.reason,
+        bills: dto.bills,
+        returnMethod: dto.returnMethod,
+        bodyHash,
       },
       context.userId,
+      refundId,
     );
 
-    await this.dynamoDBClient.putItemWithAudit(
-      client,
-      entity,
-      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
-        action: 'refund_request.created',
-        subjectType: 'REFUND_REQUEST',
-        subjectId: entity.refundId,
-        schoolId,
-        studentId,
-        reason: dto.reason,
-        amount: dto.amount,
-        refs: { paymentId: dto.paymentId, invoiceId: dto.invoiceId },
-        after: { status: entity.status },
-      }, context),
-    );
+    try {
+      await this.dynamoDBClient.putItemWithAudit(
+        client,
+        entity,
+        buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+          action: 'refund_request.created',
+          subjectType: 'REFUND_REQUEST',
+          subjectId: entity.refundId,
+          schoolId,
+          studentId,
+          reason: dto.reason,
+          amount,
+          refs: { paymentId: dto.paymentId, invoiceId },
+          after: { status: entity.status },
+        }, context),
+        bodyHash ? 'attribute_not_exists(entityKey)' : undefined,
+      );
+    } catch (err) {
+      const replayed = bodyHash && (await this.replay(client, context, schoolId, refundId, bodyHash));
+      if (replayed) return replayed;
+      throw err;
+    }
 
     this.auditLogger.log(
       AuditAction.REFUND_REQUESTED,
       { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
       { type: 'REFUND_REQUEST', id: entity.refundId },
-      { schoolId, paymentId: dto.paymentId, amount: dto.amount, reason: dto.reason },
+      { schoolId, paymentId: dto.paymentId, amount, reason: dto.reason },
     );
 
     return refundRequestEntityToDto(entity);
+  }
+
+  /** #2363 — each named bill was paid by this payment and still has what is asked of it. */
+  private assertBillsFit(
+    payment: PaymentEntity,
+    bills: Array<{ invoiceId: string; amount: number }>,
+    openByInvoice: Map<string, number>,
+  ): void {
+    const paid = paidPerInvoice(payment);
+    for (const bill of bills) {
+      const onBill = paid.get(bill.invoiceId);
+      if (onBill === undefined) {
+        throw new BadRequestException({
+          code: FinanceErrors.INVALID_REFUND_TARGET,
+          message: `Invoice ${bill.invoiceId} is not a target of payment ${payment.paymentId}.`,
+          paymentId: payment.paymentId,
+          invoiceId: bill.invoiceId,
+        });
+      }
+      const left = subMoney(subMoney(onBill, refundedFromInvoice(payment, bill.invoiceId)), openByInvoice.get(bill.invoiceId) ?? 0);
+      if (cmpMoney(bill.amount, left) > 0) {
+        throw new BadRequestException({
+          code: FinanceErrors.REFUND_REQUEST_BILL_EXCEEDS,
+          message: `Only ${Math.max(left, 0)} can still be refunded from this bill. Requested ${bill.amount}.`,
+          params: { invoiceId: bill.invoiceId, requested: bill.amount, refundable: Math.max(left, 0) },
+        });
+      }
+    }
+  }
+
+  private requestIdFor(context: RequestContext, schoolId: string, key: string): string {
+    const h = createHash('sha256').update(`refund-request-key:${context.tenantId}:${schoolId}:${context.userId}:${key}`).digest('hex');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  }
+
+  private async replay(client: any, context: RequestContext, schoolId: string, refundId: string, bodyHash: string): Promise<RefundRequest | null> {
+    const prior = await this.dynamoDBClient.getItem<RefundRequestEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.refundRequest(schoolId, refundId),
+      { consistentRead: true },
+    );
+    if (!prior) return null;
+    if (prior.bodyHash !== bodyHash) {
+      throw new ConflictException({
+        code: FinanceErrors.MONEY_REQUEST_KEY_REUSED,
+        message: 'This idempotency key was already used for a different refund request.',
+      });
+    }
+    return refundRequestEntityToDto(prior);
   }
 
   async list(
@@ -261,7 +366,7 @@ export class RefundsService {
     context: RequestContext,
     schoolId: string,
     existing: RefundRequestEntity,
-    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed'>,
+    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn'>,
     extraFields: Record<string, any> = {},
     reason?: string,
     alsoWrite: TransactItem[] = [],
@@ -326,6 +431,8 @@ export class RefundsService {
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    const standing = await this.standing(schoolId, context);
+    if (standing) assertMayDecide(standing, 'refund', existing.requestedBy, context, 'approve');
     if (existing.requestedBy === context.userId) {
       throw new ForbiddenException({
         code: FinanceErrors.SELF_APPROVAL,
@@ -362,6 +469,8 @@ export class RefundsService {
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    const standing = await this.standing(schoolId, context);
+    if (standing) assertMayDecide(standing, 'refund', existing.requestedBy, context, 'decline');
 
     const result = await this.applyTransition(client, context, schoolId, existing, 'rejected', {
       rejectedReason: reason,
@@ -377,30 +486,64 @@ export class RefundsService {
     return result;
   }
 
-  async process(
+  /** #2357 — the person who asked takes back a request that still waits. */
+  async withdraw(
     schoolId: string,
     refundId: string,
     context: RequestContext,
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    if (existing.requestedBy !== context.userId) {
+      throw new ForbiddenException({
+        code: FinanceErrors.MONEY_REQUEST_NOT_REQUESTER,
+        message: 'Only the person who asked for this refund can withdraw it.',
+        params: { refundRequestId: refundId },
+      });
+    }
+    return this.applyTransition(client, context, schoolId, existing, 'withdrawn', { withdrawnAt: new Date().toISOString() });
+  }
+
+  /** A vice principal never pays out money (#2357, while finMoneyApprovals is on). */
+  private async assertMayPayOut(schoolId: string, context: RequestContext): Promise<void> {
+    const standing = await this.standing(schoolId, context);
+    if (standing && standing !== 'principal' && standing !== 'asker') assertMayAsk(standing, 'refund');
+  }
+
+  async process(
+    schoolId: string,
+    refundId: string,
+    context: RequestContext,
+  ): Promise<RefundRequest> {
+    await this.assertMayPayOut(schoolId, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
 
     return this.applyTransition(client, context, schoolId, existing, 'processing');
   }
 
-  /** What open requests (not yet completed, rejected or failed) on this payment have claimed. */
-  private async openAmountOnPayment(schoolId: string, paymentId: string, context: RequestContext): Promise<number> {
+  /** What open requests (not yet completed, rejected or failed) on this payment have claimed, in all and per bill. */
+  private async openOnPayment(
+    schoolId: string,
+    paymentId: string,
+    context: RequestContext,
+  ): Promise<{ total: number; byInvoice: Map<string, number> }> {
     const open = new Set(['pending_approval', 'approved', 'processing']);
-    let claimed = 0;
+    let total = 0;
+    const byInvoice = new Map<string, number>();
     let cursor: string | undefined;
     do {
       const page = await this.list(schoolId, context, { limit: 200, cursor });
       for (const r of page.items) {
-        if (r.paymentId === paymentId && open.has(r.status)) claimed = addMoney(claimed, r.amount);
+        if (r.paymentId !== paymentId || !open.has(r.status)) continue;
+        total = addMoney(total, r.amount);
+        for (const b of r.bills ?? [{ invoiceId: r.invoiceId, amount: r.amount }]) {
+          byInvoice.set(b.invoiceId, addMoney(byInvoice.get(b.invoiceId) ?? 0, b.amount));
+        }
       }
       cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
     } while (cursor);
-    return claimed;
+    return { total, byInvoice };
   }
 
   /** What other completed requests on this payment have already claimed of its refunds. */
@@ -440,6 +583,7 @@ export class RefundsService {
     refundId: string,
     context: RequestContext,
   ): Promise<RefundRequest> {
+    await this.assertMayPayOut(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
     this.validateTransition(existing.status, 'completed');
@@ -482,6 +626,7 @@ export class RefundsService {
           idempotencyKey: this.refundKeyFor(refundId),
         },
         context,
+        ...(existing.bills && cmpMoney(shortfall, existing.amount) === 0 ? [{ invoiceLegs: existing.bills }] : []),
       );
       refundedOnPayment = sumMoney(after.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
       refunded = subMoney(refundedOnPayment, alreadyClosed);

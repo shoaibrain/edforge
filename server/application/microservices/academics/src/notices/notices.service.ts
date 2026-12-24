@@ -23,6 +23,7 @@ import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { NoticeAnnouncerService } from './notice-announcer.service';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { noticeGoLiveItem } from './notice-go-live';
+import { reviewLocked } from '../common/guards/read-only-access.guard';
 
 export interface NoticeEntity extends BaseEntity {
   entityType: 'NOTICE';
@@ -105,6 +106,14 @@ export class NoticesService {
     private readonly peopleGroups: PeopleGroupsService,
     private readonly announcer: NoticeAnnouncerService,
   ) {}
+
+  /** #2395 — not injected; tests replace it. */
+  isReviewLocked: (jwt: string) => Promise<boolean> = reviewLocked;
+
+  /** #2395: a review account never sees who a tag- or group-aimed notice reached (tags may be welfare tags). */
+  private async managerView(n: NoticeEntity, context: RequestContext): Promise<boolean> {
+    return !((n.tagIds || n.groupIds) && (await this.isReviewLocked(context.jwtToken)));
+  }
 
   async create(schoolId: string, dto: CreateNoticeDto, context: RequestContext): Promise<NoticeResponseDto> {
     await this.assertOn(context);
@@ -246,7 +255,8 @@ export class NoticesService {
         throw new ForbiddenException({ code: 'NOTICE_MANAGERS_ONLY', message: 'Only notice managers see drafts and withdrawn notices' });
       }
       const { rows, partial } = await this.range(client, query.schoolId, context.tenantId, GSIKeyBuilder.entitySort('NOTICE', ''), GSIKeyBuilder.entitySort('NOTICE', '~'));
-      return { items: rows.map((n) => toDto(n, undefined, true)), ...(partial && { partial: true }) };
+      const review = rows.some((n) => n.tagIds || n.groupIds) && (await this.isReviewLocked(context.jwtToken));
+      return { items: rows.map((n) => toDto(n, undefined, !(review && (n.tagIds || n.groupIds)))), ...(partial && { partial: true }) };
     }
 
     // The range ends at now, so a notice scheduled for later is not read at all.
@@ -271,7 +281,7 @@ export class NoticesService {
     const notice = await this.load(client, schoolId, noticeId, context);
     const now = new Date().toISOString();
     await this.assertReadable(client, caller, notice, context, now);
-    const manager = caller.kind === 'manager';
+    const manager = caller.kind === 'manager' && (await this.managerView(notice, context));
     if (!isPublishedBy(notice, now)) return toDto(notice, undefined, manager);
     const receipt = await this.recordReceipt(client, notice, caller, context, now, false);
     return toDto(notice, receipt, manager);
@@ -298,7 +308,10 @@ export class NoticesService {
     await this.assertOn(context);
     await this.requireManager(schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
-    await this.load(client, schoolId, noticeId, context);
+    const notice = await this.load(client, schoolId, noticeId, context);
+    if (!(await this.managerView(notice, context))) {
+      throw new ForbiddenException({ code: 'READ_ONLY_HIDDEN', message: 'A review account cannot open this.' });
+    }
     const rows = await queryEveryPage<NoticeReadEntity>(async (startKey, pageSize) => {
       const r = await this.dynamoDb.query<NoticeReadEntity>(client, context.tenantId, EntityKeyBuilder.noticeReadPrefix(schoolId, noticeId), undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };

@@ -60,6 +60,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { SectionsService } from './sections.service';
+import type { ClassTeacherItem } from './class-teachers';
 import { SectionEnrollmentService } from './section-enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
@@ -333,6 +334,31 @@ export class SectionsController {
   ): Promise<CheckSectionResponseDto> {
     this.logger.log(`POST /academics/sections/check — mode=${body.mode} bodyKeys=${Object.keys(body.section).join(',')}`);
     return this.sectionRules.check(body, this.buildContext(tenant, req));
+  }
+
+  /**
+   * #2376: who is class teacher of which classes; `staffId` narrows to one person.
+   * GET /academics/sections/class-teachers?schoolId&staffId&academicYearId
+   * Every staff role reads it, so no resource permission: Nurse and Accountant
+   * hold no `scheduling:view`. Declared before GET :id.
+   */
+  @Get('class-teachers')
+  @UseGuards(AcademicAggregatesStaffOnlyGuard)
+  async getClassTeachers(
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Query('staffId') staffId?: string,
+    @Query('academicYearId') academicYearId?: string,
+  ): Promise<{ academicYearId: string | null; items: ClassTeacherItem[] }> {
+    this.logger.log(`GET /academics/sections/class-teachers — schoolId=${schoolId} staffId=${staffId || '[all]'}`);
+    if (typeof schoolId !== 'string' || !schoolId) {
+      throw new BadRequestException({ code: 'INVALID_CLASS_TEACHER_QUERY', message: 'schoolId is required', meta: { fields: ['schoolId'] } });
+    }
+    return this.sectionsService.listClassTeachers(schoolId, this.buildContext(tenant, req), {
+      staffId: staffId || undefined,
+      academicYearId: academicYearId || undefined,
+    });
   }
 
   /**

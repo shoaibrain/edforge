@@ -81,7 +81,7 @@ function makeRow(currentClass: string, sn: number, emisStudentId: string): Recor
     'CurrentClass': currentClass,
     'Section': '',
     'Year': '2082',
-    'Permanent Address': 'Kshireshwarnath-9, Dhanusha',
+    'Permanent Address': 'Ramnagar-9, Dhanusha',
     'Temporary Address': '',
     'DOB': '2076-01-01',
     'Is Transferred': 'No',
