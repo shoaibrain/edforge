@@ -8,7 +8,7 @@ import type { DynamoDBClientService } from '../common/services/dynamodb-client.s
 
 export type TransactItem = NonNullable<Parameters<DynamoDBClientService['transactWrite']>[1]>[number];
 
-export interface SectionAssociationEnd { endDate: string; reason: string; now: string; lock?: boolean }
+export interface SectionAssociationEnd { endDate: string; reason: string; now: string; lock?: boolean; endedBeforeBegin?: boolean }
 
 /**
  * The two writes that end a StudentSectionAssociation (ACAD-3.B04, ADR-11):
@@ -28,7 +28,8 @@ export function endSectionAssociationItems(
       Update: {
         TableName: tableName,
         Key: { tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, sectionId, studentId) },
-        UpdateExpression: 'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, endDate = :endDate, updatedAt = :updatedAt, updatedBy = :updatedBy',
+        UpdateExpression: 'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, endDate = :endDate, updatedAt = :updatedAt, updatedBy = :updatedBy'
+          + (end.endedBeforeBegin ? ', endedBeforeBegin = :true' : ''),
         ConditionExpression: 'isActive = :true',
         ExpressionAttributeValues: {
           ':isActive': false,
@@ -101,14 +102,16 @@ export async function endStudentSectionAssociations(
   let ended = 0;
   for (const m of memberships) {
     const began = (m.beginDate ?? m.enrolledAt)?.slice(0, 10);
-    const endDate = began && began > exitDate ? began : exitDate;
-    const [association, counter] = endSectionAssociationItems(table, context, m.schoolId, m.sectionId, studentId, { endDate, reason, now });
+    // The student left the school before joining this classroom: endDate stays on or after the begin date, and the row covers no day.
+    const endedBeforeBegin = !!began && began > exitDate;
+    const endDate = endedBeforeBegin ? began! : exitDate;
+    const [association, counter] = endSectionAssociationItems(table, context, m.schoolId, m.sectionId, studentId, { endDate, reason, now, endedBeforeBegin });
     const event: AcademicAuditEvent = {
       schoolId: m.schoolId,
       action: 'SECTION_STUDENT_DROPPED',
       target: { type: 'StudentSectionAssociation', id: m.entityKey },
       before: { isActive: true },
-      after: { isActive: false, endDate, dropReason: reason },
+      after: { isActive: false, endDate, dropReason: reason, ...(endedBeforeBegin && { endedBeforeBegin }) },
       reason,
     };
     try {
