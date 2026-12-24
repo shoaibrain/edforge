@@ -957,6 +957,10 @@ export class SectionAttendanceService {
     if (sectionId) {
       items = items.filter(item => item.sectionId === sectionId);
     }
+    // The scope was checked at one school, so only that school's records go back.
+    if (context.role !== 'TenantAdmin') {
+      items = items.filter(item => item.schoolId === school);
+    }
 
     this.logger.debug(`getStudentSectionAttendance: returning ${items.length} records`);
     return items.map(entity => sectionAttendanceEntityToDto(entity));

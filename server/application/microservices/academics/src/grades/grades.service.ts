@@ -716,6 +716,13 @@ export class GradesService {
   /**
    * Get all grades for a student in an academic year (report card / GPA)
    */
+  /** A caller reads a student's grades at a named school where the student is in their scope; a tenant admin may name none. */
+  async canReadStudentGrades(studentId: string, context: RequestContext, schoolId?: string): Promise<boolean> {
+    if (!schoolId) return context.role === 'TenantAdmin';
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    return this.dataScopeService.checkStudentInScope(scope, studentId, context);
+  }
+
   async getStudentGrades(
     studentId: string,
     academicYearId: string,
@@ -742,12 +749,8 @@ export class GradesService {
     });
 
     // Row-level security: verify student is in user's data scope
-    if (!schoolId && context.role !== 'TenantAdmin') return [];
-    if (schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
-        return []; // Out of scope — return empty for graceful degradation
-      }
+    if (!(await this.canReadStudentGrades(studentId, context, schoolId))) {
+      return []; // Out of scope — return empty for graceful degradation
     }
 
     const rows = context.role === 'TenantAdmin' && !schoolId ? allRows : allRows.filter((g) => g.schoolId === schoolId);

@@ -221,6 +221,38 @@ describe('templates and consents', () => {
     expect(await code(build({ template: null }).svc.template(SCHOOL, ctx))).toBe('ABSENCE_TEMPLATE_NOT_FOUND');
   });
 
+  it('a school the student left cannot record their consent', async () => {
+    flags('on');
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const b = build({ students: [moved] });
+    expect(await code(b.svc.recordConsent({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g-1', channel: 'sms', status: 'granted', evidence: { method: 'signed_form' } }, ctx))).toBe('STUDENT_NOT_AT_SCHOOL');
+    expect(b.audit.commit).not.toHaveBeenCalled();
+    const here = build({ students: [{ ...student(1), primarySchoolId: SCHOOL }] });
+    await here.svc.recordConsent({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g-1', channel: 'sms', status: 'granted', evidence: { method: 'signed_form' } }, ctx);
+    expect(here.audit.commit).toHaveBeenCalled();
+  });
+
+  it('a tenant admin, and a student with no primary school stored, see every consent row', async () => {
+    const here = await grantedConsent(1);
+    const there = { ...here, entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#whatsapp`, channel: 'whatsapp', schoolId: 'school-new' };
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const asAdmin = await build({ students: [moved], consents: [here, there] }).svc.consents(SCHOOL, sid(1), { ...ctx, role: 'TenantAdmin' });
+    expect(asAdmin.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+    const noPrimary = await build({ students: [student(1)], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(noPrimary.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+  });
+
+  it('a school the student left sees only the consent it recorded; the current school sees all of it', async () => {
+    const here = await grantedConsent(1);
+    const there = { ...here, entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#whatsapp`, channel: 'whatsapp', schoolId: 'school-new' };
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const atOld = await build({ students: [moved], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(atOld.items.map((c: any) => c.channel)).toEqual(['sms']);
+    const stayed = { ...student(1), primarySchoolId: SCHOOL };
+    const atCurrent = await build({ students: [stayed], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(atCurrent.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+  });
+
   it('a consent is bound to the guardian\'s number by a digest, never the number; a later number no longer counts', async () => {
     const row = await grantedConsent(1);
     expect(row).toMatchObject({ entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#sms`, status: 'granted', evidence: { method: 'signed_form' } });

@@ -31,7 +31,7 @@ import {
  * - ADDED `exam_window` — auto-created CalendarDate rows tied to GradingPeriod.examStartDate/examEndDate.
  * - ADDED `school_program` — operator-curated events (Saraswati Puja, Maha Shivaratri, sports day).
  * - ADDED `monthly_test` — periodic assessment day distinct from term-level exam windows
- *   (Shankar Sishu Sadan PABSON pattern).
+ *   (a PABSON school's pattern).
  */
 export const calendarEventDescriptorSchema = z.enum([
   'instructional_day',       // Regular school day
