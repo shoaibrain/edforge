@@ -28,20 +28,45 @@ export interface CollectionNoteEntity extends BaseEntity {
   totalPaidAtPromise?: number;
   /** For `promise_cancelled`: the promise it ends. */
   promiseId?: string;
+  /** #2359: a reminder sent from finance, with the bills it named and who it was queued for. */
+  reminder?: FeeReminderRecord;
   gsi1pk: string;
   gsi1sk: string;
 }
+
+export interface FeeReminderBill {
+  invoiceId: string;
+  invoiceNumber: string;
+  amountDuePaisa: number;
+  dueDate?: string;
+}
+
+export type FeeReminderDeliveryState = 'pending' | 'queued' | 'not_delivered';
+
+export interface FeeReminderRecord {
+  idempotencyKey: string;
+  currency?: string;
+  totalPaisa: number;
+  bills: FeeReminderBill[];
+  /** Written `pending` before messaging is asked; messaging reads the figures from this record. */
+  delivery: FeeReminderDeliveryState;
+  reason?: 'messaging_off' | 'no_family' | 'messaging_unavailable';
+  reach?: { inApp: number; push: number; whatsapp: number };
+}
+
+/** A reminder that messaging never queued is kept for the record but is not a notice on the account. */
+export const isLiveNote = (n: Pick<CollectionNoteEntity, 'reminder'>): boolean => n.reminder?.delivery !== 'not_delivered';
 
 export const COLLECTION_NOTE_PREFIX = 'COLLECTION#';
 
 export function createCollectionNoteEntity(
   tenantId: string,
   schoolId: string,
-  data: Pick<CollectionNoteEntity, 'kind' | 'studentId' | 'channel' | 'text' | 'amount' | 'promisedDate' | 'totalPaidAtPromise' | 'promiseId'>,
+  data: Pick<CollectionNoteEntity, 'kind' | 'studentId' | 'channel' | 'text' | 'amount' | 'promisedDate' | 'totalPaidAtPromise' | 'promiseId' | 'reminder'>,
   userId: string,
+  noteId: string = uuid(),
+  now: string = new Date().toISOString(),
 ): CollectionNoteEntity {
-  const noteId = uuid();
-  const now = new Date().toISOString();
   const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
   return {
     tenantId,

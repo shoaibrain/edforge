@@ -55,10 +55,14 @@ export const ACADEMIC_FLAGS = {
   acadSystemMessages: 'academics',
   acadMessagePrefs: 'academics',
   acadWhatsappQueue: 'academics',
+  acadFeeReminders: 'academics',
+  acadAbsenceQueueRoles: 'academics',
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
   acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
+  acadFirstMessageFiles: 'academics',
+  acadImageThumbnails: 'academics',
   acadSmsWallet: 'academics',
   acadStudentLeave: 'academics',
   acadDayState: 'academics',
@@ -83,8 +87,11 @@ export const ACADEMIC_FLAGS = {
   acadGuardianLinkGrant: 'academics',
   acadTransport: 'academics',
   acadBusTracking: 'academics',
+  acadTransportTripEvents: 'academics',
   acadTransportFees: 'academics',
+  acadTransportRiderDays: 'academics',
   acadBusAides: 'academics',
+  acadTransportPlanChanges: 'academics',
   acadQrScan: 'academics',
   acadDevices: 'academics',
   acadLibrary: 'academics',
@@ -97,6 +104,13 @@ export const ACADEMIC_FLAGS = {
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
+  // Exams and classroom data lane (#2380)
+  acadScoreSheets: 'academics',
+  acadCoverOffers: 'academics',
+  // Lane 4 (exams and classroom data)
+  acadResultsSchedule: 'academics',
+  acadClassroomStream: 'academics',
+  acadLessonPlan: 'academics',
   acadIncidents: 'academics',
   acadCounselorFollowUps: 'academics',
   acadSchoolSearch: 'academics',
@@ -106,6 +120,7 @@ export const ACADEMIC_FLAGS = {
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
+  acadAttendanceNudge: 'academics',
   acadStaffSelfLeave: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
@@ -157,8 +172,9 @@ export function listedAllOn(flags: Record<string, unknown>, tenantId: string): b
 /**
  * Switches the all-on list never turns on: anything that reaches a real
  * person outside the app (SMS, WhatsApp, texts, reminders to inquirers, a
- * public link) or that cannot be undone (rollover, merging students). A
- * tenant's own `<flag>@tenant:<id>` key can still turn one on.
+ * public link), that cannot be undone (rollover, merging students), or whose
+ * behaviour still waits for a ruling. A tenant's own `<flag>@tenant:<id>` key
+ * can still turn one on.
  */
 export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadSmsWallet',
@@ -170,6 +186,11 @@ export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadRolloverSections',
   'acadStudentMerge',
   'acadStaffMessages',
+  // Off on test tenants too until their open rulings are made (a help call alerts nobody yet).
+  'acadResidenceRoomRules',
+  'acadTransportPlanChanges',
+  'acadTransportTripEvents',
+  'acadIncidents',
 ]);
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;

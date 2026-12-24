@@ -28,10 +28,16 @@
  */
 
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { ScoreSheetsService } from '../exams/score-sheets/score-sheets.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { FeeReminderDeliveryService } from '../messaging/fee-reminders/fee-reminders.service';
+import { FeeRemindersFlagGuard } from '../messaging/fee-reminders/fee-reminders-flag.guard';
+import { FeeRemindersController } from '../messaging/fee-reminders/fee-reminders.controller';
+import { FinanceFeeReminderReader } from '../messaging/fee-reminders/finance-fee-reminder-reader';
 import { DiaryModule } from '../diary/diary.module';
 import { NoticesModule } from '../notices/notices.module';
+import { ClassroomStreamModule } from '../stream/stream.module';
 import { NoticeReadersService } from '../notices/notice-readers.service';
 import { NoticeAnnouncerService } from '../notices/notice-announcer.service';
 import { NoticesController } from '../notices/notices.controller';
@@ -56,6 +62,8 @@ import { TransportController } from '../transport/transport.controller';
 import { FinanceFeeReader } from '../transport/finance-fee-reader';
 import { BusTrackingService } from '../transport/bus-tracking.service';
 import { BusTrackingController } from '../transport/bus-tracking.controller';
+import { PlanChangesService } from '../transport/plan-changes.service';
+import { PlanChangesController } from '../transport/plan-changes.controller';
 import { LibraryModule } from '../library/library.module';
 import { ExamSetupPreviewModule } from '../exams/setup-preview/exam-setup-preview.module';
 import { ExamSetupPreviewService } from '../exams/setup-preview/exam-setup-preview.service';
@@ -265,6 +273,9 @@ const consumerModules = [
   // #1779 — the notice board; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: NoticesModule, name: 'NoticesModule' },
+  // #2379 — the classroom stream; no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: ClassroomStreamModule, name: 'ClassroomStreamModule' },
   // #1779 — parent-teacher meetings; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: PtmModule, name: 'PtmModule' },
@@ -425,6 +436,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'MessagingModule' &&
         m.name !== 'DiaryModule' &&
         m.name !== 'NoticesModule' &&
+        m.name !== 'ClassroomStreamModule' &&
         m.name !== 'PtmModule' &&
         m.name !== 'TransportModule' &&
         m.name !== 'LibraryModule' &&
@@ -823,12 +835,21 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', StaffMessagesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
     });
 
+    it('MessagingModule provides the fee reminder delivery with its deps and registers its controller (#2359)', () => {
+      const providers = getModuleProviders(MessagingModule);
+      for (const dep of [FeeReminderDeliveryService, FeeRemindersFlagGuard, FinanceFeeReminderReader, DynamoDBClientService, DataScopeService, SystemMessagesService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(FeeRemindersController);
+      expect(Reflect.getMetadata('design:paramtypes', FeeReminderDeliveryService)).toEqual([DynamoDBClientService, DataScopeService, SystemMessagesService, FinanceFeeReminderReader]);
+    });
+
     it('MessagingModule provides the absence texts service and registers its controller (ACAD-9.B02)', () => {
       expect(getModuleProviders(MessagingModule)).toContain(AbsenceTextsService);
       // #1933: the absence send is charged through the SMS wallet, which it injects.
       expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
-      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
+      // #2373: the identity client reads the school week and attendance mode for the register-final check.
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService, IdentityClientService]);
+      expect(getModuleProviders(MessagingModule)).toContain(IdentityClientService);
     });
 
     it('MessagingModule provides and exports the system messages service, which needs only the table (#1798)', () => {
@@ -870,6 +891,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
       expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService]);
+    });
+
+    it('TransportModule provides families\' bus plan changes with scope, audit and identity readers (#2432)', () => {
+      expect(getModuleProviders(TransportModule)).toContain(PlanChangesService);
+      expect(Reflect.getMetadata('controllers', TransportModule)).toContain(PlanChangesController);
+      expect(Reflect.getMetadata('design:paramtypes', PlanChangesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
     });
 
     it('TransportModule sends bus alerts through the messaging module\'s system messages (#1935 C4.5)', () => {
@@ -1063,7 +1090,10 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
     it('ExamsModule provides DataScopeService and its deps for teacher-scoped score entry (B1)', () => {
       expect(getModuleProviders(ExamsModule)).toEqual(expect.arrayContaining([DataScopeService, IdentityClientService, DynamoDBClientService]));
-      expect(Reflect.getMetadata('design:paramtypes', ExamScoresService)).toEqual([DynamoDBClientService, AcademicsEventsService, DataScopeService]);
+      expect(Reflect.getMetadata('design:paramtypes', ExamScoresService)).toEqual([DynamoDBClientService, AcademicsEventsService, DataScopeService, ScoreSheetsService]);
+      // #2380 — the score sheet gate and its audit writer are provided where the score service is.
+      expect(getModuleProviders(ExamsModule)).toEqual(expect.arrayContaining([ScoreSheetsService, AcademicAuditService]));
+      expect(Reflect.getMetadata('design:paramtypes', ScoreSheetsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
     });
   });
 });

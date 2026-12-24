@@ -225,6 +225,15 @@ GET /academics/school-documents/expiring       # catalog read in the service; fi
 GET /messages/system/inbox
 POST /messages/system/read
 
+# ── Fee reminder delivery (#2359): finance asks for a recorded reminder by id ──
+# FeeReminderDeliveryService resolves the caller's role at the body's school
+# through DataScopeService and allows TenantAdmin, Principal and Accountant
+# only (a reminder is a money job: the vice principal gets 403, RULES 9). The body carries
+# ids only (unknown fields 400); every figure is read from finance's recorded
+# reminder under the caller's token (404 when finance has none waiting), and the
+# student must belong to that school (404). Flag acadFeeReminders hides it (404).
+POST /messages/fee-reminders
+
 # ── A family's own incident notices (#2419): acts only on the caller's child ──
 # A Parent holds no `incidents` permission. IncidentsService.family() resolves
 # the caller's scope at the named child's own school (DataScopeService), then
@@ -258,6 +267,11 @@ POST /messages/conversations/:conversationId/read
 # Attachments (#1798 M6): members only (404 otherwise); a send must name files the sender announced; flag acadMessageAttachments off = 409.
 POST /messages/conversations/:conversationId/attachments
 GET /messages/conversations/:conversationId/attachments/:attachmentId
+# #2372: the thumbnail follows the download's rule (members only, an unsent file only its uploader); flag acadImageThumbnails off = 409.
+GET /messages/conversations/:conversationId/attachments/:attachmentId/thumbnail
+# #2372 draft files for a first message: the row key holds the caller's own party, so only the uploader reads or sends one; flag acadFirstMessageFiles off = 409.
+POST /messages/conversations/draft-attachments
+GET /messages/conversations/draft-attachments/:attachmentId
 # Supervised view: school leaders only (checked in the service from the live role); each page read is audited.
 GET /messages/conversations/supervised
 GET /messages/conversations/supervised/:conversationId/messages

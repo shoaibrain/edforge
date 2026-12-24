@@ -21,14 +21,15 @@
 import type { AttendanceStatus } from '../entities/base.entity';
 
 /**
- * Map internal status to Ed-Fi AttendanceEventCategoryDescriptor
+ * Map internal status to Ed-Fi AttendanceEventCategoryDescriptor. Excused or
+ * not is the status the teacher chose; a reason on an absence never changes it.
  */
-export function toEdFiAttendanceCategory(status: AttendanceStatus, excuseReason?: string): string {
+export function toEdFiAttendanceCategory(status: AttendanceStatus): string {
   switch (status) {
     case 'present':
       return 'In Attendance';
     case 'absent':
-      return excuseReason ? 'Excused Absence' : 'Unexcused Absence';
+      return 'Unexcused Absence';
     case 'excused':
       return 'Excused Absence';
     case 'late':
@@ -70,7 +71,7 @@ export function toEdFiAttendanceReason(
  */
 export function populateEdFiDescriptors(status: AttendanceStatus, excuseReason?: string) {
   return {
-    attendanceEventCategory: toEdFiAttendanceCategory(status, excuseReason),
+    attendanceEventCategory: toEdFiAttendanceCategory(status),
     attendanceEventReason: toEdFiAttendanceReason(status, excuseReason),
     educationalEnvironment: toEdFiEducationalEnvironment(status),
   };

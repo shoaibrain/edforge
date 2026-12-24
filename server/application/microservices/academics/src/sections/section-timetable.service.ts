@@ -28,7 +28,7 @@ import type {
   TimetablePeriodDto,
 } from '@aibrains/shared-types';
 import { TIMETABLE_PAGE_DEFAULT, TIMETABLE_PAGE_MAX, isGradeInList } from '@aibrains/shared-types';
-import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   IdentityClientService,
@@ -45,6 +45,7 @@ import type { SectionAttendanceTaken } from '../common/entities/section-attendan
 import { meetingsOn } from '../common/school-calendar';
 import { SectionRulesService } from './section-rules.service';
 import { staffOnDate, teachingRoleOnDate } from './section-staff';
+import { readCoverLinks, type CoverLinkRow } from './cover-offer.entity';
 
 export interface TimetableInputs {
   date: string;
@@ -57,6 +58,8 @@ export interface TimetableInputs {
   leave: readonly LeaveCoverRow[] | undefined;
   /** #1638 B3/B5 — each classroom's course grades, read only when the day has grade bells. */
   gradesBySection?: ReadonlyMap<string, readonly string[]>;
+  /** #2392 — accepted one-day cover of single periods (`acadCoverOffers`); wins over leave cover for its period. */
+  coverLinks?: readonly CoverLinkRow[];
   /** Who the timetable is for: a staff member (taught + covered), classrooms chosen by id, or the whole school. */
   subject: { staffId: string } | { sectionIds: ReadonlySet<string> } | { school: true };
 }
@@ -125,7 +128,9 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
       || ('staffId' in subject
         ? teachingRoleOnDate(s, subject.staffId, date) !== null || cover?.substituteStaffId === subject.staffId
         : subject.sectionIds.has(s.sectionId));
-    if (!included) continue;
+    const links = input.coverLinks?.filter((l) => l.sectionId === s.sectionId) ?? [];
+    const coversHere = 'staffId' in subject && links.some((l) => l.staffId === subject.staffId);
+    if (!included && !coversHere) continue;
     const staff = [...new Set(staffOnDate(s, date).map((m) => m.staffId))].map((staffId) => ({
       staffId,
       ...(staffId === s.primaryTeacherId && s.primaryTeacherName && { name: s.primaryTeacherName }),
@@ -134,6 +139,9 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
     const bellPeriods = bellPeriodsFor(s);
     for (const m of meetingsOn(s, date, week) ?? []) {
       if (m.dayOfWeek !== weekday) continue;
+      const link = links.find((l) => l.classPeriodId === m.classPeriodId);
+      // A substitute who is not otherwise on the classroom sees only the period they cover.
+      if (!included && (!('staffId' in subject) || link?.staffId !== subject.staffId)) continue;
       const bp = bellPeriods.get(m.classPeriodId);
       if (bellPeriods.size > 0 && !bp) continue;
       rows.push({
@@ -148,8 +156,8 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
           courseName: s.courseName ?? null,
           room: s.locationRoomNumber || s.roomNumber || null,
           staff,
-          cover,
-          coverNeeded,
+          cover: link ? linkCover(link, s, date) : cover,
+          coverNeeded: link ? null : coverNeeded,
           attendanceTaken: null,
         },
       });
@@ -161,6 +169,17 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
     || nullsLast(a.period.periodName, b.period.periodName)
     || a.period.sectionName.localeCompare(b.period.sectionName));
   return rows.map((r, i) => ({ order: i + 1, ...r.period }));
+}
+
+/** #2392 — an accepted cover offer as the period's cover; the absent teacher is the one the offer named, else the teacher of record. */
+function linkCover(link: CoverLinkRow, s: CourseSection, date: string): TimetableCoverDto {
+  const absent = link.absentStaffId
+    ?? staffOnDate(s, date).find((m) => teachingRoleOnDate(s, m.staffId, date) === 'primary')?.staffId;
+  return {
+    substituteStaffId: link.staffId,
+    ...(link.staffName && { substituteName: link.staffName }),
+    ...(absent && { absentStaffId: absent }),
+  };
 }
 
 /**
@@ -371,7 +390,8 @@ export class SectionTimetableService {
       },
     );
     const gradesBySection = day?.gradeBells?.length ? await this.courseGrades(client, context, schoolId, candidates) : undefined;
-    const built = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject, gradesBySection });
+    const coverLinks = portalStudentId ? undefined : await this.coverLinks(client, context, schoolId, date);
+    const built = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject, gradesBySection, coverLinks });
     const all = query.cover === 'needed' ? built.filter((p) => p.coverNeeded) : built;
     const limit = query.limit ?? TIMETABLE_PAGE_DEFAULT;
     const draft = wholeSchool ? all.slice(offset, offset + limit) : all;
@@ -414,6 +434,22 @@ export class SectionTimetableService {
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     });
     return rows.filter(live);
+  }
+
+  /** #2392 — the day's accepted cover links, while `acadCoverOffers` is on; unreadable links leave leave-based cover alone. */
+  private async coverLinks(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    date: string,
+  ): Promise<CoverLinkRow[] | undefined> {
+    if (!(await academicFlagOn('acadCoverOffers', context.tenantId))) return undefined;
+    try {
+      return await readCoverLinks(this.dynamoDBClient, client, context.tenantId, schoolId, date);
+    } catch (error) {
+      this.logger.warn(`timetable: cover links unavailable (${error instanceof Error ? error.message : String(error)})`);
+      return undefined;
+    }
   }
 
   /** The classrooms the student belonged to on the date at this school (StudentSectionAssociation begin/end). */

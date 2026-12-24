@@ -29,6 +29,9 @@ import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/abse
 import { SystemMessagesService } from './messaging/system/system-messages.service';
 import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
 import { NoticeAnnouncerService } from './notices/notice-announcer.service';
+import { IdentityTableScheduleAuthority, PUBLISH_SCHEDULED_RESULTS, ScheduledResultsPublisher } from './results/results-schedule';
+import { identityReader } from './common/services/job-runner';
+import { ResultCardsService } from './results/result-cards.service';
 import { WhatsappQueueAdapter } from './messaging/whatsapp/whatsapp-queue.service';
 import { vapidKeyStore } from './messaging/push/vapid-keys';
 import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
@@ -195,7 +198,7 @@ export async function getApplicationContext(): Promise<INestApplicationContext> 
   return cachedApp;
 }
 
-/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14, ACAD-4.B06, ACAD-8.B08). */
+/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14, ACAD-4.B06, ACAD-8.B08, #2381). */
 export function productionOutboxHandlers(app: INestApplicationContext): Record<string, OutboxHandler> {
   const ddb = app.get(DynamoDBClientService, { strict: false });
   const provisioner = new GuardianPortalProvisioner(ddb);
@@ -208,6 +211,12 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const absenceWhatsapp = new AbsenceWhatsappHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const scheduledResults = new ScheduledResultsPublisher(
+    ddb,
+    app.get(ResultCardsService, { strict: false }),
+    new IdentityTableScheduleAuthority(identityReader(process.env)),
+    app.get(SystemMessagesService, { strict: false }),
+  );
   const paperExpiry = new PaperExpiryWarningHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
@@ -250,6 +259,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // #1798 — one send becomes its delivery chunks on the messaging queue.
     [MESSAGE_FANOUT]: async (item) => {
       await fanout.handle(item);
+    },
+    // #2381 — an exam's results publish at the time set for them.
+    [PUBLISH_SCHEDULED_RESULTS]: async (item) => {
+      await scheduledResults.handle(item);
     },
   };
 }

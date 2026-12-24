@@ -596,6 +596,10 @@ export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateCla
 export class DiaryQueryDtoZ extends createZodDto(sharedTypes.diaryQuerySchema) {}
 export class DiarySchoolQueryDtoZ extends createZodDto(sharedTypes.diarySchoolQuerySchema) {}
 export class SaveDiaryEntryDtoZ extends createZodDto(sharedTypes.saveDiaryEntrySchema) {}
+export class ClassroomStreamQueryDtoZ extends createZodDto(sharedTypes.classroomStreamQuerySchema) {}
+export class StreamSchoolQueryDtoZ extends createZodDto(sharedTypes.streamSchoolQuerySchema) {}
+export class CreateStreamCommentDtoZ extends createZodDto(sharedTypes.createStreamCommentSchema) {}
+export class StreamCommentVisibilityDtoZ extends createZodDto(sharedTypes.streamCommentVisibilitySchema) {}
 export class NoticeSchoolQueryDtoZ extends createZodDto(sharedTypes.noticeSchoolQuerySchema) {}
 export class NoticeListQueryDtoZ extends createZodDto(sharedTypes.noticeListQuerySchema) {}
 export class CreateNoticeDtoZ extends createZodDto(sharedTypes.createNoticeSchema) {}
@@ -644,7 +648,8 @@ export class EndMealSubscriptionDtoZ extends createZodDto(sharedTypes.endMealSub
 export class ListMealSubscriptionsQueryDtoZ extends createZodDto(sharedTypes.listMealSubscriptionsQuerySchema) {}
 export class SaveMealServiceDtoZ extends createZodDto(sharedTypes.saveMealServiceSchema) {}
 export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcountQuerySchema) {}
-export class ApprovalNudgeRequestDtoZ extends createZodDto(sharedTypes.approvalNudgeRequestSchema) {}
 export class LessonSchoolQueryDtoZ extends createZodDto(sharedTypes.lessonSchoolQuerySchema) {}
 export class CreateLessonDtoZ extends createZodDto(sharedTypes.createLessonSchema) {}
 export class UpdateLessonDtoZ extends createZodDto(sharedTypes.updateLessonSchema) {}
+export class ReorderLessonPlanDtoZ extends createZodDto(sharedTypes.reorderLessonPlanSchema) {}
+export class LessonCoverageQueryDtoZ extends createZodDto(sharedTypes.lessonCoverageQuerySchema) {}
