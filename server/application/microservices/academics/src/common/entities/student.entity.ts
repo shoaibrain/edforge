@@ -35,7 +35,7 @@ export interface Student extends BaseEntity {
 
   /**
    * External government/EMIS student ID (e.g. Nepal IEMIS Student ID
-   * `1708400128000841`). Required for PABSON tenants, optional elsewhere.
+   * `1708400129999001`). Required for PABSON tenants, optional elsewhere.
    * Unique per tenant — enforced at service layer via the GSI7 lookup
    * pre-check. Write-once: once a student has an `emisStudentId`, it should
    * not be changed (it's government-issued and follows the student across

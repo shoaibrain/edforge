@@ -68,7 +68,7 @@ The IEMIS Bulk Student Import is the **load-bearing data-onboarding path** for N
 
 ### 1. ECD/PPC combined-band normalization is live (Sprint C3.T1)
 
-The fixture contains rows like row 10 (`"CurrentClass":"ECD/PPC"`, Aaditya Kumar Yadav, age 5) and rows 20, 40, 44, 49, 52 with the same combined-band token. After import, the Academics dashboard chart renders **only an ECD bucket — no PPC bucket**. This is empirical confirmation that `normalizeGradeLevel('ECD/PPC')` returns `'ECD'` and emits a per-row warning at [iemis-transform.ts:188-196](../../server/application/microservices/academics/src/students/iemis-transform.ts#L188).
+The fixture contains rows like row 10 (`"CurrentClass":"ECD/PPC"`, a row in the combined ECD/PPC band) and rows 20, 40, 44, 49, 52 with the same combined-band token. After import, the Academics dashboard chart renders **only an ECD bucket — no PPC bucket**. This is empirical confirmation that `normalizeGradeLevel('ECD/PPC')` returns `'ECD'` and emits a per-row warning at [iemis-transform.ts:188-196](../../server/application/microservices/academics/src/students/iemis-transform.ts#L188).
 
 ### 2. Idempotency on `emisStudentId` works
 
@@ -94,7 +94,7 @@ Without the actual findings CSV in hand, the agent's pattern analysis on the fix
 |---|---|---|
 | `ECD/PPC` combined-band normalize warning | iemis-transform.ts:188-196 | ~6 (rows 10, 20, 40, 44, 49, 52) |
 | Single-name fallback (no last name) | line 144-150 | ~5 (rows where FullName is one token) |
-| Placeholder phone (`123`, `9825...`) cleaned to null | line 211-214 | ~10 (rows with `Guardian Contact Number: 123`) |
+| Placeholder phone (`123` and similar) cleaned to null | line 211-214 | ~10 (rows with `Guardian Contact Number: 123`) |
 | Address sentinel `-null,` cleaned silently | line 232-233 | 0 (no warning emitted) |
 | Missing parent / `Father Name: Na` cleaned to null | line 206-207 | 0 (silent) |
 | Mismatched IEMIS school code | line 132-138 | 0 (fixture matches school's emisSchoolCode `888888888`) |

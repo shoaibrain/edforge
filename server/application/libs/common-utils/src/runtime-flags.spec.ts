@@ -72,6 +72,21 @@ describe('RuntimeFlags', () => {
     await expect(flags.get('identity', 'x')).resolves.toBe('off');
   });
 
+  it('forServiceKnown: undefined until a read succeeds; then the last good value through a failed refresh', async () => {
+    const boom = () => Object.assign(new Error('denied'), { name: 'AccessDeniedException' });
+    const { flags, advance } = setup([boom(), '{"x":"off"}', boom()]);
+    await expect(flags.forServiceKnown('finance')).resolves.toBeUndefined();
+    advance(61_000);
+    await expect(flags.forServiceKnown('finance')).resolves.toEqual({ x: 'off' });
+    advance(61_000);
+    await expect(flags.forServiceKnown('finance')).resolves.toEqual({ x: 'off' });
+  });
+
+  it('forServiceKnown: a missing parameter is a good read of no keys; CORE_FLAGS_JSON is always known', async () => {
+    await expect(setup([notFound()]).flags.forServiceKnown('finance')).resolves.toEqual({});
+    await expect(setup([new Error('x')], { CORE_FLAGS_JSON: '{"finance":{"a":"on"}}' }).flags.forServiceKnown('finance')).resolves.toEqual({ a: 'on' });
+  });
+
   it('shares one in-flight read between concurrent callers', async () => {
     const { flags, send } = setup(['{"x":"warn"}']);
     await Promise.all([flags.get('identity', 'x'), flags.get('identity', 'x'), flags.get('identity', 'y')]);

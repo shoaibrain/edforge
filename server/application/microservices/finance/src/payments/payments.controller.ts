@@ -552,7 +552,7 @@ export class PaymentsController {
     @Req() req: Request,
   ): Promise<Payment> {
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.paymentsService.refund(schoolId, paymentId, dto, context);
+    return this.paymentsService.refundDirectly(schoolId, paymentId, dto, context);
   }
 
   // =========================================================================

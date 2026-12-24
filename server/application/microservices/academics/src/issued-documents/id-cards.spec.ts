@@ -20,6 +20,8 @@ afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 // 1x1 grayscale PNG.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
 
+const NO_CHECKS: any = { issue: jest.fn(async () => new Map()) };
+
 describe('query', () => {
   it('parses students and defaults to the sheet layout; at most 100 students', () => {
     expect(idCardsQuerySchema.parse({ schoolId: SCHOOL, students: `${S1}, ${S2}` })).toMatchObject({ students: [S1, S2], layout: 'sheet' });
@@ -49,7 +51,7 @@ describe('helpers', () => {
 });
 
 describe('IdCardsService', () => {
-  function build(opts: { role?: string; inScope?: boolean; members?: any[]; photoRows?: Record<string, any[]>; section?: any } = {}) {
+  function build(opts: { role?: string; inScope?: boolean; members?: any[]; photoRows?: Record<string, any[]>; section?: any ; checks?: any } = {}) {
     const members = opts.members ?? [
       { studentId: S2, studentName: 'B', rollNumber: '10' },
       { studentId: S1, studentName: 'A', rollNumber: '2' },
@@ -78,7 +80,7 @@ describe('IdCardsService', () => {
       getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'y1', endDate: '2027-04-13' }]),
     };
     const issued = new IssuedDocumentsService(ddb, scope, storage, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any, {} as any);
-    return { svc: new IdCardsService(ddb, scope, storage, audit, identity, issued), ddb, scope, storage, audit };
+    return { svc: new IdCardsService(ddb, scope, storage, audit, identity, issued, opts.checks ?? NO_CHECKS), ddb, scope, storage, audit };
   }
   const q = (over: Record<string, unknown> = {}) => idCardsQuerySchema.parse({ schoolId: SCHOOL, ...over });
 
@@ -129,4 +131,15 @@ describe('IdCardsService', () => {
     const members = Array.from({ length: 101 }, (_, i) => ({ studentId: `s${i}`, rollNumber: String(i) }));
     expect(await code(build({ members }).svc.render(SECTION, q(), ctx))).toBe('ID_CARDS_TOO_MANY');
   });
+
+  it('gives each card a check code for the year and prints it, when check codes are on (#2386)', async () => {
+    flags({ acadIdCards: 'enforce' });
+    const checks: any = { issue: jest.fn(async (_c: unknown, holders: Array<{ studentId: string }>) => new Map(holders.map((h, i) => [h.studentId, { verifyUrl: `https://check.example.test/verify/t${i}`, cardNumber: `C${i}` }]))) };
+    const out = await build({ checks }).svc.render(SECTION, q(), ctx);
+    expect(out.buffer.subarray(0, 5).toString()).toBe('%PDF-');
+    const [, holders, batch] = checks.issue.mock.calls[0];
+    expect(holders.map((h: { studentId: string }) => h.studentId)).toEqual([S1, S2]);
+    expect(batch).toMatchObject({ kind: 'student_id_card', schoolId: SCHOOL, validUntil: '2027-04-13' });
+    expect(batch.issuedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  }, 30_000);
 });

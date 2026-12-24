@@ -107,9 +107,27 @@ export interface DocVerifyRow {
   documentType: string;
   issuedOn: string;
   duplicateNumber?: number;
+  /** The number printed on the paper (serial or card number), so the checker can match it. */
+  paperNumber?: string;
+  /** First name and the family name's initial, as `shortHolderName` makes it; never the full name. */
+  holderName?: string;
+  /** Last day the paper is good for (YYYY-MM-DD); after it the check reads as run out. */
+  validUntil?: string;
   status: 'valid' | 'revoked';
   contentHash: string;
   updatedAt: string;
+}
+
+/**
+ * The holder's name as the public check shows it: the first given name and
+ * the family name's initial ("Sita T."). The full name never leaves the
+ * tenant; a missing family name leaves the given name alone.
+ */
+export function shortHolderName(givenName: string | undefined, familyName: string | undefined): string | undefined {
+  const first = givenName?.trim().split(/\s+/)[0];
+  const initial = familyName?.trim() ? Array.from(familyName.trim())[0].toLocaleUpperCase() : undefined;
+  if (!first) return undefined;
+  return initial ? `${first} ${initial}.` : first;
 }
 
 /** The address a QR code opens: the public verify page plus the token. */
