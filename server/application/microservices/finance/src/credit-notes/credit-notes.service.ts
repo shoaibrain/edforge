@@ -12,6 +12,11 @@ import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
+import { ledgerAuditEntityToDto } from '../common/mappers/ledger-audit.mapper';
+import { ledgerAuditKeyPrefix } from '../common/entities/finance-ledger-audit.builder';
+import type { LedgerAuditEntity } from '../common/entities/finance-ledger-audit.entity';
+import { moneyRequestKey, type MoneyRequestEntity } from '../common/entities/money-request.entity';
+import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
@@ -25,7 +30,7 @@ import {
 import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
-import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
+import type { CreditNote, CreditNoteHistory, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
 
 const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
 const NEW_REASONS: ReadonlySet<string> = new Set(['sibling_discount', 'charged_in_error']);
@@ -194,6 +199,71 @@ export class CreditNotesService {
     }
 
     return creditNoteEntityToDto(entity);
+  }
+
+  /**
+   * Who issued the note, who approved it, when and why, with its audit rows.
+   * A note made through a money request shares its id, so the request says who
+   * asked; one made directly was issued and approved by the same person.
+   */
+  async history(schoolId: string, creditNoteId: string, context: RequestContext): Promise<CreditNoteHistory> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [note, request, rows] = await Promise.all([
+      this.dynamoDBClient.getItem<CreditNoteEntity>(client, context.tenantId, EntityKeyBuilder.creditNote(schoolId, creditNoteId)),
+      this.dynamoDBClient.getItem<MoneyRequestEntity>(client, context.tenantId, moneyRequestKey(schoolId, creditNoteId)),
+      this.auditRows(client, schoolId, creditNoteId, context),
+    ]);
+    if (!note) {
+      throw new NotFoundException({ code: FinanceErrors.CREDIT_NOTE_NOT_FOUND, message: `Credit note ${creditNoteId} not found` });
+    }
+    const asked = request?.kind === 'credit_note' ? request : undefined;
+    return {
+      creditNoteId,
+      studentId: note.studentId,
+      type: note.type,
+      amount: note.amount,
+      currency: note.currency as CreditNoteHistory['currency'],
+      status: note.status,
+      issuedBy: asked?.requestedBy ?? note.createdBy,
+      issuedAt: asked?.requestedAt ?? note.createdAt,
+      approvedBy: asked?.decidedBy ?? note.approvedBy,
+      approvedAt: asked?.decidedAt ?? note.createdAt,
+      reason: asked?.reason ?? note.description,
+      ...(asked?.approvalNotes ? { approvalNotes: asked.approvalNotes } : {}),
+      noSecondPerson: rows.some((r) => r.action === 'credit_note.created' && r.noSecondPerson === true),
+      events: rows.map(ledgerAuditEntityToDto),
+    };
+  }
+
+  /** The history of every credit note applied to one invoice. */
+  async historyForInvoice(schoolId: string, invoiceId: string, context: RequestContext): Promise<{ items: CreditNoteHistory[] }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(client, context.tenantId, EntityKeyBuilder.invoice(schoolId, invoiceId));
+    if (!invoice) {
+      throw new NotFoundException({ code: FinanceErrors.INVOICE_NOT_FOUND, message: `Invoice ${invoiceId} not found` });
+    }
+    const ids = new Set((invoice.adjustments ?? []).flatMap((a) => (a.source === 'credit_note' && a.refId ? [a.refId] : [])));
+    return { items: await Promise.all([...ids].map((id) => this.history(schoolId, id, context))) };
+  }
+
+  private async auditRows(client: any, schoolId: string, creditNoteId: string, context: RequestContext): Promise<LedgerAuditEntity[]> {
+    const rows: LedgerAuditEntity[] = [];
+    let startKey: Record<string, any> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<LedgerAuditEntity>(
+        client,
+        context.tenantId,
+        ledgerAuditKeyPrefix('CREDIT_NOTE', creditNoteId),
+        'schoolId = :schoolId',
+        { ':schoolId': schoolId },
+        undefined,
+        100,
+        startKey,
+      );
+      rows.push(...page.items);
+      startKey = page.hasMore ? decodeCursor(page.lastEvaluatedKey) : undefined;
+    } while (startKey);
+    return rows;
   }
 
   async getByStudent(

@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { currencyEnum, amountSchema, moneyAmount } from './common';
 import { uuidSchema, dateSchema } from '../common';
+import { ledgerAuditEntrySchema } from './audit.schema';
 
 export const creditNoteTypeEnum = z.enum([
   'scholarship', 'grant', 'refund', 'adjustment', 'fee_waiver', 'sibling_discount', 'charged_in_error',
@@ -95,3 +96,24 @@ export const applyCreditNoteSchema = z.object({
 });
 
 export type ApplyCreditNoteDto = z.infer<typeof applyCreditNoteSchema>;
+
+/** Who issued a credit note, who approved it, when and why. User ids; the client names them. */
+export const creditNoteHistorySchema = z.object({
+  creditNoteId: uuidSchema,
+  studentId: uuidSchema,
+  type: creditNoteTypeEnum,
+  amount: amountSchema,
+  currency: currencyEnum,
+  status: creditNoteStatusEnum,
+  /** Who asked for it, or who made it when nobody had to ask. */
+  issuedBy: z.string(),
+  issuedAt: z.string(),
+  approvedBy: z.string(),
+  approvedAt: z.string(),
+  reason: z.string(),
+  approvalNotes: z.string().optional(),
+  /** The person who made it was alone: nobody else saw it. */
+  noSecondPerson: z.boolean(),
+  events: z.array(ledgerAuditEntrySchema),
+});
+export type CreditNoteHistory = z.infer<typeof creditNoteHistorySchema>;

@@ -3,7 +3,7 @@ import {
   Get, Post, Delete,
   Body, Param, Query,
   UseGuards, Req,
-  HttpCode, HttpStatus,
+  HttpCode, HttpStatus, ParseUUIDPipe,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { CreditNotesService } from './credit-notes.service';
@@ -13,7 +13,8 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { CreateCreditNoteDtoZ, ApplyCreditNoteDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
-import type { CreditNote } from '@aibrains/shared-types';
+import type { CreditNote, CreditNoteHistory } from '@aibrains/shared-types';
+import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 
 @Controller('finance/schools/:schoolId/credit-notes')
 @UseGuards(JwtAuthGuard)
@@ -52,6 +53,33 @@ export class CreditNotesController {
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
+  }
+
+  /** Declared before `:id`, which would otherwise take the word "history". */
+  @Get('history')
+  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async historyForInvoice(
+    @Param('schoolId') schoolId: string,
+    @Query('invoiceId', ParseUUIDPipe) invoiceId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<{ items: CreditNoteHistory[] }> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.creditNotesService.historyForInvoice(schoolId, invoiceId, context);
+  }
+
+  @Get(':id/history')
+  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async history(
+    @Param('schoolId') schoolId: string,
+    @Param('id') creditNoteId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<CreditNoteHistory> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.creditNotesService.history(schoolId, creditNoteId, context);
   }
 
   @Get(':id')
