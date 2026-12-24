@@ -38,6 +38,7 @@ import { SECTION_STAFF_WRITE_KEY } from '../decorators/section-staff-write.decor
 import { RESIDENCE_WARDEN_AUTHORITY, RESIDENCE_WARDEN_ACCESS_KEY, type ResidenceWardenAuthority } from '../decorators/residence-warden-access.decorator';
 import { SectionStaffAuthorityService } from '../services/section-staff-authority.service';
 import { PORTAL_TIMETABLE_READ_KEY } from '../decorators/portal-timetable-read.decorator';
+import { ALSO_PERMIT_KEY, type AlternativePermission } from '../decorators/also-permit.decorator';
 import { DataScopeService } from '../services/data-scope.service';
 import { ABSENCE_QUEUE_ACCESS_KEY } from '../decorators/absence-queue-access.decorator';
 import { absenceQueueRolesOn, officeStaffAt } from '../../messaging/absence-access';
@@ -193,6 +194,7 @@ export class PermissionGuard implements CanActivate {
         if (await this.portalTimetableGrants(context, request, schoolId)) return true;
         if (await this.wardenGrants(context, request, schoolId)) return true;
         if (await this.absenceQueueGrants(context, request, schoolId)) return true;
+        if (await this.alternativeGrants(context, request, schoolId)) return true;
         throw new ForbiddenException(
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
@@ -230,6 +232,7 @@ export class PermissionGuard implements CanActivate {
       if (await this.portalTimetableGrants(context, request, schoolId)) return true;
       if (await this.wardenGrants(context, request, schoolId)) return true;
       if (await this.absenceQueueGrants(context, request, schoolId)) return true;
+      if (await this.alternativeGrants(context, request, schoolId)) return true;
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -297,6 +300,28 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       });
       return scope.type === 'student';
+    } catch {
+      return false;
+    }
+  }
+
+  /** #2403: a refused request on an `@AlsoPermit()` route, granted when the caller holds the alternative permission at the school. */
+  private async alternativeGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    const alt = this.reflector.getAllAndOverride<AlternativePermission | undefined>(ALSO_PERMIT_KEY, [context.getHandler(), context.getClass()]);
+    if (!alt) return false;
+    const user = request.user;
+    const cacheKey = `${user.userId}:${schoolId}:${alt.resource}:${alt.action}`;
+    const cached = this.permissionCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < PERMISSION_CACHE_TTL_MS) return cached.allowed;
+    try {
+      const result = await this.identityClient.checkPermission(user.userId, alt.resource, alt.action, schoolId, {
+        tenantId: user.tenantId,
+        userId: user.userId,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+        userRole: user.globalRole,
+      });
+      this.cachePermissionDecision(cacheKey, result.allowed);
+      return result.allowed;
     } catch {
       return false;
     }

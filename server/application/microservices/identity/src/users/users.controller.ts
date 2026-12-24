@@ -27,6 +27,7 @@ import {
 import { Request } from 'express';
 import { UsersService } from './users.service';
 import type { PresenceItem } from './presence';
+import type { TestSinkMessage } from '@app/common-utils';
 import { AuthService } from '../auth/auth.service';
 import { RolesService } from '../roles/roles.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -160,6 +161,19 @@ export class UsersController {
     @Req() req: Request,
   ): Promise<UserListPageDto> {
     return this.usersService.listUsersPage(query, this.buildContext(tenant, req));
+  }
+
+  /** #2398 — what the test sink holds for this test tenant (newest first, last 72 hours). 404 on any other tenant. Before `:id`. */
+  @Get('test-sink')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async getTestSink(
+    @Query('since') since: string | undefined,
+    @Query('to') to: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ items: TestSinkMessage[] }> {
+    return this.usersService.testSink(this.buildContext(tenant, req), { since, to });
   }
 
   /** #1551 — the `GET /users` population counted by account status. Before `:id`. */

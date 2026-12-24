@@ -29,6 +29,15 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-24 — Backend release 1 (`001dc53`) — Live; runner verdict RED, explained, checked by hand
+
+- **Scope:** backend release 1 (`#2536`, `#2550`): access, privacy and money fixes for every school; new features behind switches, off by default. `@aibrains/shared-types` 0.128.0.
+- **Deploy:** deploy runner build 161, from diff build 160; `shared-infra-stack` (no changes), then `tenant-template-stack-basic` (function code and one read grant; nothing added or removed).
+- **Gate:** the health step after the tenant stack failed, so the runner's smoke test did **not** run. Cause: the service functions error alarm, raised by an existing profile photo read error that predates this release. It returns to OK by itself. 0 function errors.
+- **Checked by hand:** six read-only pages in the internal test school as its admin, every request 200. No writes and no other roles.
+- **Rollback point:** `4865099`. Not used.
+- **Follow-up:** the photo read fix ships in the next release (`#2551`). The alarm and the gate are unchanged.
+
 ### 2026-12-16 — Release 8b (staged, not deployed)
 
 - **Held** until the pilot school finishes its third-term exams. Merged on `main` and waiting: `#1993`, `#2002`, `#2006`, `#2007`, `#2014`, `#2025`, `#2027`, `#2031`, `#2032`, `#2037`, `#2041`, and the tenant-stack parts of `#2000`, `#2009`, `#2028`, `#2029`.

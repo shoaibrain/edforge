@@ -52,6 +52,7 @@ import { StaffService } from '../staff/staff.service';
 import { SchoolSearchController } from '../staff/school-search.controller';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { StaffAccountService } from '../staff/staff-account.service';
+import { StaffNamesService } from '../staff/staff-names.service';
 import { StaffAccessService } from '../staff/staff-access.service';
 import { UsersModule } from '../users/users.module';
 import { LoginReissueService } from '../users/login-reissue.service';
@@ -314,6 +315,10 @@ describe('Module wiring contract — DI graph completeness', () => {
 
     it('StaffModule.providers contains StaffAccessService (CORE-7.B04; injected by StaffController and SchoolStaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffAccessService);
+    });
+
+    it('StaffModule.providers contains StaffNamesService (staff names for messaging; injected by SchoolStaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffNamesService);
     });
 
     it('UsersModule.providers contains IdempotencyService (CORE-8.B06; injected by UsersController)', () => {

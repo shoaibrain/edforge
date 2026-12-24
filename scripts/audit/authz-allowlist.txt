@@ -121,6 +121,11 @@ GET /schools/:schoolId/users
 # active, unexpired Principal/VicePrincipal role at the school; otherwise 403
 # SCHOOL_USER_LOOKUP_FORBIDDEN. Returns only { userId, accountStatus } or 404.
 GET /schools/:schoolId/users/lookup
+# Enforced in StaffNamesService: TenantAdmin, or any active, unexpired role at
+# the school (families included), else 403 STAFF_NAMES_SCHOOL_SCOPE; behind
+# acadStaffNamesRead. Answers name and role only, for at most 50 named ids that
+# are current staff at that school; no listing, no contact or HR field.
+GET /schools/:schoolId/staff/names
 GET /school-years
 GET /school-years/current
 GET /school-years/current-all
@@ -220,6 +225,16 @@ GET /academics/school-documents/expiring       # catalog read in the service; fi
 GET /messages/system/inbox
 POST /messages/system/read
 
+# ── A family's own incident notices (#2419): acts only on the caller's child ──
+# A Parent holds no `incidents` permission. IncidentsService.family() resolves
+# the caller's scope at the named child's own school (DataScopeService), then
+# admits only a guardian row on the child with the caller's userId, no contact
+# restriction, and a live GUARDIAN_LINK#{userId}#{studentId}; anything else is
+# 404 STUDENT_NOT_FOUND. It reads only that child's notices, as sent. Flag
+# acadIncidents hides both (404).
+GET /academics/incidents/family
+POST /academics/incidents/:incidentId/acknowledge
+
 # ── The caller's own message settings and push devices (#1798) ─────────────────
 # The party is resolved from the verified token and the role the request acts
 # in at the school (SystemInboxService.party: 403 without a role there, 404
@@ -246,3 +261,6 @@ GET /messages/conversations/:conversationId/attachments/:attachmentId
 # Supervised view: school leaders only (checked in the service from the live role); each page read is audited.
 GET /messages/conversations/supervised
 GET /messages/conversations/supervised/:conversationId/messages
+# Office assign/close (#2371): office staff only (OFFICE_ROLES from the live role at the school, checked in the service); 404 unless the conversation is held by the school office; flag acadOfficeAssign off = 409.
+POST /messages/conversations/:conversationId/assign
+POST /messages/conversations/:conversationId/close
