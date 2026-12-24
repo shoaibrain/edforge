@@ -17,10 +17,10 @@ export function reminderNoteId(tenantId: string, schoolId: string, studentId: st
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16], 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-/** The account's open bills at this school, oldest due first, with the total owed in whole paisa. */
-export function billsOf(rows: readonly ReminderInvoiceRow[], schoolId: string): { bills: FeeReminderBill[]; totalPaisa: number; currency?: string } {
+/** The account's bills at this school that are due or late on `today`, oldest due first, with the total owed in whole paisa. */
+export function billsOf(rows: readonly ReminderInvoiceRow[], schoolId: string, today: string): { bills: FeeReminderBill[]; totalPaisa: number; currency?: string } {
   const open = rows
-    .filter((r) => r.schoolId === schoolId && OPEN_STATUSES.has(r.status) && r.amountDue > 0)
+    .filter((r) => r.schoolId === schoolId && OPEN_STATUSES.has(r.status) && r.amountDue > 0 && (r.dueDate?.slice(0, 10) ?? today) <= today)
     .sort((a, b) => (a.dueDate ?? '').localeCompare(b.dueDate ?? '') || a.invoiceNumber.localeCompare(b.invoiceNumber));
   const bills = open.map((r) => ({
     invoiceId: r.invoiceId,
