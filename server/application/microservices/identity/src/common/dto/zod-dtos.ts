@@ -38,6 +38,8 @@ import {
   
   // Role schemas
   assignRoleSchema,
+  grantReviewAccessSchema,
+  endReviewAccessSchema,
   updateRoleSchema,
   checkPermissionSchema,
   deactivateRoleSchema,
@@ -180,6 +182,8 @@ export class TransitionSchoolStatusDtoZ extends createZodDto(transitionSchoolSta
 // ============================================
 
 export class AssignRoleDtoZ extends createZodDto(assignRoleSchema) {}
+export class GrantReviewAccessDtoZ extends createZodDto(grantReviewAccessSchema) {}
+export class EndReviewAccessDtoZ extends createZodDto(endReviewAccessSchema) {}
 export class UpdateRoleDtoZ extends createZodDto(updateRoleSchema) {}
 export class CheckPermissionDtoZ extends createZodDto(checkPermissionSchema) {}
 export class DeactivateRoleDtoZ extends createZodDto(deactivateRoleSchema) {}

@@ -18,6 +18,7 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { Grade } from '../common/entities/grade.entity';
 import { Course } from '../common/entities/course.entity';
@@ -103,20 +104,17 @@ export class GpaCalculatorService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Get all grades for student in this academic year
-    const gradeResult = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI2',
-      studentId,
-      `GRADE#${academicYearId}#`,
-      'begins_with',
-      'tenantId = :tenantId',
-      { ':tenantId': context.tenantId },
-      undefined,
-      100,
-    );
+    const allGrades = await queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI2', studentId, `GRADE#${academicYearId}#`, 'begins_with',
+        'tenantId = :tenantId', { ':tenantId': context.tenantId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
 
     // The index is keyed by student across schools, so only the named school's grades count.
-    const grades = schoolId ? gradeResult.items.filter(g => g.schoolId === schoolId) : gradeResult.items;
+    const grades = schoolId ? allGrades.filter(g => g.schoolId === schoolId) : allGrades;
 
     // Only use finalized grades for GPA
     const finalGrades = grades.filter(g => g.isFinal && g.gpaPoints !== undefined);
