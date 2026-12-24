@@ -1,4 +1,9 @@
+import { createHash } from 'crypto';
 import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { moneyRulesOn } from '../common/utils/money-approval';
+import { MoneyRequestsService } from '../money-requests/money-requests.service';
+import { moneyRequestKey, type MoneyRequestEntity } from '../common/entities/money-request.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { EntityKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
@@ -16,6 +21,7 @@ import type { BilledTwiceDecisionInput, BilledTwiceDecisionListResponse, BilledT
 /** The most decisions one read returns; past it `truncated` is set. */
 export const DECISIONS_READ_CEILING = 2000;
 
+const REFUSED_REQUESTS: ReadonlySet<string> = new Set(['declined', 'withdrawn']);
 const DEAD_STATUSES = new Set(['cancelled', 'written_off']);
 
 export function toDecisionView(e: BilledTwiceDecisionEntity): BilledTwiceDecisionView {
@@ -42,6 +48,7 @@ export class BilledTwiceDecisionsService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly audit: FinanceAuditService,
+    private readonly moneyRequests: MoneyRequestsService,
   ) {}
 
   async list(schoolId: string, context: RequestContext, studentId?: string): Promise<BilledTwiceDecisionListResponse> {
@@ -58,11 +65,32 @@ export class BilledTwiceDecisionsService {
       cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
       if (rows.length >= DECISIONS_READ_CEILING && cursor) truncated = true;
     } while (cursor && !truncated);
-    const items = rows
+    const decisions = rows
       .filter((r) => r.entityType === 'BILLED_TWICE_DECISION' && r.schoolId === schoolId && (!studentId || r.studentId === studentId))
-      .slice(0, DECISIONS_READ_CEILING)
-      .map(toDecisionView);
+      .slice(0, DECISIONS_READ_CEILING);
+    const statuses = await this.requestStatuses(client, schoolId, decisions, context);
+    const items = decisions.flatMap((d) => {
+      const status = d.voidRequestId ? statuses.get(d.voidRequestId) : undefined;
+      // #2362 — a refused void leaves the pair as it was, to be decided again.
+      if (status && REFUSED_REQUESTS.has(status)) return [];
+      const view = toDecisionView(d);
+      return [status === 'approved' ? { ...view, state: 'settled' as const } : view];
+    });
     return { items, truncated };
+  }
+
+  private async requestStatuses(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    decisions: BilledTwiceDecisionEntity[],
+    context: RequestContext,
+  ): Promise<Map<string, MoneyRequestEntity['status']>> {
+    const ids = [...new Set(decisions.flatMap((d) => (d.voidRequestId ? [d.voidRequestId] : [])))];
+    const requests = await this.dynamoDBClient.batchGetItems<MoneyRequestEntity>(
+      client,
+      ids.map((id) => ({ tenantId: context.tenantId, entityKey: moneyRequestKey(schoolId, id) })),
+    );
+    return new Map(requests.map((r) => [r.requestId, r.status]));
   }
 
   async decide(schoolId: string, dto: BilledTwiceDecisionInput, context: RequestContext): Promise<BilledTwiceDecisionView> {
@@ -94,9 +122,17 @@ export class BilledTwiceDecisionsService {
     const entityKey = billedTwiceDecisionKey(schoolId, pairKey);
     const existing = await this.dynamoDBClient.getItem<BilledTwiceDecisionEntity>(client, context.tenantId, entityKey, { consistentRead: true });
     const voidInvoiceId = dto.decision === 'void_requested' ? dto.voidInvoiceId : undefined;
+    const toVoid = voidInvoiceId ? invoices[invoiceIds.indexOf(voidInvoiceId)] : undefined;
+    // A draft is cancelled directly, with no request to the principal.
+    const needsRequest = !!toVoid && toVoid.status !== 'draft' && (await moneyRulesOn(context));
     if (existing && existing.decision === dto.decision && existing.reason === dto.reason && existing.voidInvoiceId === voidInvoiceId) {
-      return toDecisionView(existing);
+      const status = (await this.requestStatuses(client, schoolId, [existing], context)).get(existing.voidRequestId ?? '');
+      const refused = !!status && REFUSED_REQUESTS.has(status);
+      if (!refused && !(needsRequest && !existing.voidRequestId)) return toDecisionView(existing);
     }
+    const voidRequestId = needsRequest
+      ? await this.voidRequestFor(schoolId, voidInvoiceId!, dto.reason, `${pairKey}:${voidInvoiceId}:${existing?.version ?? 0}`, context)
+      : null;
 
     const now = new Date().toISOString();
     const entity: BilledTwiceDecisionEntity = {
@@ -111,7 +147,7 @@ export class BilledTwiceDecisionsService {
       decision: dto.decision,
       reason: dto.reason,
       ...(voidInvoiceId ? { voidInvoiceId } : {}),
-      voidRequestId: null,
+      voidRequestId,
       ...(context.schoolRole ? { decidedByRole: context.schoolRole } : {}),
       createdAt: existing?.createdAt ?? now,
       createdBy: existing?.createdBy ?? context.userId,
@@ -130,6 +166,7 @@ export class BilledTwiceDecisionsService {
           feeStructureId: dto.feeStructureId,
           invoiceIds,
           reason: dto.reason,
+          ...(voidRequestId ? { voidRequestId } : {}),
           previousDecision: existing?.decision ?? null,
           version: entity.version,
         },
@@ -157,5 +194,19 @@ export class BilledTwiceDecisionsService {
       throw error;
     }
     return toDecisionView(entity);
+  }
+
+  /** #2362 — the request the principal decides; one already waiting for the bill is linked rather than doubled. */
+  private async voidRequestFor(schoolId: string, invoiceId: string, reason: string, seed: string, context: RequestContext): Promise<string> {
+    const h = createHash('sha256').update(`billed-twice-void:${seed}`).digest('hex');
+    const idempotencyKey = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+    try {
+      const request = await this.moneyRequests.create(schoolId, { kind: 'invoice_void', invoiceId, reason, idempotencyKey }, context);
+      return request.id;
+    } catch (err) {
+      const open = (err as ConflictException).getResponse?.() as { code?: string; params?: { requestId?: string } } | undefined;
+      if (open?.code === FinanceErrors.MONEY_REQUEST_ALREADY_OPEN && open.params?.requestId) return open.params.requestId;
+      throw err;
+    }
   }
 }

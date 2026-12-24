@@ -1,7 +1,9 @@
-import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { BilledTwiceDecisionsService } from './billed-twice-decisions.service';
 import { billedTwiceDecisionListResponseSchema, billedTwiceDecisionSchema, billedTwiceDecisionViewSchema } from '@aibrains/shared-types';
 import { billedTwicePairKey } from '../common/entities/billed-twice-decision.entity';
+import { moneyRequestKey } from '../common/entities/money-request.entity';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import type { RequestContext } from '../common/entities/base.entity';
 
 const T = 'tenant-1';
@@ -22,6 +24,7 @@ function setup(rows: Record<string, any>[] = [invoice('a'), invoice('b')]) {
     getClient: jest.fn(async () => ({})),
     getTableName: () => 'finance',
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => table.get(key) ?? null),
+    batchGetItems: jest.fn(async (_c: unknown, keys: { entityKey: string }[]) => keys.map((k) => table.get(k.entityKey)).filter(Boolean)),
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
       items: [...table.values()].filter((r) => r.entityKey.startsWith(prefix)),
       hasMore: false,
@@ -38,7 +41,10 @@ function setup(rows: Record<string, any>[] = [invoice('a'), invoice('b')]) {
   const audit = {
     buildAuditEventTransactItem: jest.fn((eventType: string, payload: any) => ({ Put: { TableName: 'finance', Item: { eventType, ...payload } } })),
   };
-  return { service: new BilledTwiceDecisionsService(dynamo as any, audit as any), table, writes, dynamo, audit };
+  const moneyRequests = {
+    create: jest.fn(async (..._a: any[]) => ({ id: 'req-1', status: 'pending' })),
+  };
+  return { service: new BilledTwiceDecisionsService(dynamo as any, audit as any, moneyRequests as any), table, writes, dynamo, audit, moneyRequests };
 }
 
 const keep = { studentId: 'stu-1', feeStructureId: 'fee-1', invoiceIds: ['b', 'a'], decision: 'keep_both' as const, reason: 'Hostel term, not a repeat' };
@@ -123,6 +129,79 @@ describe('BilledTwiceDecisionsService (#2362)', () => {
     table.set('BILLED_TWICE#school-2#zzz', { entityKey: 'BILLED_TWICE#school-2#zzz', entityType: 'BILLED_TWICE_DECISION', schoolId: 'school-2' });
     expect((await service.list(S, ctx)).items).toHaveLength(2);
     expect((await service.list(S, ctx, 'stu-2')).items.map((i) => i.invoiceIds)).toEqual([['x', 'y']]);
+  });
+});
+
+describe('a void decision leads to a void request while finMoneyApprovals is on (#2362)', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  beforeEach(() => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { [`finMoneyApprovals@tenant:${T}`]: 'on' } });
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved;
+  });
+
+  const open = (status: string, amount = 0) => [invoice('a'), invoice('b', { status, amountPaid: amount })];
+  const request = (status: string) => ({
+    tenantId: T, entityKey: moneyRequestKey(S, 'req-1'), entityType: 'MONEY_REQUEST', schoolId: S, requestId: 'req-1', kind: 'invoice_void', status,
+  });
+
+  it('asks the principal for the void and links the request', async () => {
+    const { service, moneyRequests } = setup();
+    const view = await service.decide(S, askVoid, ctx);
+    expect(moneyRequests.create).toHaveBeenCalledWith(S, expect.objectContaining({ kind: 'invoice_void', invoiceId: 'b', reason: askVoid.reason }), ctx);
+    expect(view).toMatchObject({ state: 'waiting', voidRequestId: 'req-1' });
+  });
+
+  it('keep_both asks for nothing', async () => {
+    const { service, moneyRequests } = setup();
+    await service.decide(S, keep, ctx);
+    expect(moneyRequests.create).not.toHaveBeenCalled();
+  });
+
+  it('links the request already waiting for that bill instead of making another', async () => {
+    const { service, moneyRequests } = setup();
+    moneyRequests.create.mockRejectedValueOnce(new ConflictException({ code: FinanceErrors.MONEY_REQUEST_ALREADY_OPEN, params: { requestId: 'req-9' } }));
+    await expect(service.decide(S, askVoid, ctx)).resolves.toMatchObject({ voidRequestId: 'req-9' });
+  });
+
+  it('records nothing when the request cannot be made', async () => {
+    const { service, moneyRequests, writes } = setup();
+    moneyRequests.create.mockRejectedValueOnce(new BadRequestException({ code: FinanceErrors.MONEY_REQUEST_TARGET_INVALID }));
+    await expect(service.decide(S, askVoid, ctx)).rejects.toThrow(BadRequestException);
+    expect(writes).toHaveLength(0);
+  });
+
+  it('a draft bill is cancelled directly, so no request is asked for', async () => {
+    const { service, moneyRequests } = setup(open('draft'));
+    await expect(service.decide(S, askVoid, ctx)).resolves.toMatchObject({ voidRequestId: null });
+    expect(moneyRequests.create).not.toHaveBeenCalled();
+  });
+
+  it('a retry after the request was made reuses the same idempotency key', async () => {
+    const { service, moneyRequests, dynamo } = setup();
+    dynamo.transactWrite.mockRejectedValueOnce(new Error('function stopped'));
+    await expect(service.decide(S, askVoid, ctx)).rejects.toThrow('function stopped');
+    await service.decide(S, askVoid, ctx);
+    const [first, second] = moneyRequests.create.mock.calls.map((c) => (c[1] as any).idempotencyKey);
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(second).toBe(first);
+  });
+
+  it('the list shows an approved void as settled', async () => {
+    const { service, table } = setup();
+    await service.decide(S, askVoid, ctx);
+    table.set(moneyRequestKey(S, 'req-1'), request('approved'));
+    await expect(service.list(S, ctx)).resolves.toMatchObject({ items: [{ state: 'settled', voidRequestId: 'req-1' }] });
+  });
+
+  it.each(['declined', 'withdrawn'])('a %s request leaves the pair undecided again, and asking again makes a new one', async (status) => {
+    const { service, table, moneyRequests } = setup();
+    await service.decide(S, askVoid, ctx);
+    table.set(moneyRequestKey(S, 'req-1'), request(status));
+    await expect(service.list(S, ctx)).resolves.toMatchObject({ items: [] });
+    moneyRequests.create.mockResolvedValueOnce({ id: 'req-2', status: 'pending' });
+    await expect(service.decide(S, askVoid, ctx)).resolves.toMatchObject({ voidRequestId: 'req-2', version: 2 });
   });
 });
 
