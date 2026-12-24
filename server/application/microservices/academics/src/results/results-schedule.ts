@@ -214,7 +214,7 @@ export class ScheduledResultsPublisher {
     private readonly messages: Pick<SystemMessagesService, 'send'>,
     private readonly now: () => Date = () => new Date(),
     private readonly newId: () => string = randomUUID,
-    private readonly switchOn: (tenantId: string) => Promise<boolean> = (tenantId) => academicFlagOn('acadResultsSchedule', tenantId),
+    private readonly switchOn: (item: Pick<OutboxItem, 'tenantId'>) => Promise<boolean> = (item) => academicFlagOn('acadResultsSchedule', item.tenantId),
   ) {}
 
   async handle(item: OutboxItem): Promise<ScheduledResultsOutcome> {
@@ -250,7 +250,7 @@ export class ScheduledResultsPublisher {
     // Turning the switch off is the emergency stop: off, or unreadable, nothing goes out.
     let switchedOn = false;
     try {
-      switchedOn = await this.switchOn(item.tenantId);
+      switchedOn = await this.switchOn(item);
     } catch (error) {
       this.logger.warn({ action: 'results.scheduled_publish.switch_read_failed', examId: p.examId, error: error instanceof Error ? error.message : String(error) });
     }
