@@ -873,6 +873,20 @@ export class IdentityClientService {
   }
 
   /**
+   * #2381 — the userIds holding `role` at the school (identity's school users
+   * list, GSI3; any role a row holds matches). Readable by TenantAdmin and the
+   * school's Principal or VicePrincipal. Up to `max` users; throws on failure.
+   */
+  async listSchoolUserIds(schoolId: string, role: string, context: RequestContext, max = 50): Promise<string[]> {
+    const response = await this.httpClient.get<{ users?: Array<{ userId?: string }> }>(
+      `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/users`,
+      { params: { role, limit: max } },
+      context,
+    );
+    return (response.data?.users ?? []).map((u) => u.userId).filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, max);
+  }
+
+  /**
    * The staffId on the caller's own identity user record. `GET /users/:id`
    * allows self-access, and every scope is resolved for the caller.
    * `failed` is set when the lookup itself failed (anything but a 404).
