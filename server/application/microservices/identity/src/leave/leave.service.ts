@@ -255,17 +255,9 @@ export class LeaveService {
     const away = !range.status || range.status === 'approved'
       ? await this.visiting?.approvedElsewhere(client, context.tenantId, schoolId, range)
       : undefined;
-    // The other school needs the dates, not why: the HR detail stays with the school the leave is filed under.
     const rows = [
       ...items.map((l) => this.toLeaveResponse(l)),
-      ...(away ?? []).map((l) => ({
-        ...this.toLeaveResponse(l),
-        reason: undefined,
-        notes: undefined,
-        documentUrl: undefined,
-        documentFileName: undefined,
-        emergencyContact: undefined,
-      })),
+      ...(away ?? []).map((l) => this.toAwayResponse(l)),
     ];
 
     rows.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
@@ -574,6 +566,31 @@ export class LeaveService {
   // ============================================
   // Helper Methods
   // ============================================
+
+  /**
+   * Another school's view of the leave: that the person is away, and when.
+   * Listed field by field so a new one is not shared by default. The type is
+   * required by the response, so it is always `other`.
+   */
+  private toAwayResponse(leave: Leave): LeaveRequestResponseDto {
+    return {
+      leaveId: leave.leaveId,
+      staffId: leave.staffId,
+      staffName: leave.staffName,
+      tenantId: leave.tenantId,
+      schoolId: leave.schoolId,
+      leaveType: 'other',
+      startDate: leave.startDate,
+      endDate: leave.endDate,
+      durationType: leave.durationType,
+      hours: leave.hours,
+      totalDays: leave.totalDays,
+      totalHours: leave.totalHours,
+      status: leave.status,
+      createdAt: leave.createdAt,
+      updatedAt: leave.updatedAt,
+    };
+  }
 
   private toLeaveResponse(leave: Leave): LeaveRequestResponseDto {
     return {

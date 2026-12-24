@@ -8,7 +8,10 @@ import { VisitingStaffLeave } from '../leave/visiting-staff-leave';
 const ctx = { tenantId: 't', userId: 'u', email: 'a@example.test', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
 const leave = {
   tenantId: 't', entityType: 'LEAVE', leaveId: 'l1', staffId: 'two-schools', staffName: 'A B', schoolId: 'home',
-  startDate: '2026-12-24', endDate: '2026-12-24', durationType: 'full_day', status: 'approved', reason: 'private',
+  startDate: '2026-12-24', endDate: '2026-12-24', durationType: 'full_day', status: 'approved', leaveType: 'sick', totalDays: 1, reason: 'private',
+  notes: 'private', coverageNotes: 'private', rejectionReason: 'private', documentUrl: 'private', documentFileName: 'private',
+  emergencyContact: { name: 'private', phone: 'private' }, schoolName: 'private', approvedBy: 'private', approvedByName: 'private',
+  substituteStaffId: 'private', substituteStaffName: 'private',
 };
 const assignment = (over: Record<string, unknown> = {}) => ({
   entityType: 'STAFF_ASSIGNMENT', staffId: 'two-schools', schoolId: 'other', isPrimary: false, assignmentStatus: 'active', ...over,
@@ -25,11 +28,12 @@ function service(assignments: unknown[]) {
 const day = { from: '2026-12-24', to: '2026-12-24' };
 
 describe('school leave for staff who work at two schools', () => {
-  it('the other school sees the approved leave, without the reason', async () => {
+  it('the other school sees only that the person is away, and when', async () => {
     const { items } = await service([assignment()]).svc.listSchoolLeave('other', { ...day, status: 'approved' }, ctx);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ staffId: 'two-schools', startDate: '2026-12-24' });
-    expect(items[0].reason).toBeUndefined();
+    expect(items[0]).toMatchObject({ leaveType: 'other', totalDays: 1 });
+    expect(JSON.stringify(items[0])).not.toMatch(/private|sick/);
   });
 
   it.each([
