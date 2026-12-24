@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { TenantObjectStorageService } from './tenant-object-storage.service';
 
 describe('TenantObjectStorageService.get', () => {
@@ -22,6 +23,18 @@ describe('TenantObjectStorageService.get', () => {
     ['AccessDenied', 403],
   ])('returns null for %s (%i)', async (name, status) => {
     await expect(failingWith(name, status).get('jwt', 'key')).resolves.toBeNull();
+  });
+
+  it.each([
+    ['AccessDenied', 403, 1],
+    ['NoSuchKey', 404, 0],
+  ])('logs a warning for %s (%i): %i', async (name, status, times) => {
+    const service = failingWith(name, status);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await service.get('jwt', 'tenant/secret-key');
+    expect(warn).toHaveBeenCalledTimes(times);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-key');
+    warn.mockRestore();
   });
 
   it('throws any other failure', async () => {

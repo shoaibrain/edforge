@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { TokenVendingMachine } from '@app/auth/token-vending-machine';
@@ -15,6 +15,8 @@ export interface StoredObject { bytes: Buffer; contentType?: string }
  */
 @Injectable()
 export class TenantObjectStorageService {
+  private readonly logger = new Logger(TenantObjectStorageService.name);
+
   static bucket(): string {
     const b = process.env.PDF_ASSETS_BUCKET;
     if (!b) throw new Error('PDF_ASSETS_BUCKET is not set');
@@ -70,10 +72,16 @@ export class TenantObjectStorageService {
       const bytes = out.Body ? Buffer.from(await out.Body.transformToByteArray()) : Buffer.alloc(0);
       return { bytes, contentType: out.ContentType };
     } catch (error) {
-      if (isMissing(error)) return null;
-      throw error;
+      if (!isMissing(error)) throw error;
+      // A real permission fault answers 403 as well, so it must leave a trace. No key: it carries ids.
+      if (statusOf(error) === 403) this.logger.warn('Stored object read answered 403; treated as not found');
+      return null;
     }
   }
+}
+
+function statusOf(error: unknown): number | undefined {
+  return (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
 }
 
 function isMissing(error: unknown): boolean {
