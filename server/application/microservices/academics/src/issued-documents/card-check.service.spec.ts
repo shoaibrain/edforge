@@ -17,6 +17,7 @@ function build(opts: { flag?: boolean; verifyOn?: boolean; previous?: Array<{ en
     mark: jest.fn(async (id: string) => ({ url: `https://check.example.test/verify/${id}`, contentHash: `h-${id}` })),
     put: jest.fn(async () => { if (opts.failPut) throw Object.assign(new Error('x'), { name: 'ProvisionedThroughputExceededException' }); }),
     setStatus: jest.fn(async () => undefined),
+    discard: jest.fn(async () => undefined),
   };
   return { svc: new CardCheckService(ddb, verify), ddb, verify };
 }
@@ -61,9 +62,26 @@ describe('CardCheckService (#2386)', () => {
     expect(verify.setStatus).toHaveBeenCalledWith(['old-card'], 't1', 'revoked');
   });
 
-  it('a card whose code cannot be written prints without one instead of failing the batch', async () => {
-    const { svc } = build({ failPut: true });
+  it('a code that cannot be written fails the print, says so, and leaves the earlier cards standing', async () => {
+    const previous = [{ entityKey: activeCardKey('student_id_card', S1), paperId: 'old-card' }];
+    const { svc, verify, ddb } = build({ previous });
+    verify.put.mockImplementation(async (_id: string, _t: string, row: { holderName: string }) => {
+      if (row.holderName === 'Leo') throw Object.assign(new Error('x'), { name: 'AccessDeniedException' });
+    });
+    const err = await svc.issue({} as any, [{ studentId: S1, firstName: 'Maya', lastName: 'Okafor' }, { studentId: S2, firstName: 'Leo' }], batch, ctx).catch((e) => e);
+    expect(err.getStatus()).toBe(503);
+    expect(err.getResponse()).toMatchObject({ code: 'CHECK_CODE_UNAVAILABLE' });
+    // Nothing of the failed print stands, and the card the student holds is not withdrawn.
+    expect(verify.discard).toHaveBeenCalledWith(verify.put.mock.calls[0][0], 't1');
+    expect(verify.setStatus).not.toHaveBeenCalled();
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('once every code is written, a failure to withdraw an earlier card still prints with the codes', async () => {
+    const previous = [{ entityKey: activeCardKey('student_id_card', S1), paperId: 'old-card' }];
+    const { svc, verify } = build({ previous });
+    verify.setStatus.mockRejectedValue(new Error('down'));
     const out = await svc.issue({} as any, [{ studentId: S1, firstName: 'Maya', lastName: 'Okafor' }], batch, ctx);
-    expect(out.size).toBe(0);
+    expect(out.size).toBe(1);
   });
 });

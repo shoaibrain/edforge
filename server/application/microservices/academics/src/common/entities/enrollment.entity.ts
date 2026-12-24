@@ -122,6 +122,10 @@ export interface Enrollment extends BaseEntity {
   // Second PATCH → 409 PROMOTION_DECISION_LOCKED.
   priorEnrollmentId?: string;
   promotionDecision?: PromotionDecision;
+  /** The final result published after a confirmed promotion was failed: next year waits for a new decision. */
+  promotionHold?: { reason: 'final_result_failed'; cardId: string; heldAt: string };
+  /** A person promoted the student knowing the final result was failed. */
+  promotionOverride?: { reason: 'final_result_failed'; by: string; at: string };
 
   // GSI Keys
   gsi1pk: string;  // TENANT#{tid}#SCHOOL#{schoolId}

@@ -131,7 +131,16 @@ function build(flag: 'on' | 'off' = 'on', teaches: 'class' | 'subject' = 'class'
       });
     return { outcome: outcome.allowed === true ? 'allow' : outcome.status, body };
   };
-  return { h, controller, list, get };
+  /** A second published card of one student, differing from the first only in `row`. Read it with `get(p, studentId, name)`. */
+  const extra = (studentId: string, name: string, row: Row) => {
+    const cardId = cardOf(studentId, name);
+    table.put(EntityKeyBuilder.resultCard(enrollmentOf(studentId), cardId), {
+      cardId, studentId, schoolId: SCHOOL, enrollmentId: enrollmentOf(studentId), examId: EXAM, academicYearId: YEAR,
+      status: 'published', courseScores: [], ...row,
+    }, ['GSI2', `enrollment#${enrollmentOf(studentId)}`, `result-card#${cardId}`]);
+    return cardId;
+  };
+  return { h, controller, list, get, extra };
 }
 
 afterEach(() => {
@@ -170,6 +179,26 @@ describe('published results for families, students and class teachers', () => {
     expect((await get('Teacher', CLASSMATE)).outcome).toBe('allow');
     expect((await get('Teacher', SELF)).outcome).toBe(404);
     expect((await get('Teacher', CHILD, 'draft')).outcome).toBe(404);
+  });
+
+  it('one card of another school is not found', async () => {
+    const { get, extra } = build();
+    extra(CHILD, 'other-school', { schoolId: 'bbbbbbbb-0000-4000-8000-000000000002' });
+    expect((await get('Parent', CHILD, 'other-school')).outcome).toBe(404);
+  });
+
+  it('a class teacher gets no card a pupil had in an earlier school year', async () => {
+    const { get, list, extra } = build();
+    const old = extra(CLASSMATE, 'last-year', { academicYearId: 'dddddddd-0000-4000-8000-000000000000' });
+    expect((await get('Teacher', CLASSMATE, 'last-year')).outcome).toBe(404);
+    expect((await list('Teacher')).items.map((c) => c.cardId)).not.toContain(old);
+  });
+
+  it('a removed card is not returned', async () => {
+    const { get, list, extra } = build();
+    const removed = extra(CHILD, 'removed', { isActive: false });
+    expect((await get('Parent', CHILD, 'removed')).outcome).toBe(404);
+    expect((await list('Parent')).items.map((c) => c.cardId)).not.toContain(removed);
   });
 
   it('a family gets no rank, class figure or staff id', async () => {

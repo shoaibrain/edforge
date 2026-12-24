@@ -73,6 +73,8 @@ export class ApprovalsService {
     ]);
     const principal = standing === 'principal';
     const refundApprover = rulesOn ? billingApprove && principal : billingApprove;
+    const isAdmin = context.role === 'TenantAdmin';
+    const mayApproveOwn = (requestedBy: string) => isAdmin || requestedBy !== context.userId;
 
     const items: FinanceApprovalItem[] = [
       ...refunds.items.map((r): FinanceApprovalItem => {
@@ -87,7 +89,7 @@ export class ApprovalsService {
           requestedBy: r.requestedBy,
           requestedAt: r.requestedAt,
           ...(r.paymentId ? { targetId: r.paymentId } : {}),
-          canApprove: refundApprover && r.requestedBy !== context.userId,
+          canApprove: refundApprover && mayApproveOwn(r.requestedBy),
           canDecline: refundApprover,
           approve: { method: 'POST', path: `${path}/approve` },
           decline: { method: 'POST', path: `${path}/reject` },
@@ -124,7 +126,7 @@ export class ApprovalsService {
           currency: m.currency,
           requestedBy: m.requestedBy,
           requestedAt: m.requestedAt,
-          canApprove: principal && m.requestedBy !== context.userId,
+          canApprove: principal && mayApproveOwn(m.requestedBy),
           canDecline: principal,
           canWithdraw: m.requestedBy === context.userId,
           approve: { method: 'POST', path: `${path}/approve` },
@@ -162,7 +164,7 @@ export class ApprovalsService {
 
   /** The same rule `assertConcessionApprover` applies when the agreement is activated; an identity failure reads as no. */
   private async isConcessionApprover(schoolId: string, context: RequestContext): Promise<boolean> {
-    if (context.role === 'TenantAdmin' && !(await moneyRulesOn(context))) return true;
+    if (context.role === 'TenantAdmin') return true;
     try {
       const roles = await this.identityClient.getSchoolRoles(context.userId, schoolId, context);
       return roles.some((role) => CONCESSION_APPROVER_ROLES.has(role));

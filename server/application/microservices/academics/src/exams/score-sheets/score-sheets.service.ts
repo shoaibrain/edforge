@@ -479,7 +479,8 @@ export class ScoreSheetsService {
     }
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     if (!roleMay('decide_change', scope.role ?? context.role, false)) throw this.notAllowed('decide_change');
-    if (request.requestedBy === context.userId) {
+    const own = request.requestedBy === context.userId;
+    if (own && context.role !== 'TenantAdmin') {
       throw new ForbiddenException({ errorCode: 'SCORE_CHANGE_SELF_DECISION', code: 'SCORE_CHANGE_SELF_DECISION', message: 'Someone other than the person who asked decides a change request' });
     }
     if (request.status !== 'pending') {
@@ -497,6 +498,7 @@ export class ScoreSheetsService {
       status,
       decidedBy: context.userId,
       decidedAt: now,
+      ...(own && { noSecondPerson: true as const }),
       ...(dto.note && { decisionNote: dto.note }),
       updatedAt: now,
       updatedBy: context.userId,
@@ -544,7 +546,7 @@ export class ScoreSheetsService {
         action: decision === 'approve' ? 'SCORE_CHANGE_APPROVED' : 'SCORE_CHANGE_REJECTED',
         target: { type: 'score-change-request', id: requestId },
         before: { status: 'pending' },
-        after: { status, ...(decision === 'approve' && { ...request.proposed }) },
+        after: { status, ...(decision === 'approve' && { ...request.proposed }), ...(own && { noSecondPerson: true }) },
         ...(dto.note && { reason: dto.note }),
       }]);
     } catch (error) {
