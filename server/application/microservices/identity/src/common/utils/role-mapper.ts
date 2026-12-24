@@ -19,6 +19,7 @@ const STAFF_TO_SCHOOL_ROLE: Record<StaffRole, SchoolRole> = {
   admin_staff: 'Staff',
   support_staff: 'Staff',
   it_staff: 'Staff',
+  transport_crew: 'TransportCrew',
   librarian: 'Staff',
   substitute: 'Teacher',
   contractor: 'Staff',

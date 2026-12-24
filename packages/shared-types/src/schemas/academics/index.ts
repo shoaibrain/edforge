@@ -6,6 +6,7 @@
 
 export * from './student.schema';
 export * from './student-relationships.schema';
+export * from './duplicate-dismissal.schema';
 export * from './shared-contact.schema';
 export * from './contact.schema';
 export * from './student-import.schema';
@@ -14,6 +15,7 @@ export * from './attendance.schema';
 export * from './section-attendance.schema';
 export * from './attendance-policy.schema';
 export * from './daily-attendance.schema';
+export * from './attendance-follow-ups.schema';
 export * from './school-calendar.schema';
 export * from './monthly-attendance-report.schema';
 export * from './grade.schema';
@@ -24,9 +26,12 @@ export * from './grade-level-rules.schema';
 export * from './course-section.schema';
 export * from './section-rules.schema';
 export * from './sections-summary.schema';
+export * from './class-teachers.schema';
+export * from './dashboard-overview.schema';
 export * from './timetable.schema';
 export * from './setup-attention.schema';
 export * from './course-offering.schema';
+export * from './course-offering-copy.schema';
 export * from './grading-policy.schema';
 export * from './classwork.schema';
 export * from './learning-standard.schema';

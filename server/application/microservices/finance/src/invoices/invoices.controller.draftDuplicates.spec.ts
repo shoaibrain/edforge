@@ -31,8 +31,8 @@ describe('InvoicesController.draftDuplicates — #2361', () => {
   beforeEach(() => withFlags({ [`finDraftDuplicates@tenant:${TENANT}`]: 'on' }));
   afterEach(() => { if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved; });
 
-  const allowed: SchoolRole[][] = [['Principal'], ['VicePrincipal'], ['Accountant']];
-  const refused: SchoolRole[][] = [['Parent'], ['Student'], ['Teacher'], ['Staff']];
+  const allowed: SchoolRole[][] = [['Principal'], ['Accountant']];
+  const refused: SchoolRole[][] = [['VicePrincipal'], ['Parent'], ['Student'], ['Teacher'], ['Staff']];
 
   it.each(allowed.map((r) => [r.join('+'), r] as const))('%s reaches the handler', async (_l, roles) => {
     const { h, call, invoicesService } = setup();

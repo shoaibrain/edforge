@@ -33,13 +33,33 @@ describe('DocVerifyService', () => {
   beforeEach(() => { process.env.DOC_VERIFY_PUBLIC_KEYS_PARAM = '/p'; });
   afterEach(() => { delete process.env.DOC_VERIFY_PUBLIC_KEYS_PARAM; });
 
-  it('answers a genuine paper with school, type, date and status only', async () => {
-    const { svc, send } = build(row({ duplicateNumber: 1 }));
+  it('answers a genuine paper with only status, school, kind, number and shortened name (#2386)', async () => {
+    const { svc, send } = build(row({ duplicateNumber: 1, paperNumber: 'TC-2083-0001', holderName: 'Sita T.', validUntil: '2999-12-31' }));
     const out = await svc.verify(signDocToken(ID, hash, 1, pair.privateKey));
-    expect(out).toEqual({ status: 'valid', schoolName: 'Scoggins Middle School', documentType: 'transfer_certificate', issuedOn: '2026-12-17', duplicateNumber: 1 });
-    expect(JSON.stringify(out)).not.toMatch(/tenant-secret|Test Student|TC-2083/);
+    expect(out).toEqual({ status: 'valid', schoolName: 'Scoggins Middle School', documentType: 'transfer_certificate', paperNumber: 'TC-2083-0001', holderName: 'Sita T.' });
+    expect(Object.keys(out).sort()).toEqual(['documentType', 'holderName', 'paperNumber', 'schoolName', 'status']);
+    expect(JSON.stringify(out)).not.toMatch(/tenant-secret|Test Student|2026-12-17|2999|duplicate/);
     const cmd = (send.mock.calls[0] as unknown[])[0] as { input?: unknown; params?: unknown };
     expect(cmd.input ?? cmd.params).toMatchObject({ TableName: 'edforge-platform-basic', Key: { pk: `DOC_VERIFY#${ID}`, sk: 'DOC' } });
+  });
+
+  it('leaves out number and name on a paper indexed before they were stored', async () => {
+    const out = await build(row()).svc.verify(signDocToken(ID, hash, 1, pair.privateKey));
+    expect(out).toEqual({ status: 'valid', schoolName: 'Scoggins Middle School', documentType: 'transfer_certificate' });
+  });
+
+  it('reads as expired only once the last valid day is over in every time zone', async () => {
+    jest.useFakeTimers();
+    try {
+      const token = signDocToken(ID, hash, 1, pair.privateKey);
+      jest.setSystemTime(new Date('2027-04-01T11:00:00Z'));
+      expect((await build(row({ validUntil: '2027-03-31' })).svc.verify(token)).status).toBe('valid');
+      jest.setSystemTime(new Date('2027-04-01T12:30:00Z'));
+      expect((await build(row({ validUntil: '2027-03-31' })).svc.verify(token)).status).toBe('expired');
+      expect((await build(row({ validUntil: '2027-03-31', status: 'revoked' })).svc.verify(token)).status).toBe('revoked');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('shows a revoked paper as revoked', async () => {
