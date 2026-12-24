@@ -29,7 +29,7 @@ import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { addMoney } from '../common/utils/money';
 import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { validatePlan, type InstalmentInput } from '../instalment-plans/instalment-plan';
-import { CreditNotesService } from '../credit-notes/credit-notes.service';
+import { CreditNotesService, assertCreditNoteReasonAllowed } from '../credit-notes/credit-notes.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { PaymentsService } from '../payments/payments.service';
 import { InstalmentPlansService } from '../instalment-plans/instalment-plans.service';
@@ -278,6 +278,7 @@ export class MoneyRequestsService {
     switch (dto.kind) {
       case 'credit_note': {
         const creditNote = dto.creditNote!;
+        await assertCreditNoteReasonAllowed(creditNote.type, context.tenantId);
         await this.account(client, context, schoolId, creditNote.studentId);
         const currency = await resolveTenantCurrency(this.identityClient, creditNote.currency, context);
         return { amount: creditNote.amount, currency, studentIds: [creditNote.studentId], details: { creditNote } };

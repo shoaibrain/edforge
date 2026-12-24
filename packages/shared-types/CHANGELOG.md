@@ -14,6 +14,12 @@ Contracts for backend release 1. Additive except for the items under Changed. Ev
 - `formatCurrency`: sign-style symbols in English sit right next to the amount, minus first: `$143,280.00`, `-$500.00`, `£0.00` (was `$ 143,280.00`, `$ -500.00`). Applies to USD, EUR, GBP, CAD and AUD in the full and `short` modes (`compact` already had no space). Rupees (NPR, INR, Nepali digits included) and currencies shown by code (e.g. `JPY 1,000.00`) are unchanged; a recorded table of 220 rupee outputs pins that. Printed papers use this function, so USD/GBP/EUR papers change the same way and rupee papers do not.
 - Finance approvals: `FINANCE_APPROVAL_KINDS` widened from `refund | agreement` to also include `credit_note`, `invoice_void`, `payment_void`, `instalment_plan`, `cheque_bounce`, `discount_rule` and `discount_rule_change` (money requests, #2357; listed only while `finMoneyApprovals` is on). Exhaustive switches on `kind` must handle them.
 - Finance instalment plans: `state` widened with `awaiting_family` (approved, waiting for the family to agree). Exhaustive switches on `state` must handle it.
+- Identity roles: `TransportCrew` added to the school role list (and its `transport_crew` key, #2403). Exhaustive switches on role must handle it.
+- Finance refunds: status widened with `withdrawn` (with `withdrawnAt`). On the create body, `invoiceId` and `amount` are now optional, because a request can name `bills` instead (#2363); the parsed values may be `undefined`.
+- Finance credit notes: `creditNoteCreateTypeEnum` widened with `sibling_discount` and `charged_in_error` (#2364).
+- Academics documents: `DOCUMENT_OWNER_TYPES` widened with `vehicle` (#2387).
+- Academics documents: `EXPIRING_DEFAULT_DAYS` changed from 30 to 60 (#2388). Callers relying on the default see papers expiring within 60 days.
+- Finance audit: entity type `MONEY_REQUEST` and actions `refund_request.withdrawn`, `money_request.created`, `money_request.approved`, `money_request.declined` and `money_request.withdrawn` added.
 - Academics inquiries: closing a lead as lost takes `lostReasonCode` or the free-text `lostReason`; the refine now reports on `lostReasonCode`, and `lostReasonCode` is refused unless `stage` is `lost`.
 
 ### Added

@@ -9,6 +9,7 @@ import { createMoneyRequestSchema } from '@aibrains/shared-types';
 import { MoneyRequestsService } from './money-requests.service';
 import { moneyRequestKey } from '../common/entities/money-request.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import * as financeFlags from '../common/flags/finance-flags';
 
 const T = 'tenant-1';
 const S = 'school-1';
@@ -91,6 +92,17 @@ describe('createMoneyRequestSchema', () => {
 });
 
 describe('asking', () => {
+  it('a credit note with a newer reason is refused at ask time while finCreditNoteReasons is off, and asked for once it is on', async () => {
+    const newReason = { ...creditNoteBody, creditNote: { ...creditNoteBody.creditNote, type: 'sibling_discount' } };
+    const flag = jest.spyOn(financeFlags, 'financeFlagOn').mockImplementation(async (key) => key !== 'finCreditNoteReasons');
+    const off = build(roles);
+    expect(code(await failing(off.service.create(S, newReason, ctx('acct-1'))))).toBe(FinanceErrors.FEATURE_DISABLED);
+    expect(off.ddb.putItemWithAudit).not.toHaveBeenCalled();
+    flag.mockResolvedValue(true);
+    const on = build(roles);
+    await expect(on.service.create(S, newReason, ctx('acct-1'))).resolves.toMatchObject({ kind: 'credit_note', status: 'pending' });
+  });
+
   it('an accountant asks; nothing else is written or changed', async () => {
     const { service, ddb, creditNotes } = build(roles);
     const r = await service.create(S, creditNoteBody, ctx('acct-1'));

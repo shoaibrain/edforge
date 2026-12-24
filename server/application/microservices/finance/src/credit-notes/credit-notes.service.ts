@@ -30,6 +30,13 @@ import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjust
 const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
 const NEW_REASONS: ReadonlySet<string> = new Set(['sibling_discount', 'charged_in_error']);
 
+/** Refuses the newer credit note reasons while finCreditNoteReasons is off, at ask time and at create time alike. */
+export async function assertCreditNoteReasonAllowed(type: string, tenantId: string): Promise<void> {
+  if (NEW_REASONS.has(type) && !(await financeFlagOn('finCreditNoteReasons', tenantId))) {
+    throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finCreditNoteReasons' } });
+  }
+}
+
 @Injectable()
 export class CreditNotesService {
   private readonly logger = new Logger(CreditNotesService.name);
@@ -48,9 +55,7 @@ export class CreditNotesService {
     context: RequestContext,
     options: { creditNoteId?: string } = {},
   ): Promise<CreditNote> {
-    if (NEW_REASONS.has(dto.type) && !(await financeFlagOn('finCreditNoteReasons', context.tenantId))) {
-      throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finCreditNoteReasons' } });
-    }
+    await assertCreditNoteReasonAllowed(dto.type, context.tenantId);
     if (await moneyRulesOn(context)) {
       await actDirectly(this.identityClient, schoolId, context, 'credit_note');
     } else {
