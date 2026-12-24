@@ -35,12 +35,15 @@ const staffRow = (n: number, firstName: string, over: Record<string, unknown> = 
   staffId: sid(n), firstName, lastSurname: 'Lee', role: 'teacher', employmentStatus: 'active', primarySchoolId: SCHOOL, email: 'not-returned@example.com', phone: '000', ...over,
 });
 
-function build(opts: { party?: string; studentIds?: string[]; staffPages?: Array<{ items: unknown[]; hasMore: boolean; lastEvaluatedKey?: string }>; staffError?: Error; teachers?: Record<string, string[]>; staffById?: Record<string, unknown> } = {}) {
+function build(opts: { party?: string; studentIds?: string[]; staffPages?: Array<{ items: unknown[]; hasMore: boolean; lastEvaluatedKey?: string }>; staffError?: Error; teachers?: Record<string, string[]>; staffById?: Record<string, unknown>; restricted?: string[] } = {}) {
   const students: Record<string, unknown> = {
     [EntityKeyBuilder.student(KID)]: student(KID, 'Leo', [{ userId: G1, firstName: 'Maya', lastName: 'Ortiz', phone: '111', email: 'm@example.com' }, { userId: G2, firstName: 'Dan', lastName: 'Ortiz' }, { firstName: 'No', lastName: 'Login' }]),
     [EntityKeyBuilder.student(KID2)]: student(KID2, 'Ana', [{ userId: G1, firstName: 'Maya', lastName: 'Ortiz' }]),
     [EntityKeyBuilder.student(NOT_TAUGHT)]: student(NOT_TAUGHT, 'Zed', [{ userId: sid(62), firstName: 'Zoe', lastName: 'Zed' }]),
   };
+  for (const row of Object.values(students) as Array<{ guardians: Array<Record<string, unknown>> }>) {
+    row.guardians = row.guardians.map((g) => (opts.restricted?.includes(g.userId as string) ? { ...g, contactRestricted: true } : g));
+  }
   const sections = [
     { entityType: 'SECTION', sectionId: SEC, schoolId: SCHOOL, staff: [{ staffId: ME, classroomPosition: 'TeacherOfRecord' }] },
     { entityType: 'SECTION', sectionId: SEC_OTHER, schoolId: SCHOOL, staff: [{ staffId: sid(9), classroomPosition: 'TeacherOfRecord' }] },
@@ -161,6 +164,13 @@ describe('GET /messages/conversations/recipients', () => {
     const r = await failing.svc.recipients({ schoolId: SCHOOL }, context);
     expect(names(r)).toEqual(['School office / Leo Ortiz']);
     expect(r.partial).toBe(true);
+  });
+
+  it('a guardian is offered a child's teachers only when their own entry allows it; the office stays', async () => {
+    flags({ acadConversationRecipients: 'on', acadOfficeInbox: 'on' });
+    const { svc, childTeachers } = build({ party: `guardian:${G1}`, studentIds: [KID, KID2], restricted: [G1] });
+    expect(names(await svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['School office / Ana Ortiz', 'School office / Leo Ortiz']);
+    expect(childTeachers.teachingStaffIds).not.toHaveBeenCalled();
   });
 
   it('a student: only their own teachers today, never the office', async () => {

@@ -25,7 +25,7 @@ import { staffOnDate } from '../../sections/section-staff';
 import { ChildTeachersService } from './child-teachers.service';
 import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
-import { guardianMayReceive, guardianRecipients, studentIsCurrent } from '../family-recipients';
+import { guardianRecipients, isOpenGuardian, studentIsCurrent } from '../family-recipients';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -471,7 +471,7 @@ export class ConversationsService {
       add(items, { party: { kind: 'student', id: student.studentId }, kind: 'student', name: about.name, about });
       for (const g of student.guardians ?? []) {
         const name = `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim();
-        if (guardianMayReceive(g) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
+        if (g.userId && isOpenGuardian(student, g.userId) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
       }
     }
     return { items, partial };
@@ -490,6 +490,7 @@ export class ConversationsService {
       if (who.kind === 'student' && me !== studentId) continue;
       const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       if (office) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
+      if (who.kind === 'guardian' && !isOpenGuardian(student, me)) continue;
       for (const teacherId of await this.childTeachers.teachingStaffIds(studentId, schoolId, context)) {
         if (UUID_RE.test(teacherId)) wanted.push({ teacherId, about });
       }
@@ -661,14 +662,14 @@ export class ConversationsService {
       return g ? `${g.firstName} ${g.lastName}`.trim() : undefined;
     };
     const studentLabel = `${student.firstName} ${student.lastName}`.trim();
-    const teacherLabel = staffCaller ? await this.staffLabel(teacherId, dto.schoolId, context) : await this.familyStaffLabel(teacherId, dto.schoolId, context);
-    if (teacherLabel === undefined) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That teacher is not at this school' });
 
     const familyParty = staffCaller ? other : partyOf(who.party);
     if (familyParty.kind === 'student' && familyParty.id !== studentId) throw notAllowed();
     if (familyParty.kind === 'guardian' && guardianLabel(familyParty.id) === undefined) throw notAllowed();
     // A guardian under a custody or no-contact restriction is never listed, and naming one anyway is refused.
-    if (staffCaller && familyParty.kind === 'guardian' && !student.guardians?.some((g) => g.userId === familyParty.id && guardianMayReceive(g))) throw notAllowed();
+    if (familyParty.kind === 'guardian' && !isOpenGuardian(student, familyParty.id)) throw notAllowed();
+    const teacherLabel = staffCaller ? await this.staffLabel(teacherId, dto.schoolId, context) : await this.familyStaffLabel(teacherId, dto.schoolId, context);
+    if (teacherLabel === undefined) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That teacher is not at this school' });
     const familyLabel = familyParty.kind === 'student' ? studentLabel : guardianLabel(familyParty.id);
     if (staffCaller) labels.set(partyKey(other), familyLabel); else labels.set(partyKey(other), teacherLabel);
 

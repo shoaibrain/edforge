@@ -377,6 +377,23 @@ describe('families and students', () => {
     await expect(startFamily(svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
   });
 
+  it('a guardian starts a conversation only when their own entry allows it', async () => {
+    const h = family();
+    const key = `${TENANT}|${EntityKeyBuilder.student(STUDENT)}`;
+    const row = h.rows.get(key) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians = row.guardians.map((g) => (g.userId === G1 ? { ...g, contactRestricted: true } : g));
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    expect(h.identity.getStaffNames).not.toHaveBeenCalled();
+  });
+
+  it('every entry the person has on the child must allow it', async () => {
+    const h = family();
+    const key = `${TENANT}|${EntityKeyBuilder.student(STUDENT)}`;
+    const row = h.rows.get(key) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians = [...row.guardians, { userId: G1, firstName: 'Gita', lastName: 'Rai', contactRestricted: true }];
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+  });
+
   it('a student messages their own teacher; each guardian with a login watches read-only and is not pushed', async () => {
     const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([T]) });
     const r = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT);
