@@ -56,7 +56,7 @@ function setup() {
   const room = new HealthRoomService(dynamoDb as never, dataScope as never, identity as never, audit as never, {} as never);
   const service = new HealthMedicineService(dynamoDb as never, audit as never, room);
   const actions = () => audit.commit.mock.calls.flatMap((c) => c[3].map((e: { action: string }) => e.action));
-  return { service, audit, actions };
+  return { service, audit, actions, store };
 }
 
 const order = { medicine: 'Salbutamol', dose: 'two puffs', times: ['12:30'], from: TODAY, to: TODAY, instructions: 'before games' };
@@ -137,6 +137,19 @@ describe('HealthMedicineService (#2384, #2542)', () => {
     await expect(service.familyEnd(made.orderId, BLAKE, ctx('Parent', 'parent-2'))).rejects.toMatchObject(code('HEALTH_ORDER_NOT_FOUND'));
     await expect(service.familyList(ASHA, ctx('Parent', 'parent-restricted'))).rejects.toMatchObject(code('STUDENT_NOT_FOUND'));
     await expect(service.familyCreate({ studentId: ASHA, ...order }, ctx('Parent', 'parent-restricted'))).rejects.toMatchObject(code('STUDENT_NOT_FOUND'));
+  });
+
+  it('refuses another school\'s student, and any change once the student has left', async () => {
+    const { service, store } = setup();
+    const nurse = ctx('Nurse');
+    const made = await service.create(staffOrder, nurse);
+    const dose = await service.give(made.orderId, { ...at, dueTime: '12:30' }, nurse);
+    store.set(`STUDENT#${ASHA}`, { ...store.get(`STUDENT#${ASHA}`), primarySchoolId: BLAKE });
+    const gone = code('HEALTH_STUDENT_NOT_AT_SCHOOL');
+    await expect(service.create(staffOrder, nurse)).rejects.toMatchObject(gone);
+    await expect(service.give(made.orderId, at, nurse)).rejects.toMatchObject(gone);
+    await expect(service.end(made.orderId, at, nurse)).rejects.toMatchObject(gone);
+    await expect(service.voidDose(made.orderId, dose.doseId, { ...at, reason: 'wrong child' }, nurse)).rejects.toMatchObject(gone);
   });
 
   it('keeps medicine, doses, notes and names out of logs and audit rows', async () => {

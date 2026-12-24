@@ -89,6 +89,7 @@ export class HealthMedicineService {
   async end(orderId: string, dto: EndMedicineOrderInput, context: RequestContext): Promise<MedicineOrder> {
     const caller = await this.room.full(dto.schoolId, context);
     const order = await this.order(caller.client, context, dto.schoolId, dto.studentId, orderId);
+    this.room.assertHere((await this.room.students(caller.client, context, [dto.studentId])).get(dto.studentId), dto.schoolId);
     return this.close(caller.client, context, order);
   }
 
@@ -144,6 +145,7 @@ export class HealthMedicineService {
   async voidDose(orderId: string, doseId: string, dto: VoidDoseInput, context: RequestContext): Promise<GivenDose> {
     const caller = await this.room.full(dto.schoolId, context);
     await this.order(caller.client, context, dto.schoolId, dto.studentId, orderId);
+    this.room.assertHere((await this.room.students(caller.client, context, [dto.studentId])).get(dto.studentId), dto.schoolId);
     const row = (await this.all<DoseRow>(caller.client, context, MedicineKeys.dosePrefix(dto.schoolId, orderId))).find((d) => d.doseId === doseId && !d.voided);
     if (!row) throw new NotFoundException({ code: 'HEALTH_DOSE_NOT_FOUND', message: 'Dose not found', meta: { orderId } });
     const TableName = this.dynamoDb.getTableName();
