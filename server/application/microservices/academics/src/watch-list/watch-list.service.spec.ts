@@ -223,7 +223,7 @@ describe('WatchListService', () => {
     await expect(service.add('sch', 'nobody', counselor)).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('gives the tenant admin every addition with who added, and no way to add', async () => {
+  it('gives the tenant admin every addition with who added', async () => {
     await service.add('sch', 'a', counselor);
     await service.add('sch', 'a', ctx('other'));
     const [item] = (await list(admin)).items;
@@ -231,8 +231,33 @@ describe('WatchListService', () => {
       { rule: 'added', addedByName: 'name of counselor', mine: false },
       { rule: 'added', addedByName: 'name of other', mine: false },
     ]);
-    expect(await refusal(service.add('sch', 'b', admin))).toBe('WATCH_LIST_COUNSELOR_ONLY');
-    expect(await refusal(service.remove('sch', 'a', admin))).toBe('WATCH_LIST_COUNSELOR_ONLY');
+  });
+
+  it('never refuses the tenant admin: they add, and their remove ends every addition of the student', async () => {
+    await service.add('sch', 'a', counselor);
+    await service.add('sch', 'a', ctx('other'));
+    await service.add('sch', 'b', counselor);
+    await expect(service.add('sch', 'c', admin)).resolves.toMatchObject({ studentId: 'c' });
+    expect(await ids(admin)).toEqual(['a', 'b', 'c']);
+    expect(await ids()).toEqual(['a', 'b']);
+
+    await service.remove('sch', 'a', admin);
+    await service.remove('sch', 'a', admin);
+    expect(await ids(admin)).toEqual(['b', 'c']);
+    expect(await ids(ctx('other'))).toEqual([]);
+    const removed = [...table.rows.values()].filter((r) => r.action === 'watch_list.removed');
+    expect(removed.map((r) => r.changedBy)).toEqual(['admin', 'admin']);
+  });
+
+  it('leaves out an added student who has since left', async () => {
+    await service.add('sch', 'a', counselor);
+    await service.add('sch', 'b', counselor);
+    attendance.yearMembers.mockResolvedValue(new Map([
+      ['a', { gradeLevel: '9', spans: span('2026-04-01', '2026-12-22') }],
+      ['b', { gradeLevel: '10', spans: span() }],
+    ]));
+    expect(await ids()).toEqual(['b']);
+    expect(await ids(admin)).toEqual(['b']);
   });
 
   it('keeps what a counselor added readable by the admin after their role ends', async () => {

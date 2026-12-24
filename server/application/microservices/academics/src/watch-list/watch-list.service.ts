@@ -51,7 +51,7 @@ interface Viewer {
 /**
  * #2499 — the counselor's watch list. Who sees it: the counselors of the
  * school (school rules and their own additions), the tenant admin (all of
- * it), and a principal or vice principal only when the school lists that role.
+ * it, and no role rule refuses them a change), and a principal or vice principal only when the school lists that role.
  * Nobody else, ever: no other read of the platform says that a student is on it.
  *
  * Off (404 WATCH_LIST_DISABLED) until `acadWatchList` is on.
@@ -118,10 +118,10 @@ export class WatchListService {
     };
   }
 
-  /** A counselor adds a student enrolled at the school today. Adding twice changes nothing. */
+  /** A counselor or the tenant admin adds a student enrolled at the school today. Adding twice changes nothing. */
   async add(schoolId: string, studentId: string, context: RequestContext): Promise<{ studentId: string; addedAt: string }> {
     const { viewer, client } = await this.open(schoolId, context);
-    this.requireCounselor(viewer);
+    this.requireCounselorOrAdmin(viewer);
     const { members } = await this.attendance.watchListBasis(schoolId, {}, context);
     if (!members.has(studentId)) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No student with that id is enrolled at this school' });
@@ -147,18 +147,24 @@ export class WatchListService {
     return { studentId, addedAt };
   }
 
-  /** A counselor takes back their own addition. The row stays, ended. */
+  /**
+   * A counselor takes back their own addition; the tenant admin ends every
+   * addition of the student at the school. The rows stay, ended.
+   */
   async remove(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
     const { viewer, client } = await this.open(schoolId, context);
-    this.requireCounselor(viewer);
-    const key = entryKey(schoolId, context.userId, studentId);
-    const entry = await this.dynamoDBClient.getItem<WatchListEntry>(client, context.tenantId, key, true);
-    if (!entry?.isActive) return;
-    await this.write(client, context, {
-      Item: { ...entry, isActive: false, endedAt: new Date().toISOString() },
-      ConditionExpression: 'isActive = :yes',
-      ExpressionAttributeValues: { ':yes': true },
-    }, { schoolId, action: 'watch_list.removed', target: { type: 'watch_list_entry', id: studentId } });
+    this.requireCounselorOrAdmin(viewer);
+    const found = viewer.admin
+      ? (await this.entries(client, entryPrefix(schoolId), context)).filter((e) => e.studentId === studentId)
+      : [await this.dynamoDBClient.getItem<WatchListEntry>(client, context.tenantId, entryKey(schoolId, context.userId, studentId), true)];
+    for (const entry of found) {
+      if (!entry?.isActive) continue;
+      await this.write(client, context, {
+        Item: { ...entry, isActive: false, endedAt: new Date().toISOString() },
+        ConditionExpression: 'isActive = :yes',
+        ExpressionAttributeValues: { ':yes': true },
+      }, { schoolId, action: 'watch_list.removed', target: { type: 'watch_list_entry', id: studentId } });
+    }
   }
 
   async getSettings(schoolId: string, context: RequestContext): Promise<WatchListSettings> {
@@ -233,8 +239,8 @@ export class WatchListService {
     return { viewer, client, settings };
   }
 
-  private requireCounselor(viewer: Viewer): void {
-    if (!viewer.counselor) {
+  private requireCounselorOrAdmin(viewer: Viewer): void {
+    if (!viewer.counselor && !viewer.admin) {
       throw new ForbiddenException({ code: 'WATCH_LIST_COUNSELOR_ONLY', message: 'Only a counselor adds or removes students' });
     }
   }
