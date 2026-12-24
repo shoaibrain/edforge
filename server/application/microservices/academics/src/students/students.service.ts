@@ -66,6 +66,8 @@ import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service'
 import {
   buildFullName,
   studentEntityToDto,
+  forPortalReader,
+  forStaffReader,
   studentListItemForRole,
   studentEntityToProfileDto,
   studentResponseForPortal,
@@ -683,8 +685,10 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
     let portalReader = false;
+    let scopeRole: string | undefined;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
+      scopeRole = scope.role;
       const inScope = student.primarySchoolId
         ? this.dataScopeService.isStudentInScope(scope, studentId)
         : await this.dataScopeService.checkStudentInScope(scope, studentId, context);
@@ -703,7 +707,7 @@ export class StudentsService {
       return this.historicalView(student, schoolId!, pastEnrollments);
     }
     if (portalReader) return studentResponseForPortal(student, context.userId);
-    const response = this.toStudentResponse(student);
+    const response = this.forStaff(this.toStudentResponse(student), scopeRole, context);
     return resolvedSchoolId ? (await this.withEntrySource(client, resolvedSchoolId, context, [response]))[0] : response;
   }
 
@@ -922,7 +926,10 @@ export class StudentsService {
     const phoneView: GuardianPhoneView = scope.type !== 'student' && (await academicFlagOn('acadStudentListPhone', context.tenantId))
       ? (fullContact ? 'full' : 'masked')
       : undefined;
-    const toItem = (s: Student) => this.toStudentListItem(s, scope.role, phoneView);
+    const toItem = (s: Student) => {
+      const item = this.toStudentListItem(s, scope.role, phoneView);
+      return scope.type === 'student' ? forPortalReader(item, s, context.userId) : item;
+    };
 
     let pageResult: PaginatedResult<StudentListItemDto>;
 
@@ -2031,15 +2038,19 @@ export class StudentsService {
     }
 
     // Row-level security: verify student is in user's data scope
+    let portalReader = false;
+    let scopeRole: string | undefined;
     const resolvedSchoolId = schoolId || studentEntity.primarySchoolId;
     if (!resolvedSchoolId && context.role !== 'TenantAdmin') {
       throw new NotFoundException('Student not found');
     }
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
+      scopeRole = scope.role;
       if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         throw new NotFoundException('Student not found');
       }
+      portalReader = scope.type === 'student';
     }
     // POL-05: a school the student has left reads only the historical view
     // (GET /academics/students/:id), never the current profile.
@@ -2166,13 +2177,15 @@ export class StudentsService {
 
 
     // Use mapper to create profile response
-    return studentEntityToProfileDto(
+    const profile = studentEntityToProfileDto(
       studentEntity,
       currentEnrollment,
       enrollmentHistory,
       attendanceSummary,
       classrooms,
     );
+    if (portalReader) return forPortalReader(profile, studentEntity, context.userId);
+    return this.forStaff(profile, scopeRole, context);
   }
 
   /**
@@ -3607,6 +3620,11 @@ export class StudentsService {
   /**
    * Convert Student entity to response DTO using mapper
    */
+  /** With no school to scope by, only a tenant admin gets this far. Every resolved scope names its role, bar a fail-open school scope. */
+  private forStaff<T extends StudentResponseDto>(dto: T, scopeRole: string | undefined, context: RequestContext): T {
+    return forStaffReader(dto, { role: context.role === 'TenantAdmin' ? context.role : scopeRole, fullContact: !scopeRole || seesFullContact(scopeRole, context.role) });
+  }
+
   private toStudentResponse(student: Student): StudentResponseDto {
     return studentEntityToDto(student);
   }
