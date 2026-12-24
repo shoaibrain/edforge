@@ -85,3 +85,5 @@ export { SeatPlanPdf, renderSeatPlanPdf, roomClasses } from './documents/SeatPla
 export type { SeatPlanDocumentData, SeatPlanRoom, SeatPlanSeat } from './documents/SeatPlanPdf';
 export { InvigilationRosterPdf, renderInvigilationRosterPdf } from './documents/InvigilationRosterPdf';
 export type { InvigilationDuty, InvigilationRosterDocumentData } from './documents/InvigilationRosterPdf';
+export { ExamRoutinePdf, renderExamRoutinePdf } from './documents/ExamRoutinePdf';
+export type { ExamRoutineDocumentData, ExamRoutineRow } from './documents/ExamRoutinePdf';

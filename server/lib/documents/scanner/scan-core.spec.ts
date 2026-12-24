@@ -46,6 +46,14 @@ describe('message attachment tags (#1798 M6)', () => {
     expect(taggingStringFor(msg, 'clean', { len: '5' })).toBe('scan=clean&lifecycle=conv-attachments&len=5');
   });
 
+  it('a draft first-message file, its old versions and its derived copy carry the draft lifecycle tag (#2372)', () => {
+    const draft = 'tenants/t1/documents/messages/s/drafts/a/original';
+    expect(tagSetFor(draft, 'clean')).toEqual([{ Key: 'scan', Value: 'clean' }, { Key: 'lifecycle', Value: 'conv-drafts' }]);
+    expect(tagSetFor(draft, 'superseded')).toEqual([{ Key: 'scan', Value: 'superseded' }, { Key: 'lifecycle', Value: 'conv-drafts' }]);
+    expect(taggingStringFor('tenants/t1/documents/messages/s/drafts/a/derived/w96.jpg', 'clean')).toBe('scan=clean&lifecycle=conv-drafts');
+    expect(tagSetFor('tenants/t1/documents/messages/s/c/a/original', 'clean')).toEqual([{ Key: 'scan', Value: 'clean' }, { Key: 'lifecycle', Value: 'conv-attachments' }]);
+  });
+
   it('any other document gets the scan tag alone', () => {
     expect(tagSetFor('tenants/t1/documents/staff/x', 'infected')).toEqual([{ Key: 'scan', Value: 'infected' }]);
     expect(taggingStringFor('tenants/t1/documents/staff/x', 'clean')).toBe('scan=clean');

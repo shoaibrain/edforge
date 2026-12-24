@@ -82,7 +82,7 @@ function stubDuplicates(
 ) {
   return jest
     .spyOn(service, 'findBulkDuplicate')
-    .mockImplementation(async (studentId) => byStudent[studentId] ?? null);
+    .mockImplementation(async (_schoolId, studentId) => byStudent[studentId] ?? null);
 }
 
 const bulkDto = (studentIds: string[], extra: Record<string, unknown> = {}) => ({
@@ -120,6 +120,7 @@ describe('InvoicesService.bulkPreview — duplicates', () => {
     expect(res.eligibleCount).toBe(1);
     // The check is asked about the student's applicable fees and the requested period.
     expect(findSpy).toHaveBeenCalledWith(
+      SCHOOL_ID,
       S1,
       [expect.objectContaining({ feeStructureId: 'fs-tuition' })],
       expect.objectContaining({ billingPeriod: 'First Term' }),
@@ -131,7 +132,7 @@ describe('InvoicesService.bulkPreview — duplicates', () => {
 
   it('a student whose check fails is in neither the list nor the count', async () => {
     const { service } = buildService();
-    jest.spyOn(service, 'findBulkDuplicate').mockImplementation(async (studentId) => {
+    jest.spyOn(service, 'findBulkDuplicate').mockImplementation(async (_schoolId, studentId) => {
       if (studentId === S2) throw new Error('scan failed');
       return studentId === S1 ? { invoiceId: 'inv-a', invoiceNumber: 'INV-0001', status: 'issued' } : null;
     });
@@ -303,3 +304,8 @@ describe("selectionMode 'grades' — the batch is the grades' active students", 
     ).rejects.toThrow(/No active students resolved/);
   });
 });
+
+// Finance switches refuse when the flag store has never been read; these specs run on an empty, known store.
+const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });

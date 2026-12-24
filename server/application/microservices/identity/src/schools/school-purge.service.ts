@@ -31,7 +31,8 @@ const MAX_BATCH_ATTEMPTS = 6;
 
 /**
  * R4B-8 — removes everything a `setup` school left behind: its identity rows
- * (`SCHOOL#{sid}…`, keeping the audit trail), the role and staff assignments
+ * (`SCHOOL#{sid}…`, keeping the audit trail, and the calendar event rows
+ * `CALEVENT#{sid}#…`), the role and staff assignments
  * at it, the academics and finance rows keyed by it, and its objects in the
  * PDF-assets bucket. Runs on the caller's tenant-vended session, so IAM
  * (`dynamodb:LeadingKeys`, the tenant-tagged S3 prefixes) keeps every read and
@@ -64,6 +65,7 @@ export class SchoolPurgeService {
     const auditSk = `${schoolSk}#AUDIT#`;
     const identityKeys = (await this.queryKeys(client, this.prefixQuery(identityTable, tenantId, schoolSk)))
       .filter((k) => !k.entityKey.startsWith(auditSk));
+    const calendarEventKeys = await this.queryKeys(client, this.prefixQuery(identityTable, tenantId, `CALEVENT#${schoolId}#`));
     const staffAssignmentKeys = await this.queryKeys(client, {
       TableName: identityTable,
       IndexName: 'GSI1',
@@ -88,7 +90,7 @@ export class SchoolPurgeService {
     const objectKeys = (await Promise.all(objectPrefixes.map((p) => this.listObjects(s3, bucket, p)))).flat();
 
     const counts: SchoolPurgeCounts = {
-      identity: identityKeys.length + staffAssignmentKeys.length,
+      identity: identityKeys.length + staffAssignmentKeys.length + calendarEventKeys.length,
       roleAssignments: roleKeys.length,
       academics: academicsKeys.length,
       finance: financeKeys.length,
@@ -99,7 +101,7 @@ export class SchoolPurgeService {
     await this.deleteObjects(s3, bucket, objectKeys);
     await this.deleteKeys(client, academicsTable, academicsKeys);
     await this.deleteKeys(client, financeTable, financeKeys);
-    await this.deleteKeys(client, identityTable, [...roleKeys, ...staffAssignmentKeys]);
+    await this.deleteKeys(client, identityTable, [...roleKeys, ...staffAssignmentKeys, ...calendarEventKeys]);
     // The school row goes last, so a failure part-way leaves a school a retry can still find.
     await this.deleteKeys(client, identityTable, [
       ...identityKeys.filter((k) => k.entityKey !== schoolSk),

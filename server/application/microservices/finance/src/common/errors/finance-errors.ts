@@ -124,9 +124,11 @@ export const FinanceErrors = {
   FEE_STRUCTURE_DUPLICATE: 'FEE_STRUCTURE_DUPLICATE',
   DISCOUNT_RULE_TYPE_NOT_SUPPORTED: 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED',
   DISCOUNT_RULE_STUDENT_NOT_IN_SCHOOL: 'DISCOUNT_RULE_STUDENT_NOT_IN_SCHOOL',
+  DISCOUNT_RULE_NOT_FOUND: 'DISCOUNT_RULE_NOT_FOUND',
   DISCOUNT_EXCEEDS_LINE: 'DISCOUNT_EXCEEDS_LINE',
   INVOICE_TOTAL_NEGATIVE: 'INVOICE_TOTAL_NEGATIVE',
   BILLING_PERIOD_REQUIRED: 'BILLING_PERIOD_REQUIRED',
+  GRADE_LEVEL_REQUIRED: 'GRADE_LEVEL_REQUIRED',
   INVOICE_HAS_PAYMENTS: 'INVOICE_HAS_PAYMENTS',
   DUPLICATE_INVOICE_NUMBER: 'DUPLICATE_INVOICE_NUMBER',
 
@@ -225,11 +227,17 @@ export const FinanceErrors = {
   STATUS_CHANGE_REASON_REQUIRED: 'STATUS_CHANGE_REASON_REQUIRED',
   // Concessions (write-off, overdue cancel, charge adjustment, price-reduced
   // refund, credit-note create, reversal on a written-off invoice) need a
-  // Principal or TenantAdmin; `params.action` names which one.
+  // Principal (or a TenantAdmin while finMoneyApprovals is off); `params.action` names which one.
   APPROVER_REQUIRED: 'APPROVER_REQUIRED',
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_EXCEEDS_REFUNDABLE: 'REFUND_REQUEST_EXCEEDS_REFUNDABLE',
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
+  // #2363 — one bill on a refund request asks more than that bill can still give back.
+  REFUND_REQUEST_BILL_EXCEEDS: 'REFUND_REQUEST_BILL_EXCEEDS',
+  // #2363 — a refund request names one bill (invoiceId + amount) or several (bills + returnMethod), never a mix.
+  REFUND_REQUEST_SHAPE_INVALID: 'REFUND_REQUEST_SHAPE_INVALID',
+  // #2363 — refund legs named for a payment do not match its bills or add up to the refund.
+  PAYMENT_REFUND_LEGS_INVALID: 'PAYMENT_REFUND_LEGS_INVALID',
   // FIN-7.1 — the user who asked for a refund cannot approve it.
   SELF_APPROVAL: 'SELF_APPROVAL',
 
@@ -312,6 +320,33 @@ export const FinanceErrors = {
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
   // A route behind a finance runtime switch that is off for the tenant (404).
   FEATURE_DISABLED: 'FEATURE_DISABLED',
+  // #2362 — the billed-twice decisions need Accountant or TenantAdmin to write, and Principal to read; never VicePrincipal.
+  BILLED_TWICE_ROLE_REQUIRED: 'BILLED_TWICE_ROLE_REQUIRED',
+  // #2362 — the invoices named are not one fee repeated for one student on live invoices.
+  BILLED_TWICE_NOT_A_PAIR: 'BILLED_TWICE_NOT_A_PAIR',
+
+  // #2357 (finMoneyApprovals) — money that lowers what a family owes or
+  // reverses a payment. `params.kind` names the kind.
+  // The caller may ask, not act: send a request (`params.ask` names the route).
+  MONEY_APPROVAL_REQUIRED: 'MONEY_APPROVAL_REQUIRED',
+  // The caller's role has no path to this kind (a vice principal, except plans).
+  MONEY_ACTION_NOT_ALLOWED: 'MONEY_ACTION_NOT_ALLOWED',
+  // Only the person who asked can withdraw a request.
+  MONEY_REQUEST_NOT_REQUESTER: 'MONEY_REQUEST_NOT_REQUESTER',
+  MONEY_REQUEST_NOT_FOUND: 'MONEY_REQUEST_NOT_FOUND',
+  // The request is no longer waiting (approved, declined, withdrawn or being approved).
+  MONEY_REQUEST_NOT_PENDING: 'MONEY_REQUEST_NOT_PENDING',
+  // Another request for the same invoice or payment is still waiting.
+  MONEY_REQUEST_ALREADY_OPEN: 'MONEY_REQUEST_ALREADY_OPEN',
+  // An idempotency key reused with a different body.
+  MONEY_REQUEST_KEY_REUSED: 'MONEY_REQUEST_KEY_REUSED',
+  // The request cannot act on this target (draft invoice, paid invoice, payment not completed...).
+  MONEY_REQUEST_TARGET_INVALID: 'MONEY_REQUEST_TARGET_INVALID',
+  // A payment from today, before the day's close, is voided directly; no request is needed.
+  PAYMENT_VOID_NEEDS_NO_APPROVAL: 'PAYMENT_VOID_NEEDS_NO_APPROVAL',
+  DISCOUNT_RULE_CHANGE_NEEDS_NO_APPROVAL: 'DISCOUNT_RULE_CHANGE_NEEDS_NO_APPROVAL',
+  // The plan waits for the family's agreement, or was already agreed.
+  INSTALMENT_PLAN_NOT_AWAITING_FAMILY: 'INSTALMENT_PLAN_NOT_AWAITING_FAMILY',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];

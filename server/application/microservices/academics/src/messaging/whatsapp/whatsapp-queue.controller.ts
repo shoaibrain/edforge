@@ -4,6 +4,7 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { markWhatsappSchema, type WhatsappQueueDto } from '@aibrains/shared-types';
 import { PermissionGuard } from '../../common/guards/permission.guard';
+import { AbsenceQueueAccess } from '../../common/decorators/absence-queue-access.decorator';
 import { StrictBody } from '../../common/dto/strict-body';
 import { MarkWhatsappDtoZ, WhatsappQueueQueryDtoZ } from '../../common/dto/zod-dtos';
 import type { RequestContext } from '../../common/entities';
@@ -19,6 +20,7 @@ export class WhatsappQueueController {
 
   /** GET /messages/whatsapp/queue?schoolId=&limit= */
   @Get('queue')
+  @AbsenceQueueAccess(['Staff', 'Teacher'])
   list(@Query() q: WhatsappQueueQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<WhatsappQueueDto> {
     return this.queue.list(q.schoolId, q.limit, contextOf(tenant, req));
   }
@@ -26,6 +28,7 @@ export class WhatsappQueueController {
   /** POST /messages/whatsapp/queue/mark — what staff did with one family: `opened` or `skipped`. */
   @Post('queue/mark')
   @HttpCode(200)
+  @AbsenceQueueAccess(['Staff'])
   @StrictBody(markWhatsappSchema, 'messages.whatsapp.queue.mark')
   mark(@Body() dto: MarkWhatsappDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ status: 'opened' | 'skipped'; alreadyDone: boolean }> {
     return this.queue.mark(dto, contextOf(tenant, req));

@@ -1,4 +1,4 @@
-import { CLAIM_LEASE_MS, buildCreateTenantBody, provisionVerifiedSignup, type SignupDeps, type SignupRow } from './signup-provisioner';
+import { CLAIM_LEASE_MS, buildCreateTenantBody, isTestSignupEmail, provisionVerifiedSignup, type SignupDeps, type SignupRow } from './signup-provisioner';
 import { lifecycleFailureDetail, provisionSuccessDetail } from './sbt-lifecycle';
 
 const verified: SignupRow = {
@@ -153,6 +153,31 @@ describe('signup provisioner', () => {
 
   it('rejects an event with no sign-up id', async () => {
     await expect(provisionVerifiedSignup(deps(verified), {})).rejects.toThrow(/signupId/);
+  });
+
+  it('tags production unless the verified e-mail is on the test-address list (#2396)', () => {
+    expect(buildCreateTenantBody('s1', verified).tenantTag).toBe('production');
+    expect(buildCreateTenantBody('s1', verified, []).tenantTag).toBe('production');
+    expect(buildCreateTenantBody('s1', verified, ['admin@example.test']).tenantTag).toBe('internal-dev-rehearsal');
+    expect(buildCreateTenantBody('s1', { ...verified, contactEmail: 'admin+run7@example.test' }, [' Admin@Example.Test ']).tenantTag).toBe('internal-dev-rehearsal');
+  });
+
+  it('matches only an exact listed address or its +suffix form', () => {
+    const listed = ['final-run@example.test'];
+    for (const email of ['final-run@example.test', 'final-run+2@example.test']) expect(isTestSignupEmail(email, listed)).toBe(true);
+    for (const email of ['other@example.test', 'final-run@sub.example.test', 'final-run@example.tes', 'xfinal-run@example.test', 'final-run', '@example.test']) {
+      expect(isTestSignupEmail(email, listed)).toBe(false);
+    }
+    for (const entry of ['example.test', '@example.test', 'a+b@example.test', 'a@b', '*@example.test']) expect(isTestSignupEmail('a@example.test', [entry])).toBe(false);
+    // A malformed entry never matches, even the identical address: a +suffix entry would list one run, a dotless domain is no address.
+    for (const entry of ['a+b@example.test', 'a@b', 'a b@example.test']) expect(isTestSignupEmail(entry, [entry])).toBe(false);
+  });
+
+  it('passes the deps list through to the registration', async () => {
+    const d = deps(verified);
+    (d as { testSignupEmails?: string[] }).testSignupEmails = ['admin@example.test'];
+    await provisionVerifiedSignup(d, { signupId: 's1' });
+    expect(d.calls.createTenant).toHaveBeenCalledWith(expect.objectContaining({ tenantTag: 'internal-dev-rehearsal' }));
   });
 
   it('always forces BASIC and an unknown archetype becomes GENERIC', () => {

@@ -231,6 +231,26 @@ describe('NoticesService (#1779)', () => {
     await expect(setup(teacherScope, { stored: notice() }).service.receipts(SCHOOL, NOTICE, ctx('Teacher'))).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('#2395: a review account never sees who a tag- or group-aimed notice reached: no receipts, ids or audience count', async () => {
+    const TAG = '88888888-8888-4888-8888-888888888888';
+    const receipts = [{ entityType: 'NOTICE_READ', userId: 'p1', readAt: '2026-12-16T08:00:00.000Z' }];
+    const aimed = notice({ audience: 'families', tagIds: [TAG], audienceGen: 'g', audienceStudentCount: 3 });
+    const review = setup(principalScope, { stored: aimed, receipts, listed: [aimed] });
+    review.service.isReviewLocked = jest.fn().mockResolvedValue(true);
+    await expect(review.service.receipts(SCHOOL, NOTICE, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'READ_ONLY_HIDDEN' } });
+    const one = await review.service.get(SCHOOL, NOTICE, ctx('Principal'));
+    for (const k of ['tagIds', 'groupIds', 'audienceStudentCount']) expect(one).not.toHaveProperty(k);
+    const listed = await review.service.list({ schoolId: SCHOOL, view: 'manage' } as never, ctx('Principal'));
+    for (const k of ['tagIds', 'audienceStudentCount']) expect(listed.items[0]).not.toHaveProperty(k);
+
+    const plain = setup(principalScope, { stored: notice(), receipts });
+    plain.service.isReviewLocked = jest.fn().mockResolvedValue(true);
+    expect(await plain.service.receipts(SCHOOL, NOTICE, ctx('Principal'))).toMatchObject({ readCount: 1 });
+    const leader = setup(principalScope, { stored: aimed, receipts, listed: [aimed] });
+    leader.service.isReviewLocked = jest.fn().mockResolvedValue(false);
+    expect(await leader.service.get(SCHOOL, NOTICE, ctx('Principal'))).toMatchObject({ tagIds: [TAG], audienceStudentCount: 3 });
+  });
+
   it('publishes a draft now, moving its sort key, under a version check', async () => {
     const { service, audit, announcer } = setup(principalScope, { stored: notice({ status: 'draft', publishAt: undefined, gsi1sk: `NOTICE#2026-12-16T00:00:00.000Z#${NOTICE}` }) });
     const out = await service.update(SCHOOL, NOTICE, { action: 'publish', version: 1 }, ctx('Principal'));
