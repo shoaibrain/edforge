@@ -162,7 +162,7 @@ export class StaffService {
     }
 
     // Validate role
-    const VALID_ROLES = ['teacher', 'principal', 'vice_principal', 'counselor', 'librarian', 'nurse', 'admin_staff', 'support_staff', 'it_staff', 'substitute', 'contractor'];
+    const VALID_ROLES = ['teacher', 'principal', 'vice_principal', 'counselor', 'librarian', 'nurse', 'admin_staff', 'support_staff', 'it_staff', 'transport_crew', 'substitute', 'contractor'];
     if (!createDto.role || !VALID_ROLES.includes(createDto.role)) {
       throw new BadRequestException(`Invalid role: ${createDto.role}. Must be one of: ${VALID_ROLES.join(', ')}`);
     }

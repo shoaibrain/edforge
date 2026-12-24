@@ -25,3 +25,4 @@ export * from './pending-work';
 export * from './documents/document-storage';
 export * from './doc-verify';
 export * from './proxy-event';
+export * from './school-search-switch';

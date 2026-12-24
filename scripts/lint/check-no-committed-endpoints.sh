@@ -58,7 +58,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
   printf '%s' "$id" | tr A-F a-f | perl -MDigest::SHA=sha256_hex -ne 'print sha256_hex($_), "\n"' > "$tmp/ids.sha256"
   export IDS_FILE="$tmp/ids.sha256"
   printf '%s\n' 'API=https://abcde12345.execute-api.ap-south-1.amazonaws.com/prod' > "$tmp/host.md"
-  printf '%s\n' 'owner someone@gmail.com' > "$tmp/mail.md"
+  printf 'owner %s@%s\n' 'no-reply-sample' 'gmail.com' > "$tmp/mail.md"
   printf '%s\n' "tenant $id" > "$tmp/id.md"
   printf '%s\n' "tenant $(printf '%s' "$id" | tr a-f A-F)" > "$tmp/id-upper.md"
   printf '%s\n' 'API=https://<api-id>.execute-api.<region>.amazonaws.com and https://example.execute-api.ap-south-1.amazonaws.com' > "$tmp/clean-host.md"
