@@ -6,6 +6,8 @@
 import { CreditNotesService } from './credit-notes.service';
 import { moneyRequestKey } from '../common/entities/money-request.entity';
 import { buildAuditEntity } from '../common/entities/finance-ledger-audit.builder';
+import { creditNoteHistorySchema } from '@aibrains/shared-types';
+import { CreditNotesController } from './credit-notes.controller';
 
 const SCHOOL = 'school-1';
 const ctx = { tenantId: 'tenant-1', userId: 'viewer-1', jwtToken: 'jwt', role: 'Accountant', schoolId: SCHOOL } as any;
@@ -41,8 +43,8 @@ const request = (id: string, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const row = (id: string, action: 'credit_note.created' | 'credit_note.applied', at: string, userId: string, extra: { noSecondPerson?: boolean } = {}) =>
-  buildAuditEntity('tenant-1', { action, subjectType: 'CREDIT_NOTE', subjectId: id, schoolId: SCHOOL, amount: 500 }, { userId, ...extra }, at);
+const row = (id: string, action: 'credit_note.created' | 'credit_note.applied', at: string, userId: string) =>
+  buildAuditEntity('tenant-1', { action, subjectType: 'CREDIT_NOTE', subjectId: id, schoolId: SCHOOL, amount: 500 }, { userId }, at);
 
 function build(records: Array<Record<string, unknown>>, rows: ReturnType<typeof row>[] = []) {
   const store = new Map(records.map((r) => [r.entityKey as string, r]));
@@ -69,21 +71,52 @@ describe('credit note history', () => {
       approvedAt: '2026-12-03T00:00:00.000Z',
       reason: 'Top of the year',
       approvalNotes: 'agreed',
-      noSecondPerson: false,
+      approval: 'another_person',
+      notRecorded: [],
     });
     expect(history.events.map((e) => [e.action, e.actorId])).toEqual([['credit_note.created', 'head-1'], ['credit_note.applied', 'acct-1']]);
   });
 
-  it('a note made directly was issued and approved by one person, and says when nobody else saw it', async () => {
-    const service = build([note('cn-2')], [row('cn-2', 'credit_note.created', '2026-12-03T00:00:00.000Z', 'head-1', { noSecondPerson: true })]);
+  it('a note made directly was issued and approved by the same person', async () => {
+    const service = build([note('cn-2')]);
     await expect(service.history(SCHOOL, 'cn-2', ctx)).resolves.toMatchObject({
       issuedBy: 'head-1',
       issuedAt: '2026-12-03T00:00:00.000Z',
+      approval: 'same_person',
       approvedBy: 'head-1',
       approvedAt: '2026-12-03T00:00:00.000Z',
       reason: 'Merit award',
-      noSecondPerson: true,
+      notRecorded: [],
     });
+  });
+
+  it('an older note says plainly what was never recorded', async () => {
+    const service = build([note('cn-3', { approvedBy: undefined, description: '' })]);
+    const history = await service.history(SCHOOL, 'cn-3', ctx);
+    expect(history).toMatchObject({
+      approval: 'not_recorded',
+      notRecorded: ['No reason was recorded for this credit note.', 'No approver was recorded for this credit note.'],
+    });
+    expect(history).not.toHaveProperty('approvedBy');
+    expect(history).not.toHaveProperty('approvedAt');
+    expect(history).not.toHaveProperty('reason');
+    expect(creditNoteHistorySchema.shape.notRecorded.safeParse(history.notRecorded).success).toBe(true);
+  });
+
+  it('has its own switch, off by default, so it works with money approvals off', async () => {
+    const http = { switchToHttp: () => ({ getRequest: () => ({ user: { tenantId: 'tenant-1' } }) }) } as any;
+    const saved = process.env.CORE_FLAGS_JSON;
+    try {
+      for (const route of [CreditNotesController.prototype.history, CreditNotesController.prototype.historyForInvoice]) {
+        const [Guard] = Reflect.getMetadata('__guards__', route) as Array<new () => { canActivate(c: unknown): Promise<boolean> }>;
+        process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} });
+        await expect(new Guard().canActivate(http)).rejects.toMatchObject({ response: { params: { flag: 'finCreditNoteHistory' } } });
+        process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { 'finCreditNoteHistory@tenant:tenant-1': 'on' } });
+        await expect(new Guard().canActivate(http)).resolves.toBe(true);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved;
+    }
   });
 
   it('an unknown note, or one of another school, is not found', async () => {

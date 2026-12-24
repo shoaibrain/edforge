@@ -106,14 +106,16 @@ export const creditNoteHistorySchema = z.object({
   currency: currencyEnum,
   status: creditNoteStatusEnum,
   /** Who asked for it, or who made it when nobody had to ask. */
-  issuedBy: z.string(),
+  issuedBy: z.string().optional(),
   issuedAt: z.string(),
-  approvedBy: z.string(),
-  approvedAt: z.string(),
-  reason: z.string(),
+  /** `same_person`: whoever issued it approved it, so nobody else saw it. */
+  approval: z.enum(['another_person', 'same_person', 'not_recorded']),
+  approvedBy: z.string().optional(),
+  approvedAt: z.string().optional(),
+  reason: z.string().optional(),
   approvalNotes: z.string().optional(),
-  /** The person who made it was alone: nobody else saw it. */
-  noSecondPerson: z.boolean(),
+  /** One plain sentence for each of issuer, reason and approver that the note never recorded. */
+  notRecorded: z.array(z.string()),
   events: z.array(ledgerAuditEntrySchema),
 });
 export type CreditNoteHistory = z.infer<typeof creditNoteHistorySchema>;

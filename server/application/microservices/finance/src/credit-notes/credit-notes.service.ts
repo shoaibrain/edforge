@@ -204,7 +204,8 @@ export class CreditNotesService {
   /**
    * Who issued the note, who approved it, when and why, with its audit rows.
    * A note made through a money request shares its id, so the request says who
-   * asked; one made directly was issued and approved by the same person.
+   * asked; one made directly was issued and approved by the same person. What
+   * an older note never recorded is said in `notRecorded`.
    */
   async history(schoolId: string, creditNoteId: string, context: RequestContext): Promise<CreditNoteHistory> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -217,6 +218,10 @@ export class CreditNotesService {
       throw new NotFoundException({ code: FinanceErrors.CREDIT_NOTE_NOT_FOUND, message: `Credit note ${creditNoteId} not found` });
     }
     const asked = request?.kind === 'credit_note' ? request : undefined;
+    const issuedBy = asked?.requestedBy ?? note.createdBy;
+    const approvedBy = asked?.decidedBy ?? note.approvedBy;
+    const reason = asked?.reason ?? note.description;
+    const approval = !issuedBy || !approvedBy ? 'not_recorded' : issuedBy === approvedBy ? 'same_person' : 'another_person';
     return {
       creditNoteId,
       studentId: note.studentId,
@@ -224,13 +229,17 @@ export class CreditNotesService {
       amount: note.amount,
       currency: note.currency as CreditNoteHistory['currency'],
       status: note.status,
-      issuedBy: asked?.requestedBy ?? note.createdBy,
+      ...(issuedBy ? { issuedBy } : {}),
       issuedAt: asked?.requestedAt ?? note.createdAt,
-      approvedBy: asked?.decidedBy ?? note.approvedBy,
-      approvedAt: asked?.decidedAt ?? note.createdAt,
-      reason: asked?.reason ?? note.description,
+      approval,
+      ...(approvedBy ? { approvedBy, approvedAt: asked?.decidedAt ?? note.createdAt } : {}),
+      ...(reason ? { reason } : {}),
       ...(asked?.approvalNotes ? { approvalNotes: asked.approvalNotes } : {}),
-      noSecondPerson: rows.some((r) => r.action === 'credit_note.created' && r.noSecondPerson === true),
+      notRecorded: [
+        ...(issuedBy ? [] : ['Who issued this credit note was not recorded.']),
+        ...(reason ? [] : ['No reason was recorded for this credit note.']),
+        ...(approvedBy ? [] : ['No approver was recorded for this credit note.']),
+      ],
       events: rows.map(ledgerAuditEntityToDto),
     };
   }

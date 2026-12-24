@@ -57,7 +57,7 @@ export class CreditNotesController {
 
   /** Declared before `:id`, which would otherwise take the word "history". */
   @Get('history')
-  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard, FinanceStaffGuard)
+  @UseGuards(FinanceFlagGuard('finCreditNoteHistory'), PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async historyForInvoice(
     @Param('schoolId') schoolId: string,
@@ -70,7 +70,7 @@ export class CreditNotesController {
   }
 
   @Get(':id/history')
-  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard, FinanceStaffGuard)
+  @UseGuards(FinanceFlagGuard('finCreditNoteHistory'), PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async history(
     @Param('schoolId') schoolId: string,
