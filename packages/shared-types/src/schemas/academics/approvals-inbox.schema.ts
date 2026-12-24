@@ -89,11 +89,37 @@ export const approvalInboxResponseSchema = z.object({
 });
 export type ApprovalInboxResponseDto = z.infer<typeof approvalInboxResponseSchema>;
 
-/** POST /academics/approvals/nudges?schoolId= — the school comes from the query, never the body. */
-export const approvalNudgeRequestSchema = z.object({
+/** Marks still to enter for one open exam (#1601). */
+export const marksNudgeRequestSchema = z.object({
   reason: z.literal('marks_not_entered'),
   examId: z.string().min(1).max(100),
   academicYearId: z.string().min(1).max(100),
   sectionIds: z.array(z.string().min(1).max(100)).min(1).max(50),
 });
+export type MarksNudgeRequestDto = z.infer<typeof marksNudgeRequestSchema>;
+
+/** #2420 — a classroom's attendance register not taken on `date` (the school's today or an earlier school day). */
+export const attendanceNudgeRequestSchema = z.object({
+  reason: z.literal('attendance_not_taken'),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  sectionIds: z.array(z.string().min(1).max(100)).min(1).max(50),
+});
+export type AttendanceNudgeRequestDto = z.infer<typeof attendanceNudgeRequestSchema>;
+
+/** POST /academics/approvals/nudges?schoolId= — the school comes from the query, never the body. */
+export const approvalNudgeRequestSchema = z.discriminatedUnion('reason', [marksNudgeRequestSchema, attendanceNudgeRequestSchema]);
 export type ApprovalNudgeRequestDto = z.infer<typeof approvalNudgeRequestSchema>;
+
+/** One classroom's answer. `marksLeft` on marks nudges, `date` and `teacherId` on attendance nudges. */
+export const approvalNudgeOutcomeSchema = z.union([
+  z.object({ sectionId: z.string(), status: z.enum(['queued', 'duplicate', 'disabled']), marksLeft: z.number().int().min(0) }),
+  z.object({ sectionId: z.string(), status: z.enum(['queued', 'duplicate', 'disabled']), date: z.string(), teacherId: z.string() }),
+  z.object({
+    sectionId: z.string(),
+    status: z.literal('skipped'),
+    why: z.enum(['no_marks_left', 'no_teacher', 'not_found', 'not_due', 'already_taken']),
+  }),
+]);
+export type ApprovalNudgeOutcomeDto = z.infer<typeof approvalNudgeOutcomeSchema>;
+export const approvalNudgeResponseSchema = z.object({ results: z.array(approvalNudgeOutcomeSchema) });
+export type ApprovalNudgeResponseDto = z.infer<typeof approvalNudgeResponseSchema>;
