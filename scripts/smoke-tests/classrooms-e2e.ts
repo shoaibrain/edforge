@@ -24,6 +24,8 @@
 // CONFIGURATION
 // ============================================
 
+import { requireDevTenant } from './lib/dev-tenant-guard';
+
 const API_BASE_URL = process.env.API_BASE_URL ?? '';
 if (!API_BASE_URL) {
   console.error('API_BASE_URL is not set: the API Gateway invoke URL, or http://localhost:3011 for a local service (never commit it).');
@@ -122,6 +124,7 @@ async function run() {
 
   // ── Step 1: List sections ──
   console.log('\nStep 1: List sections for school');
+  await requireDevTenant(API_BASE_URL, AUTH_TOKEN);
   try {
     const res = await api('GET', `/academics/sections?schoolId=${SCHOOL_ID}`);
     if (res.status === 200) {

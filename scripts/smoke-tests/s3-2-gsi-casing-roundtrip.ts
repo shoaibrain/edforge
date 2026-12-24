@@ -54,6 +54,7 @@ import {
   QueryCommand,
   DeleteItemCommand,
 } from '@aws-sdk/client-dynamodb';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ── config ─────────────────────────────────────────────────────────────────
 
@@ -393,6 +394,7 @@ async function smokeCalendar(): Promise<void> {
   console.log(`  gsi delay: ${GSI_PROPAGATION_DELAY_MS}ms`);
   console.log('');
 
+  await requireDevTenant(BASE, RAW_TOKEN);
   await smokeStaffTraining();
   await smokeCredential();
   await smokeLeave();

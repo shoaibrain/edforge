@@ -23,6 +23,7 @@ import * as path from 'path';
 import {
   courseBody, courseUpdateMismatch, emisSchoolCodeFor, enrollmentBody, schoolGrade, schoolGradesFor, staffBody, studentBody,
 } from './lib/academics-contracts';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -1609,6 +1610,7 @@ async function main(): Promise<void> {
   const client = new ApiClient(BASE_URL, ID_TOKEN, logFile, LOG_LEVEL);
   const runner = new SP1SmokeTestRunner(client);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     await runner.run();
   } finally {
