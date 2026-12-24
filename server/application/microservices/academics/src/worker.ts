@@ -23,7 +23,7 @@ import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './clas
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
 import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler } from './record-documents/paper-expiry-warning';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
-import { PushAdapter } from './messaging/push/push-adapter';
+import { PUSH_HELD, PushAdapter, PushHeldHandler } from './messaging/push/push-adapter';
 import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
 import { SystemMessagesService } from './messaging/system/system-messages.service';
@@ -34,6 +34,9 @@ import { identityReader } from './common/services/job-runner';
 import { ResultCardsService } from './results/result-cards.service';
 import { WhatsappQueueAdapter } from './messaging/whatsapp/whatsapp-queue.service';
 import { vapidKeyStore } from './messaging/push/vapid-keys';
+import { S3Client } from '@aws-sdk/client-s3';
+import { COLLECTOR_PHOTO_CHECK, CollectorPhotoRetention } from './collectors/collector-photo-retention';
+import { AcademicAuditService } from './common/services/academic-audit.service';
 import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
 
 /**
@@ -210,6 +213,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const fanout = new MessageFanout(new MessagingQueue());
   const absenceWhatsapp = new AbsenceWhatsappHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
+  const pushHeld = new PushHeldHandler(ddb, new PushAdapter(ddb, vapidKeyStore));
   const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const scheduledResults = new ScheduledResultsPublisher(
     ddb,
@@ -218,6 +222,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     app.get(SystemMessagesService, { strict: false }),
   );
   const paperExpiry = new PaperExpiryWarningHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const collectorPhotos = new CollectorPhotoRetention(ddb, app.get(AcademicAuditService, { strict: false }), new S3Client({}));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -260,9 +265,17 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     [MESSAGE_FANOUT]: async (item) => {
       await fanout.handle(item);
     },
+    // #2370 — a push held over the person's quiet hours goes out when they end.
+    [PUSH_HELD]: async (item) => {
+      await pushHeld.handle(item);
+    },
     // #2381 — an exam's results publish at the time set for them.
     [PUBLISH_SCHEDULED_RESULTS]: async (item) => {
       await scheduledResults.handle(item);
+    },
+    // #2431 — a collector's photo is deleted 30 days after it stops being needed.
+    [COLLECTOR_PHOTO_CHECK]: async (item) => {
+      await collectorPhotos.handle(item);
     },
   };
 }

@@ -64,6 +64,12 @@ export const promotionEvaluationResultSchema = z.object({
     passingThresholdPct: z.number().min(0).max(100),
     minAttendancePct: z.number().min(0).max(100),
   }),
+  /** A confirmed promotion waiting for a new decision: the final result published after it was failed. */
+  held: z.object({
+    reason: z.literal('final_result_failed'),
+    cardId: z.string(),
+    heldAt: z.string(),
+  }).optional(),
 });
 export type PromotionEvaluationResult = z.infer<typeof promotionEvaluationResultSchema>;
 

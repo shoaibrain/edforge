@@ -58,6 +58,8 @@ function makeProvisional(): Enrollment {
 function makeMockDdb() {
   return {
     getSystemClient: jest.fn<() => unknown>().mockReturnValue({}),
+    // Final result cards of the prior enrollment: none unless a test says otherwise.
+    query: jest.fn<(...args: AnyArgs) => Promise<{ items: unknown[] }>>().mockResolvedValue({ items: [] }),
     queryGSI: jest
       .fn<(...args: AnyArgs) => Promise<{ items: Enrollment[]; hasMore: boolean }>>()
       .mockResolvedValue({ items: [], hasMore: false }),

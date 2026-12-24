@@ -254,6 +254,21 @@ function computeWeightedTermGpa(
   return weightedSum / totalWeight;
 }
 
+/** A student is compared with their own grade only, never with every grade that sat the exam. */
+function applyCohortStatsByGrade(
+  rows: AggregatedEnrollmentRow[],
+  enrollments: Map<string, { gradeLevel?: string }>,
+): void {
+  const grades = new Map<string | undefined, AggregatedEnrollmentRow[]>();
+  for (const row of rows) {
+    const grade = enrollments.get(row.enrollmentId)?.gradeLevel;
+    const cohort = grades.get(grade);
+    if (cohort) cohort.push(row);
+    else grades.set(grade, [row]);
+  }
+  grades.forEach(applyCohortStats);
+}
+
 /**
  * P1.5d — cohort post-aggregation pass. Mutates the per-enrollment rows in place
  * to fill the two cohort stats the card shows but a per-student pass can't know:
@@ -265,7 +280,7 @@ function computeWeightedTermGpa(
  *     competition ranking (ties share a rank; the next rank skips). Rows with no
  *     graded subject (fully absent) are left unranked (`null`).
  */
-function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
+export function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
   const highest = new Map<string, number>();
   const totals = new Map<string, { sum: number; count: number }>();
   for (const row of rows) {
@@ -392,7 +407,7 @@ export class TermAggregationService {
 
     // P1.5d — fill cohort stats (H.M. per subject + Position) now that every
     // enrollment's row exists.
-    applyCohortStats(perEnrollment);
+    applyCohortStatsByGrade(perEnrollment, enrollments);
 
     this.logger.debug(
       `aggregateTermResults: examId=${exam.examId} enrollments=${perEnrollment.length} courses=${examCourses.length} terminal=${isTerminalExam}`,

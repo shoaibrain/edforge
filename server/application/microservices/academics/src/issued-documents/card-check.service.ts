@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { academicFlagOn, shortHolderName } from '@app/common-utils';
 import type { CheckablePaperType } from '@aibrains/shared-types';
@@ -50,8 +50,9 @@ export const cardNumberOf = (paperId: string) => paperId.replace(/-/g, '').slice
  * kind, the card number, the shortened name and the last valid day; the
  * student's previous card of the same kind (and exam) then reads as revoked.
  * Behind `acadPaperCheckCodes` and the verify settings (`acadDocVerify`).
- * A card whose code cannot be written prints without one rather than failing
- * the batch.
+ * A card never prints without its code while codes are on: if one cannot be
+ * written the whole print is refused (503 CHECK_CODE_UNAVAILABLE), and no
+ * earlier card is withdrawn.
  */
 @Injectable()
 export class CardCheckService {
@@ -69,20 +70,37 @@ export class CardCheckService {
     const previous = new Map((await this.dynamoDb.batchGetItems<ActiveCard & { entityKey: string }>(
       client, holders.map((h) => ({ tenantId: context.tenantId, entityKey: activeCardKey(batch.kind, h.studentId, batch.scope) })),
     )).map((r) => [r.entityKey, r.paperId]));
-    for (let i = 0; i < holders.length; i += WRITES_AT_ONCE) {
+    const written: Array<CardCheck & { studentId: string; paperId: string }> = [];
+    let failure: string | undefined;
+    for (let i = 0; i < holders.length && !failure; i += WRITES_AT_ONCE) {
       await Promise.all(holders.slice(i, i + WRITES_AT_ONCE).map(async (h) => {
         try {
-          const check = await this.one(client, h, batch, previous.get(activeCardKey(batch.kind, h.studentId, batch.scope)), context);
-          out.set(h.studentId, check);
+          written.push(await this.index(h, batch, context));
         } catch (error) {
-          this.logger.warn(`card check: printing a card without a code (${(error as { name?: string }).name ?? 'error'})`);
+          failure = (error as { name?: string }).name ?? 'error';
         }
       }));
     }
+    if (failure) {
+      this.logger.error(`card check: print refused, a code could not be written (${failure})`);
+      await Promise.all(written.map((w) => this.verify.discard(w.paperId, context.tenantId)));
+      throw new ServiceUnavailableException({ code: 'CHECK_CODE_UNAVAILABLE', message: 'The cards could not be given their check codes, so none were printed. Try again.' });
+    }
+    // Every code exists: now this print stands for each student and the earlier cards are withdrawn.
+    for (let i = 0; i < written.length; i += WRITES_AT_ONCE) {
+      await Promise.all(written.slice(i, i + WRITES_AT_ONCE).map(async (w) => {
+        try {
+          await this.replace(client, w.studentId, w.paperId, batch, previous.get(activeCardKey(batch.kind, w.studentId, batch.scope)), context);
+        } catch (error) {
+          this.logger.warn(`card check: an earlier card may still check as valid (${(error as { name?: string }).name ?? 'error'})`);
+        }
+      }));
+    }
+    for (const w of written) out.set(w.studentId, { verifyUrl: w.verifyUrl, cardNumber: w.cardNumber });
     return out;
   }
 
-  private async one(client: DdbClient, h: CardHolder, batch: CardBatch, previousId: string | undefined, context: RequestContext): Promise<CardCheck> {
+  private async index(h: CardHolder, batch: CardBatch, context: RequestContext): Promise<CardCheck & { studentId: string; paperId: string }> {
     const paperId = randomUUID();
     const cardNumber = cardNumberOf(paperId);
     const holderName = shortHolderName(h.firstName, h.lastName);
@@ -97,19 +115,22 @@ export class CardCheckService {
       ...(holderName && { holderName }),
       ...(batch.validUntil && { validUntil: batch.validUntil }),
     });
-    const now = new Date().toISOString();
+    return { studentId: h.studentId, paperId, verifyUrl: mark.url, cardNumber };
+  }
+
+  private async replace(client: DdbClient, studentId: string, paperId: string, batch: CardBatch, previousId: string | undefined, context: RequestContext): Promise<void> {
     await this.dynamoDb.putItem(client, {
       tenantId: context.tenantId,
-      entityKey: activeCardKey(batch.kind, h.studentId, batch.scope),
+      entityKey: activeCardKey(batch.kind, studentId, batch.scope),
       entityType: 'PAPER_CHECK_ACTIVE',
       schoolId: batch.schoolId,
-      studentId: h.studentId,
+      studentId,
       kind: batch.kind,
       paperId,
-      updatedAt: now,
+      updatedAt: new Date().toISOString(),
       updatedBy: context.userId,
     });
     if (previousId && previousId !== paperId) await this.verify.setStatus([previousId], context.tenantId, 'revoked');
-    return { verifyUrl: mark.url, cardNumber };
   }
+
 }

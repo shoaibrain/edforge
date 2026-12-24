@@ -58,6 +58,7 @@ import {
 import { readYearEnrollments } from '../enrollment/enrollment-counts';
 import { exitAssociation, exitAuditEvent, statusGuard, type AssociationExit } from '../enrollment/exit-association';
 import { promotionRefusal } from './promotion-refusal';
+import { cardFailed, finalCards } from './failed-result';
 import { endStudentSectionAssociations } from '../sections/section-association-end';
 import { checkedExitType } from '../enrollment/exit-reasons';
 import type {
@@ -90,6 +91,21 @@ const NEXT_YEAR_EXISTS = 'the student already has an enrollment in the target ye
 interface CommitFailure {
   enrollmentId: string;
   reason: string;
+}
+
+/** The decisions a held promotion can be given. */
+const REDECIDABLE: ReadonlySet<PromotionDecision> = new Set(['promoted', 'conditional', 'retained']);
+const HELD_CHOICE = 'the final result was failed after this promotion; choose promoted, conditional or retained';
+
+/** The record of a person's decision on a student whose final result is failed. */
+function overrideEvent(schoolId: string, ay1: Enrollment, decision: PromotionDecision): AcademicAuditEvent {
+  return {
+    schoolId,
+    action: 'STUDENT_PROMOTION_DECIDED_ON_FAILED_RESULT',
+    target: { type: 'Student', id: ay1.studentId },
+    before: { promotionDecision: ay1.promotionDecision, held: !!ay1.promotionHold },
+    after: { promotionDecision: decision },
+  };
 }
 
 /** One decision's writes, each with the reason reported when its condition fails; a chunk commits whole decisions, never part of one. */
@@ -169,8 +185,14 @@ export class PromotionCommitService {
         failures.push({ enrollmentId: decision.enrollmentId, reason: refusal });
         continue;
       }
+      if (existing.promotionHold && !REDECIDABLE.has(decision.decision)) {
+        failures.push({ enrollmentId: decision.enrollmentId, reason: HELD_CHOICE });
+        continue;
+      }
       prereadByEnrollmentId.set(decision.enrollmentId, existing);
     }
+
+    const overFailed = await this.promotingOverFailedResult(client, context.tenantId, body.decisions, prereadByEnrollmentId);
 
     const exitTypes = new Map<PromotionDecision, string>();
     for (const [decision, exit] of Object.entries(EXITS) as Array<[PromotionDecision, NonNullable<(typeof EXITS)[PromotionDecision]>]>) {
@@ -178,7 +200,12 @@ export class PromotionCommitService {
     }
     const planned = body.decisions
       .filter((d) => prereadByEnrollmentId.has(d.enrollmentId))
-      .map((d) => this.plan(d, prereadByEnrollmentId.get(d.enrollmentId)!, schoolId, fromAyId, targetAyId, exitTypes, context));
+      .map((d) => {
+        const ay1 = prereadByEnrollmentId.get(d.enrollmentId)!;
+        return ay1.promotionHold
+          ? this.planHeld(d, ay1, schoolId, fromAyId, targetAyId, context)
+          : this.plan(d, ay1, schoolId, fromAyId, targetAyId, exitTypes, context, overFailed.has(d.enrollmentId));
+      });
 
     if (body.dryRun) return this.dryRun(schoolId, fromAyId, targetAyId, planned, prereadByEnrollmentId, failures);
 
@@ -237,7 +264,7 @@ export class PromotionCommitService {
     for (const { decision } of planned) {
       const ay1 = preread.get(decision.enrollmentId)!;
       const exit = EXITS[decision.decision];
-      if (!exit && ay1.promotionDecision) {
+      if (!exit && ay1.promotionDecision && !ay1.promotionHold) {
         failures.push({ enrollmentId: decision.enrollmentId, reason: CHANGED });
         continue;
       }
@@ -326,6 +353,7 @@ export class PromotionCommitService {
     targetAyId: string,
     exitTypes: Map<PromotionDecision, string>,
     context: RequestContext,
+    overFailed: boolean,
   ): PlannedDecision {
     const tableName = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
@@ -353,7 +381,7 @@ export class PromotionCommitService {
       Update: {
         TableName: tableName,
         Key: { tenantId: context.tenantId, entityKey },
-        UpdateExpression: 'SET promotionDecision = :decision, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
+        UpdateExpression: `SET promotionDecision = :decision, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc${overFailed ? ', promotionOverride = :override' : ''}`,
         // Write-once guard on promotionDecision per D.2.7 AC.
         ConditionExpression: `attribute_not_exists(promotionDecision) AND ${lifecycle.condition} AND ${guard.condition}`,
         ExpressionAttributeValues: {
@@ -362,6 +390,7 @@ export class PromotionCommitService {
           ':updatedBy': context.userId,
           ':zero': 0,
           ':inc': 1,
+          ...(overFailed && { ':override': { reason: 'final_result_failed', by: context.userId, at: now } }),
           ...lifecycle.values,
           ...guard.values,
         },
@@ -403,7 +432,88 @@ export class PromotionCommitService {
       });
       failureReasons.push(NEXT_YEAR_EXISTS);
     }
-    return { decision, items, failureReasons, events: [] };
+    const events = overFailed ? [overrideEvent(schoolId, ay1, decision.decision)] : [];
+    return { decision, items, failureReasons, events };
+  }
+
+  /** The promote and conditional decisions whose student already has a failed final result. */
+  private async promotingOverFailedResult(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    decisions: PromotionCommitDecisionDto[],
+    preread: Map<string, Enrollment>,
+  ): Promise<Set<string>> {
+    const promoting = decisions.filter((d) => preread.has(d.enrollmentId) && (d.decision === 'promoted' || d.decision === 'conditional'));
+    const failed = new Set<string>();
+    for (let i = 0; i < promoting.length; i += 10) {
+      await Promise.all(promoting.slice(i, i + 10).map(async ({ enrollmentId }) => {
+        const cards = await finalCards(this.dynamoDBClient, client, tenantId, enrollmentId);
+        if (cards.some(cardFailed)) failed.add(enrollmentId);
+      }));
+    }
+    return failed;
+  }
+
+  /**
+   * A new decision on a held promotion. The next year's provisional enrollment
+   * already exists, so it is activated: in the target grade when promoted, in
+   * the same grade again when retained.
+   */
+  private planHeld(
+    decision: PromotionCommitDecisionDto,
+    ay1: Enrollment,
+    schoolId: string,
+    fromAyId: string,
+    targetAyId: string,
+    context: RequestContext,
+  ): PlannedDecision {
+    const tableName = this.dynamoDBClient.getTableName();
+    const now = new Date().toISOString();
+    const retained = decision.decision === 'retained';
+    const grade = retained ? ay1.gradeLevel : decision.targetGradeLevel;
+    const guard = versionGuard(ay1);
+    const lifecycle = statusGuard(ay1);
+    const items: TransactItem[] = [{
+      Update: {
+        TableName: tableName,
+        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, fromAyId, ay1.studentId) },
+        UpdateExpression: `SET promotionDecision = :decision, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc${retained ? '' : ', promotionOverride = :override'} REMOVE promotionHold`,
+        ConditionExpression: `attribute_exists(promotionHold) AND ${lifecycle.condition} AND ${guard.condition}`,
+        ExpressionAttributeValues: {
+          ':decision': decision.decision,
+          ':updatedAt': now,
+          ':updatedBy': context.userId,
+          ':zero': 0,
+          ':inc': 1,
+          ...(!retained && { ':override': { reason: 'final_result_failed', by: context.userId, at: now } }),
+          ...lifecycle.values,
+          ...guard.values,
+        },
+        ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+      },
+    }, {
+      Update: {
+        TableName: tableName,
+        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, targetAyId, ay1.studentId) },
+        UpdateExpression: `SET #status = :enrolled, gradeLevel = :grade, gsi1sk = :gsi1sk, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc${retained ? ', repeatGradeIndicator = :repeat' : ''}`,
+        ConditionExpression: '#status = :provisional AND priorEnrollmentId = :prior',
+        ExpressionAttributeValues: {
+          ':enrolled': 'enrolled',
+          ':provisional': 'provisional',
+          ':prior': ay1.enrollmentId,
+          ':grade': grade,
+          ':gsi1sk': `ENROLLMENT#${targetAyId}#${grade}`,
+          ':updatedAt': now,
+          ':updatedBy': context.userId,
+          ':zero': 0,
+          ':inc': 1,
+          ...(retained && { ':repeat': true }),
+        },
+        ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+      },
+    }];
+    const events = [overrideEvent(schoolId, ay1, decision.decision)];
+    return { decision, items, failureReasons: [CHANGED, 'the next year enrollment is no longer waiting; check it for the target year'], events };
   }
 
   /**

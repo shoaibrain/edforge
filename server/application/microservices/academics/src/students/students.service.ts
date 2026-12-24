@@ -702,7 +702,38 @@ export class StudentsService {
     if (pastEnrollments && (await flag('academics', 'historicalStudentView')) === 'on') {
       return this.historicalView(student, schoolId!, pastEnrollments);
     }
-    return portalReader ? studentResponseForPortal(student, context.userId) : this.toStudentResponse(student);
+    if (portalReader) return studentResponseForPortal(student, context.userId);
+    const response = this.toStudentResponse(student);
+    return resolvedSchoolId ? (await this.withEntrySource(client, resolvedSchoolId, context, [response]))[0] : response;
+  }
+
+  /**
+   * Flag `acadStudentEntrySource`: each row carries how its enrollment of the
+   * year at this school began (`admission`, `transfer` or `import`), so a
+   * roster import can be told from an admission. Left out when not recorded.
+   */
+  private async withEntrySource<T extends { studentId: string }>(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+    items: T[],
+    academicYearId?: string,
+  ): Promise<Array<T & { entrySource?: Enrollment['entrySource'] }>> {
+    if (!(await academicFlagOn('acadStudentEntrySource', context.tenantId))) return items;
+    const yearId = academicYearId ?? (await this.currentYearId(schoolId, context));
+    if (!yearId) return items;
+    const enrollments = await queryEveryPage<Enrollment>(async (startKey, limit) => {
+      const r = await this.dynamoDBClient.queryGSI<Enrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${yearId}#`, 'begins_with',
+        'entityType = :entityType', { ':entityType': 'ENROLLMENT' }, undefined, limit, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, 1000);
+    const sources = new Map(enrollments.map((e) => [e.studentId, e.entrySource]));
+    return items.map((item) => {
+      const entrySource = sources.get(item.studentId);
+      return entrySource ? { ...item, entrySource } : item;
+    });
   }
 
   /**
@@ -1019,6 +1050,10 @@ export class StudentsService {
     }
 
     if (narrowed?.partial) pageResult = { ...pageResult, partial: true };
+
+    if (scope.type !== 'student' && pageResult.items.length > 0) {
+      pageResult = { ...pageResult, items: await this.withEntrySource(client, schoolId, context, pageResult.items, options.academicYearId) };
+    }
 
     if (includes.size === 0 || pageResult.items.length === 0) {
       return pageResult;
