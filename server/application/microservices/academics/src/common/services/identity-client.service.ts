@@ -817,6 +817,21 @@ export class IdentityClientService {
     }
   }
 
+  /** A user's display name for labelling what they wrote; undefined when unknown or unreadable. */
+  async getUserDisplayName(userId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName ?? undefined;
+    } catch (error) {
+      this.logger.warn(`getUserDisplayName: lookup failed for ${userId}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
   /**
    * CORE-5.B10/5.B11 — the tenant user with this email, as identity's
    * school-scoped lookup returns it, or null when there is none (404). A

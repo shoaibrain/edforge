@@ -406,6 +406,14 @@ describe('families and students', () => {
     await expect(startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 1)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_UNKNOWN' } });
   });
 
+  it('a guardian with a contact restriction does not watch the child\'s conversation', async () => {
+    const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([T]) });
+    const row = h.rows.get(`${TENANT}|${EntityKeyBuilder.student(STUDENT)}`) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians[1].contactRestricted = true;
+    const r = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id)).toEqual([G1]);
+  });
+
   it('a teacher of the child messages the child or one of their guardians, and no one else', async () => {
     const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
     expect((await startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 1)).conversation.members[1].label).toBe('Gita Rai');
