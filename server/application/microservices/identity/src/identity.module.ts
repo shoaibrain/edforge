@@ -44,9 +44,11 @@ import { IdentityEventsService } from './common/services/identity-events.service
 import { AuditedWriteService } from './common/services/audited-write.service';
 import { IdempotencyService } from './common/services/idempotency.service';
 import { AnalyticsEventsModule, FeatureUsageInterceptor } from '@app/analytics-events';
-import { OpaqueCursorInterceptor } from '@app/common-utils';
+import { OpaqueCursorInterceptor, setAllOnTagReader } from '@app/common-utils';
+import { EntityKeyBuilder } from './common/entities/base.entity';
 import { APP_INTERCEPTOR, APP_GUARD } from '@nestjs/core';
 import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
+import { ReadOnlyAccessGuard } from './common/guards/read-only-access.guard';
 import { PlanGuard } from './common/guards/plan.guard';
 import { SchoolArchivedInterceptor } from './common/guards/school-archived';
 
@@ -107,6 +109,8 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     // SR.2 — 401 a request whose tracked session was revoked. Deny-only-when-
     // explicitly-revoked + fail-open, so it never locks out live traffic.
     { provide: APP_GUARD, useClass: SessionRevokedGuard },
+    // #2395 — 403 READ_ONLY_ACCESS on any write by a read-only (review) account; audits its reads.
+    { provide: APP_GUARD, useClass: ReadOnlyAccessGuard },
     // #1958 — 403 PLAN_READ_ONLY / PLAN_SUSPENDED by the tenant's plan row.
     { provide: APP_GUARD, useClass: PlanGuard },
   ],
@@ -117,5 +121,11 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     IdempotencyService,
   ],
 })
-export class IdentityModule {}
+export class IdentityModule {
+  /** #2394 — the test-tenant all-on list applies only to a tenant whose tag reads internal-*. */
+  constructor(ddb: DynamoDBClientService) {
+    setAllOnTagReader(async (tenantId) =>
+      (await ddb.getItem<{ tenantTag?: string }>(ddb.getSystemClient(), tenantId, EntityKeyBuilder.tenantMetadata()))?.tenantTag);
+  }
+}
 

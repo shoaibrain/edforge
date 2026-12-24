@@ -14,7 +14,7 @@
  */
 
 import {
-  decodeKey, encodeKey, gsiItemKey, gsiKeyNames, localIsoDate, matchesSearch, queryEveryPage, queryMatches, searchTerm,
+  academicFlagOn, decodeKey, encodeKey, gsiItemKey, gsiKeyNames, localIsoDate, matchesSearch, queryEveryPage, queryMatches, searchTerm,
 } from '@app/common-utils';
 import {
   Injectable,
@@ -50,6 +50,7 @@ import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
+import { classTeachers, type ClassTeacherItem } from './class-teachers';
 import { periodFitsShiftBell, periodsOutsideGradeBell } from './period-hours';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
 
@@ -425,6 +426,55 @@ export class SectionsService {
     return sections
       .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed')
       .map((s) => ({ sectionId: s.sectionId, gradeLevel: s.gradeLevel, sectionName: s.sectionName, sectionNumber: s.sectionNumber }));
+  }
+
+  /**
+   * #2376: who is class teacher of which classes in a school year (the current
+   * one unless named), as of today, or for another year as of the day nearest
+   * today inside it. School-wide on purpose: staff read it about colleagues,
+   * so a Teacher's section scope does not narrow it. Off (404) until
+   * `acadClassTeacherRead` is on.
+   */
+  async listClassTeachers(
+    schoolId: string,
+    context: RequestContext,
+    filters: { academicYearId?: string; staffId?: string } = {},
+  ): Promise<{ academicYearId: string | null; items: ClassTeacherItem[] }> {
+    if (!(await academicFlagOn('acadClassTeacherRead', context.tenantId))) {
+      throw new NotFoundException({ code: 'CLASS_TEACHER_READ_DISABLED', message: 'The class teacher list is not turned on for this school', meta: { flag: 'acadClassTeacherRead' } });
+    }
+    const currentYearId = (await this.identityClient.getCurrentAcademicYear(schoolId, context))?.yearId;
+    const academicYearId = filters.academicYearId ?? currentYearId;
+    if (!academicYearId) return { academicYearId: null, items: [] };
+    let date = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (academicYearId !== currentYearId) {
+      const year = await this.identityClient.getAcademicYear(schoolId, academicYearId, context);
+      if (!year?.startDate || !year.endDate) {
+        throw new BadRequestException({ code: 'ACADEMIC_YEAR_DATES_MISSING', message: 'That school year has no start and end date', meta: { fields: ['academicYearId'] } });
+      }
+      const [start, end] = [year.startDate.slice(0, 10), year.endDate.slice(0, 10)];
+      date = date < start ? start : date > end ? end : date;
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const rows = await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        'attribute_exists(courseId) AND isActive = :live AND academicYearId = :year',
+        { ':live': true, ':year': academicYearId },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    const sections = rows.filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed');
+    const courseIds = [...new Set(sections.filter((s) => !s.gradeLevel).map((s) => s.courseId!))];
+    const courses = courseIds.length
+      ? await this.dynamoDBClient.batchGetItems<Course>(
+        client,
+        courseIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.course(schoolId, id) })),
+      )
+      : [];
+    const items = classTeachers(sections, new Map(courses.map((c) => [c.courseId, c.gradeLevels ?? []])), date);
+    return { academicYearId, items: filters.staffId ? items.filter((i) => i.staffId === filters.staffId) : items };
   }
 
   /**

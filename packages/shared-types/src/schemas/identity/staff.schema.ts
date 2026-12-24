@@ -34,6 +34,7 @@ export const staffRoleSchema = z.enum([
   'admin_staff',
   'support_staff',
   'it_staff',
+  'transport_crew',
   'substitute',
   'contractor',
 ]);

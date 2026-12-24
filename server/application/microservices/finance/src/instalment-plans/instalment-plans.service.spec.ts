@@ -111,3 +111,83 @@ describe('plansOf', () => {
     expect(plansOf(late, 200, today)[0].state).toBe('completed');
   });
 });
+
+describe('InstalmentPlansService.agree (#2357)', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  beforeEach(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { 'finMoneyApprovals@tenant:t': 'on' } }); });
+  afterEach(() => { if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved; });
+
+  const waitingRow = row({ needsAgreement: true });
+  function agreeing(roles: string[], linked: string[] = []) {
+    const b = build({ balance: 6000, totalPaid: 0 }, [waitingRow], waitingRow);
+    Object.assign((b.service as any).identityClient, {
+      getSchoolRoles: jest.fn().mockResolvedValue(roles),
+      getLinkedStudentIds: jest.fn().mockResolvedValue(linked),
+    });
+    return b;
+  }
+
+  it('a waiting plan is not live and does not replace the live one', () => {
+    const live = row({ rowId: 'p0', createdAt: '2026-12-01T00:00:00.000Z' });
+    const views = plansOf([live, waitingRow], 0, inDays(0));
+    expect(views.map((v) => [v.id, v.state])).toEqual([['p1', 'awaiting_family'], ['p0', 'active']]);
+  });
+
+  it("the student's parent agrees and the plan starts", async () => {
+    const { service, ddb, audit } = agreeing(['Parent'], [STU]);
+    const r = await service.agree(S, 'p1', {}, ctx);
+    expect(r).toMatchObject({ state: 'active', agreedVia: 'family', agreedBy: 'u' });
+    expect(ddb.putItem).toHaveBeenCalledWith({}, expect.objectContaining({ kind: 'plan_agreed', planId: 'p1', agreedVia: 'family' }), 'attribute_not_exists(entityKey)');
+    expect(audit.emit).toHaveBeenCalledWith('finance.instalment_plan.agreed', expect.objectContaining({ metadata: { planId: 'p1', agreedVia: 'family' } }), ctx);
+  });
+
+  it('the accountant records an agreement given at the office', async () => {
+    const { service } = agreeing(['Accountant']);
+    await expect(service.agree(S, 'p1', { note: 'Signed at the office' }, ctx)).resolves.toMatchObject({ state: 'active', agreedVia: 'recorded' });
+  });
+
+  it("another family's parent, a student and a vice principal cannot agree", async () => {
+    for (const [roles, linked] of [[['Parent'], ['someone-else']], [['Student'], [STU]], [['VicePrincipal'], []]] as const) {
+      const { service, ddb } = agreeing([...roles], [...linked]);
+      await expect(service.agree(S, 'p1', {}, ctx)).rejects.toMatchObject({ response: { code: 'MONEY_ACTION_NOT_ALLOWED' } });
+      expect(ddb.putItem).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a plan that is not waiting cannot be agreed again', async () => {
+    const plain = row({});
+    const b = build({ balance: 6000, totalPaid: 0 }, [plain], plain);
+    Object.assign((b.service as any).identityClient, { getSchoolRoles: jest.fn().mockResolvedValue(['Accountant']) });
+    await expect(b.service.agree(S, 'p1', {}, ctx)).rejects.toMatchObject({ response: { code: 'INSTALMENT_PLAN_NOT_AWAITING_FAMILY' } });
+  });
+});
+
+describe('InstalmentPlansService.waitingForFamily (#2357)', () => {
+  const live = row({ rowId: 'p0', createdAt: '2026-12-01T00:00:00.000Z' });
+  const waitingRow = row({ needsAgreement: true });
+  function reading(roles: string[], linked: string[] = []) {
+    const b = build({ balance: 6000, totalPaid: 0 }, [live, waitingRow], waitingRow);
+    Object.assign((b.service as any).identityClient, {
+      getSchoolRoles: jest.fn().mockResolvedValue(roles),
+      getLinkedStudentIds: jest.fn().mockResolvedValue(linked),
+    });
+    return b;
+  }
+
+  it("the student's parent sees only the plan waiting for them, with its parts", async () => {
+    const { items } = await reading(['Parent'], [STU]).service.waitingForFamily(S, STU, ctx);
+    expect(items.map((p) => [p.id, p.state])).toEqual([['p1', 'awaiting_family']]);
+    expect(items[0].instalments.length).toBeGreaterThan(0);
+  });
+
+  it('finance staff can read it too', async () => {
+    await expect(reading(['Accountant']).service.waitingForFamily(S, STU, ctx)).resolves.toMatchObject({ items: [{ id: 'p1' }] });
+  });
+
+  it("another family's parent, a student and a vice principal cannot", async () => {
+    for (const [roles, linked] of [[['Parent'], ['someone-else']], [['Student'], [STU]], [['VicePrincipal'], []]] as const) {
+      await expect(reading([...roles], [...linked]).service.waitingForFamily(S, STU, ctx))
+        .rejects.toMatchObject({ response: { code: 'MONEY_ACTION_NOT_ALLOWED' } });
+    }
+  });
+});
