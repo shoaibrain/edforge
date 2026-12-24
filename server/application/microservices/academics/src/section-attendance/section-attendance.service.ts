@@ -115,6 +115,14 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
+function notOnRoster(date: string, studentIds: string[]): ConflictException {
+  return new ConflictException({
+    code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
+    message: `${studentIds.length === 1 ? 'A student was' : `${studentIds.length} students were`} not in this classroom on ${date}.`,
+    meta: { date, studentIds },
+  });
+}
+
 @Injectable()
 export class SectionAttendanceService {
   private readonly logger = new Logger(SectionAttendanceService.name);
@@ -314,7 +322,10 @@ export class SectionAttendanceService {
     const now = new Date().toISOString();
     const courseName = section?.courseName;
 
-    await this.assertOnRoster(client, context, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
+    // A row for a student not in the classroom that day is left out and named; the rest are saved.
+    const offRoster = await this.offRoster(client, context, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
+    if (offRoster.length === new Set(bulkDto.records.map((r) => r.studentId)).size) throw notOnRoster(bulkDto.date, offRoster);
+    const records = bulkDto.records.filter((r) => !offRoster.includes(r.studentId));
 
     const results = {
       created: 0,
@@ -354,7 +365,7 @@ export class SectionAttendanceService {
     }
 
     // Batch existence check — keys include sectionId so records are section-scoped
-    const existingKeys = bulkDto.records.map(r => ({
+    const existingKeys = records.map(r => ({
       tenantId: context.tenantId,
       entityKey: EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, r.studentId),
     }));
@@ -369,7 +380,9 @@ export class SectionAttendanceService {
       existingMap.set(a.studentId, a);
     }
 
-    for (const record of dayState ? [] : bulkDto.records) {
+    if (!dayState) results.errors.push(...offRoster.map((studentId) => ({ studentId, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' })));
+
+    for (const record of dayState ? [] : records) {
       try {
         const resolvedName = studentNameMap.get(record.studentId);
         const existing = existingMap.get(record.studentId);
@@ -512,10 +525,10 @@ export class SectionAttendanceService {
     }
 
     // Publish event (non-blocking)
-    const presentCount = bulkDto.records.filter(r =>
+    const presentCount = records.filter(r =>
       ['present', 'late', 'remote'].includes(r.status),
     ).length;
-    const absentCount = bulkDto.records.filter(r => r.status === 'absent').length;
+    const absentCount = records.filter(r => r.status === 'absent').length;
 
     this.eventsService.publishBulkSectionAttendanceRecorded(
       context.tenantId, bulkDto.sectionId, bulkDto.schoolId, bulkDto.date,
@@ -523,7 +536,7 @@ export class SectionAttendanceService {
     ).catch(err => this.logger.error('Failed to publish BulkSectionAttendanceRecorded event', err));
 
     // Derive school-level attendance for all processed students (fire-and-forget)
-    const processedStudentIds = bulkDto.records
+    const processedStudentIds = records
       .filter(r => !results.errors.find(e => e.studentId === r.studentId))
       .map(r => r.studentId);
     for (const sid of dayState ? [] : processedStudentIds) {
@@ -1164,15 +1177,16 @@ export class SectionAttendanceService {
     date: string,
     studentIds: string[],
   ): Promise<void> {
+    const missing = await this.offRoster(client, context, schoolId, sectionId, date, studentIds);
+    if (missing.length) throw notOnRoster(date, missing);
+  }
+
+  /** The given students who were not in the classroom on the date, each once. */
+  private async offRoster(
+    client: any, context: RequestContext, schoolId: string, sectionId: string, date: string, studentIds: string[],
+  ): Promise<string[]> {
     const roster = await rosterOn(this.dynamoDBClient, client, context.tenantId, schoolId, sectionId, date);
-    const missing = [...new Set(studentIds)].filter((id) => !roster.has(id));
-    if (missing.length) {
-      throw new ConflictException({
-        code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
-        message: `${missing.length === 1 ? 'A student was' : `${missing.length} students were`} not in this classroom on ${date}.`,
-        meta: { date, studentIds: missing },
-      });
-    }
+    return [...new Set(studentIds)].filter((id) => !roster.has(id));
   }
 
   /**
