@@ -4,7 +4,7 @@ Taken from the cross-cutting review's flag-safety table and corrected for the fi
 
 ## How to read the values
 
-- Every flag below reads SSM `/edforge/core-flags/academics`. The exceptions are `acadGradeBandOverlap`, `acadStaffSelfLeave`, `acadStaffAttendanceLeaveCheck` and `acadCoarseActivity`, which read `/edforge/core-flags/identity`.
+- Every flag below reads SSM `/edforge/core-flags/academics`. The exceptions are `acadGradeBandOverlap`, `acadStaffSelfLeave`, `acadStaffAttendanceLeaveCheck`, `acadCoarseActivity` and `acadStaffNamesRead`, which read `/edforge/core-flags/identity`.
 - `acadSchoolSearch` is the one flag read by three services, each from its own parameter: `/edforge/core-flags/identity`, `/edforge/core-flags/academics` and `/edforge/core-flags/finance`. Set it (and any tenant key) in all three.
 - The default is `off` for every flag.
 - **Since the fix for ACAD-REVIEW-89, `on` and `enforce` mean the same thing for every `acad*` flag.** Both give the full behaviour.
@@ -21,7 +21,7 @@ Any flag in the table can be set for one tenant before it is set for all of them
 
 ### Key format and precedence
 
-- The override is an extra key in the **same** SSM parameter as the flag: `<flag>@tenant:<tenantId>`. For `acadGradeBandOverlap`, `acadStaffSelfLeave`, `acadStaffAttendanceLeaveCheck` and `acadCoarseActivity` it goes in `/edforge/core-flags/identity`; for every other flag, in `/edforge/core-flags/academics`. A tenant key in the wrong parameter has no effect.
+- The override is an extra key in the **same** SSM parameter as the flag: `<flag>@tenant:<tenantId>`. For `acadGradeBandOverlap`, `acadStaffSelfLeave`, `acadStaffAttendanceLeaveCheck`, `acadCoarseActivity` and `acadStaffNamesRead` it goes in `/edforge/core-flags/identity`; for every other flag, in `/edforge/core-flags/academics`. A tenant key in the wrong parameter has no effect.
 - The tenant key wins over the global key. Without a tenant key (or with an empty one), the tenant reads the global key, and without that, `off`, as today.
 - Tenant values read like global values: `on` and `enforce` give the full behaviour, `warn` counts, and anything else reads `off` with one log line naming the tenant-qualified key. An unknown tenant value does **not** fall back to the global value.
 - The tenant is the one in the caller's verified token, or the job's own tenant for queued work. The `x-tenant-id` header never selects an override.
@@ -79,6 +79,7 @@ The "warn" and "on" columns describe what each mode does.
 | acadStaffSelfLeave | identity | — | A staff member asks for their own leave (`POST /staff/{staffId}/leave`, lands pending) and withdraws it while pending (`PATCH /staff/{staffId}/leave/{leaveId}/cancel`; 403 LEAVE_SELF_DECIDED once decided), #2374. Off = 403 STAFF_WRITE_FORBIDDEN unless tenant admin or the school's principal | Yes. Requests already made stay pending for the principal to decide |
 | acadStaffAttendanceLeaveCheck | identity | — | Marking a staff day (`PUT /schools/{schoolId}/staff-attendance/{date}`) refuses `present`, `late` or `half_day` for someone on approved full-day leave that date: 409 STAFF_ON_APPROVED_LEAVE with `staffIds`. Only entries that are new or whose status changed versus the stored day are checked; half-day and hours leave are not refused, #2429 | Yes. Days already marked stay as they are |
 | acadCoarseActivity | identity | — | `GET /users/summary?view=presence` adds `activityBand` (`now`, `today`, `yesterday`, `earlier`; days in the tenant's timezone) to every item, and a caller who asks for their own id gets their own row with its exact `lastSeenAt`. Colleagues' exact times stay leader-only either way | Yes (read-time only) |
+| acadStaffNamesRead | identity | — | `GET /schools/{schoolId}/staff/names?ids=` answers name and role only for up to 50 named staff ids who are current staff at the school, to anyone holding an active role there (families included). Off = 404 STAFF_NAMES_DISABLED | Yes (read-time only) |
 | acadAuditCoverage | academics | — | Audit rows for marks, attendance, enroll and policy | Yes |
 | acadRegisterSections | academics | — | The daily-register designation is used | Yes |
 | acadClassworkAttachments | academics | — | Attach, complete, remove | Yes. The list is still readable |

@@ -113,6 +113,7 @@ export const ACADEMIC_FLAGS = {
   acadTestSinkEmail: 'identity',
   acadTestSinkPush: 'academics',
   acadCalendarEventDetail: 'identity',
+  acadStaffNamesRead: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
