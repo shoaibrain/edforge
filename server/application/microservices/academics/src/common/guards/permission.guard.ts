@@ -39,9 +39,11 @@ import { RESIDENCE_WARDEN_AUTHORITY, RESIDENCE_WARDEN_ACCESS_KEY, type Residence
 import { SectionStaffAuthorityService } from '../services/section-staff-authority.service';
 import { PORTAL_TIMETABLE_READ_KEY } from '../decorators/portal-timetable-read.decorator';
 import { ALSO_PERMIT_KEY, type AlternativePermission } from '../decorators/also-permit.decorator';
-import { DataScopeService } from '../services/data-scope.service';
+import { DataScopeService, type DataScope } from '../services/data-scope.service';
+import { PORTAL_RESULTS_READ_KEY } from '../decorators/portal-results-read.decorator';
 import { ABSENCE_QUEUE_ACCESS_KEY } from '../decorators/absence-queue-access.decorator';
 import { absenceQueueRolesOn, officeStaffAt } from '../../messaging/absence-access';
+import { academicFlagOn } from '@app/common-utils';
 
 /** Permission decision cache entry */
 interface PermissionCacheEntry {
@@ -57,6 +59,8 @@ interface GuardRequest {
   headers?: { authorization?: string };
   /** Set when the section-staff grant let the request through (ACAD-4.B01). */
   sectionStaffGrant?: string;
+  /** Set when `@PortalResultsRead` let the request through: the service must keep to this scope. */
+  portalResultsScope?: DataScope;
 }
 
 const PERMISSION_CACHE_TTL_MS = parseInt(process.env.PERMISSION_CACHE_TTL_MS || '300000', 10); // 5 min default
@@ -192,6 +196,7 @@ export class PermissionGuard implements CanActivate {
         if (isWrite) await this.assertSchoolNotArchived(user.userId, permission, schoolId, httpContextFor());
         if (await this.sectionStaffGrants(context, request, schoolId)) return true;
         if (await this.portalTimetableGrants(context, request, schoolId)) return true;
+        if (await this.portalResultsGrants(context, request, schoolId)) return true;
         if (await this.wardenGrants(context, request, schoolId)) return true;
         if (await this.absenceQueueGrants(context, request, schoolId)) return true;
         if (await this.alternativeGrants(context, request, schoolId)) return true;
@@ -230,6 +235,7 @@ export class PermissionGuard implements CanActivate {
     if (!result.allowed) {
       if (await this.sectionStaffGrants(context, request, schoolId)) return true;
       if (await this.portalTimetableGrants(context, request, schoolId)) return true;
+      if (await this.portalResultsGrants(context, request, schoolId)) return true;
       if (await this.wardenGrants(context, request, schoolId)) return true;
       if (await this.absenceQueueGrants(context, request, schoolId)) return true;
       if (await this.alternativeGrants(context, request, schoolId)) return true;
@@ -300,6 +306,29 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       });
       return scope.type === 'student';
+    } catch {
+      return false;
+    }
+  }
+
+  /** A refused read on a `@PortalResultsRead()` route, granted to a Parent, Student or Teacher with `acadResultsRead` on. */
+  private async portalResultsGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    if (!this.dataScope) return false;
+    if (!this.reflector.getAllAndOverride<boolean>(PORTAL_RESULTS_READ_KEY, [context.getHandler(), context.getClass()])) return false;
+    const user = request.user;
+    try {
+      if (!(await academicFlagOn('acadResultsRead', user.tenantId))) return false;
+      const scope = await this.dataScope.resolveScope(user.userId, schoolId, {
+        userId: user.userId,
+        tenantId: user.tenantId,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        role: user.globalRole,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      });
+      if (scope.type !== 'student' && scope.role !== 'Teacher') return false;
+      request.portalResultsScope = scope;
+      return true;
     } catch {
       return false;
     }
