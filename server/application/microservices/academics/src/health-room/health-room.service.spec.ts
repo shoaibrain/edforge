@@ -201,6 +201,8 @@ describe('HealthRoomService (#2384)', () => {
     const { service } = setup();
     await expect(service.day({ schoolId: SCHOOL, date: '2020-01-01' }, ctx('Principal'))).rejects.toMatchObject(code('HEALTH_ROOM_TODAY_ONLY'));
     await expect(service.day({ schoolId: SCHOOL, date: '2020-01-01' }, ctx('Nurse'))).resolves.toMatchObject({ totalToday: 0 });
+    await expect(service.day({ schoolId: SCHOOL, from: '2020-01-01' }, ctx('Principal'))).rejects.toMatchObject(code('HEALTH_ROOM_TODAY_ONLY'));
+    await expect(service.day({ schoolId: SCHOOL, date: '2020-03-01', from: '2020-01-01' }, ctx('Nurse'))).rejects.toMatchObject(code('HEALTH_ROOM_DATES'));
   });
 
   it('returns no health data when the read cannot be audited', async () => {
@@ -222,7 +224,7 @@ describe('HealthRoomService (#2384)', () => {
     await service.create({ ...arrive, why: 'injury', whyNote: NOTE, done: ['cleaned_bandaged'], then: 'stays_to_rest', familyMessage: MESSAGE }, ctx('Nurse'));
     const day = await service.day({ schoolId: SCHOOL }, ctx(role));
     expect(day.view).toBe('limited');
-    expect(Object.keys(day.open[0]).sort()).toEqual(['arrivedAt', 'leftAt', 'status', 'studentId', 'studentName', 'visitId']);
+    expect(Object.keys(day.open[0]).sort()).toEqual(['arrivedAt', 'gradeLevel', 'leftAt', 'status', 'studentId', 'studentName', 'visitId']);
     for (const text of [NOTE, MESSAGE, 'injury', 'cleaned_bandaged']) expect(JSON.stringify(day)).not.toContain(text);
     await expect(service.get(SCHOOL, day.open[0].visitId, ctx(role))).rejects.toMatchObject(code('HEALTH_ROOM_NOT_ALLOWED'));
     await expect(service.create(arrive, ctx(role))).rejects.toMatchObject(code('HEALTH_ROOM_NOT_ALLOWED'));

@@ -43,7 +43,8 @@ export const updateHealthVisitSchema = z.object({
 export const voidHealthVisitSchema = z.object({ schoolId: uuid, reason: text(300) }).strict();
 export const acknowledgeHealthVisitSchema = z.object({ studentId: uuid }).strict();
 
-const dayQuerySchema = z.object({ schoolId: uuid, date: z.string().date().optional() });
+/** `from` reads the visits of a span ending on `date` (nurse and admin; at most 31 days). */
+const dayQuerySchema = z.object({ schoolId: uuid, date: z.string().date().optional(), from: z.string().date().optional() });
 const schoolQuerySchema = z.object({ schoolId: uuid });
 const presenceQuerySchema = z.object({ schoolId: uuid, sectionId: uuid });
 const familyQuerySchema = z.object({ studentId: uuid });
@@ -63,6 +64,7 @@ export interface HealthVisitSummary {
   visitId: string;
   studentId: string;
   studentName: string;
+  gradeLevel: string | null;
   arrivedAt: string;
   leftAt: string | null;
   status: HealthVisitStatus;
@@ -141,6 +143,7 @@ export interface MedicineDue {
   date: string;
   items: Array<Pick<MedicineOrder, 'orderId' | 'studentId' | 'medicine' | 'dose' | 'instructions' | 'writtenBy'> & {
     studentName: string;
+    gradeLevel: string | null;
     /** `null`: as needed. */
     dueTime: string | null;
     given: GivenDose[];

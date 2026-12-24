@@ -23,6 +23,7 @@ const LIMITED_ROLES = new Set(['Principal', 'VicePrincipal']);
 const FULL_DAY_ROLES = new Set(['Nurse']);
 /** An overnight stay is still open the next morning. */
 const OPEN_LOOKBACK_DAYS = 7;
+const MAX_SPAN_DAYS = 31;
 const FUTURE_SKEW_MS = 5 * 60_000;
 const SOURCE = 'health_room.family_told';
 
@@ -60,7 +61,7 @@ interface NoticeRow extends FamilyHealthVisit {
 }
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
-type StudentRow = { tenantId: string; studentId: string; firstName?: string; lastName?: string; preferredName?: string; primarySchoolId?: string; status?: string; guardians?: Guardian[] };
+type StudentRow = { tenantId: string; studentId: string; firstName?: string; lastName?: string; preferredName?: string; currentGradeLevel?: string; primarySchoolId?: string; status?: string; guardians?: Guardian[] };
 export type { Caller, StudentRow };
 type Caller = { scope: DataScope; role: string; client: DynamoDBDocumentClient };
 
@@ -90,11 +91,16 @@ export class HealthRoomService {
     const caller = await this.caller(q.schoolId, context, (role) => FULL_ROLES.has(role) || LIMITED_ROLES.has(role));
     const today = await this.today(context);
     const date = q.date ?? today;
-    if (!FULL_ROLES.has(caller.role) && date !== today) {
+    const from = q.from ?? date;
+    if (!FULL_ROLES.has(caller.role) && (date !== today || from !== date)) {
       throw new ForbiddenException({ code: 'HEALTH_ROOM_TODAY_ONLY', message: 'This view is for today' });
     }
-    const rows = (await this.visits(caller.client, context, q.schoolId, daysBefore(date, OPEN_LOOKBACK_DAYS), date))
-      .filter((r) => r.date === date || !r.leftAt);
+    if (from > date || from < daysBefore(date, MAX_SPAN_DAYS - 1)) {
+      throw new BadRequestException({ code: 'HEALTH_ROOM_DATES', message: `A span runs from one day up to ${MAX_SPAN_DAYS}` });
+    }
+    const lookback = daysBefore(date, OPEN_LOOKBACK_DAYS);
+    const rows = (await this.visits(caller.client, context, q.schoolId, from < lookback ? from : lookback, date))
+      .filter((r) => r.date >= from || !r.leftAt);
     const students = await this.students(caller.client, context, rows.map((r) => r.studentId));
     const open = rows.filter((r) => !r.leftAt);
     const earlier = rows.filter((r) => r.leftAt);
@@ -458,7 +464,7 @@ function status(row: Pick<VisitRow, 'leftAt' | 'then'>): HealthVisitStatus {
 function toSummary(row: VisitRow, students: Map<string, StudentRow>): HealthVisitSummary {
   const s = students.get(row.studentId);
   const name = [s?.preferredName || s?.firstName, s?.lastName].filter(Boolean).join(' ');
-  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row) };
+  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', gradeLevel: s?.currentGradeLevel ?? null, arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row) };
 }
 
 function toVisit(row: VisitRow, students: Map<string, StudentRow>): HealthVisit {

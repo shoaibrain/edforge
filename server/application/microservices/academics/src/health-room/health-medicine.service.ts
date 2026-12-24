@@ -56,7 +56,7 @@ export class HealthMedicineService {
     for (const o of orders) {
       const given = await this.doses(caller.client, context, q.schoolId, o.orderId, date);
       const base = {
-        orderId: o.orderId, studentId: o.studentId, studentName: nameOf(students.get(o.studentId)),
+        orderId: o.orderId, studentId: o.studentId, studentName: nameOf(students.get(o.studentId)), gradeLevel: students.get(o.studentId)?.currentGradeLevel ?? null,
         medicine: o.medicine, dose: o.dose, instructions: o.instructions, writtenBy: o.writtenBy,
       };
       if (o.asNeeded) items.push({ ...base, dueTime: null, given: given.map(toGiven) });
