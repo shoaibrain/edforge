@@ -177,6 +177,7 @@ import { AcademicsSearchModule } from '../search/search.module';
 import { AcademicsSearchService } from '../search/search.service';
 import { SectionsService } from '../sections/sections.service';
 import { PeopleTagsModule } from '../people-tags/people-tags.module';
+import { WatchListModule } from '../watch-list/watch-list.module';
 import { ResidentialModule } from '../residential/residential.module';
 import { FamiliesService } from '../families/families.service';
 import { FamilySearchService } from '../families/family-search';
@@ -262,6 +263,9 @@ const consumerModules = [
   // #1948 — tags and saved groups; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: PeopleTagsModule, name: 'PeopleTagsModule' },
+  // #2499 — the counselor's watch list; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: WatchListModule, name: 'WatchListModule' },
   // ACAD-S8 — curriculum standards; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: StandardsModule, name: 'StandardsModule' },
@@ -433,6 +437,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'BoardExamsModule' &&
         m.name !== 'FamiliesModule' &&
         m.name !== 'PeopleTagsModule' &&
+        m.name !== 'WatchListModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
         m.name !== 'DiaryModule' &&
