@@ -38,6 +38,7 @@ import { ExternalExamsModule } from './external-exams/external-exams.module';
 import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
 import { PeopleTagsModule } from './people-tags/people-tags.module';
+import { WatchListModule } from './watch-list/watch-list.module';
 import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
@@ -90,6 +91,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     BoardExamsModule,
     FamiliesModule,
     PeopleTagsModule,
+    WatchListModule,
     ResidentialModule,
     StandardsModule,
     MessagingModule,

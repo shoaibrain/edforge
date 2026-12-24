@@ -611,6 +611,8 @@ export class UpdateNoticeDtoZ extends createZodDto(sharedTypes.updateNoticeSchem
 
 // #1948 — tags and saved groups
 export class CreatePeopleTagDtoZ extends createZodDto(sharedTypes.createPeopleTagSchema) {}
+export class WatchListAddDtoZ extends createZodDto(sharedTypes.watchListAddSchema) {}
+export class WatchListSettingsDtoZ extends createZodDto(sharedTypes.watchListSettingsSchema) {}
 export class UpdatePeopleTagDtoZ extends createZodDto(sharedTypes.updatePeopleTagSchema) {}
 export class UpdatePeopleTagMembersDtoZ extends createZodDto(sharedTypes.updatePeopleTagMembersSchema) {}
 export class CreatePeopleGroupDtoZ extends createZodDto(sharedTypes.createPeopleGroupSchema) {}
