@@ -287,7 +287,8 @@ Controller line numbers point at the route decorator.
 | `GET /academics/schools/:s/movements?from&to&limit≤200&cursor` (:116, API:5481) | enrollment:view (staff only) | `createPaginatedResponseSchema(movement)` + `{ schoolId, from, to, counts{ entries, exits } }`. Range ≤ 400 days | none |
 | `POST /academics/schools/:s/years/:y/enrollments/close-year` (:302) | enrollment:edit | **Promote before closing.** The close graduates with `End of school year` | — |
 | `GET /academics/students` (`A/students/students.controller.ts:128`) | students:view | New `sort=name\|grade\|enrollmentDate`, `total=true` → `total`. A sorted cursor is valid only for the same sort and filters. Search now matches guardian name and phone. List guardians carry `hasPhone` | wrapped |
-| `GET /academics/students/duplicate-candidates` (:269, API:12304) | students:create | Paginated groups (`duplicateCandidatesResponseSchema`) | wrapped |
+| `GET /academics/students/duplicate-candidates` (:269, API:12304) | students:edit | Paginated groups (`duplicateCandidatesResponseSchema`) | wrapped |
+| `POST /academics/students/duplicate-candidates/dismiss` (:402, API:21202) | students:edit (leaders only) | `{ schoolId, studentIds:[a,b] }` → `{ schoolId, studentIds, dismissedAt }` | acadDuplicateDismiss (off by default) |
 | `POST /academics/students/check-duplicate` (:224) | students:create | Adds `guardianPhones?`; matches carry `status`, `exitYear`, `reasonCodes` | object |
 | `POST /academics/students/:id/merge` (:865, API:10839) | **students:delete** | `{ schoolId, duplicateStudentId, reason?, dryRun? }` → `studentMergeResultSchema`. Response field `mergedIntoStudentId` | acadStudentMerge |
 | `PUT /academics/students/:id/test-record` (:845, API:11922) | students:delete | `{ schoolId, isTestRecord, reason? }` | acadTestRecords (HOLD) |

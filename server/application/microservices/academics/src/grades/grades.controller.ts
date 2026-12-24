@@ -264,17 +264,17 @@ export class GradesController {
   @RequirePermission({ resource: 'grades', action: 'edit' })
   async finalizeGrade(
     @Param('gradeId') gradeId: string,
-    @Query('schoolId') _schoolId: string, // extracted by PermissionGuard, not used in handler
+    @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<GradeResponseDto> {
-    this.logger.log(`PATCH /academics/grades/${gradeId}/finalize — schoolId=${_schoolId}`);
+    this.logger.log(`PATCH /academics/grades/${gradeId}/finalize — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     const [studentId, courseId, termId] = gradeId.split(':');
     if (!studentId || !courseId || !termId) {
       throw new BadRequestException('gradeId must be in format studentId:courseId:termId');
     }
-    return this.gradesService.finalizeGrade(studentId, courseId, termId, context);
+    return this.gradesService.finalizeGrade(studentId, courseId, termId, context, schoolId);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

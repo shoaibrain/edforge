@@ -24,6 +24,8 @@ export interface LedgerAuditEntity extends BaseEntity {
   actorSchoolRole?: string;
   /** Joins the row to the request's log lines (CloudWatch, kept 7 years for finance). */
   correlationId?: string;
+  /** #2357 — the actor asked for and made this money change alone, holding both an asking role and Principal. */
+  noSecondPerson?: true;
   reason?: string;
   amount?: number;
   /** Ids this change touched, e.g. invoiceIds, ledgerEntryIds, paymentId. */
@@ -60,7 +62,7 @@ export const LEDGER_AUDIT_GSI_PREFIX = 'FINANCE_AUDIT#';
 export function buildAuditEntity(
   tenantId: string,
   input: LedgerAuditInput,
-  context: { userId: string; role?: string; schoolRole?: string; correlationId?: string },
+  context: { userId: string; role?: string; schoolRole?: string; correlationId?: string; noSecondPerson?: boolean },
   now: string = new Date().toISOString(),
 ): LedgerAuditEntity {
   const auditId = uuid();
@@ -81,6 +83,7 @@ export function buildAuditEntity(
     ...(context.role ? { actorRole: context.role } : {}),
     ...(context.schoolRole ? { actorSchoolRole: context.schoolRole } : {}),
     ...(context.correlationId ? { correlationId: context.correlationId } : {}),
+    ...(context.noSecondPerson ? { noSecondPerson: true as const } : {}),
     ...(input.reason ? { reason: input.reason } : {}),
     ...(input.amount !== undefined ? { amount: input.amount } : {}),
     ...(refs && Object.keys(refs).length ? { refs } : {}),

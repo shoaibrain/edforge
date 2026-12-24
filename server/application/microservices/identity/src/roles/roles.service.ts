@@ -4,6 +4,7 @@
 
 import { recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
 import { isReadAction, SCHOOL_ARCHIVED } from '../common/guards/school-archived';
+import { accessLockKey } from '@app/auth';
 import {
   Injectable,
   Logger,
@@ -888,10 +889,13 @@ export class RolesService {
 
     // CORE-4.B06 (DATA-11): every role held at the school and what they allow
     // together. `schoolPermissions` (primary role only) stays one release.
+    const lock = await this.dynamoDBClient.getItem<{ mode?: string }>(client, context.tenantId, accessLockKey(userId));
+    const readOnly = lock?.mode === 'read-only';
     const schools = activeRoles.map((row) => ({
       schoolId: row.schoolId,
       roles: [...effectiveSchoolRoles(row)].sort((a, b) => (ROLE_SENIORITY[b] ?? 0) - (ROLE_SENIORITY[a] ?? 0)),
       permissions: resolveRowPermissions(row),
+      ...((readOnly || row.readOnly === true) && { readOnly: true }),
     }));
 
     const schoolPermissions = activeRoles.map(role => ({
@@ -910,6 +914,7 @@ export class RolesService {
       userId,
       globalRole: context.globalRole,
       isFullAccess: false,
+      ...(readOnly && { readOnly: true }),
       schools,
       schoolPermissions,
     };

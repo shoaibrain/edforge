@@ -64,9 +64,9 @@ async function views() {
 }
 
 describe('GET /staff/:staffId role table (CORE-2.B05)', () => {
-  it('full for TenantAdmin and the school\'s Principal/VP; directory for other staff; 403 for non-staff', async () => {
+  it('full for TenantAdmin and the school\'s Principal/VP; directory for other staff; 404 for staff of another school only; 403 for non-staff', async () => {
     const { out, seen } = await views();
-    for (const p of PERSONAS) expect(out[p]).toBe(NON_STAFF.includes(p) ? 403 : 'allow');
+    for (const p of PERSONAS) expect(out[p]).toBe(NON_STAFF.includes(p) ? 403 : p === 'OtherSchoolRole' ? 404 : 'allow');
     expect(seen).toEqual({
       TenantAdmin: 'full',
       Principal: 'full',
@@ -76,7 +76,6 @@ describe('GET /staff/:staffId role table (CORE-2.B05)', () => {
       Staff: 'directory',
       Counselor: 'directory',
       Nurse: 'directory',
-      OtherSchoolRole: 'directory',
     });
   });
 

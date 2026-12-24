@@ -49,6 +49,11 @@ describe('alert rules', () => {
   it('only linked guardians without a contact restriction get alerts', () => {
     expect(alertGuardians({ guardians: [{ userId: 'u1' }, { userId: 'u2', contactRestricted: true }, {}, { userId: 'u1' }] })).toEqual(['guardian:u1']);
     expect(alertGuardians({})).toEqual([]);
+    expect(alertGuardians({ status: 'withdrawn', guardians: [{ userId: 'u1' }] })).toEqual([]);
+  });
+
+  it('a rider is checked at their own school, not the route\'s: a sister school\'s child is alerted', () => {
+    expect(alertGuardians({ status: 'active', primarySchoolId: 'school-b', guardians: [{ userId: 'u1' }] })).toEqual(['guardian:u1']);
   });
 });
 
@@ -108,6 +113,33 @@ describe('BusAlertsService', () => {
     const home = build(rows, { riders });
     await home.service.fixKept(home.client, ctx, trip({ direction: 'from_school' }), { latitude: 28.9605, longitude: 80.18, recordedAt: '' });
     expect(home.messages.send.mock.calls[0][1].recipients).toEqual(['guardian:aunt']);
+  });
+
+  it('a rider whose primary school is another school of the tenant is alerted on boarding and near the stop', async () => {
+    flags({ acadSystemMessages: 'on' });
+    const sister = { ...student(KID, [{ userId: 'mum' }]), status: 'active', primarySchoolId: 'aaaaaaaa-0000-4000-8000-000000000002' };
+    const rows = { [studentKey(KID)]: sister, [TransportKeys.route(SCHOOL, ROUTE)]: route };
+    const ride = build(rows);
+    await ride.service.rideRecorded(ride.client, ctx, trip(), KID, 'boarded', '2027-01-05T01:30:00.000Z');
+    expect(ride.messages.send.mock.calls[0][1]).toMatchObject({ schoolId: SCHOOL, recipients: ['guardian:mum'] });
+    const near = build(rows, { riders: [{ studentId: KID, pickupStopId: 'chowk', dropStopId: 'gate' }] });
+    await near.service.fixKept(near.client, ctx, trip(), { latitude: 28.9605, longitude: 80.18, recordedAt: '' });
+    expect(near.messages.send.mock.calls[0][1].recipients).toEqual(['guardian:mum']);
+  });
+
+  it('a rider who has left gets nothing, and the log line counts the skip by reason only', async () => {
+    flags({ acadSystemMessages: 'on' });
+    const log = jest.spyOn(require('@nestjs/common').Logger.prototype, 'log').mockImplementation(() => undefined);
+    const left = { ...student(KID, [{ userId: 'mum' }, { userId: 'dad' }]), status: 'withdrawn', primarySchoolId: SCHOOL };
+    const rows = { [studentKey(KID)]: left, [TransportKeys.route(SCHOOL, ROUTE)]: route };
+    const ride = build(rows);
+    await ride.service.rideRecorded(ride.client, ctx, trip(), KID, 'boarded', '2027-01-05T01:30:00.000Z');
+    const near = build(rows, { riders: [{ studentId: KID, pickupStopId: 'chowk', dropStopId: 'gate' }] });
+    await near.service.fixKept(near.client, ctx, trip(), { latitude: 28.9605, longitude: 80.18, recordedAt: '' });
+    expect(ride.messages.send).not.toHaveBeenCalled();
+    expect(near.messages.send).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith({ action: 'bus_alert.recipients', kind: 'boarded', sent: 0, skipped: { restricted: 0, left: 2, otherSchool: 0 } });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/mum|dad|dddddddd/);
   });
 
   it('a stop already claimed on the trip, or claimed by another ping meanwhile, sends nothing', async () => {
