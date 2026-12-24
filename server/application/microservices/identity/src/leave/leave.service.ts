@@ -9,6 +9,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -29,6 +30,7 @@ import {
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateLeaveRequestDto,
@@ -41,6 +43,7 @@ import type {
 } from '@aibrains/shared-types';
 
 const SCHOOL_LEAVE_MAX_PAGES = 10;
+const LEAVE_WAITING_DAYS = 90;
 
 /** Works at `schoolId` now: primary school, or an assignment without an end date. */
 function worksAt(staff: Pick<Staff, 'primarySchoolId' | 'schoolAssignments'>, schoolId: string): boolean {
@@ -248,6 +251,18 @@ export class LeaveService {
 
     items.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
     return { items: items.map((l) => this.toLeaveResponse(l)), truncated: !!cursor };
+  }
+
+  /**
+   * Pending requests from the school's today to 90 days on. Undefined when the
+   * read stopped at the page cap, so a part count is never given.
+   */
+  async schoolLeaveWaiting(schoolId: string, context: RequestContext, now: Date = new Date()): Promise<number | undefined> {
+    const timeZone = await tenantTimeZone(this.dynamoDBClient, context);
+    const from = new Intl.DateTimeFormat('en-CA', { timeZone }).format(now);
+    const to = new Date(Date.parse(from) + LEAVE_WAITING_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const { items, truncated } = await this.listSchoolLeave(schoolId, { from, to, status: 'pending' }, context);
+    return truncated ? undefined : items.length;
   }
 
   /**
@@ -465,7 +480,8 @@ export class LeaveService {
     staffId: string,
     leaveId: string,
     reason: string,
-    context: RequestContext
+    context: RequestContext,
+    opts: { onlyPending?: boolean } = {}
   ): Promise<LeaveRequestResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const leave = await this.dynamoDBClient.getItem<Leave>(
@@ -478,28 +494,45 @@ export class LeaveService {
       throw new NotFoundException('Leave request not found');
     }
 
+    // #2374 — a staff member withdrawing their own leave may do so only while it
+    // is pending, checked again at the write so an approval that lands between
+    // the guard's read and this update is not overturned.
+    const selfDecided = () => new ForbiddenException({
+      code: 'LEAVE_SELF_DECIDED',
+      message: 'Leave that has been decided can be cancelled only by the principal',
+    });
+    if (opts.onlyPending && leave.status !== 'pending') throw selfDecided();
+
     if (!['pending', 'approved'].includes(leave.status)) {
       throw new BadRequestException('Only pending or approved leave requests can be cancelled');
     }
 
     const now = new Date().toISOString();
 
-    const updatedLeave = await this.dynamoDBClient.updateItem<Leave>(
-      client,
-      context.tenantId,
-      LeaveKeyBuilder.leave(staffId, leaveId),
-      'SET #status = :status, cancellationReason = :cancellationReason, cancelledAt = :cancelledAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
-      {
-        ':status': 'cancelled',
-        ':cancellationReason': reason,
-        ':cancelledAt': now,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-        ':inc': 1,
-      },
-      undefined,
-      { '#status': 'status', '#version': 'version' }
-    );
+    const values: Record<string, unknown> = {
+      ':status': 'cancelled',
+      ':cancellationReason': reason,
+      ':cancelledAt': now,
+      ':updatedAt': now,
+      ':updatedBy': context.userId,
+      ':inc': 1,
+    };
+    if (opts.onlyPending) values[':pending'] = 'pending';
+    let updatedLeave: Leave;
+    try {
+      updatedLeave = await this.dynamoDBClient.updateItem<Leave>(
+        client,
+        context.tenantId,
+        LeaveKeyBuilder.leave(staffId, leaveId),
+        'SET #status = :status, cancellationReason = :cancellationReason, cancelledAt = :cancelledAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+        values,
+        opts.onlyPending ? '#status = :pending' : undefined,
+        { '#status': 'status', '#version': 'version' }
+      );
+    } catch (err) {
+      if (opts.onlyPending && (err as { name?: string }).name === 'ConditionalCheckFailedException') throw selfDecided();
+      throw err;
+    }
 
     this.logger.log(`Leave cancelled: ${leaveId}`);
 

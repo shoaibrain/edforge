@@ -15,7 +15,7 @@ function build(open: Array<Record<string, unknown>> = [], refunds: Array<Record<
     queryGSI: jest.fn(async () => ({ items: open, hasMore: false })),
     putItemWithAudit: jest.fn(),
   };
-  return { service: new RefundsService(dynamoDBClient as any, { refund: jest.fn() } as any), dynamoDBClient };
+  return { service: new RefundsService(dynamoDBClient as any, { refund: jest.fn() } as any, {} as any), dynamoDBClient };
 }
 const req = (amount: number) => ({ paymentId: 'pay-1', invoiceId: 'inv-1', amount, reason: 'x' }) as any;
 const open = (amount: number, status = 'pending_approval') => ({ refundId: `r${amount}`, paymentId: 'pay-1', amount, status, entityType: 'REFUND_REQUEST' });

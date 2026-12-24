@@ -21,7 +21,7 @@ const sid = (n: number) => `33333333-0000-4000-8000-${String(n).padStart(12, '0'
 const TEMPLATE = { schoolId: SCHOOL, language: 'ne-NP', body: '{studentFirstName} was absent on {date}.', version: 2, approvedBy: 'head-1', approvedAt: '2026-11-01T00:00:00.000Z' };
 
 type Built = ReturnType<typeof build>;
-function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; template?: any; existing?: any; inScope?: (id: string) => boolean; single?: any } = {}) {
+function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; template?: any; existing?: any; inScope?: (id: string) => boolean; single?: any; staffRole?: string } = {}) {
   const byPrefix = (key: string) => {
     if (key.startsWith('STUDENT#')) return opts.students ?? [];
     if (key.startsWith('SCH_ATTEND#')) return opts.attendance ?? [];
@@ -46,7 +46,12 @@ function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; t
     checkStudentInScope: jest.fn(async (_s: unknown, id: string) => (opts.inScope ? opts.inScope(id) : true)),
   };
   const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
-  return { svc: new AbsenceTextsService(ddb, dataScope, audit, new SmsWalletService(ddb)), ddb, audit };
+  const role = opts.staffRole ?? 'admin_staff';
+  const identity: any = {
+    getOwnStaffId: jest.fn().mockResolvedValue({ staffId: 'st-1', failed: false }),
+    getStaffIfExists: jest.fn().mockResolvedValue({ staffId: 'st-1', role, employmentStatus: 'active', primarySchoolId: SCHOOL, schoolAssignments: [{ schoolId: SCHOOL, isPrimary: true, role }] }),
+  };
+  return { svc: new AbsenceTextsService(ddb, dataScope, audit, new SmsWalletService(ddb), identity), ddb, audit, identity };
 }
 
 const guardian = (extra: Record<string, unknown> = {}) => ({ guardianId: 'g-1', relationship: 'mother', firstName: 'A', lastName: 'B', phone: '+977 980-1234567', isPrimary: true, hasPortalAccess: false, canPickup: true, ...extra });
@@ -158,6 +163,18 @@ describe('AbsenceTextsService.send', () => {
     expect(await outboxCount({ whatsapp: true }, 'off')).toBe(0);
   });
 
+  it.each(['on', 'off'])('charges nothing for a WhatsApp send to a family with SMS consent, wallet %s: there is no SMS provider', async (wallet) => {
+    const consent = await grantedConsent(1);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on', acadWhatsappQueue: 'on', acadSmsWallet: wallet, smsPricePaisaPerSegment: '120' } });
+    const b = build({ students: [student(1)], attendance: [absent(1)], consents: [consent] });
+    const res = await b.svc.send(body([1], { whatsapp: true }), ctx);
+    expect(res.recipients[0]).toMatchObject({ channel: 'sms', status: 'not_sent', reason: 'channel_unavailable' });
+    const [, , items, events] = b.audit.commit.mock.calls[0];
+    expect(items.map((i: any) => i.Put?.Item?.entityType ?? Object.keys(i)[0])).toEqual(['MESSAGE_SEND', 'OUTBOX']);
+    expect(events[0].after.smsCharge).toBeUndefined();
+    expect(b.ddb.getItem.mock.calls.some(([, , key]: [unknown, unknown, string]) => key.startsWith('SMS_WALLET'))).toBe(false);
+  });
+
   it('a retry with the same requestId returns the first send', async () => {
     flags('on');
     const sendId = sendIdFor('t', SCHOOL, 'guardian_absence', REQ);
@@ -204,6 +221,38 @@ describe('templates and consents', () => {
     expect(await code(build({ template: null }).svc.template(SCHOOL, ctx))).toBe('ABSENCE_TEMPLATE_NOT_FOUND');
   });
 
+  it('a school the student left cannot record their consent', async () => {
+    flags('on');
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const b = build({ students: [moved] });
+    expect(await code(b.svc.recordConsent({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g-1', channel: 'sms', status: 'granted', evidence: { method: 'signed_form' } }, ctx))).toBe('STUDENT_NOT_AT_SCHOOL');
+    expect(b.audit.commit).not.toHaveBeenCalled();
+    const here = build({ students: [{ ...student(1), primarySchoolId: SCHOOL }] });
+    await here.svc.recordConsent({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g-1', channel: 'sms', status: 'granted', evidence: { method: 'signed_form' } }, ctx);
+    expect(here.audit.commit).toHaveBeenCalled();
+  });
+
+  it('a tenant admin, and a student with no primary school stored, see every consent row', async () => {
+    const here = await grantedConsent(1);
+    const there = { ...here, entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#whatsapp`, channel: 'whatsapp', schoolId: 'school-new' };
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const asAdmin = await build({ students: [moved], consents: [here, there] }).svc.consents(SCHOOL, sid(1), { ...ctx, role: 'TenantAdmin' });
+    expect(asAdmin.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+    const noPrimary = await build({ students: [student(1)], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(noPrimary.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+  });
+
+  it('a school the student left sees only the consent it recorded; the current school sees all of it', async () => {
+    const here = await grantedConsent(1);
+    const there = { ...here, entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#whatsapp`, channel: 'whatsapp', schoolId: 'school-new' };
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const atOld = await build({ students: [moved], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(atOld.items.map((c: any) => c.channel)).toEqual(['sms']);
+    const stayed = { ...student(1), primarySchoolId: SCHOOL };
+    const atCurrent = await build({ students: [stayed], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(atCurrent.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+  });
+
   it('a consent is bound to the guardian\'s number by a digest, never the number; a later number no longer counts', async () => {
     const row = await grantedConsent(1);
     expect(row).toMatchObject({ entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#sms`, status: 'granted', evidence: { method: 'signed_form' } });
@@ -238,5 +287,88 @@ describe('guardian messages role table', () => {
     expect(allowed(await run(GuardianMessagesController.prototype.saveTemplate, { body: { language: 'ne-NP', body: 'x' } }))).toEqual(leaders);
     expect(allowed(await run(GuardianMessagesController.prototype.consents, { query: { schoolId: SCHOOL, studentId: sid(1) } }))).toEqual(leaders);
     expect(allowed(await run(GuardianMessagesController.prototype.recordConsent, { query: {}, body: { schoolId: SCHOOL, studentId: sid(1), guardianId: 'g', channel: 'sms', status: 'granted', evidence: { method: 'portal' } } }))).toEqual(leaders);
+  });
+});
+
+describe('absence notes with acadAbsenceQueueRoles on (#2373)', () => {
+  const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on', acadWhatsappQueue: 'on', acadAbsenceQueueRoles: 'on' } }); };
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const body = (ids: number[], extra: Record<string, unknown> = {}) => ({ schoolId: SCHOOL, date: DATE, studentIds: ids.map(sid), ...extra });
+  const as = (b: Built, role: string, studentIds?: string[]) => {
+    (b.svc as any).dataScope.resolveScope.mockResolvedValue({ type: studentIds ? 'section' : 'school', schoolId: SCHOOL, role, ...(studentIds && { studentIds }) });
+    return b;
+  };
+  const withRegister = (b: Built, final: number[]) => {
+    const finalFor = jest.fn().mockResolvedValue(new Set(final.map(sid)));
+    b.svc.register = { finalFor };
+    return { ...b, finalFor };
+  };
+
+  it('the office sends; the principal, vice principal and a teacher cannot, dry run included', async () => {
+    on();
+    for (const role of ['Staff', 'TenantAdmin']) {
+      const b = withRegister(as(build({ students: [student(1)], attendance: [absent(1)] }), role), [1]);
+      expect((await b.svc.send(body([1]), ctx)).sendId).toBeDefined();
+    }
+    for (const role of ['Principal', 'VicePrincipal', 'Teacher', 'Accountant']) {
+      const b = withRegister(as(build({ students: [student(1)], attendance: [absent(1)] }), role, role === 'Teacher' ? [sid(1)] : undefined), [1]);
+      expect(await code(b.svc.send(body([1]), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.send(body([1], { dryRun: true }), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(b.audit.commit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a Staff member who is not office staff neither sends nor reads; admin staff send', async () => {
+    on();
+    const existing = { kind: 'guardian_absence', sendId: 'm', schoolId: SCHOOL, date: DATE, template: { language: 'ne-NP', templateVersion: 2 }, recipients: [], counts: { delivered: 0, suppressed: 0, notSent: 0 }, sentAt: 'x', sentBy: 'office-1' };
+    for (const staffRole of ['contractor', 'it_staff', 'librarian', 'support_staff']) {
+      const b = withRegister(as(build({ students: [student(1)], attendance: [absent(1)], existing, staffRole }), 'Staff'), [1]);
+      expect(await code(b.svc.send(body([1]), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.send(body([1], { dryRun: true }), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.get(SCHOOL, 'm', ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.template(SCHOOL, ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(b.audit.commit).not.toHaveBeenCalled();
+      expect(b.finalFor).not.toHaveBeenCalled();
+    }
+    const office = withRegister(as(build({ students: [student(1)], attendance: [absent(1)], staffRole: 'admin_staff' }), 'Staff'), [1]);
+    expect((await office.svc.send(body([1]), ctx)).sendId).toBeDefined();
+    expect(office.identity.getOwnStaffId).toHaveBeenCalledWith('head-1', ctx);
+    expect(office.identity.getStaffIfExists).toHaveBeenCalledWith('st-1', ctx);
+  });
+
+  it('holds back a student whose register is not final and keeps their family off the WhatsApp queue', async () => {
+    on();
+    const b = withRegister(as(build({ students: [student(1), student(2), student(3)], attendance: [absent(1), absent(2), absent(3, { status: 'present' })] }), 'Staff'), [1]);
+    const res = await b.svc.send(body([1, 2, 3], { whatsapp: true }), ctx);
+    expect(res.recipients.map((r) => [r.studentId.slice(-1), r.reason])).toEqual([['1', 'no_consent'], ['2', 'register_not_final'], ['3', 'not_absent']]);
+    expect(b.finalFor).toHaveBeenCalledWith(expect.anything(), SCHOOL, DATE, [sid(1), sid(2)], ctx);
+    const job = b.audit.commit.mock.calls[0][2].find((i: any) => i.Put?.Item?.entityType === 'OUTBOX').Put.Item;
+    expect(job.payload.studentIds).toEqual([sid(1)]);
+  });
+
+  it('with the switch off, the register is not read and every absence is eligible, as before', async () => {
+    flags('on');
+    const b = withRegister(build({ students: [student(1)], attendance: [absent(1)] }), []);
+    const res = await b.svc.send(body([1]), ctx);
+    expect(res.recipients[0].reason).toBe('no_consent');
+    expect(b.finalFor).not.toHaveBeenCalled();
+  });
+
+  it('a teacher reads a send cut to their own students; the leaders read all of it; only the office and leaders read the template', async () => {
+    on();
+    const recipients = [
+      { studentId: sid(1), channel: 'sms', status: 'suppressed', reason: 'no_consent' },
+      { studentId: sid(2), channel: 'sms', status: 'not_sent', reason: 'channel_unavailable' },
+    ];
+    const existing = { kind: 'guardian_absence', sendId: 'm', schoolId: SCHOOL, date: DATE, template: { language: 'ne-NP', templateVersion: 2 }, recipients, counts: { delivered: 0, suppressed: 1, notSent: 1 }, sentAt: 'x', sentBy: 'office-1' };
+    const teacher = await as(build({ existing }), 'Teacher', [sid(2)]).svc.get(SCHOOL, 'm', ctx);
+    expect(teacher.recipients.map((r) => r.studentId)).toEqual([sid(2)]);
+    expect(teacher.counts).toEqual({ delivered: 0, suppressed: 0, notSent: 1 });
+    for (const role of ['Principal', 'VicePrincipal', 'Staff']) {
+      expect((await as(build({ existing }), role).svc.get(SCHOOL, 'm', ctx)).recipients).toHaveLength(2);
+      expect(await code(as(build(), role).svc.template(SCHOOL, ctx))).toBe('ok');
+    }
+    expect(await code(as(build({ existing }), 'Accountant').svc.get(SCHOOL, 'm', ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+    expect(await code(as(build(), 'Teacher', [sid(2)]).svc.template(SCHOOL, ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
   });
 });

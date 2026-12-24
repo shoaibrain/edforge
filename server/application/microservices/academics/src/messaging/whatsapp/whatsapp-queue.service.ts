@@ -1,9 +1,11 @@
-import { ConflictException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
+import { decodeKey } from '@app/common-utils';
 import { createHash } from 'crypto';
 import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { MarkWhatsappDto, WhatsappQueueDto, WhatsappQueueItemDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { DataScopeService } from '../../common/services/data-scope.service';
+import { IdentityClientService } from '../../common/services/identity-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { Guardian, Student } from '../../common/entities/student.entity';
 import type { RequestContext } from '../../common/entities';
@@ -13,6 +15,7 @@ import type { MessageConsentEntity } from '../absence-texts.service';
 import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery/message-delivery';
 import type { MessagePrefsEntity } from '../prefs/message-prefs.service';
 import type { SystemMessageEntity } from '../system/system-messages.service';
+import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from '../absence-access';
 
 /**
  * #1798 slice 5 — the WhatsApp "next family" tap queue. EdForge never sends a
@@ -31,6 +34,8 @@ export const WHATSAPP_QUEUE_RETENTION_DAYS = 30;
 export const WHATSAPP_DONE_RETENTION_DAYS = 400;
 const TAPPERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 const FAMILY_RE = /^family:[0-9a-f-]{36}$/i;
+/** #2373: queue rows a teacher's read looks through to find their own students' families. */
+const TEACHER_SCAN_ROWS = 500;
 const expiresAt = (at: Date, days: number) => Math.floor(at.getTime() / 1000) + days * 86_400;
 
 export interface WhatsappQueueEntity {
@@ -103,6 +108,31 @@ export function whatsappDigits(phone: string | undefined): { digits?: string; re
   return { reason: 'phone_needs_country_code' };
 }
 
+/** The guardian a `family:` entry on the list stands for. */
+export function familyGuardian(student: Student): Guardian | undefined {
+  const all = student.guardians ?? [];
+  const open = all.filter((g) => !g.contactRestricted);
+  return open.find((g) => g.isPrimary) ?? open[0] ?? all.find((g) => g.isPrimary) ?? all[0];
+}
+
+/** Whether the list can open a chat with this guardian: the number to use, or why not. */
+export async function whatsappReach(
+  ddb: Pick<DynamoDBClientService, 'getItem'>,
+  client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+  tenantId: string,
+  studentId: string,
+  guardian: Guardian,
+): Promise<{ digits?: string; blocked?: NonNullable<WhatsappQueueItemDto['blockedReason']> }> {
+  if (guardian.contactRestricted) return { blocked: 'contact_restricted' };
+  const { digits, reason } = whatsappDigits(guardian.phone);
+  if (!digits) return { blocked: reason };
+  const consent = await ddb.getItem<MessageConsentEntity>(client, tenantId, EntityKeyBuilder.messageConsent(studentId, guardian.guardianId, 'whatsapp'));
+  if (!consent) return { blocked: 'no_consent' };
+  if (consent.status !== 'granted') return { blocked: 'consent_withdrawn' };
+  if (consent.phoneDigest !== phoneDigest(tenantId, normalisePhone(guardian.phone))) return { blocked: 'consent_phone_changed' };
+  return { digits };
+}
+
 @Injectable()
 export class WhatsappQueueService {
   private readonly logger = new Logger(WhatsappQueueService.name);
@@ -111,6 +141,7 @@ export class WhatsappQueueService {
     private readonly ddb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
+    @Optional() private readonly identityClient?: IdentityClientService,
   ) {}
 
   private async assertTapper(schoolId: string, context: RequestContext): Promise<void> {
@@ -118,34 +149,65 @@ export class WhatsappQueueService {
     if (!TAPPERS.has(scope.role ?? '')) throw new ForbiddenException({ code: 'WHATSAPP_QUEUE_NOT_ALLOWED', message: 'Only the school\'s leaders and office staff can work the WhatsApp queue' });
   }
 
-  async list(schoolId: string, limit: number | undefined, context: RequestContext): Promise<WhatsappQueueDto> {
-    await this.assertTapper(schoolId, context);
-    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
-    const page = await this.ddb.query<WhatsappQueueEntity>(client, context.tenantId, EntityKeyBuilder.waQueuePrefix(schoolId), undefined, undefined, undefined, limit ?? 10);
-    const items: WhatsappQueueItemDto[] = [];
-    for (const row of page.items) {
-      const done = await this.ddb.getItem<WhatsappDoneEntity>(client, context.tenantId, EntityKeyBuilder.waDone(schoolId, row.sendId, row.party));
-      if (done) continue;
-      const message = await this.ddb.getItem<SystemMessageEntity>(client, context.tenantId, EntityKeyBuilder.systemMessage(schoolId, row.sendId));
-      if (!message) continue;
-      items.push(await this.itemFor(client, row, message, context.tenantId));
+  /**
+   * #2373: with acadAbsenceQueueRoles on, who may read and who may mark (see
+   * absence-access.ts); off, the tappers do both, as before.
+   */
+  private async queueAccess(schoolId: string, context: RequestContext, need: 'read' | 'mark'): Promise<NonNullable<AbsenceAccess>> {
+    if (!(await absenceQueueRolesOn(context))) {
+      await this.assertTapper(schoolId, context);
+      return { send: true };
     }
-    return { items };
+    const access = await absenceAccess(await this.dataScope.resolveScope(context.userId, schoolId, context), () => officeStaffAt(this.identityClient, schoolId, context));
+    if (!access || (need === 'mark' && !access.send)) {
+      throw new ForbiddenException({ code: 'WHATSAPP_QUEUE_NOT_ALLOWED', message: need === 'mark' ? 'Only the school office can work the WhatsApp queue' : 'You cannot read the school\'s WhatsApp queue' });
+    }
+    return access;
   }
 
-  private async itemFor(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, row: WhatsappQueueEntity, message: SystemMessageEntity, tenantId: string): Promise<WhatsappQueueItemDto> {
+  async list(schoolId: string, limit: number | undefined, context: RequestContext): Promise<WhatsappQueueDto> {
+    const access = await this.queueAccess(schoolId, context, 'read');
+    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
+    const want = limit ?? 10;
+    const own = access.students;
+    const items: WhatsappQueueItemDto[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    let scanned = 0;
+    do {
+      const page = await this.ddb.query<WhatsappQueueEntity>(client, context.tenantId, EntityKeyBuilder.waQueuePrefix(schoolId), undefined, undefined, undefined, want, startKey);
+      scanned += page.items.length;
+      for (const row of page.items) {
+        if (items.length >= want) break;
+        const done = await this.ddb.getItem<WhatsappDoneEntity>(client, context.tenantId, EntityKeyBuilder.waDone(schoolId, row.sendId, row.party));
+        if (done) continue;
+        const message = await this.ddb.getItem<SystemMessageEntity>(client, context.tenantId, EntityKeyBuilder.systemMessage(schoolId, row.sendId));
+        if (!message) continue;
+        const found = await this.family(client, context.tenantId, row.schoolId, row.party);
+        if (own && !(found && own.has(found.student.studentId))) continue;
+        const item = await this.itemFor(client, row, message, context.tenantId, found);
+        if (!access.send) delete item.link;
+        items.push(item);
+      }
+      // Only a teacher's read looks past the first page: their families may sit further down the school's queue.
+      startKey = own && items.length < want && scanned < TEACHER_SCAN_ROWS ? decodeKey(page.lastEvaluatedKey) : undefined;
+    } while (startKey);
+    return { items, ...(!access.send && { readOnly: true }) };
+  }
+
+  private async itemFor(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    row: WhatsappQueueEntity,
+    message: SystemMessageEntity,
+    tenantId: string,
+    known?: { student: Student; guardian: Guardian } | null,
+  ): Promise<WhatsappQueueItemDto> {
     const base = { sendId: row.sendId, party: row.party, queuedAt: row.queuedAt, title: message.title };
-    const found = await this.family(client, tenantId, row.schoolId, row.party);
+    const found = known !== undefined ? known : await this.family(client, tenantId, row.schoolId, row.party);
     if (!found) return { ...base, blockedReason: 'guardian_not_found' };
     const { student, guardian } = found;
     const named = { ...base, guardianName: `${guardian.firstName} ${guardian.lastName}`.trim(), studentName: `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim() };
-    if (guardian.contactRestricted) return { ...named, blockedReason: 'contact_restricted' };
-    const { digits, reason } = whatsappDigits(guardian.phone);
-    if (!digits) return { ...named, blockedReason: reason };
-    const consent = await this.ddb.getItem<MessageConsentEntity>(client, tenantId, EntityKeyBuilder.messageConsent(student.studentId, guardian.guardianId, 'whatsapp'));
-    if (!consent) return { ...named, blockedReason: 'no_consent' };
-    if (consent.status !== 'granted') return { ...named, blockedReason: 'consent_withdrawn' };
-    if (consent.phoneDigest !== phoneDigest(tenantId, normalisePhone(guardian.phone))) return { ...named, blockedReason: 'consent_phone_changed' };
+    const { digits, blocked } = await whatsappReach(this.ddb, client, tenantId, student.studentId, guardian);
+    if (!digits) return { ...named, blockedReason: blocked };
     return { ...named, link: `https://wa.me/${digits}?text=${encodeURIComponent(`${message.title}\n${message.body}`)}` };
   }
 
@@ -154,9 +216,7 @@ export class WhatsappQueueService {
     if (FAMILY_RE.test(party)) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(party.slice('family:'.length)));
       if (!student || student.primarySchoolId !== schoolId) return null;
-      const all = student.guardians ?? [];
-      const open = all.filter((g) => !g.contactRestricted);
-      const guardian = open.find((g) => g.isPrimary) ?? open[0] ?? all.find((g) => g.isPrimary) ?? all[0];
+      const guardian = familyGuardian(student);
       return guardian ? { student, guardian } : null;
     }
     const userId = party.slice('guardian:'.length);
@@ -171,7 +231,7 @@ export class WhatsappQueueService {
 
   /** Records what staff did. A repeat tap changes nothing and answers the same. */
   async mark(dto: MarkWhatsappDto, context: RequestContext, now = new Date()): Promise<{ status: 'opened' | 'skipped'; alreadyDone: boolean }> {
-    await this.assertTapper(dto.schoolId, context);
+    await this.queueAccess(dto.schoolId, context, 'mark');
     const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
     const done: WhatsappDoneEntity = {
       tenantId: context.tenantId, entityKey: EntityKeyBuilder.waDone(dto.schoolId, dto.sendId, dto.party), entityType: 'WA_DONE',

@@ -19,6 +19,8 @@ export interface PresenceItem {
 const DAY_MS = 86_400_000;
 const LEADERS: readonly string[] = ['Principal', 'VicePrincipal'];
 const PORTAL: readonly string[] = ['Parent', 'Student'];
+/** A bus aide has no colleague directory, so holding only TransportCrew (beside portal roles) shows no presence. */
+const NO_PRESENCE_VIEW: readonly string[] = [...PORTAL, 'TransportCrew'];
 
 export function presenceBand(lastSeenAt: string | undefined, nowMs: number): PresenceBand {
   const seen = lastSeenAt ? Date.parse(lastSeenAt) : Number.NaN;
@@ -73,7 +75,7 @@ export function visibleUsers(
     const mine = callerRoles.get(m.schoolId);
     if (!mine) continue;
     const leader = mine.some((r) => LEADERS.includes(r));
-    const staff = mine.some((r) => !PORTAL.includes(r));
+    const staff = mine.some((r) => !NO_PRESENCE_VIEW.includes(r));
     if (!staff) continue;
     const memberIsStaff = m.roles.some((r) => !PORTAL.includes(r));
     if (leader || memberIsStaff) {

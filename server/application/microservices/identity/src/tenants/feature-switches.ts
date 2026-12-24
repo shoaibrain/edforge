@@ -1,12 +1,12 @@
 import { Logger } from '@nestjs/common';
-import { ACADEMIC_FLAGS, academicFlagOn, type AcademicFlag } from '@app/common-utils';
+import { ACADEMIC_FLAGS, TEST_SINK_FLAGS, academicFlagOn, type AcademicFlag } from '@app/common-utils';
 
 const ACADEMICS_TIMEOUT_MS = 3000;
 const logger = new Logger('FeatureSwitches');
 
 /** Identity's own `acad*` switches for the caller's tenant, true only at `on`/`enforce`. */
 export async function identitySwitches(tenantId: string): Promise<Record<string, boolean>> {
-  const keys = (Object.keys(ACADEMIC_FLAGS) as AcademicFlag[]).filter((k) => ACADEMIC_FLAGS[k] === 'identity');
+  const keys = (Object.keys(ACADEMIC_FLAGS) as AcademicFlag[]).filter((k) => ACADEMIC_FLAGS[k] === 'identity' && !TEST_SINK_FLAGS.has(k));
   const values = await Promise.all(keys.map((k) => academicFlagOn(k, tenantId)));
   return Object.fromEntries(keys.map((k, i) => [k, values[i]]));
 }
@@ -36,7 +36,7 @@ export async function academicsSwitches(jwtToken: string | undefined, fetchFn: t
     const out: Record<string, boolean> = {};
     if (body && typeof body.switches === 'object' && body.switches !== null) {
       for (const [k, v] of Object.entries(body.switches as Record<string, unknown>)) {
-        if (/^acad[A-Z][A-Za-z]*$/.test(k) && typeof v === 'boolean') out[k] = v;
+        if (/^acad[A-Z][A-Za-z]*$/.test(k) && typeof v === 'boolean' && !TEST_SINK_FLAGS.has(k)) out[k] = v;
       }
     }
     return out;

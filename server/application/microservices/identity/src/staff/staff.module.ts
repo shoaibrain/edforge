@@ -13,7 +13,9 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffLifecycleService } from './staff-lifecycle.service';
 import { StaffAccountService } from './staff-account.service';
 import { StaffAccessService } from './staff-access.service';
+import { StaffNamesService } from './staff-names.service';
 import { StaffController, SchoolStaffController, StaffAssignmentController } from './staff.controller';
+import { SchoolSearchController } from './school-search.controller';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { IdempotencyService } from '../common/services/idempotency.service';
@@ -25,15 +27,16 @@ import { UsersModule } from '../users/users.module';
 import { RolesModule } from '../roles/roles.module';
 import { IdentityAnalyticsEventsModule } from '../common/services/identity-analytics-events.module';
 import { IemisModule } from '../iemis/iemis.module';
+import { LeaveModule } from '../leave/leave.module';
 
 import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
 import { StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 
 @Module({
-  imports: [forwardRef(() => UsersModule), RolesModule, IdentityAnalyticsEventsModule, IemisModule],
-  controllers: [StaffController, SchoolStaffController, StaffAssignmentController],
-  providers: [StaffAttendanceTodayService, StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, AcademicsSectionUsageReaderService, StaffAccountService, StaffAccessService, LoginReissueService, IdempotencyService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard, StaffWriteScopeGuard],
+  imports: [forwardRef(() => UsersModule), RolesModule, IdentityAnalyticsEventsModule, IemisModule, LeaveModule],
+  controllers: [StaffController, SchoolStaffController, StaffAssignmentController, SchoolSearchController],
+  providers: [StaffAttendanceTodayService, StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, AcademicsSectionUsageReaderService, StaffAccountService, StaffAccessService, StaffNamesService, LoginReissueService, IdempotencyService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard, StaffWriteScopeGuard],
   exports: [StaffService, StaffAssignmentService, StaffEmploymentHistoryService],
 })
 export class StaffModule {}

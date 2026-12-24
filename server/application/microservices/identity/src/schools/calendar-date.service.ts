@@ -627,6 +627,13 @@ export class CalendarDateService {
     return { updated: updatedCount, skipped: dates.length - updatedCount };
   }
 
+  /** The day's row; the sparse calendar's plain week day is written first when it has none. */
+  async ensureDayRow(schoolId: string, date: string, context: RequestContext): Promise<CalendarDate> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.dynamoDBClient.getItem<CalendarDate>(client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, date));
+    return existing ?? this.seedWeekDay(client, schoolId, date, context, this.weekDaySeeder(schoolId, context));
+  }
+
   /** Loads the school's years and week once, for every missing day of one request. */
   private weekDaySeeder(schoolId: string, context: RequestContext): WeekDaySeeder {
     let loaded: Promise<{ years: Array<{ yearId: string; startDate: string; endDate: string }>; week: Awaited<ReturnType<typeof resolveSchoolDayNames>> }> | undefined;

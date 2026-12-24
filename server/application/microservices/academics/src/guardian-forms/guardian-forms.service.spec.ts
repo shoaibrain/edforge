@@ -227,4 +227,24 @@ describe('GuardianFormsService (#1778)', () => {
     const out = await setup(guardianScope, { form: form(), responses: [response(CHILD)] }).service.getResponse(SCHOOL, FORM, CHILD, ctx('Parent'));
     expect(out.answers).toEqual({ consent: true });
   });
+
+  describe('unanswered (#2421)', () => {
+    it('gives form writers the open form and its students with no answer yet', async () => {
+      const { service } = setup(principalScope, { form: form(), responses: [response(CHILD)] });
+      const out = await service.unanswered(SCHOOL, FORM, ctx('Principal'));
+      expect(out.today).toBe('2026-12-17');
+      expect(out.students.map((s) => s.studentId)).toEqual([OTHER]);
+    });
+
+    it('is only for form writers', async () => {
+      await expect(setup(teacherScope, { form: form() }).service.unanswered(SCHOOL, FORM, ctx('Teacher'))).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(setup(guardianScope, { form: form() }).service.unanswered(SCHOOL, FORM, ctx('Parent'))).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('is 409 for a draft, closed or past-due form', async () => {
+      for (const f of [form({ status: 'draft' }), form({ status: 'closed' }), form({ dueDate: '2026-12-16' })]) {
+        await expect(setup(principalScope, { form: f }).service.unanswered(SCHOOL, FORM, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'FORM_NOT_OPEN' } });
+      }
+    });
+  });
 });
