@@ -183,7 +183,7 @@ function makeWorker(overrides: Partial<{
         );
         if (ids === null) return { status: 'no_applicable_fees' };
         const applicable = feeStructures.filter(f => ids.includes(f.feeStructureId));
-        const duplicate = await invoicesService.findBulkDuplicate(studentId, applicable, dto, context, families);
+        const duplicate = await invoicesService.findBulkDuplicate(schoolId, studentId, applicable, dto, context, families);
         if (duplicate) return { status: 'duplicate', ...duplicate };
         return { status: 'billable', applicableFeeIds: ids };
       },
@@ -474,7 +474,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     const dupId = 'student-1';
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        findBulkDuplicate: jest.fn((studentId) =>
+        findBulkDuplicate: jest.fn((_schoolId: string, studentId: string) =>
           Promise.resolve(studentId === dupId ? EXISTING_INVOICE : null),
         ),
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
@@ -1403,7 +1403,7 @@ describe('BulkInvoiceGenerateWorker — job result', () => {
         }),
       },
       invoicesService: {
-        findBulkDuplicate: jest.fn(async (studentId: string) =>
+        findBulkDuplicate: jest.fn(async (_schoolId: string, studentId: string) =>
           studentId === 'student-1' ? EXISTING_INVOICE : null,
         ),
         resolveApplicableFeeIds: jest.fn(async (_s: string, studentId: string) =>

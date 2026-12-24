@@ -25,7 +25,8 @@ export const instalmentPlanSchema = z.object({
   id: z.string(),
   schoolId: z.string(),
   studentId: z.string(),
-  state: z.enum(['active', 'completed', 'broken', 'cancelled', 'superseded']),
+  /** `awaiting_family`: approved, not started until the family agrees (finMoneyApprovals). */
+  state: z.enum(['active', 'completed', 'broken', 'cancelled', 'superseded', 'awaiting_family']),
   instalments: z.array(
     z.object({
       seq: z.number().int().positive(),
@@ -44,8 +45,18 @@ export const instalmentPlanSchema = z.object({
   createdAt: z.string(),
   createdBy: z.string(),
   cancelledAt: z.string().optional(),
+  agreedAt: z.string().optional(),
+  agreedBy: z.string().optional(),
+  /** `family`: a parent agreed in the app; `recorded`: finance staff recorded the family's agreement. */
+  agreedVia: z.enum(['family', 'recorded']).optional(),
 });
 export type InstalmentPlanView = z.infer<typeof instalmentPlanSchema>;
+
+export const agreeInstalmentPlanSchema = z.object({
+  /** Staff recording the family's agreement say how it was given, e.g. "signed at the office". */
+  note: z.string().trim().max(500).optional(),
+});
+export type AgreeInstalmentPlanDto = z.infer<typeof agreeInstalmentPlanSchema>;
 
 /** The reminder the accountant is offered for an account. The screen words it; a person sends it. */
 export const reminderSuggestionSchema = z.object({

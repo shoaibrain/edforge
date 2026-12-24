@@ -379,6 +379,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const refunds = new RefundsService(
       Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
       {} as any,
+      {} as any,
     );
     jest.spyOn((refunds as any).auditLogger, 'log').mockImplementation(() => {});
 
@@ -406,6 +407,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const refunds = new RefundsService(
       Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
       {} as any,
+      {} as any,
     );
     await expect(
       refunds.create(SCHOOL_ID, { paymentId: PAYMENT_ID, invoiceId: INVOICE_B, amount: 100, reason: 'x' } as any, ctx),
@@ -428,6 +430,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     };
     const refunds = new RefundsService(
       Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
       {} as any,
     );
 
@@ -460,6 +463,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const refunds = new RefundsService(
       Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
       {} as any,
+      {} as any,
     );
     jest.spyOn((refunds as any).auditLogger, 'log').mockImplementation(() => {});
 
@@ -482,6 +486,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     };
     const refunds = new RefundsService(
       Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
       {} as any,
     );
     jest.spyOn((refunds as any).auditLogger, 'log').mockImplementation(() => {});
@@ -770,6 +775,7 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     };
     const refunds = new RefundsService(
       Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
       {} as any,
     );
 

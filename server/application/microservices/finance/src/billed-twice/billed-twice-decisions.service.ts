@@ -1,0 +1,161 @@
+import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { FinanceAuditService } from '../common/services/finance-audit.service';
+import { EntityKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import type { InvoiceEntity } from '../common/entities/invoice.entity';
+import {
+  BILLED_TWICE_DECISION_PREFIX,
+  BilledTwiceDecisionEntity,
+  billedTwiceDecisionKey,
+  billedTwicePairKey,
+  normaliseInvoiceIds,
+} from '../common/entities/billed-twice-decision.entity';
+import { FinanceErrors } from '../common/errors/finance-errors';
+import type { BilledTwiceDecisionInput, BilledTwiceDecisionListResponse, BilledTwiceDecisionView } from '@aibrains/shared-types';
+
+/** The most decisions one read returns; past it `truncated` is set. */
+export const DECISIONS_READ_CEILING = 2000;
+
+const DEAD_STATUSES = new Set(['cancelled', 'written_off']);
+
+export function toDecisionView(e: BilledTwiceDecisionEntity): BilledTwiceDecisionView {
+  return {
+    pairKey: e.pairKey,
+    schoolId: e.schoolId,
+    studentId: e.studentId,
+    feeStructureId: e.feeStructureId,
+    invoiceIds: e.invoiceIds,
+    decision: e.decision,
+    state: e.decision === 'keep_both' ? 'settled' : 'waiting',
+    reason: e.reason,
+    voidInvoiceId: e.voidInvoiceId ?? null,
+    voidRequestId: e.voidRequestId ?? null,
+    decidedBy: e.updatedBy,
+    decidedByRole: e.decidedByRole ?? null,
+    decidedAt: e.updatedAt,
+    version: e.version,
+  };
+}
+
+@Injectable()
+export class BilledTwiceDecisionsService {
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly audit: FinanceAuditService,
+  ) {}
+
+  async list(schoolId: string, context: RequestContext, studentId?: string): Promise<BilledTwiceDecisionListResponse> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const rows: BilledTwiceDecisionEntity[] = [];
+    let cursor: string | undefined;
+    let truncated = false;
+    do {
+      const page = await this.dynamoDBClient.query<BilledTwiceDecisionEntity>(
+        client, context.tenantId, `${BILLED_TWICE_DECISION_PREFIX}${schoolId}#`,
+        undefined, undefined, undefined, 500, decodeCursor(cursor),
+      );
+      rows.push(...page.items);
+      cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+      if (rows.length >= DECISIONS_READ_CEILING && cursor) truncated = true;
+    } while (cursor && !truncated);
+    const items = rows
+      .filter((r) => r.entityType === 'BILLED_TWICE_DECISION' && r.schoolId === schoolId && (!studentId || r.studentId === studentId))
+      .slice(0, DECISIONS_READ_CEILING)
+      .map(toDecisionView);
+    return { items, truncated };
+  }
+
+  async decide(schoolId: string, dto: BilledTwiceDecisionInput, context: RequestContext): Promise<BilledTwiceDecisionView> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const invoiceIds = normaliseInvoiceIds(dto.invoiceIds);
+    const invoices = await Promise.all(
+      invoiceIds.map((invoiceId) =>
+        this.dynamoDBClient.getItem<InvoiceEntity>(client, context.tenantId, EntityKeyBuilder.invoice(schoolId, invoiceId)),
+      ),
+    );
+    invoices.forEach((invoice, i) => {
+      if (!invoice || invoice.schoolId !== schoolId) {
+        throw new NotFoundException({ code: FinanceErrors.INVOICE_NOT_FOUND, message: `Invoice ${invoiceIds[i]} not found` });
+      }
+      const why =
+        invoice.studentId !== dto.studentId ? 'is for another student'
+        : DEAD_STATUSES.has(invoice.status) ? `is ${invoice.status.replace('_', ' ')}`
+        : !(invoice.lineItems ?? []).some((l) => l.feeStructureId === dto.feeStructureId) ? 'does not carry that fee'
+        : null;
+      if (why) {
+        throw new UnprocessableEntityException({
+          code: FinanceErrors.BILLED_TWICE_NOT_A_PAIR,
+          message: `Invoice ${invoice.invoiceNumber ?? invoiceIds[i]} ${why}.`,
+        });
+      }
+    });
+
+    const pairKey = billedTwicePairKey(dto.studentId, dto.feeStructureId, invoiceIds);
+    const entityKey = billedTwiceDecisionKey(schoolId, pairKey);
+    const existing = await this.dynamoDBClient.getItem<BilledTwiceDecisionEntity>(client, context.tenantId, entityKey, { consistentRead: true });
+    const voidInvoiceId = dto.decision === 'void_requested' ? dto.voidInvoiceId : undefined;
+    if (existing && existing.decision === dto.decision && existing.reason === dto.reason && existing.voidInvoiceId === voidInvoiceId) {
+      return toDecisionView(existing);
+    }
+
+    const now = new Date().toISOString();
+    const entity: BilledTwiceDecisionEntity = {
+      tenantId: context.tenantId,
+      entityKey,
+      entityType: 'BILLED_TWICE_DECISION',
+      pairKey,
+      schoolId,
+      studentId: dto.studentId,
+      feeStructureId: dto.feeStructureId,
+      invoiceIds,
+      decision: dto.decision,
+      reason: dto.reason,
+      ...(voidInvoiceId ? { voidInvoiceId } : {}),
+      voidRequestId: null,
+      ...(context.schoolRole ? { decidedByRole: context.schoolRole } : {}),
+      createdAt: existing?.createdAt ?? now,
+      createdBy: existing?.createdBy ?? context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: (existing?.version ?? 0) + 1,
+    };
+    const auditPut = this.audit.buildAuditEventTransactItem(
+      dto.decision === 'keep_both' ? 'finance.billed_twice.kept_both' : 'finance.billed_twice.void_requested',
+      {
+        schoolId,
+        studentId: dto.studentId,
+        invoiceId: voidInvoiceId,
+        metadata: {
+          pairKey,
+          feeStructureId: dto.feeStructureId,
+          invoiceIds,
+          reason: dto.reason,
+          previousDecision: existing?.decision ?? null,
+          version: entity.version,
+        },
+      },
+      context,
+    );
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Put: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Item: entity as unknown as Record<string, unknown>,
+            ...(existing
+              ? { ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': existing.version } }
+              : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
+          },
+        },
+        auditPut,
+      ]);
+    } catch (error) {
+      const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (cancelled?.name === 'TransactionCanceledException' && cancelled.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException('Another request changed this decision at the same moment. Reload and try again.');
+      }
+      throw error;
+    }
+    return toDecisionView(entity);
+  }
+}

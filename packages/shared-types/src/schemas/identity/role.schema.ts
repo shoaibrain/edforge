@@ -39,6 +39,7 @@ export const abacSchoolRoleSchema = z.enum([
   'Staff',
   'Counselor',
   'Nurse',
+  'TransportCrew',
   'Student',
   'Parent',
 ]);
@@ -218,6 +219,8 @@ export const schoolPermissionSetSchema = z.object({
   roles: z.array(abacSchoolRoleSchema),
   /** The union of the roles' defaults with the row's overrides applied (deny wins). */
   permissions: z.array(z.string()),
+  /** #2395 — a review grant: the server refuses every write at this school. */
+  readOnly: z.boolean().optional(),
 });
 export type SchoolPermissionSetDto = z.infer<typeof schoolPermissionSetSchema>;
 
@@ -234,6 +237,8 @@ export const userPermissionsResponseSchema = z.object({
   userId: z.string(),
   globalRole: z.string(),
   isFullAccess: z.boolean(),
+  /** #2395 — the account is read-only: the server refuses every write it makes, at every school. */
+  readOnly: z.boolean().optional(),
   schools: z.array(schoolPermissionSetSchema),
   schoolPermissions: z.array(legacySchoolPermissionsSchema),
 });
@@ -247,3 +252,35 @@ export const roleDefaultsResponseSchema = z.object({
   roles: z.array(z.object({ role: abacSchoolRoleSchema, permissions: z.array(z.string()) })),
 });
 export type RoleDefaultsResponseDto = z.infer<typeof roleDefaultsResponseSchema>;
+
+// ============================================
+// Review access (#2395): a read-only account the owner grants for a set time
+// ============================================
+
+/** The longest one review grant may run; the owner grants again for more. */
+export const REVIEW_ACCESS_MAX_DAYS = 7;
+
+export const grantReviewAccessSchema = z.object({
+  schoolId: z.string().min(1),
+  /** When the grant ends: in the future, at most REVIEW_ACCESS_MAX_DAYS away. */
+  expiresAt: isoDateSchema,
+  reason: z.string().min(1).max(500),
+});
+export type GrantReviewAccessDto = z.infer<typeof grantReviewAccessSchema>;
+
+export const endReviewAccessSchema = z.object({
+  reason: z.string().min(1).max(500),
+});
+export type EndReviewAccessDto = z.infer<typeof endReviewAccessSchema>;
+
+export const reviewAccessResponseSchema = z.object({
+  userId: z.string(),
+  /** Locked accounts stay read-only for good; ending a grant only stops its reads. */
+  readOnly: z.boolean(),
+  grants: z.array(z.object({
+    schoolId: z.string(),
+    expiresAt: isoDateSchema.optional(),
+    active: z.boolean(),
+  })),
+});
+export type ReviewAccessResponseDto = z.infer<typeof reviewAccessResponseSchema>;
