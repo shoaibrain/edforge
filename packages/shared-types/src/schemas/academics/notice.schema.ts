@@ -35,6 +35,8 @@ const noticeFields = {
   publishAt: isoDateSchema.optional(),
   expiresAt: isoDateSchema.optional(),
   requiresAck: z.boolean().optional(),
+  /** #2379 — whether the classroom stream takes comments under this notice; off when left out. */
+  allowComments: z.boolean().optional(),
 };
 
 const narrowingFitsAudience = (v: { audience?: NoticeAudience; gradeLevels?: string[]; sectionIds?: string[]; tagIds?: string[]; groupIds?: string[] }) =>
@@ -64,6 +66,7 @@ export const updateNoticeSchema = z.object({
   publishAt: isoDateSchema.optional(),
   expiresAt: isoDateSchema.nullable().optional(),
   requiresAck: z.boolean().optional(),
+  allowComments: z.boolean().optional(),
   action: z.enum(['publish', 'withdraw']).optional(),
   /** The version the caller read; a stale one is 409. */
   version: z.number().int().positive(),
@@ -93,6 +96,7 @@ export const noticeResponseSchema = z.object({
   publishAt: isoDateSchema.optional(),
   expiresAt: isoDateSchema.optional(),
   requiresAck: z.boolean(),
+  allowComments: z.boolean().optional(),
   createdBy: z.string(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,

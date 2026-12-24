@@ -43,6 +43,7 @@ import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { DiaryModule } from './diary/diary.module';
 import { NoticesModule } from './notices/notices.module';
+import { ClassroomStreamModule } from './stream/stream.module';
 import { PtmModule } from './ptm/ptm.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { TransportModule } from './transport/transport.module';
@@ -94,6 +95,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     MessagingModule,
     DiaryModule,
     NoticesModule,
+    ClassroomStreamModule,
     PtmModule,
     GuardianFormsModule,
     TransportModule,
