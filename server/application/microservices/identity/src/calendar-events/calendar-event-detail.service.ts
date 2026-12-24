@@ -13,6 +13,7 @@ import { AuditedWriteService } from '../common/services/audited-write.service';
 import { queryEveryPage } from '../common/services/query-pages';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/role-assignment.entity';
+import { resolveFamilyViewerScope, type FamilyViewerScope } from '../common/utils/calendar-audience';
 import { CalendarDateKeyBuilder, type CalendarDate } from '../common/entities/calendar-date.entity';
 import { StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
 import {
@@ -20,18 +21,26 @@ import {
   EVENT_KEY_RE,
   changeStamp,
   eventKeysFor,
+  familyPlaces,
   toEventItem,
   type CalendarDayEventsDto,
   type CalendarEventDetail,
   type CalendarEventItemDto,
   type CalendarEventSeen,
+  type CalendarFamilyDayPlacesDto,
+  type CalendarFamilyRangePlacesDto,
+  type CalendarRangeEventItemDto,
+  type CalendarRangeEventsDto,
   type PutCalendarEventDetailDto,
   type ViewerFacts,
 } from './calendar-event-detail';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** The longest range one read answers: six weeks, a month view with its edges. */
+export const MAX_RANGE_DAYS = 42;
+
+type Viewer = { kind: 'staff'; facts: ViewerFacts } | { kind: 'family'; scope: FamilyViewerScope };
 const LEADER_ROLES: ReadonlySet<string> = new Set(['Principal', 'VicePrincipal']);
-const FAMILY_ROLES: ReadonlySet<string> = new Set(['Parent', 'Student']);
 
 @Injectable()
 export class CalendarEventDetailService {
@@ -42,21 +51,76 @@ export class CalendarEventDetailService {
     private readonly auditedWrite: AuditedWriteService,
   ) {}
 
-  async listDay(schoolId: string, date: string, context: RequestContext): Promise<CalendarDayEventsDto> {
+  async listDay(schoolId: string, date: string, context: RequestContext): Promise<CalendarDayEventsDto | CalendarFamilyDayPlacesDto> {
     const client = await this.open(date, context);
-    const viewer = await this.staffViewer(client, schoolId, context);
+    const viewer = await this.viewer(client, schoolId, context);
     const day = await this.ddb.getItem<CalendarDate>(client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, date));
     const events = day?.calendarEvents ?? [];
+    if (viewer.kind === 'family') {
+      if (!day || events.length === 0) return { schoolId, date, view: 'family', items: [] };
+      const { details } = await this.dayRows(client, schoolId, date, context);
+      return { schoolId, date, view: 'family', items: familyPlaces(date, events, details, viewer.scope) };
+    }
     if (!day || events.length === 0) return { schoolId, date, items: [] };
 
     const { details, seen } = await this.dayRows(client, schoolId, date, context);
     const keys = eventKeysFor(events);
     const staffIds = [...new Set(keys.flatMap((k) => details.get(k)?.responsibleStaffIds ?? []))];
-    const { users: staffUsers, unread } = await this.staffUsers(client, staffIds, context);
+    const { users: staffUsers, names, unread } = await this.staffUsers(client, staffIds, context);
     const items = events.map((ev, i) =>
-      toEventItem(day, ev, keys[i], details.get(keys[i]), seen.get(keys[i]) ?? new Map(), staffUsers, viewer, unread),
+      toEventItem(day, ev, keys[i], details.get(keys[i]), seen.get(keys[i]) ?? new Map(), staffUsers, viewer.facts, unread, names),
     );
     return { schoolId, date, items };
+  }
+
+  /**
+   * The events of every day from `from` to `to` (both included, at most
+   * MAX_RANGE_DAYS), each item as the day read gives it plus its `date`.
+   * Two key-range reads, whatever the length: the days, then their detail
+   * and seen rows.
+   */
+  async listRange(
+    schoolId: string,
+    from: string,
+    to: string,
+    context: RequestContext,
+  ): Promise<CalendarRangeEventsDto | CalendarFamilyRangePlacesDto> {
+    const client = await this.open(from, context);
+    assertRange(from, to);
+    const viewer = await this.viewer(client, schoolId, context);
+    const days = (await this.readKeyRange<CalendarDate>(
+      client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, from), CalendarDateKeyBuilder.calendarDate(schoolId, to),
+    )).filter((d) => d.entityType === 'CALENDARDATE' && d.date >= from && d.date <= to && (d.calendarEvents?.length ?? 0) > 0)
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    if (days.length === 0) {
+      return viewer.kind === 'family' ? { schoolId, from, to, view: 'family', items: [] } : { schoolId, from, to, items: [] };
+    }
+    const rows = await this.readKeyRange<CalendarEventDetail | CalendarEventSeen>(
+      client, context.tenantId, CalendarEventKeys.dayPrefix(schoolId, from), `${CalendarEventKeys.dayPrefix(schoolId, to)}\uffff`,
+    );
+    const byDate = new Map<string, Array<CalendarEventDetail | CalendarEventSeen>>();
+    for (const row of rows) {
+      if (row.date < from || row.date > to) continue;
+      const list = byDate.get(row.date) ?? [];
+      list.push(row);
+      byDate.set(row.date, list);
+    }
+
+    if (viewer.kind === 'family') {
+      const items = days.flatMap((day) => familyPlaces(day.date, day.calendarEvents, splitRows(byDate.get(day.date) ?? []).details, viewer.scope));
+      return { schoolId, from, to, view: 'family', items };
+    }
+
+    const perDay = days.map((day) => ({ day, keys: eventKeysFor(day.calendarEvents), ...splitRows(byDate.get(day.date) ?? []) }));
+    const staffIds = [...new Set(perDay.flatMap((d) => d.keys.flatMap((k) => d.details.get(k)?.responsibleStaffIds ?? [])))];
+    const { users: staffUsers, names, unread } = await this.staffUsers(client, staffIds, context);
+    const items: CalendarRangeEventItemDto[] = perDay.flatMap(({ day, keys, details, seen }) =>
+      day.calendarEvents.map((ev, i) => ({
+        date: day.date,
+        ...toEventItem(day, ev, keys[i], details.get(keys[i]), seen.get(keys[i]) ?? new Map(), staffUsers, viewer.facts, unread, names),
+      })),
+    );
+    return { schoolId, from, to, items };
   }
 
   async putDetail(
@@ -106,8 +170,8 @@ export class CalendarEventDetailService {
 
     const viewer = await this.staffViewer(client, schoolId, context);
     const { seen } = await this.dayRows(client, schoolId, date, context);
-    const { users: staffUsers, unread } = await this.staffUsers(client, detail.responsibleStaffIds ?? [], context);
-    return toEventItem(day, event, eventKey, detail, seen.get(eventKey) ?? new Map(), staffUsers, viewer, unread);
+    const { users: staffUsers, names, unread } = await this.staffUsers(client, detail.responsibleStaffIds ?? [], context);
+    return toEventItem(day, event, eventKey, detail, seen.get(eventKey) ?? new Map(), staffUsers, viewer, unread, names);
   }
 
   async markSeen(
@@ -149,7 +213,18 @@ export class CalendarEventDetailService {
 
   /** Staff only; a missing, inactive or expired role row is refused like a family viewer. */
   private async staffViewer(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<ViewerFacts> {
-    if (context.globalRole === 'TenantAdmin') return { userId: context.userId, leader: true };
+    const viewer = await this.viewer(client, schoolId, context);
+    if (viewer.kind !== 'staff') throw staffOnly();
+    return viewer.facts;
+  }
+
+  /**
+   * Staff (any live non-family role) get the staff answer; a live Parent or
+   * Student role alone gets the family answer. A missing, inactive or expired
+   * role row is refused: nothing here is for someone with no live role.
+   */
+  private async viewer(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<Viewer> {
+    if (context.globalRole === 'TenantAdmin') return { kind: 'staff', facts: { userId: context.userId, leader: true } };
     let row: RoleAssignment | null;
     try {
       row = await this.ddb.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(context.userId, schoolId));
@@ -159,10 +234,22 @@ export class CalendarEventDetailService {
     }
     const live = row && row.isActive && !(row.expiresAt && new Date(row.expiresAt) <= new Date());
     const roles: string[] = live ? effectiveSchoolRoles(row as RoleAssignment) : [];
-    if (!roles.some((r) => !FAMILY_ROLES.has(r))) {
-      throw new ForbiddenException({ code: 'CALENDAR_EVENT_DETAIL_STAFF_ONLY', errorCode: 'CALENDAR_EVENT_DETAIL_STAFF_ONLY', message: 'Event details are for school staff' });
-    }
-    return { userId: context.userId, leader: roles.some((r) => LEADER_ROLES.has(r)) };
+    if (roles.length === 0) throw staffOnly();
+    const family = resolveFamilyViewerScope(roles as Parameters<typeof resolveFamilyViewerScope>[0]);
+    if (family) return { kind: 'family', scope: family };
+    return { kind: 'staff', facts: { userId: context.userId, leader: roles.some((r) => LEADER_ROLES.has(r)) } };
+  }
+
+  /** Every row from `from` to `to` (sort keys, both included), page by page. */
+  private async readKeyRange<T>(client: DynamoDBDocumentClient, tenantId: string, from: string, to: string): Promise<T[]> {
+    const out: T[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.ddb.queryKeyRange<T>(client, tenantId, from, to, { startKey });
+      out.push(...page.items);
+      startKey = page.lastEvaluatedKey;
+    } while (startKey);
+    return out;
   }
 
   private async findEvent(client: DynamoDBDocumentClient, schoolId: string, date: string, eventKey: string, context: RequestContext) {
@@ -179,18 +266,7 @@ export class CalendarEventDetailService {
     const rows = await queryEveryPage<CalendarEventDetail | CalendarEventSeen>(
       this.ddb, client, context.tenantId, CalendarEventKeys.dayPrefix(schoolId, date), undefined, undefined,
     );
-    const details = new Map<string, CalendarEventDetail>();
-    const seen = new Map<string, Map<string, string>>();
-    for (const row of rows) {
-      if (row.entityType === 'CALENDAREVENTDETAIL') {
-        details.set(row.eventKey, row);
-      } else if (row.entityType === 'CALENDAREVENTSEEN') {
-        const byUser = seen.get(row.eventKey) ?? new Map<string, string>();
-        byUser.set(row.userId, row.seenStamp);
-        seen.set(row.eventKey, byUser);
-      }
-    }
-    return { details, seen };
+    return splitRows(rows);
   }
 
   /** Staff rows by id. `unread` holds ids whose row could not be read even after retries. */
@@ -211,14 +287,17 @@ export class CalendarEventDetailService {
     client: DynamoDBDocumentClient,
     staffIds: string[],
     context: RequestContext,
-  ): Promise<{ users: Map<string, string>; unread: Set<string> }> {
+  ): Promise<{ users: Map<string, string>; names: Map<string, string>; unread: Set<string> }> {
     const users = new Map<string, string>();
-    if (staffIds.length === 0) return { users, unread: new Set() };
+    const names = new Map<string, string>();
+    if (staffIds.length === 0) return { users, names, unread: new Set() };
     const { staff, unread } = await this.loadStaff(client, staffIds, context);
     for (const s of staff) {
       if (s.userId) users.set(s.staffId, s.userId);
+      const name = [s.firstName, s.lastSurname].filter(Boolean).join(' ').trim();
+      if (name) names.set(s.staffId, name);
     }
-    return { users, unread };
+    return { users, names, unread };
   }
 
   private async assertSchoolStaff(client: DynamoDBDocumentClient, schoolId: string, staffIds: string[], context: RequestContext): Promise<void> {
@@ -235,5 +314,37 @@ export class CalendarEventDetailService {
     if (missing.length) {
       throw new BadRequestException({ code: 'STAFF_NOT_FOUND', errorCode: 'STAFF_NOT_FOUND', message: 'Some staff are not on this school\'s staff', meta: { staffIds: missing } });
     }
+  }
+}
+
+function staffOnly(): ForbiddenException {
+  return new ForbiddenException({ code: 'CALENDAR_EVENT_DETAIL_STAFF_ONLY', errorCode: 'CALENDAR_EVENT_DETAIL_STAFF_ONLY', message: 'Event details are for school staff' });
+}
+
+function splitRows(rows: ReadonlyArray<CalendarEventDetail | CalendarEventSeen>) {
+  const details = new Map<string, CalendarEventDetail>();
+  const seen = new Map<string, Map<string, string>>();
+  for (const row of rows) {
+    if (row.entityType === 'CALENDAREVENTDETAIL') {
+      details.set(row.eventKey, row);
+    } else if (row.entityType === 'CALENDAREVENTSEEN') {
+      const byUser = seen.get(row.eventKey) ?? new Map<string, string>();
+      byUser.set(row.userId, row.seenStamp);
+      seen.set(row.eventKey, byUser);
+    }
+  }
+  return { details, seen };
+}
+
+/** `to` is a real date on or after `from`, at most MAX_RANGE_DAYS days in all. */
+export function assertRange(from: string, to: string): void {
+  const valid = typeof to === 'string' && ISO_DATE_RE.test(to) && !Number.isNaN(Date.parse(`${to}T00:00:00Z`));
+  const days = valid ? Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1 : 0;
+  if (!valid || days < 1 || days > MAX_RANGE_DAYS) {
+    throw new BadRequestException({
+      code: 'CALENDAR_RANGE_INVALID', errorCode: 'CALENDAR_RANGE_INVALID',
+      message: `from and to must be YYYY-MM-DD, to on or after from, at most ${MAX_RANGE_DAYS} days`,
+      meta: { maxDays: MAX_RANGE_DAYS },
+    });
   }
 }

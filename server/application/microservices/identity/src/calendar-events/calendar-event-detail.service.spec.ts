@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { tenantFlagKey } from '@app/common-utils';
 import { CalendarEventDetailService } from './calendar-event-detail.service';
-import { CalendarEventKeys, changeStamp, eventKeysFor } from './calendar-event-detail';
+import { CalendarEventKeys, changeStamp, eventKeysFor, type CalendarDayEventsDto, type CalendarRangeEventsDto } from './calendar-event-detail';
 import { CalendarDateKeyBuilder, createCalendarDateEntity, type CalendarEvent } from '../common/entities/calendar-date.entity';
 import { EntityKeyBuilder, type GlobalRole, type RequestContext } from '../common/entities/base.entity';
 
@@ -16,15 +16,15 @@ const ctx = (userId: string, globalRole: GlobalRole = 'User' as GlobalRole): Req
 const sports: CalendarEvent = { eventType: 'school_program', description: 'Sports day', isAllDay: false, startTime: '10:00', endTime: '13:00', audience: 'all' };
 const holiday: CalendarEvent = { eventType: 'holiday', description: 'Winter break', isAllDay: true };
 
-function dayRow(events: CalendarEvent[]) {
+function dayRow(events: CalendarEvent[], date = DATE) {
   return createCalendarDateEntity(TENANT, SCHOOL, {
-    date: DATE, academicYearId: 'ay-1', calendarEvents: events, isInstructionalDay: true, isHoliday: false,
+    date, academicYearId: 'ay-1', calendarEvents: events, isInstructionalDay: true, isHoliday: false,
     isWeekend: false, dayOfWeek: 'wednesday', createdAt: 't', createdBy: 'u', updatedAt: 't', updatedBy: 'u', version: 1,
   });
 }
 
-const staffRow = (staffId: string, userId?: string, primarySchoolId = SCHOOL) =>
-  ({ entityType: 'STAFF', staffId, primarySchoolId, schoolAssignments: [], ...(userId && { userId }) });
+const staffRow = (staffId: string, userId?: string, primarySchoolId = SCHOOL, name?: [string, string]) =>
+  ({ entityType: 'STAFF', staffId, primarySchoolId, schoolAssignments: [], ...(userId && { userId }), ...(name && { firstName: name[0], lastSurname: name[1] }) });
 
 function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]>; rows?: any[]; staff?: any[] } = {}) {
   /** Staff ids whose row the batch read leaves unread; tests push to it after writing a detail. */
@@ -44,6 +44,9 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
       items: [...items.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => v), hasMore: false,
     })),
+    queryKeyRange: jest.fn(async (_c: unknown, _t: string, from: string, to: string) => ({
+      items: [...items.entries()].filter(([k]) => k >= from && k <= to).sort(([a], [b]) => (a < b ? -1 : 1)).map(([, v]) => v),
+    })),
     batchGetItemsReportingUnread: jest.fn(async (_c: unknown, keys: Array<{ tenantId: string; entityKey: string }>) => {
       const unread = keys.filter((k) => unreadStaff.some((id) => k.entityKey === `STAFF#${id}`));
       return {
@@ -56,6 +59,11 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
   const service = new CalendarEventDetailService(ddb as any, audit as any);
   return { service, ddb, audit, items, unreadStaff };
 }
+
+const staffDay = (service: CalendarEventDetailService, ...a: Parameters<CalendarEventDetailService['listDay']>) =>
+  service.listDay(...a) as Promise<CalendarDayEventsDto>;
+const staffRange = (service: CalendarEventDetailService, ...a: Parameters<CalendarEventDetailService['listRange']>) =>
+  service.listRange(...a) as Promise<CalendarRangeEventsDto>;
 
 const flagOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [tenantFlagKey('acadCalendarEventDetail', TENANT)]: 'on' } }); };
 afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
@@ -101,7 +109,7 @@ describe('switch on', () => {
 
   it('lists the day with times and no detail on an old row', async () => {
     const { service } = setup();
-    const res = await service.listDay(SCHOOL, DATE, ctx('teacher-u'));
+    const res = await staffDay(service, SCHOOL, DATE, ctx('teacher-u'));
     expect(res.items).toHaveLength(2);
     expect(res.items[0]).toMatchObject({ eventKey: SPORTS_KEY, startTime: '10:00', endTime: '13:00', seenByMe: false });
     expect(res.items[0]).not.toHaveProperty('location');
@@ -110,13 +118,15 @@ describe('switch on', () => {
 
   it('answers an empty list for a day with no row', async () => {
     const { service } = setup({ events: [] });
-    expect(await service.listDay(SCHOOL, DATE, ctx('teacher-u'))).toEqual({ schoolId: SCHOOL, date: DATE, items: [] });
+    expect(await staffDay(service, SCHOOL, DATE, ctx('teacher-u'))).toEqual({ schoolId: SCHOOL, date: DATE, items: [] });
   });
 
-  it('refuses family viewers and callers with no role at the school', async () => {
+  it('refuses callers with no role at the school, and keeps writes and seen marks for staff', async () => {
     const { service } = setup();
-    await expect(service.listDay(SCHOOL, DATE, ctx('parent-u'))).rejects.toThrow(ForbiddenException);
+    await expect(service.listDay(SCHOOL, DATE, ctx('stranger'))).rejects.toThrow(ForbiddenException);
     await expect(service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('stranger'))).rejects.toThrow(ForbiddenException);
+    await expect(service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('parent-u'))).rejects.toThrow(ForbiddenException);
+    await expect(service.putDetail(SCHOOL, DATE, SPORTS_KEY, { location: 'Hall' }, ctx('parent-u'))).rejects.toThrow(ForbiddenException);
   });
 
   it('refuses a caller whose only role row is inactive or has expired', async () => {
@@ -148,11 +158,11 @@ describe('switch on', () => {
     const seen = await service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('teacher-u'));
     expect(seen.changeStamp).toEqual(put.changeStamp);
 
-    const teacher = (await service.listDay(SCHOOL, DATE, ctx('teacher-u'))).items[0];
+    const teacher = (await staffDay(service, SCHOOL, DATE, ctx('teacher-u'))).items[0];
     expect(teacher).toMatchObject({ seenByMe: true, unseenCount: 2, unseenStaffIds: ['stf-2', 'stf-3'] });
-    const vp = (await service.listDay(SCHOOL, DATE, ctx('vp-u'))).items[0];
+    const vp = (await staffDay(service, SCHOOL, DATE, ctx('vp-u'))).items[0];
     expect(vp).toMatchObject({ seenByMe: false, unseenCount: 2 });
-    const bystander = (await service.listDay(SCHOOL, DATE, ctx('third-u'))).items[0];
+    const bystander = (await staffDay(service, SCHOOL, DATE, ctx('third-u'))).items[0];
     expect(bystander).toMatchObject({ location: 'Main ground' });
     expect(bystander).not.toHaveProperty('unseenCount');
   });
@@ -162,10 +172,10 @@ describe('switch on', () => {
     await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1', 'stf-2', 'stf-3'] }, ctx('vp-u'));
     await service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('teacher-u'));
     unreadStaff.push('stf-2');
-    const vp = (await service.listDay(SCHOOL, DATE, ctx('vp-u'))).items[0];
+    const vp = (await staffDay(service, SCHOOL, DATE, ctx('vp-u'))).items[0];
     expect(vp).toMatchObject({ unseenCount: 1, unseenStaffIds: ['stf-3'], unknownCount: 1, unknownStaffIds: ['stf-2'] });
     unreadStaff.length = 0;
-    const later = (await service.listDay(SCHOOL, DATE, ctx('vp-u'))).items[0];
+    const later = (await staffDay(service, SCHOOL, DATE, ctx('vp-u'))).items[0];
     expect(later).toMatchObject({ unseenCount: 2, unseenStaffIds: ['stf-2', 'stf-3'] });
     expect(later).not.toHaveProperty('unknownCount');
     expect(later).not.toHaveProperty('unknownStaffIds');
@@ -182,7 +192,7 @@ describe('switch on', () => {
     const { service } = setup();
     await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1'] }, ctx('vp-u'));
     await service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('teacher-u'));
-    expect((await service.listDay(SCHOOL, DATE, ctx('vp-u'))).items[0].unseenCount).toBe(0);
+    expect((await staffDay(service, SCHOOL, DATE, ctx('vp-u'))).items[0].unseenCount).toBe(0);
     const again = await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1'], location: 'Hall' }, ctx('vp-u'));
     expect(again).toMatchObject({ unseenCount: 1, unseenStaffIds: ['stf-1'] });
   });
@@ -191,10 +201,10 @@ describe('switch on', () => {
     const { service } = setup();
     const first = await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { location: 'Hall', responsibleStaffIds: ['stf-1'], expectedHeadcount: 240 }, ctx('vp-u'));
     await service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('teacher-u'));
-    expect((await service.listDay(SCHOOL, DATE, ctx('teacher-u'))).items[0]).toMatchObject({ seenByMe: true, unseenCount: 0 });
+    expect((await staffDay(service, SCHOOL, DATE, ctx('teacher-u'))).items[0]).toMatchObject({ seenByMe: true, unseenCount: 0 });
     const again = await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { location: 'Hall', responsibleStaffIds: ['stf-1'], expectedHeadcount: 260 }, ctx('vp-u'));
     expect(again.changeStamp).not.toEqual(first.changeStamp);
-    expect((await service.listDay(SCHOOL, DATE, ctx('teacher-u'))).items[0]).toMatchObject({ seenByMe: false, unseenCount: 1, unseenStaffIds: ['stf-1'] });
+    expect((await staffDay(service, SCHOOL, DATE, ctx('teacher-u'))).items[0]).toMatchObject({ seenByMe: false, unseenCount: 1, unseenStaffIds: ['stf-1'] });
   });
 
   it('refuses an unknown event key and staff from another school', async () => {
@@ -210,5 +220,133 @@ describe('switch on', () => {
     await expect(service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1', 'stf-4'] }, ctx('vp-u')))
       .rejects.toMatchObject({ status: 400, response: { code: 'STAFF_NOT_FOUND', meta: { staffIds: ['stf-4'] } } });
     expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('family answer: the place only', () => {
+  beforeEach(flagOn);
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  const meeting: CalendarEvent = { eventType: 'conference_day', description: 'Family meeting', isAllDay: false, startTime: '15:00', audience: 'parents' };
+  const planning: CalendarEvent = { eventType: 'school_program', description: 'Staff planning', isAllDay: false, startTime: '08:00', audience: 'faculty' };
+  const parentsOnly: CalendarEvent = { eventType: 'school_program', description: 'Parents evening', isAllDay: false, startTime: '18:00', audience: 'parents' };
+  const events = [sports, meeting, planning, parentsOnly, holiday];
+  const keys = eventKeysFor(events);
+  const detail = (i: number, location: string) => ({
+    tenantId: TENANT, entityKey: CalendarEventKeys.detail(SCHOOL, DATE, keys[i]), entityType: 'CALENDAREVENTDETAIL',
+    schoolId: SCHOOL, date: DATE, eventKey: keys[i], location, responsibleStaffIds: ['stf-1'], expectedHeadcount: 31,
+  });
+  const rows = [detail(0, 'Main ground'), detail(1, 'Room 12'), detail(2, 'Staff room'), detail(3, 'Hall')];
+  const roles = { 'parent-u': ['Parent'], 'student-u': ['Student'], 'teacher-u': ['Teacher'] };
+
+  it('gives a parent the place of the events they already see, and nothing about staff, headcount or seen', async () => {
+    const { service } = setup({ events, rows, roles });
+    const res = await service.listDay(SCHOOL, DATE, ctx('parent-u'));
+    expect(res).toEqual({
+      schoolId: SCHOOL, date: DATE, view: 'family',
+      items: [
+        { eventKey: keys[0], date: DATE, eventType: 'school_program', isAllDay: false, startTime: '10:00', endTime: '13:00', location: 'Main ground' },
+        { eventKey: keys[3], date: DATE, eventType: 'school_program', isAllDay: false, startTime: '18:00', location: 'Hall' },
+      ],
+    });
+    expect(JSON.stringify(res)).not.toMatch(/stf-1|31|seen|Staff room|description|Parents evening/);
+  });
+
+  it('never gives the place of a meeting, even when the family is shown the event', async () => {
+    const { service } = setup({ events, rows, roles });
+    for (const user of ['parent-u', 'student-u']) {
+      const res = await service.listDay(SCHOOL, DATE, ctx(user));
+      expect(res.items.map((i) => i.eventKey)).not.toContain(keys[1]);
+      expect(JSON.stringify(res)).not.toContain('Room 12');
+    }
+  });
+
+  it('gives nothing for an event not shared with that viewer: a student does not get a parents-only event', async () => {
+    const { service } = setup({ events, rows, roles });
+    const res = await service.listDay(SCHOOL, DATE, ctx('student-u'));
+    expect(res.items.map((i) => i.eventKey)).toEqual([keys[0]]);
+  });
+
+  it('staff still get the full answer for the same day', async () => {
+    const { service } = setup({ events, rows, roles });
+    const res = await staffDay(service, SCHOOL, DATE, ctx('teacher-u'));
+    expect(res).not.toHaveProperty('view');
+    expect(res.items).toHaveLength(5);
+    expect(res.items[2]).toMatchObject({ location: 'Staff room', responsibleStaffIds: ['stf-1'] });
+  });
+});
+
+describe('responsible staff names', () => {
+  beforeEach(flagOn);
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it('names each responsible staff member, and leaves the name off one whose record could not be read', async () => {
+    const { service, unreadStaff } = setup({
+      staff: [staffRow('stf-1', 'teacher-u', SCHOOL, ['Monica', 'Jenkins']), staffRow('stf-2', 'other-u', SCHOOL, ['Ray', 'Ortiz'])],
+    });
+    await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1', 'stf-2'], expectedHeadcount: 31 }, ctx('vp-u'));
+    unreadStaff.push('stf-2');
+    const item = (await staffDay(service, SCHOOL, DATE, ctx('vp-u'))).items[0];
+    expect(item).toMatchObject({
+      responsibleStaff: [{ staffId: 'stf-1', name: 'Monica Jenkins' }, { staffId: 'stf-2' }],
+      unknownStaffIds: ['stf-2'],
+    });
+  });
+});
+
+describe('range read', () => {
+  beforeEach(flagOn);
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  const NEXT = '2026-12-24';
+  const LATER = '2027-01-20';
+  const fair: CalendarEvent = { eventType: 'school_program', description: 'Book fair', isAllDay: false, startTime: '09:00', audience: 'all' };
+  const [FAIR_KEY] = eventKeysFor([fair]);
+  const rows = (extra: any[] = []) => [
+    dayRow([fair], NEXT), dayRow([fair], LATER),
+    { tenantId: TENANT, entityKey: CalendarEventKeys.detail(SCHOOL, NEXT, FAIR_KEY), entityType: 'CALENDAREVENTDETAIL', schoolId: SCHOOL, date: NEXT, eventKey: FAIR_KEY, location: 'Library', responsibleStaffIds: ['stf-1'] },
+    ...extra,
+  ];
+
+  it('lists every day of the range in date order, each item with its date, in two key-range reads', async () => {
+    const { service, ddb } = setup({ rows: rows(), staff: [staffRow('stf-1', 'teacher-u', SCHOOL, ['Monica', 'Jenkins'])] });
+    const res = await staffRange(service, SCHOOL, DATE, '2026-12-30', ctx('vp-u'));
+    expect(res).toMatchObject({ schoolId: SCHOOL, from: DATE, to: '2026-12-30' });
+    expect(res.items.map((i) => [i.date, i.eventKey])).toEqual([[DATE, SPORTS_KEY], [DATE, eventKeysFor([sports, holiday])[1]], [NEXT, FAIR_KEY]]);
+    expect(res.items[2]).toMatchObject({ location: 'Library', responsibleStaff: [{ staffId: 'stf-1', name: 'Monica Jenkins' }] });
+    expect(ddb.queryKeyRange).toHaveBeenCalledTimes(2);
+    expect(ddb.getItem.mock.calls.filter(([, , k]: any[]) => String(k).includes('#DATE#'))).toHaveLength(0);
+  });
+
+  it('matches the day read item for item', async () => {
+    const { service } = setup({ rows: rows() });
+    const day = await staffDay(service, SCHOOL, NEXT, ctx('vp-u'));
+    const range = await staffRange(service, SCHOOL, NEXT, NEXT, ctx('vp-u'));
+    expect(range.items).toEqual(day.items.map((i) => ({ date: NEXT, ...i })));
+  });
+
+  it('takes up to 42 days and refuses longer, reversed or bad ranges with 400 CALENDAR_RANGE_INVALID', async () => {
+    const { service } = setup({ rows: rows() });
+    await expect(service.listRange(SCHOOL, '2026-12-01', '2027-01-11', ctx('vp-u'))).resolves.toBeDefined();
+    for (const [from, to] of [['2026-12-01', '2027-01-12'], [NEXT, DATE], [DATE, ''], [DATE, '2026-13-01']]) {
+      await expect(service.listRange(SCHOOL, from, to, ctx('vp-u'))).rejects.toMatchObject({ response: { code: 'CALENDAR_RANGE_INVALID' } });
+    }
+    await expect(service.listRange(SCHOOL, 'x', DATE, ctx('vp-u'))).rejects.toThrow(BadRequestException);
+  });
+
+  it('gives a family only the places, across the range', async () => {
+    const { service } = setup({ rows: rows(), roles: { 'parent-u': ['Parent'] } });
+    const res = await staffRange(service, SCHOOL, DATE, '2026-12-30', ctx('parent-u'));
+    expect(res).toEqual({
+      schoolId: SCHOOL, from: DATE, to: '2026-12-30', view: 'family',
+      items: [{ eventKey: FAIR_KEY, date: NEXT, eventType: 'school_program', isAllDay: false, startTime: '09:00', location: 'Library' }],
+    });
+  });
+
+  it('answers 404 while the switch is off, and refuses a caller with no role', async () => {
+    const { service } = setup({ rows: rows() });
+    await expect(service.listRange(SCHOOL, DATE, NEXT, ctx('stranger'))).rejects.toThrow(ForbiddenException);
+    delete process.env.CORE_FLAGS_JSON;
+    await expect(service.listRange(SCHOOL, DATE, NEXT, ctx('vp-u'))).rejects.toThrow(NotFoundException);
   });
 });
