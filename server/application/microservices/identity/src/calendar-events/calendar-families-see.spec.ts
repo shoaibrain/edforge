@@ -61,7 +61,12 @@ function table(seed: Array<Record<string, any>> = []) {
     getSystemClient: jest.fn(() => ({})),
     getTableName: () => 't',
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => structuredClone(rows.get(key) ?? null)),
-    putItem: jest.fn(async (_c: unknown, item: any) => put(item)),
+    putItem: jest.fn(async (_c: unknown, item: any, condition?: string) => {
+      if (condition === 'attribute_not_exists(entityKey)' && rows.has(item.entityKey)) {
+        throw Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' });
+      }
+      put(item);
+    }),
     deleteItem: jest.fn(async (_c: unknown, _t: string, key: string) => { rows.delete(key); }),
     updateItem: jest.fn(async (_c: unknown, _t: string, key: string, expr: string, values: any) => {
       const row = rows.get(key);

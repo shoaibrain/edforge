@@ -60,8 +60,9 @@ export function toEdFiEducationalEnvironment(status: AttendanceStatus): string {
 export function toEdFiAttendanceReason(
   status: AttendanceStatus,
   excuseReason?: string,
+  excusedLate?: boolean,
 ): string | undefined {
-  if ((status === 'excused' || status === 'absent') && excuseReason) return excuseReason;
+  if ((status === 'excused' || status === 'absent' || excusedLate) && excuseReason) return excuseReason;
   if (status === 'absent') return 'Unexcused';
   return undefined;
 }
@@ -69,10 +70,10 @@ export function toEdFiAttendanceReason(
 /**
  * Populate Ed-Fi descriptors on an entity
  */
-export function populateEdFiDescriptors(status: AttendanceStatus, excuseReason?: string) {
+export function populateEdFiDescriptors(status: AttendanceStatus, excuseReason?: string, excusedLate?: boolean) {
   return {
     attendanceEventCategory: toEdFiAttendanceCategory(status),
-    attendanceEventReason: toEdFiAttendanceReason(status, excuseReason),
+    attendanceEventReason: toEdFiAttendanceReason(status, excuseReason, excusedLate),
     educationalEnvironment: toEdFiEducationalEnvironment(status),
   };
 }

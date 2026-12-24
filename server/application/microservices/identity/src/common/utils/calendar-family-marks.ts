@@ -47,12 +47,12 @@ function newlyHides(before: readonly CalendarEvent[], after: readonly CalendarEv
  * already stored, work with it off, so it never traps stored data.
  */
 export async function assertMayHide(
-  tenantId: string,
+  context: { tenantId: string },
   before: readonly CalendarEvent[] | undefined,
   after: readonly CalendarEvent[],
 ): Promise<void> {
   if (!newlyHides(before ?? [], after)) return;
-  if (await academicFlagOn('acadCalendarFamilyVisibility', tenantId)) return;
+  if (await academicFlagOn('acadCalendarFamilyVisibility', context.tenantId)) return;
   throw new BadRequestException({
     code: 'CALENDAR_FAMILIES_SEE_OFF', errorCode: 'CALENDAR_FAMILIES_SEE_OFF',
     message: 'Hiding an event from families is not switched on',

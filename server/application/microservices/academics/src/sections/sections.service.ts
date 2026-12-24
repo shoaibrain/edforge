@@ -158,6 +158,11 @@ export class SectionsService {
       this.requireLocation(dto.schoolId, dto.locationId, identityCtx),
     ) - 1 : -1;
 
+    // Meeting periods other than the top-level one (#2573)
+    conditionalPromises.push(
+      this.requireMeetingPeriods(dto.schoolId, dto.meetings, [dto.classPeriodId], identityCtx),
+    );
+
     // Co-teachers (optional)
     const coTeacherStartIdx = conditionalPromises.length;
     if (dto.coTeacherIds && dto.coTeacherIds.length > 0) {
@@ -316,6 +321,17 @@ export class SectionsService {
       throw new NotFoundException({ code: 'CLASS_PERIOD_NOT_FOUND', message: `Class period ${classPeriodId} not found` });
     }
     return period;
+  }
+
+  /** #2573 — every period a meeting names, except those in `checked`, must exist; each is read once. */
+  private async requireMeetingPeriods(
+    schoolId: string,
+    meetings: ReadonlyArray<{ classPeriodId: string }> | undefined,
+    checked: ReadonlyArray<string | undefined>,
+    context: Parameters<IdentityClientService['getClassPeriod']>[2],
+  ): Promise<void> {
+    const ids = new Set((meetings ?? []).map((m) => m.classPeriodId).filter((id) => id && !checked.includes(id)));
+    await Promise.all([...ids].map((id) => this.requireClassPeriod(schoolId, id, context)));
   }
 
   private async requireLocation(
@@ -787,6 +803,12 @@ export class SectionsService {
       );
       newPeriodName = period.classPeriodName;
     }
+    // #2573 — and every period a meeting newly names.
+    await this.requireMeetingPeriods(
+      schoolId, dto.meetings,
+      [dto.classPeriodId, existing.classPeriodId, ...(existing.meetings ?? []).map((m) => m.classPeriodId)],
+      { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
+    );
 
     // Resolve location room number when location changes
     let newLocationRoomNumber: string | undefined;

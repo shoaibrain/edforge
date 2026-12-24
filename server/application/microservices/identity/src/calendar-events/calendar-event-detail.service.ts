@@ -98,7 +98,7 @@ export class CalendarEventDetailService {
       audience: dto.audience === 'staff' ? 'faculty' : 'all',
       ...(dto.familiesSee === false && dto.audience !== 'staff' && { familiesSee: false }),
     };
-    await assertMayHide(context.tenantId, [], [event]);
+    await assertMayHide(context, [], [event]);
     const now = new Date().toISOString();
     const dayKey = CalendarDateKeyBuilder.calendarDate(schoolId, dto.date);
     let updated: CalendarDate | undefined;

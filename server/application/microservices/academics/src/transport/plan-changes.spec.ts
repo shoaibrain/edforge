@@ -219,7 +219,7 @@ describe('reads', () => {
     };
     const scope: any = { resolveScope: jest.fn().mockResolvedValue(parentScope), checkStudentInScope: jest.fn().mockResolvedValue(true) };
     const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(TZ) };
-    return { service: new BusTrackingService(ddb, scope, {} as any, identity, {} as any), ddb };
+    return { service: new BusTrackingService(ddb, scope, {} as any, identity, {} as any, {} as any), ddb };
   }
 
   it('the student bus view lists the trips from today on the child is not riding', async () => {
@@ -241,17 +241,17 @@ describe('reads', () => {
     expect(ddb.query).not.toHaveBeenCalled();
   });
 
-  function ridersFor(plan: unknown[]) {
+  function ridersFor(plan: Array<{ date: string } & Record<string, unknown>>, timeZone: string | null = TZ) {
     const rider = { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-09-01' };
     const other = { ...rider, studentId: 'dddddddd-0000-4000-8000-000000000002' };
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
       getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === route.entityKey ? route : null)),
-      query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: prefix.startsWith('TRANSPORT_PLAN_ROUTE#') ? plan : prefix.startsWith('TRANSPORT_RIDER#') ? [rider, other] : [], hasMore: false })),
+      query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: prefix.startsWith('TRANSPORT_PLAN_ROUTE#') ? plan.filter((row) => prefix === PlanKeys.routeDayPrefix(SCHOOL, ROUTE, row.date)) : prefix.startsWith('TRANSPORT_RIDER#') ? [rider, other] : [], hasMore: false })),
     };
     const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: 'Principal' }), checkStudentInScope: jest.fn().mockResolvedValue(true) };
-    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(TZ) };
+    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(timeZone) };
     return { service: new TransportService(ddb, scope, {} as any, identity, {} as any, {} as any), ddb };
   }
 
@@ -269,5 +269,42 @@ describe('reads', () => {
     const { service } = ridersFor([]);
     const { items } = await service.riders(SCHOOL, ROUTE, staffCtx);
     expect(items[0]).not.toHaveProperty('notRiding');
+  });
+
+  describe('the route riders read for a date', () => {
+    const LATER = addIsoDays(TODAY, 3);
+    const OTHER = 'dddddddd-0000-4000-8000-000000000002';
+    const plan = [
+      { studentId: STUDENT, changeId, date: TODAY, directions: ['to_school'], by },
+      { studentId: OTHER, changeId, date: LATER, directions: ['from_school'], by },
+    ];
+    const todays = [[{ changeId, direction: 'to_school', date: TODAY, by }], []];
+    const laters = [[], [{ changeId, direction: 'from_school', date: LATER, by }]];
+    const dated = () => flags({ acadTransport: 'on', acadTransportPlanChanges: 'on', acadTransportRiderDays: 'on' });
+    const notRiding = async (query: { date?: string }, timeZone: string | null = TZ) =>
+      (await ridersFor(plan, timeZone).service.riders(SCHOOL, ROUTE, staffCtx, query)).items.map((r) => r.notRiding);
+
+    it("shows that date's changes and not today's", async () => {
+      dated();
+      expect(await notRiding({ date: LATER })).toEqual(laters);
+      expect(await notRiding({ date: addIsoDays(TODAY, 1) })).toEqual([[], []]);
+    });
+
+    it("shows only today's changes when no date is given", async () => {
+      dated();
+      expect(await notRiding({})).toEqual(todays);
+    });
+
+    it('needs no time zone for a given date, and leaves notRiding out without one', async () => {
+      dated();
+      expect(await notRiding({ date: LATER }, null)).toEqual(laters);
+      expect(await notRiding({}, null)).toEqual([undefined, undefined]);
+    });
+
+    it('has no notRiding while the plan changes switch is off', async () => {
+      flags({ acadTransport: 'on', acadTransportRiderDays: 'on' });
+      const { items } = await ridersFor(plan).service.riders(SCHOOL, ROUTE, staffCtx, { date: LATER });
+      expect(items[0]).not.toHaveProperty('notRiding');
+    });
   });
 });
