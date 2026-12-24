@@ -61,7 +61,7 @@ export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHoste
  * fee reminder leaves only when a person sends one.
  */
 export const OWN_KEY_SWITCHES: Readonly<Record<string, readonly string[]>> = {
-  academics: ['acadSchoolSearch', 'acadSmsWallet', 'acadResidenceRoomRules', 'acadTransportTripEvents', 'acadTransportPlanChanges', 'acadIncidents', 'acadTestSinkPush'],
+  academics: ['acadSchoolSearch', 'acadSmsWallet', 'acadResidenceRoomRules', 'acadTransportTripEvents', 'acadTransportPlanChanges', 'acadIncidents', 'acadHealthRoom', 'acadTestSinkPush'],
   identity: ['acadSchoolSearch', 'acadTestSinkEmail'],
 };
 

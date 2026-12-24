@@ -111,6 +111,7 @@ import { ResidentialWardensService } from '../residential/residential-wardens.se
 import { CollectorsController, GateCollectorsController } from '../collectors/collectors.controller';
 import { IncidentsModule } from '../incidents/incidents.module';
 import { IncidentsService } from '../incidents/incidents.service';
+import { HealthRoomModule } from '../health-room/health-room.module';
 import { RESIDENCE_WARDEN_AUTHORITY } from '../common/decorators/residence-warden-access.decorator';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
@@ -180,6 +181,7 @@ import { AcademicsSearchModule } from '../search/search.module';
 import { AcademicsSearchService } from '../search/search.service';
 import { SectionsService } from '../sections/sections.service';
 import { PeopleTagsModule } from '../people-tags/people-tags.module';
+import { WatchListModule } from '../watch-list/watch-list.module';
 import { ResidentialModule } from '../residential/residential.module';
 import { FamiliesService } from '../families/families.service';
 import { FamilySearchService } from '../families/family-search';
@@ -265,6 +267,9 @@ const consumerModules = [
   // #1948 — tags and saved groups; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: PeopleTagsModule, name: 'PeopleTagsModule' },
+  // #2499 — the counselor's watch list; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: WatchListModule, name: 'WatchListModule' },
   // ACAD-S8 — curriculum standards; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: StandardsModule, name: 'StandardsModule' },
@@ -319,6 +324,9 @@ const consumerModules = [
   // #2419 — incidents; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: IncidentsModule, name: 'IncidentsModule' },
+  // #2384 — health room; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: HealthRoomModule, name: 'HealthRoomModule' },
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
@@ -439,6 +447,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'BoardExamsModule' &&
         m.name !== 'FamiliesModule' &&
         m.name !== 'PeopleTagsModule' &&
+        m.name !== 'WatchListModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
         m.name !== 'DiaryModule' &&
@@ -457,6 +466,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'StudentLeaveModule' &&
         m.name !== 'CollectorsModule' &&
         m.name !== 'IncidentsModule' &&
+        m.name !== 'HealthRoomModule' &&
         m.name !== 'ResidentialModule' &&
         m.name !== 'ExamSetupPreviewModule',
     );
