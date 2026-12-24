@@ -363,3 +363,8 @@ describe('InvoicesService.bulkPreview — grade applicability (#477)', () => {
     expect(preview.eligibleCount).toBe(generated.generated);
   });
 });
+
+// Finance switches refuse when the flag store has never been read; these specs run on an empty, known store.
+const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });

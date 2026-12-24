@@ -1,4 +1,4 @@
-import { presenceBand, visibleUsers, type SchoolMember } from './presence';
+import { activityBand, presenceBand, visibleUsers, type SchoolMember } from './presence';
 
 const NOW = Date.parse('2026-12-15T10:00:00.000Z');
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
@@ -16,6 +16,34 @@ describe('presenceBand', () => {
     [ago(8 * DAY), 'older'],
   ])('%s -> %s', (seen, band) => {
     expect(presenceBand(seen, NOW)).toBe(band);
+  });
+});
+
+describe('activityBand', () => {
+  it.each([
+    [undefined, 'earlier'],
+    ['not-a-date', 'earlier'],
+    [ago(MIN), 'now'],
+    [ago(2 * MIN + 59_000), 'now'],
+    [ago(3 * MIN), 'today'],
+    [ago(9 * 60 * MIN), 'today'],
+    [ago(11 * 60 * MIN), 'yesterday'],
+    [ago(DAY + 9 * 60 * MIN), 'yesterday'],
+    [ago(DAY + 11 * 60 * MIN), 'earlier'],
+  ])('UTC: %s -> %s', (seen, band) => {
+    expect(activityBand(seen, NOW)).toBe(band);
+  });
+
+  it('days are the school\'s calendar days, not UTC days', () => {
+    const now = Date.parse('2026-12-15T20:00:00.000Z');
+    const seen = '2026-12-15T17:00:00.000Z';
+    expect(activityBand(seen, now)).toBe('today');
+    expect(activityBand(seen, now, 'Asia/Kathmandu')).toBe('yesterday');
+    expect(activityBand('2026-12-15T19:00:00.000Z', now, 'Asia/Kathmandu')).toBe('today');
+  });
+
+  it('an unknown zone reads as UTC', () => {
+    expect(activityBand(ago(11 * 60 * MIN), NOW, 'Not/AZone')).toBe('yesterday');
   });
 });
 
@@ -146,6 +174,12 @@ describe('UsersService.presence', () => {
     return new (UsersService as any)(ddb, {}, {}, {}, {}, {}, {}) as UsersService;
   };
   const ctx = (userId: string) => ({ tenantId: T, userId, jwtToken: 'j' }) as never;
+  const savedFlags = process.env.CORE_FLAGS_JSON;
+  beforeEach(() => { process.env.CORE_FLAGS_JSON = '{}'; });
+  afterAll(() => {
+    if (savedFlags === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = savedFlags;
+  });
 
   it('an admin sees every other user, with exact lastSeenAt and a band', async () => {
     const out = await svc().presence(ctx('admin'), true);
@@ -205,5 +239,79 @@ describe('UsersService.presence', () => {
   it('a parent sees no one', async () => {
     const out = await svc().presence(ctx('parent'), false);
     expect(out.items).toEqual([]);
+  });
+
+  describe('acadCoarseActivity', () => {
+    const flagOn = (tenantId = T) => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [`acadCoarseActivity@tenant:${tenantId}`]: 'on' } });
+    };
+    const word = (userId: string, timeZone?: string) => activityBand(users.find((u) => u.userId === userId)!.lastSeenAt, Date.now(), timeZone);
+    const withTimeZone = (timeZone?: string) => {
+      const s = svc() as unknown as { dynamoDBClient: Record<string, unknown> };
+      s.dynamoDBClient.getItem = jest.fn().mockResolvedValue(timeZone ? { regional: { defaultTimezone: timeZone } } : undefined);
+      return s as unknown as UsersService;
+    };
+
+    it('off: no activityBand, and the caller\'s own row never appears', async () => {
+      const out = await svc().presence(ctx('teacher-a'), false, ['principal', 'teacher-a']);
+      expect(out.items).toEqual([{ userId: 'principal', band: 'today', coarse: true }]);
+      const admin = await svc().presence(ctx('admin'), true);
+      expect(admin.items.some((i) => 'activityBand' in i)).toBe(false);
+      expect(admin.items.some((i) => i.userId === 'admin')).toBe(false);
+    });
+
+    it('on for another tenant only: unchanged here', async () => {
+      flagOn('other-tenant');
+      const out = await svc().presence(ctx('teacher-a'), false);
+      expect(out.items.some((i) => 'activityBand' in i)).toBe(false);
+    });
+
+    it('a peer gets the activity word and still no lastSeenAt', async () => {
+      flagOn();
+      const out = await withTimeZone('Asia/Kathmandu').presence(ctx('teacher-a'), false);
+      expect(out.items.map((i) => i.userId).sort()).toEqual(['accountant', 'principal', 'vp']);
+      for (const item of out.items) expect('lastSeenAt' in item).toBe(false);
+      expect(out.items.find((i) => i.userId === 'principal')).toEqual({ userId: 'principal', band: 'today', coarse: true, activityBand: word('principal', 'Asia/Kathmandu') });
+      expect(out.items.find((i) => i.userId === 'accountant')).toEqual({ userId: 'accountant', band: 'never', coarse: true, activityBand: 'earlier' });
+    });
+
+    it('a principal, a vice principal and the tenant admin keep lastSeenAt and also get the word', async () => {
+      flagOn();
+      for (const [who, isAdmin] of [['principal', false], ['vp', false], ['admin', true]] as const) {
+        const out = await withTimeZone().presence(ctx(who), isAdmin);
+        const ta = out.items.find((i) => i.userId === 'teacher-a');
+        expect(typeof ta?.lastSeenAt).toBe('string');
+        expect(ta?.activityBand).toBe('now');
+        expect(ta?.coarse).toBeUndefined();
+        const hiddenTeacher = out.items.find((i) => i.userId === 'teacher-b');
+        expect(hiddenTeacher?.activityBand).toBe(word('teacher-b'));
+      }
+    });
+
+    it('a person asking for their own id gets their own exact lastSeenAt', async () => {
+      flagOn();
+      const teacher = await withTimeZone().presence(ctx('teacher-a'), false, ['teacher-a', 'principal']);
+      expect(teacher.items.find((i) => i.userId === 'teacher-a')).toEqual({
+        userId: 'teacher-a', lastSeenAt: users.find((u) => u.userId === 'teacher-a')!.lastSeenAt, band: 'today', activityBand: 'now',
+      });
+      expect('lastSeenAt' in teacher.items.find((i) => i.userId === 'principal')!).toBe(false);
+      const parent = await withTimeZone().presence(ctx('parent'), false, ['parent', 'teacher-a']);
+      expect(parent.items).toEqual([{ userId: 'parent', lastSeenAt: users.find((u) => u.userId === 'parent')!.lastSeenAt, band: 'today', activityBand: word('parent') }]);
+      const admin = await withTimeZone().presence(ctx('admin'), true, ['admin']);
+      expect(admin.items).toEqual([expect.objectContaining({ userId: 'admin', lastSeenAt: expect.any(String) })]);
+    });
+
+    it('a parent not asking for themselves still sees no one', async () => {
+      flagOn();
+      expect((await withTimeZone().presence(ctx('parent'), false)).items).toEqual([]);
+    });
+
+    it('a timezone read failure falls back to UTC instead of failing the read', async () => {
+      flagOn();
+      const s = svc() as unknown as { dynamoDBClient: Record<string, unknown> };
+      s.dynamoDBClient.getItem = jest.fn().mockRejectedValue(new Error('boom'));
+      const out = await (s as unknown as UsersService).presence(ctx('teacher-a'), false);
+      expect(out.items.find((i) => i.userId === 'principal')?.activityBand).toBe(word('principal'));
+    });
   });
 });
