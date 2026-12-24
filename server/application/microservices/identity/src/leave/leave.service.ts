@@ -388,6 +388,10 @@ export class LeaveService {
       ? await this.resolveSubstitute(client, approveDto.substituteStaffId, staffId, leave.schoolId, context)
       : undefined;
 
+    // A TenantAdmin may approve their own leave; the record says nobody else did.
+    const own = context.globalRole === 'TenantAdmin'
+      && (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId)))?.userId === context.userId;
+
     const now = new Date().toISOString();
 
     const updatedLeave = await this.dynamoDBClient.updateItem<Leave>(
@@ -395,6 +399,7 @@ export class LeaveService {
       context.tenantId,
       LeaveKeyBuilder.leave(staffId, leaveId),
       'SET #status = :status, approvedBy = :approvedBy, approvedAt = :approvedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+        (own ? ', noSecondPerson = :noSecondPerson' : '') +
         (substitute ? ', substituteStaffId = :substituteStaffId, substituteStaffName = :substituteStaffName' : ''),
       {
         ':status': 'approved',
@@ -403,6 +408,7 @@ export class LeaveService {
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+        ...(own && { ':noSecondPerson': true }),
         ...(substitute && { ':substituteStaffId': substitute.staffId, ':substituteStaffName': substitute.name }),
       },
       undefined,
