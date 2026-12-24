@@ -399,7 +399,9 @@ export class GuardianFormsService {
    */
   async unanswered(schoolId: string, formId: string, context: RequestContext): Promise<{ form: GuardianFormEntity; today: string; students: Student[] }> {
     await this.assertOn(context);
-    await this.requireManager(schoolId, context);
+    if ((await this.callerFor(schoolId, context)).kind !== 'manager') {
+      throw new ForbiddenException({ code: 'FORM_MANAGERS_ONLY', message: 'Only school leaders and office staff write guardian forms' });
+    }
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const form = await this.load(client, schoolId, formId, context);
     const today = await this.today(context);
