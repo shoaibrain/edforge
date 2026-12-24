@@ -123,6 +123,7 @@ export const ACADEMIC_FLAGS = {
   acadClassroomStream: 'academics',
   acadLessonPlan: 'academics',
   acadIncidents: 'academics',
+  acadHealthRoom: 'academics',
   acadCounselorFollowUps: 'academics',
   acadWatchList: 'academics',
   acadSchoolSearch: 'academics',
@@ -204,6 +205,7 @@ export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadTransportPlanChanges',
   'acadTransportTripEvents',
   'acadIncidents',
+  'acadHealthRoom',
 ]);
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;

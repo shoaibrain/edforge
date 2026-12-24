@@ -107,6 +107,7 @@ import { StaffIdCardsService } from '../issued-documents/staff-id-cards.service'
 import { StudentLeaveModule } from '../student-leave/student-leave.module';
 import { IncidentsModule } from '../incidents/incidents.module';
 import { IncidentsService } from '../incidents/incidents.service';
+import { HealthRoomModule } from '../health-room/health-room.module';
 import { ResidentialWardensService } from '../residential/residential-wardens.service';
 import { RESIDENCE_WARDEN_AUTHORITY } from '../common/decorators/residence-warden-access.decorator';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
@@ -317,6 +318,9 @@ const consumerModules = [
   // #2419 — incidents; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: IncidentsModule, name: 'IncidentsModule' },
+  // #2384 — health room; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: HealthRoomModule, name: 'HealthRoomModule' },
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
@@ -455,6 +459,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'IssuedDocumentsModule' &&
         m.name !== 'StudentLeaveModule' &&
         m.name !== 'IncidentsModule' &&
+        m.name !== 'HealthRoomModule' &&
         m.name !== 'ResidentialModule' &&
         m.name !== 'ExamSetupPreviewModule',
     );
