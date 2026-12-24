@@ -1,5 +1,5 @@
 import { documentKey, newOutboxItem, thumbnailKey } from '@app/common-utils';
-import { COLLECTOR_PHOTO_CHECK, CollectorPhotoRetention, type CollectorPhotoCheck } from './collector-photo-retention';
+import { COLLECTOR_PHOTO_CHECK, CollectorPhotoRetention, photoCheckItem, type CollectorPhotoCheck } from './collector-photo-retention';
 
 const TENANT = '11111111-0000-4000-8000-000000000001';
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -109,6 +109,15 @@ describe('collector photo retention (30 days)', () => {
     const { run, s3 } = setup({ rows: [{ ...removed, photoKey: OTHERS[1] }] });
     await run();
     expect(s3.keys()).toEqual(OTHERS);
+  });
+
+  it('a check that runs earlier on the day the photo is due schedules another, not itself', async () => {
+    const current = photoCheckItem(TENANT, { schoolId: SCHOOL, studentId: CHILD, photoUploadId: PHOTO }, new Date('2027-01-05T10:00:00.000Z'));
+    const { ddb, audit, s3, puts } = setup({ rows: [collector({ isActive: false, updatedAt: '2026-12-06T15:00:00.000Z' })] });
+    await new CollectorPhotoRetention(ddb, audit, s3 as never, () => new Date('2027-01-05T10:00:00.000Z')).handle(current);
+    expect(puts).toHaveLength(1);
+    expect(puts[0].nextAttemptAt).toBe('2027-01-05T15:00:00.000Z');
+    expect(puts[0].entityKey).not.toBe(current.entityKey);
   });
 
   it('a failed delete is tried again, and never drops the schedule', async () => {

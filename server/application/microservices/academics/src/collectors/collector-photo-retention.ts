@@ -33,10 +33,10 @@ interface PhotoHolder {
   photoVersion?: string;
 }
 
-/** The outbox item that looks at one collector photo at `dueAt`; one per photo and day. */
+/** The outbox item that looks at one collector photo at `dueAt`. Keyed by the full time: a check due later the same day must not collide with the one being handled. */
 export function photoCheckItem(tenantId: string, payload: CollectorPhotoCheck, dueAt: Date): OutboxItem<CollectorPhotoCheck> & { ttl: number } {
   const at = dueAt.toISOString();
-  const item = newOutboxItem<CollectorPhotoCheck>(tenantId, COLLECTOR_PHOTO_CHECK, payload, new Date(), `collector-photo:${payload.photoUploadId}:${at.slice(0, 10)}`);
+  const item = newOutboxItem<CollectorPhotoCheck>(tenantId, COLLECTOR_PHOTO_CHECK, payload, new Date(), `collector-photo:${payload.photoUploadId}:${at}`);
   return { ...item, nextAttemptAt: at, gsi15sk: at, ttl: Math.floor(dueAt.getTime() / 1000) + COLLECTOR_PHOTO_KEEP_DAYS * 86_400 };
 }
 
