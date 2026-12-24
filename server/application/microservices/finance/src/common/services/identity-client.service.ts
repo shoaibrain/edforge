@@ -1265,6 +1265,61 @@ export class IdentityClientService {
     }
   }
 
+  /**
+   * #2365 — each student's class section letter in one academic year
+   * (academics `include=classSection`, flag `acadStudentClassSection` there),
+   * for the whole school. Null when it cannot be read in full or the caller's
+   * academics scope is not school-wide: a partial roster would place students
+   * under "no section" without saying so.
+   */
+  async getStudentClassSections(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<Map<string, string> | null> {
+    if (!(await this.hasSchoolWideStudentScope(schoolId, context))) return null;
+    const sections = new Map<string, string>();
+    try {
+      const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+      let cursor: string | undefined;
+      for (let page = 0; ; page++) {
+        if (page >= STUDENT_ROSTER_MAX_PAGES) {
+          throw new Error(`roster still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
+        }
+        const response = await this.httpClient.get<{
+          items: Array<{ studentId: string; classSection?: string }>;
+          hasMore?: boolean;
+          lastEvaluatedKey?: string;
+          partial?: boolean;
+        }>(
+          `${academicsUrl}/academics/students`,
+          {
+            params: {
+              schoolId, limit: DIRECTORY_PAGE_LIMIT, include: 'classSection', academicYearId,
+              ...(cursor && { cursor }),
+            },
+          },
+          { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+        );
+        if (response.data?.partial) throw new Error('academics returned a partial roster');
+        for (const s of response.data?.items ?? []) {
+          const label = s.classSection?.trim();
+          if (s.studentId && label) sections.set(s.studentId, label);
+        }
+        if (!response.data?.hasMore) break;
+        cursor = response.data.lastEvaluatedKey;
+        if (!cursor) throw new Error('academics reported more students but returned no cursor');
+      }
+    } catch (error) {
+      this.logger.warn(
+        `getStudentClassSections: failed schoolId=${schoolId}; the by-section breakdown is left out. ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+    return sections;
+  }
+
   async getStudentGradesBySchool(
     schoolId: string,
     context: RequestContext,
