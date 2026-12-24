@@ -17,6 +17,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -24,7 +25,8 @@ import type { ResolveSchoolDayDto } from '@aibrains/shared-types';
 import { expectedAbsenceStanding, measureAbsence } from './absence-measure';
 import { DayStateKeys, seedDayState, type DayState } from '../attendance-day/day-state';
 import { planSchoolDayResolution } from './school-day-resolution';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { bareAbsences, dayKey, followUpItems, sortFollowUps, FOLLOW_UP_DAYS_DEFAULT, FOLLOW_UP_DAYS_MAX, FOLLOW_UP_ROLES, type FollowUpItem, type FollowUpsResponse } from './follow-ups';
 import { decodeKey, encodeKey, localIsoDate, queryEveryPage, academicFlagOn } from '@app/common-utils';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -71,6 +73,7 @@ import {
   expectedDatesFor,
   resolveAttendanceMembership,
   type MembershipSpan,
+  STUDENT_LEAVE_MAX_DAYS,
 } from '@aibrains/shared-types';
 import {
   attendanceEntityToDto,
@@ -1300,6 +1303,131 @@ export class AttendanceService {
       if (earlier && out(earlier.status)) back.add(studentId);
     }
     return { date: today, recorded, partial, absent, back };
+  }
+
+  /**
+   * #2393 — the counselor's follow-ups: students with an absence over the
+   * last school days that nothing explains. Counselor and Principal only.
+   * Off (404) until `acadCounselorFollowUps` is on.
+   */
+  async getFollowUps(
+    schoolId: string,
+    days: number | undefined,
+    page: { limit: number; offset: number },
+    context: RequestContext,
+  ): Promise<FollowUpsResponse> {
+    if (!(await academicFlagOn('acadCounselorFollowUps', context.tenantId))) {
+      throw new NotFoundException({ code: 'FOLLOW_UPS_DISABLED', message: 'Follow-ups are not turned on for this school', meta: { flag: 'acadCounselorFollowUps' } });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!FOLLOW_UP_ROLES.has(scope.role ?? '')) {
+      throw new ForbiddenException({ code: 'FOLLOW_UPS_NOT_ALLOWED', message: 'Follow-ups are for the counselor and the principal' });
+    }
+    const window = Math.min(Math.max(Math.trunc(days ?? FOLLOW_UP_DAYS_DEFAULT) || FOLLOW_UP_DAYS_DEFAULT, 1), FOLLOW_UP_DAYS_MAX);
+    const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null;
+    const today = localIsoDate(timeZone);
+    // Wide enough that a long holiday still leaves `window` school days to find.
+    const from = addDaysUTC(today, -(FOLLOW_UP_DAYS_MAX * 7));
+    const yearId = await this.yearForDate(schoolId, today, context);
+    const dates = yearId ? await this.instructionalDatesThroughToday(schoolId, yearId, from, today, context) : null;
+    if (!yearId || !dates) {
+      throw new ServiceUnavailableException({ code: 'FOLLOW_UPS_CALENDAR_UNAVAILABLE', message: 'The school calendar could not be read, so the school days are not known' });
+    }
+    const schoolDays = [...dates].sort().slice(-window);
+    const sources = { absences: 'available', referrals: 'not_recorded', selfRequests: 'not_recorded' } as const;
+    const empty: FollowUpsResponse = { schoolId, date: today, schoolDays, items: [], total: 0, hasMore: false, sources };
+    if (schoolDays.length === 0) return empty;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const members = await this.yearMembers(client, schoolId, yearId, context);
+    if (members.size === 0) return empty;
+    const { byStudent, partial: dayPartial } = await this.schoolDayRecords(client, schoolId, schoolDays, members, context);
+    let partial = dayPartial;
+    const bare = bareAbsences(schoolDays, members, byStudent);
+
+    const [marks, leave] = await Promise.all([
+      this.explainedByMarks(client, bare, context),
+      this.explainedByLeave(client, schoolId, schoolDays, context),
+    ]);
+    partial = partial || marks.partial || leave.partial;
+    const unexplained = new Set(bare.map((b) => dayKey(b.studentId, b.date)).filter((k) => !marks.explained.has(k) && !leave.explained.has(k)));
+    const found = followUpItems(schoolDays, today, members, byStudent, unexplained);
+    const names = await this.resolveStudentNames(client, context.tenantId, found.map((f) => f.studentId));
+    const items: FollowUpItem[] = sortFollowUps(found.map((f) => ({ ...f, studentName: names.get(f.studentId) || 'Unknown Student' })));
+    const top = items.slice(page.offset, page.offset + page.limit);
+    const next = page.offset + top.length;
+    return {
+      ...empty,
+      items: top,
+      total: items.length,
+      hasMore: next < items.length,
+      ...(next < items.length && { lastEvaluatedKey: encodeKey({ offset: next }) }),
+      ...(partial && { partial: true as const }),
+    };
+  }
+
+  /** A section mark of the day with a reason or a note explains the absence. */
+  private async explainedByMarks(
+    client: DynamoDBDocumentClient, bare: Array<{ studentId: string; date: string }>, context: RequestContext,
+  ): Promise<{ explained: Set<string>; partial: boolean }> {
+    const explained = new Set<string>();
+    let partial = false;
+    const BATCH = 10;
+    for (let i = 0; i < bare.length; i += BATCH) {
+      await Promise.all(bare.slice(i, i + BATCH).map(async ({ studentId, date }) => {
+        try {
+          const marks = await queryEveryPage<SectionAttendance>(async (startKey, limit) => {
+            const page = await this.dynamoDBClient.queryGSI<SectionAttendance>(
+              client, 'GSI2', GSIKeyBuilder.attendanceStudent(context.tenantId, studentId), `SEC_ATTEND#${date}#`, 'begins_with',
+              undefined, undefined, undefined, limit, true, startKey,
+            );
+            return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+          });
+          if (marks.some((m) => !!m.reason?.trim() || !!m.note?.trim())) explained.add(dayKey(studentId, date));
+        } catch (err) {
+          this.logger.warn(`follow-ups: section marks unreadable for date=${date}: ${err}`);
+          partial = true;
+        }
+      }));
+    }
+    return { explained, partial };
+  }
+
+  /** Leave asked or approved for the day explains the absence (#1778); only read while student leave is on. */
+  private async explainedByLeave(
+    client: DynamoDBDocumentClient, schoolId: string, schoolDays: string[], context: RequestContext,
+  ): Promise<{ explained: Set<string>; partial: boolean }> {
+    const explained = new Set<string>();
+    if (!(await academicFlagOn('acadStudentLeave', context.tenantId))) return { explained, partial: false };
+    const first = schoolDays[0];
+    const last = schoolDays[schoolDays.length - 1];
+    try {
+      // A request is keyed by its first day and lasts at most STUDENT_LEAVE_MAX_DAYS.
+      const rows = await queryEveryPage<{ entityType: string; schoolId: string; studentId: string; fromDate: string; toDate: string; status: string; isActive?: boolean }>(async (startKey, limit) => {
+        const r = await client.send(new QueryCommand({
+          TableName: this.dynamoDBClient.getTableName(),
+          IndexName: 'GSI1',
+          KeyConditionExpression: 'gsi1pk = :pk AND gsi1sk BETWEEN :lo AND :hi',
+          ExpressionAttributeValues: {
+            ':pk': GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+            ':lo': GSIKeyBuilder.entitySort('STUDENT_LEAVE', addDaysUTC(first, -(STUDENT_LEAVE_MAX_DAYS - 1))),
+            ':hi': GSIKeyBuilder.entitySort('STUDENT_LEAVE', `${last}~`),
+          },
+          Limit: limit,
+          ExclusiveStartKey: startKey,
+        }));
+        return { items: (r.Items ?? []) as never[], lastEvaluatedKey: r.LastEvaluatedKey };
+      });
+      for (const l of rows) {
+        if (l.entityType !== 'STUDENT_LEAVE' || l.isActive === false || l.schoolId !== schoolId) continue;
+        if (l.status !== 'pending' && l.status !== 'approved') continue;
+        for (const d of schoolDays) if (l.fromDate <= d && d <= l.toDate) explained.add(dayKey(l.studentId, d));
+      }
+      return { explained, partial: false };
+    } catch (err) {
+      this.logger.warn(`follow-ups: leave requests unreadable for ${schoolId}: ${err}`);
+      return { explained, partial: true };
+    }
   }
 
   /**

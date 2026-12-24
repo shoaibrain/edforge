@@ -152,6 +152,7 @@ import {
   recordDocumentQuerySchema,
   addStaffDocumentSchema,
   addSchoolDocumentSchema,
+  addVehicleDocumentSchema,
   expiringDocumentsQuerySchema,
   bulkGradeSheetsSchema,
   issueDocumentSchema,
@@ -161,6 +162,7 @@ import {
   staffIdCardsQuerySchema,
   admitCardsQuerySchema,
   seatPlanQuerySchema,
+  examRoutineQuerySchema,
   invigilationRosterQuerySchema,
   reissueDocumentSchema,
   revokeDocumentSchema,
@@ -417,6 +419,7 @@ export class MatchStudentDocumentsDtoZ extends createZodDto(matchStudentDocument
 export class RecordDocumentQueryDtoZ extends createZodDto(recordDocumentQuerySchema) {}
 export class AddStaffDocumentDtoZ extends createZodDto(addStaffDocumentSchema) {}
 export class AddSchoolDocumentDtoZ extends createZodDto(addSchoolDocumentSchema) {}
+export class AddVehicleDocumentDtoZ extends createZodDto(addVehicleDocumentSchema) {}
 export class ExpiringDocumentsQueryDtoZ extends createZodDto(expiringDocumentsQuerySchema) {}
 export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySchema) {}
 export class BulkGradeSheetsDtoZ extends createZodDto(bulkGradeSheetsSchema) {}
@@ -426,6 +429,7 @@ export class ClassGradeSheetsQueryDtoZ extends createZodDto(classGradeSheetsQuer
 export class StaffIdCardsQueryDtoZ extends createZodDto(staffIdCardsQuerySchema) {}
 export class AdmitCardsQueryDtoZ extends createZodDto(admitCardsQuerySchema) {}
 export class SeatPlanQueryDtoZ extends createZodDto(seatPlanQuerySchema) {}
+export class ExamRoutineQueryDtoZ extends createZodDto(examRoutineQuerySchema) {}
 export class InvigilationRosterQueryDtoZ extends createZodDto(invigilationRosterQuerySchema) {}
 export class ReissueDocumentDtoZ extends createZodDto(reissueDocumentSchema) {}
 export class RevokeDocumentDtoZ extends createZodDto(revokeDocumentSchema) {}
