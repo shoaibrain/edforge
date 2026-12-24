@@ -323,9 +323,16 @@ export type SectionFilterDto = z.infer<typeof sectionFilterSchema>;
 // Student-Section Enrollment Schemas
 // ============================================
 
+const sectionBeginDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+
 export const enrollStudentInSectionSchema = z.object({
   studentId: z.string().uuid(),
+  /** Ed-Fi BeginDate; today when absent. Within the classroom's term, never before the student joined the school. */
+  beginDate: sectionBeginDateSchema.optional(),
 });
+
+export const correctSectionBeginDateSchema = z.object({ beginDate: sectionBeginDateSchema });
+export type CorrectSectionBeginDateDto = z.infer<typeof correctSectionBeginDateSchema>;
 
 export type EnrollStudentInSectionDto = z.infer<typeof enrollStudentInSectionSchema>;
 
@@ -393,6 +400,8 @@ export type ReopenSectionDto = z.infer<typeof reopenSectionSchema>;
 /** ACAD-3.B02 (#1246.2): enroll many students; each is enrolled or refused on its own. */
 export const batchEnrollStudentsInSectionSchema = z.object({
   studentIds: z.array(z.string().uuid()).min(1).max(100),
+  /** One BeginDate for every student in the batch; today when absent. */
+  beginDate: sectionBeginDateSchema.optional(),
 });
 export type BatchEnrollStudentsInSectionDto = z.infer<typeof batchEnrollStudentsInSectionSchema>;
 

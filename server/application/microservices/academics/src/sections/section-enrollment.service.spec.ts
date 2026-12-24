@@ -171,6 +171,12 @@ describe('SectionEnrollmentService', () => {
         .mockResolvedValueOnce(activeAnnualEnrollment);  // annual enrollment (SP5-1)
     });
 
+    it('refuses a start date it cannot place inside the school year, and writes nothing', async () => {
+      await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext, '2025-05-01'))
+        .rejects.toMatchObject({ response: { code: 'SECTION_BEGIN_DATE_INVALID' } });
+      expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
     describe('roster checks (ACAD-3.B01, acadEnrollRosterChecks)', () => {
       const other = (o: object) => ({ ...makeMockSection(), sectionId: 'section-002', sectionNumber: '002', ...o });
       const chain = (others: object[]) => {
