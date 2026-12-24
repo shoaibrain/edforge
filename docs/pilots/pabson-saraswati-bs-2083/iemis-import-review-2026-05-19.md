@@ -1,6 +1,4 @@
-# IEMIS import review: engineering findings (2026-05-19)
-
-Engineering findings from the first IEMIS import review. The operator-side evidence and record-level notes were removed; only the code findings and the engineering items remain.
+# Saraswati IEMIS Import Review — 2026-05-19
 
 ## Findings (grounded against code)
 
@@ -67,7 +65,7 @@ All warnings land in `IemisImportJob.findings[]` in DDB. There is no path to see
 
 **Fix:** ENG-1 below — add the jobs LIST endpoint. Plus a smaller frontend story: surface a per-school "Recent import jobs" widget that links to each job's findings.
 
-## Engineering items
+## Action items
 
 ### Engineering — prioritized
 
