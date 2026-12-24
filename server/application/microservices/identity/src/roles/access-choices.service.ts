@@ -4,6 +4,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { PeopleAuditService } from '../common/services/people-audit.service';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { accessChoicesKey } from './school-answers';
 
 export interface AccessChoicesRow {
   tenantId: string;
@@ -30,8 +31,6 @@ export interface AccessChoicesResponse {
     answer: string | null;
   }>;
 }
-
-export const accessChoicesKey = (schoolId: string): string => `SCHOOL#${schoolId}#ACCESS_CHOICES`;
 
 const QUESTIONS = Object.keys(CHOICES) as Question[];
 

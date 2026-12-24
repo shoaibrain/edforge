@@ -30,6 +30,7 @@ import {
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
 import { liveGrants } from './role-sync.service';
+import { schoolAnswers, withSchoolAnswers } from './school-answers';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget } from '../common/services/people-audit.service';
 import { PERMISSION_REGISTRY } from '../common/constants/permission-registry';
 import {
@@ -824,9 +825,11 @@ export class RolesService {
       };
     }
 
+    const answered = withSchoolAnswers(role, await schoolAnswers(this.dynamoDBClient, client, context.tenantId, checkPermissionDto.schoolId));
+
     // Check permission overrides first (deny-wins: any deny beats all allows)
-    if (role.permissionOverrides) {
-      const matching = role.permissionOverrides.filter(
+    if (answered.permissionOverrides) {
+      const matching = answered.permissionOverrides.filter(
         o => matchesPermission(`${o.resource}:${o.action}`, checkPermissionDto.resource, checkPermissionDto.action)
       );
       if (matching.some(o => o.effect === 'deny')) {
@@ -891,14 +894,16 @@ export class RolesService {
     // together. `schoolPermissions` (primary role only) stays one release.
     const lock = await this.dynamoDBClient.getItem<{ mode?: string }>(client, context.tenantId, accessLockKey(userId));
     const readOnly = lock?.mode === 'read-only';
-    const schools = activeRoles.map((row) => ({
+    const answeredRoles = await Promise.all(activeRoles.map(async (row) =>
+      withSchoolAnswers(row, await schoolAnswers(this.dynamoDBClient, client, context.tenantId, row.schoolId))));
+    const schools = answeredRoles.map((row) => ({
       schoolId: row.schoolId,
       roles: [...effectiveSchoolRoles(row)].sort((a, b) => (ROLE_SENIORITY[b] ?? 0) - (ROLE_SENIORITY[a] ?? 0)),
       permissions: resolveRowPermissions(row),
       ...((readOnly || row.readOnly === true) && { readOnly: true }),
     }));
 
-    const schoolPermissions = activeRoles.map(role => ({
+    const schoolPermissions = answeredRoles.map(role => ({
       schoolId: role.schoolId,
       role: role.role,
       departmentId: role.departmentId,

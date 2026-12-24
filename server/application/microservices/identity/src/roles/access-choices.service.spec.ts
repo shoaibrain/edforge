@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { CHOICES } from '@app/common-utils';
-import { AccessChoicesService, accessChoicesKey } from './access-choices.service';
+import { AccessChoicesService } from './access-choices.service';
+import { accessChoicesKey } from './school-answers';
 import type { RequestContext } from '../common/entities/base.entity';
 
 const T = 't1';
