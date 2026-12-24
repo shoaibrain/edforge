@@ -33,6 +33,8 @@ export interface RefundData {
   status: 'pending' | 'completed' | 'failed';
   refundedAt: string | null;
   createdAt: string;
+  /** #2363 — the bills a refund named and what each got back; absent when it named none. */
+  legs?: Array<{ invoiceId: string; amount: number }>;
 }
 
 /**

@@ -64,8 +64,8 @@ const ctx = {
 const existingStudent = {
   tenantId: 'tenant-a',
   studentId: 's-1',
-  firstName: 'Roshani',
-  lastName: 'Khatun',
+  firstName: 'Mira',
+  lastName: 'Lamsal',
   dateOfBirth: '2015-03-13',
   primarySchoolId: 'school-1',
   gender: 'female',
