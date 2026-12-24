@@ -10,6 +10,7 @@ import { SystemMessagesService, type SystemMessageChannel } from '../messaging/s
 import { remindNotRecently } from '../messaging/system/recent-reminders';
 import { NoticeAnnouncerService } from './notice-announcer.service';
 import { MANAGER_ROLES, type NoticeEntity, type NoticeReadEntity } from './notices.service';
+import { schoolLetsManageNotices } from './notice-manager';
 
 export interface NoticeRemindEntity extends BaseEntity {
   entityType: 'NOTICE_REMIND';
@@ -184,7 +185,7 @@ export class NoticeReadersService {
     if (!notice || notice.isActive === false || notice.entityType !== 'NOTICE') {
       throw new NotFoundException({ code: 'NOTICE_NOT_FOUND', message: 'No such notice at this school', meta: { noticeId } });
     }
-    const manager = !family && !!role && MANAGER_ROLES.has(role);
+    const manager = !family && !!role && MANAGER_ROLES.has(role) && await schoolLetsManageNotices(this.identity, schoolId, role, context);
     if (!manager && (family || !ownClassNotice(notice, scope, context.userId))) {
       throw new ForbiddenException({ code: 'NOTICE_READERS_STAFF_ONLY', message: 'Only school leaders, office staff and the class teacher see who read a notice' });
     }

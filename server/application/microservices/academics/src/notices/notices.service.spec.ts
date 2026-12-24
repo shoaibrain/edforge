@@ -27,7 +27,7 @@ function notice(over: Partial<NoticeEntity> = {}): NoticeEntity {
   };
 }
 
-function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeEntity[]; grade?: string; sections?: string[]; receipts?: unknown[]; tagStudents?: string[]; groupStudents?: string[]; audience?: Array<{ noticeId: string; gen: string; studentId: string }> } = {}) {
+function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeEntity[]; grade?: string; sections?: string[]; receipts?: unknown[]; tagStudents?: string[]; groupStudents?: string[]; schoolCheck?: { allowed: boolean; reason?: string }; audience?: Array<{ noticeId: string; gen: string; studentId: string }> } = {}) {
   const send = jest.fn().mockImplementation(async (cmd: { params?: Record<string, unknown> }) => {
     if (cmd.params?.UpdateExpression) return { Attributes: { readAt: NOW, ...(String(cmd.params.UpdateExpression).includes('acknowledgedAt') && { acknowledgedAt: NOW }) } };
     return { Items: opts.listed ?? [] };
@@ -51,8 +51,9 @@ function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeE
   const peopleTags = { tagStudentIds: jest.fn().mockResolvedValue(new Set(opts.tagStudents ?? [])) };
   const peopleGroups = { resolveGroupStudentIds: jest.fn().mockResolvedValue(opts.groupStudents ?? []) };
   const announcer = { announce: jest.fn().mockResolvedValue(undefined) };
-  const service = new NoticesService(dynamoDb as never, dataScope as never, audit as never, peopleTags as never, peopleGroups as never, announcer as never);
-  return { service, dynamoDb, audit, send, peopleTags, peopleGroups, announcer };
+  const identity = { checkPermission: jest.fn().mockResolvedValue(opts.schoolCheck ?? { allowed: true }) };
+  const service = new NoticesService(dynamoDb as never, dataScope as never, audit as never, peopleTags as never, peopleGroups as never, announcer as never, identity as never);
+  return { service, identity, dynamoDb, audit, send, peopleTags, peopleGroups, announcer };
 }
 
 describe('NoticesService (#1779)', () => {
@@ -140,6 +141,23 @@ describe('NoticesService (#1779)', () => {
       await edit.service.update(SCHOOL, NOTICE, { title: 'Fixed typo', version: 1 }, ctx('Principal'));
       expect(outboxOf(edit.audit.commit.mock.calls[0][2])).toHaveLength(0);
     });
+  });
+
+  it('refuses a leader the school has taken the notice board from, and asks identity nothing about others', async () => {
+    const refused = { allowed: false, reason: 'SCHOOL_ANSWER' };
+    const narrowed = setup(principalScope, { schoolCheck: refused });
+    await expect(narrowed.service.create(SCHOOL, post, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'NOTICE_MANAGERS_ONLY' } });
+    expect(narrowed.identity.checkPermission).toHaveBeenCalledWith('user-1', 'school-notices', 'view', SCHOOL, expect.anything());
+
+    const down = setup(principalScope, { schoolCheck: { allowed: false, reason: 'Permission check unavailable' } });
+    await expect(down.service.create(SCHOOL, post, ctx('Principal'))).rejects.toBeInstanceOf(ForbiddenException);
+
+    const older = setup(principalScope, { schoolCheck: { allowed: false, reason: 'Permission not granted' } });
+    await expect(older.service.create(SCHOOL, post, ctx('Principal', 'principal-1'))).resolves.toBeDefined();
+
+    const teacher = setup(teacherScope);
+    await expect(teacher.service.create(SCHOOL, post, ctx('Teacher'))).rejects.toBeInstanceOf(ForbiddenException);
+    expect(teacher.identity.checkPermission).not.toHaveBeenCalled();
   });
 
   it('refuses a guardian or a teacher who tries to post', async () => {

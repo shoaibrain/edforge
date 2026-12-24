@@ -1,6 +1,6 @@
 import { CHOICES } from '@app/common-utils';
 import { resolveRowPermissions } from './roles.service';
-import { withSchoolAnswers } from './school-answers';
+import { noticesAllowed, withSchoolAnswers } from './school-answers';
 import { DEFAULT_ROLE_PERMISSIONS, type RoleAssignment } from '../common/entities/role-assignment.entity';
 
 type Role = RoleAssignment['role'];
@@ -39,5 +39,17 @@ describe('results: the school answer on a role row', () => {
     expect(can(withSchoolAnswers(allow, { results: 'adminsOnly' }), 'publish')).toBe(true);
     const deny = row('Principal', [{ resource: 'result-cards', action: 'publish', effect: 'deny' }]);
     expect(can(withSchoolAnswers(deny, { results: 'principal' }), 'publish')).toBe(false);
+  });
+});
+
+describe('notices: narrow only', () => {
+  const managers: Record<keyof typeof CHOICES.notices, Role[]> = { adminsOnly: [], vicePrincipal: ['Principal', 'VicePrincipal'], staff: ['Principal', 'VicePrincipal', 'Staff'] };
+
+  it.each(ROLES)('no answer leaves %s to the notice board rule', (role) => {
+    expect(noticesAllowed(row(role), {})).toEqual({ allowed: true });
+  });
+
+  it.each(Object.entries(managers))('%s: only these roles keep managing notices', (answer, allowed) => {
+    for (const role of ROLES) expect([role, noticesAllowed(row(role), { notices: answer }).allowed]).toEqual([role, allowed.includes(role)]);
   });
 });

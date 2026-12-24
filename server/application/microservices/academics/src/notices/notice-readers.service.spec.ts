@@ -62,6 +62,7 @@ function setup(scope: DataScope, opts: {
   const dataScope = { resolveScope: jest.fn().mockResolvedValue(scope) };
   const identity = {
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    checkPermission: jest.fn().mockResolvedValue({ allowed: true }),
     getSchoolStaff: jest.fn(async () => {
       if (opts.staffFails) throw new Error('identity down');
       return { items: opts.staff ?? [], hasMore: false };

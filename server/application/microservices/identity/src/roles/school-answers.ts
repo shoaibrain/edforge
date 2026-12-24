@@ -34,3 +34,12 @@ export function withSchoolAnswers<T extends RoleRow>(row: T, answers: SchoolAnsw
   if (!allowed && untouched('manage')) added.push({ resource: 'result-cards', action: 'manage', effect: 'deny' });
   return { ...row, permissionOverrides: [...own, ...added] };
 }
+
+/** Asked by academics, which cannot read identity's switch. It only ever takes the notice board away. */
+export const SCHOOL_NOTICES = 'school-notices';
+
+export function noticesAllowed(row: RoleRow, answers: SchoolAnswers): { allowed: boolean; reason?: string } {
+  if (answers.notices === undefined) return { allowed: true };
+  const { allowed } = decide('notices', { isTenantAdmin: false, roles: effectiveSchoolRoles(row) }, answers, { moneyApprovals: false });
+  return allowed ? { allowed } : { allowed, reason: 'SCHOOL_ANSWER' };
+}

@@ -30,7 +30,7 @@ import {
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
 import { liveGrants } from './role-sync.service';
-import { schoolAnswers, withSchoolAnswers } from './school-answers';
+import { noticesAllowed, SCHOOL_NOTICES, schoolAnswers, withSchoolAnswers } from './school-answers';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget } from '../common/services/people-audit.service';
 import { PERMISSION_REGISTRY } from '../common/constants/permission-registry';
 import {
@@ -825,7 +825,9 @@ export class RolesService {
       };
     }
 
-    const answered = withSchoolAnswers(role, await schoolAnswers(this.dynamoDBClient, client, context.tenantId, checkPermissionDto.schoolId));
+    const answers = await schoolAnswers(this.dynamoDBClient, client, context.tenantId, checkPermissionDto.schoolId);
+    if (checkPermissionDto.resource === SCHOOL_NOTICES) return noticesAllowed(role, answers);
+    const answered = withSchoolAnswers(role, answers);
 
     // Check permission overrides first (deny-wins: any deny beats all allows)
     if (answered.permissionOverrides) {
