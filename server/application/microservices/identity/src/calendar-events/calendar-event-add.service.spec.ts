@@ -41,7 +41,7 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
   }
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
-    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => items.get(key) ?? null),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (items.has(key) ? structuredClone(items.get(key)) : null)),
     putItem: jest.fn(async (_c: unknown, item: any) => { items.set(item.entityKey, item); }),
     deleteItem: jest.fn(async (_c: unknown, _t: string, key: string) => { items.delete(key); }),
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
@@ -52,7 +52,7 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
       const fail = () => Object.assign(new Error('conditional'), { name: 'ConditionalCheckFailedException' });
       if (!row) throw fail();
       if (expr.startsWith('SET calendarEvents = list_append')) {
-        if ((row.calendarEvents?.length ?? 0) !== values[':size']) throw fail();
+        if (condition?.includes('size(') && (row.calendarEvents?.length ?? 0) !== values[':size']) throw fail();
         row.calendarEvents = [...(row.calendarEvents ?? []), ...values[':added']];
       } else {
         const i = Number(/REMOVE calendarEvents\[(\d+)\]/.exec(expr)![1]);
@@ -61,7 +61,7 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
         if (!same) throw fail();
         row.calendarEvents = row.calendarEvents.filter((_: unknown, j: number) => j !== i);
       }
-      return row;
+      return structuredClone(row);
     }),
     batchGetItemsReportingUnread: jest.fn(async () => ({ items: [], unread: [] })),
   };
@@ -74,7 +74,7 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
           isHoliday: false, isWeekend: false, dayOfWeek: 'thursday', createdAt: 't', createdBy: 'SYSTEM', updatedAt: 't', updatedBy: 'SYSTEM', version: 1,
         }));
       }
-      return items.get(key);
+      return structuredClone(items.get(key));
     }),
   };
   const audit = { emit: jest.fn().mockResolvedValue(undefined) };
