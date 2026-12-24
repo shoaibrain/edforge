@@ -103,6 +103,6 @@ describe('wardens', () => {
     expect(['sheet', 'save', 'alerts'].every((h) => marked(rc, h))).toBe(true);
     const r = ResidentialController.prototype;
     const granted = Object.getOwnPropertyNames(r).filter((h) => h !== 'constructor' && marked(r, h)).sort();
-    expect(granted).toEqual(['leaveOut', 'leaveReturn', 'listLeaves', 'listResidences', 'listResidencies', 'occupancy'].sort());
+    expect(granted).toEqual(['hostelFeePreview', 'leaveOut', 'leaveReturn', 'listLeaves', 'listResidences', 'listResidencies', 'occupancy'].sort());
   });
 });

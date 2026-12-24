@@ -8,6 +8,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { CreateCollectionNoteDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { CollectionNote } from '@aibrains/shared-types';
+import type { CollectionNoteDto } from './promise-state';
 
 @Controller('finance/schools/:schoolId/collection-notes')
 @UseGuards(JwtAuthGuard)
@@ -35,7 +36,7 @@ export class CollectionNotesController {
     @Query('limit') limit: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<{ items: CollectionNote[] }> {
+  ): Promise<{ items: CollectionNoteDto[] }> {
     if (!studentId) throw new BadRequestException('studentId is required');
     return this.notes.list(schoolId, studentId, buildRequestContext(tenant, req, schoolId), limit ? parseInt(limit, 10) || 50 : 50);
   }

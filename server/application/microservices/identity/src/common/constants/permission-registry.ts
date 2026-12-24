@@ -85,6 +85,12 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'scheduling',
   },
   {
+    resource: 'calendar-events',
+    actions: ['create'],
+    description: 'Add one event to the school calendar; the service limits which kinds each role may add',
+    category: 'scheduling',
+  },
+  {
     // Scoped section classwork & attachment reads (separated from scheduling:view
     // under BE-PERM-0 so Student/Parent portals read published classwork for their
     // enrolled sections without holding broad scheduling:view).
@@ -154,6 +160,12 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     actions: ['view', 'create', 'edit', 'delete', 'manage'],
     description: 'Student health records',
     category: 'health',
+  },
+  {
+    resource: 'incidents',
+    actions: ['view', 'create', 'edit', 'manage'],
+    description: 'Student incidents (discipline and care); manage closes one and tells the family',
+    category: 'student-management',
   },
   {
     resource: 'student-portal',

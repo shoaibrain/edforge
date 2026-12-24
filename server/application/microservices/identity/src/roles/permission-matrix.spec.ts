@@ -237,6 +237,11 @@ describe('RolesService — permission matrix', () => {
       );
     });
 
+    it('calendar-events:create: Principal, VicePrincipal and Accountant; the service limits the kinds (release 2 calendar add)', async () => {
+      for (const role of ['Principal', 'VicePrincipal', 'Accountant'] as const) expect([role, await permits(role, 'calendar-events', 'create')]).toEqual([role, true]);
+      await expectAllDenied(['Teacher', 'Staff', 'Counselor', 'Nurse', 'TransportCrew', 'Student', 'Parent'], 'calendar-events', 'create');
+    });
+
     it('Nurse is confined to health-records (full) + student view', async () => {
       expect(await permits('Nurse', 'health-records', 'manage')).toBe(true);
       expect(await permits('Nurse', 'students', 'view')).toBe(true);
@@ -286,6 +291,26 @@ describe('RolesService — permission matrix', () => {
       await expectAllDenied(['VicePrincipal'], 'courses', 'create');
       await expectAllDenied(['VicePrincipal'], 'courses', 'edit');
       await expectAllDenied(['VicePrincipal'], 'courses', 'delete');
+    });
+
+    it('incidents: leaders and the counselor close and tell; teachers, staff and nurse report; nobody else (#2419)', async () => {
+      for (const role of ['Principal', 'VicePrincipal', 'Counselor'] as const) {
+        for (const action of ['view', 'create', 'edit', 'manage']) expect(await permits(role, 'incidents', action)).toBe(true);
+      }
+      for (const role of ['Teacher', 'Staff', 'Nurse'] as const) {
+        for (const action of ['view', 'create', 'edit']) expect(await permits(role, 'incidents', action)).toBe(true);
+      }
+      await expectAllDenied(['Teacher', 'Staff', 'Nurse'], 'incidents', 'manage');
+      for (const action of ['view', 'create', 'edit', 'manage']) {
+        await expectAllDenied(['Accountant', 'TransportCrew', 'Student', 'Parent'], 'incidents', action);
+      }
+    });
+
+    it('health records: Principal and VicePrincipal view only (the limited view); only the Nurse writes (#2384)', async () => {
+      expect(await permits('Principal', 'health-records', 'view')).toBe(true);
+      expect(await permits('VicePrincipal', 'health-records', 'view')).toBe(true);
+      for (const action of ['create', 'edit', 'delete', 'manage']) await expectAllDenied(['Principal', 'VicePrincipal'], 'health-records', action);
+      await expectAllDenied(['Teacher', 'Accountant', 'Staff', 'Counselor', 'TransportCrew', 'Student', 'Parent'], 'health-records', 'view');
     });
 
     it('TransportCrew holds only calendar:view and transport-crew view/enter: no school-wide transport, students, fees or contacts (#2403)', async () => {

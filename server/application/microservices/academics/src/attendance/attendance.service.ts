@@ -81,6 +81,7 @@ import {
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { meetsOn } from '../common/school-calendar';
+import { registersToRemind, type RegisterReminderTarget } from './register-reminders';
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { listAttendance } from './attendance-list';
@@ -548,6 +549,34 @@ export class AttendanceService {
       },
       schoolId,
       opts,
+      context,
+    );
+  }
+
+  /** #2420: which of the classrooms still owe their register on `date`, and whom to remind. */
+  async registersToRemind(
+    schoolId: string,
+    date: string,
+    sectionIds: readonly string[],
+    scope: DataScope,
+    context: RequestContext,
+  ): Promise<RegisterReminderTarget[]> {
+    if (!this.schoolCalendar) throw new Error('AttendanceService: SchoolCalendarService is not provided');
+    return registersToRemind(
+      {
+        dynamoDBClient: this.dynamoDBClient,
+        dataScope: this.dataScopeService,
+        identityClient: this.identityClient,
+        schoolCalendar: this.schoolCalendar,
+        attendanceMode: (id, ctx) => this.resolvedPolicy(id, ctx).then((p) => p.mode).catch((err) => {
+          this.logger.warn(`register reminder attendance mode unavailable for ${id}: ${(err as Error).message}`);
+          return undefined;
+        }),
+      },
+      schoolId,
+      date,
+      sectionIds,
+      scope,
       context,
     );
   }

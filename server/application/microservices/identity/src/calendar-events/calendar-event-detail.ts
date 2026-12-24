@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { z } from 'zod';
 import type { BaseEntity } from '../common/entities/base.entity';
 import type { CalendarDate, CalendarEvent } from '../common/entities/calendar-date.entity';
+import { filterCalendarEventsForFamily, type FamilyViewerScope } from '../common/utils/calendar-audience';
 
 /**
  * #2425 — place, responsible staff and expected headcount for one event of a
@@ -16,6 +17,12 @@ export interface CalendarEventDetail extends BaseEntity {
   location?: string;
   responsibleStaffIds?: string[];
   expectedHeadcount?: number;
+  /** ext:EventKindDescriptor, set when the event came from "add one event". */
+  kind?: CalendarAddKind;
+  /** Notes for the staff it is for. Never sent to families or students. */
+  notes?: string;
+  /** Who added the event through "add one event": only they may undo it. */
+  addedBy?: string;
 }
 
 export interface CalendarEventSeen {
@@ -85,6 +92,44 @@ export const putCalendarEventDetailSchema = z
   .strict();
 export type PutCalendarEventDetailDto = z.infer<typeof putCalendarEventDetailSchema>;
 
+/** The kinds "add one event" takes (ext:EventKindDescriptor). No school stays on the whole-day write. */
+export const CALENDAR_ADD_KINDS = ['school', 'club', 'drill', 'deadline', 'staff_meeting', 'fees'] as const;
+export type CalendarAddKind = (typeof CALENDAR_ADD_KINDS)[number];
+
+/** How each kind is stored as an Ed-Fi calendar event. */
+export const ADD_KIND_EVENT_TYPE: Record<CalendarAddKind, CalendarEvent['eventType']> = {
+  school: 'school_program',
+  club: 'school_program',
+  drill: 'other',
+  deadline: 'other',
+  staff_meeting: 'other',
+  fees: 'other',
+};
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const addCalendarEventSchema = z
+  .object({
+    kind: z.enum(CALENDAR_ADD_KINDS),
+    title: z.string().trim().min(1).max(120),
+    date: z.string(),
+    isAllDay: z.boolean(),
+    startTime: z.string().regex(HHMM).optional(),
+    endTime: z.string().regex(HHMM).optional(),
+    location: z.string().trim().min(1).max(120).optional(),
+    notes: z.string().trim().min(1).max(1000).optional(),
+    audience: z.enum(['whole_school', 'staff']),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.isAllDay && (v.startTime || v.endTime)) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'An all-day event has no times' });
+    if (!v.isAllDay && (!v.startTime || !v.endTime)) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'A timed event needs a start and an end' });
+    if (v.startTime && v.endTime && v.endTime <= v.startTime) ctx.addIssue({ code: 'custom', path: ['endTime'], message: 'It ends before it starts' });
+    if (v.kind === 'staff_meeting' && v.audience !== 'staff') ctx.addIssue({ code: 'custom', path: ['audience'], message: 'A staff meeting is for staff only' });
+    if (v.kind === 'fees' && v.audience !== 'whole_school') ctx.addIssue({ code: 'custom', path: ['audience'], message: 'A fee date is for the whole school' });
+  });
+export type AddCalendarEventDto = z.infer<typeof addCalendarEventSchema>;
+
 export interface CalendarEventItemDto {
   eventKey: string;
   eventType: CalendarEvent['eventType'];
@@ -108,6 +153,88 @@ export interface CalendarEventItemDto {
   /** Responsible staff whose record could not be read just now: neither seen nor unseen. */
   unknownCount?: number;
   unknownStaffIds?: string[];
+  /** The responsible staff with their names; `name` is absent when the record could not be read. */
+  responsibleStaff?: Array<{ staffId: string; name?: string }>;
+  /** Staff answer only: the kind and notes of an event added through "add one event". */
+  kind?: CalendarAddKind;
+  notes?: string;
+  /** True when this caller added the event, so may undo it. */
+  addedByMe?: boolean;
+}
+
+export type CalendarRangeEventItemDto = CalendarEventItemDto & { date: string };
+
+export interface CalendarRangeEventsDto {
+  schoolId: string;
+  from: string;
+  to: string;
+  items: CalendarRangeEventItemDto[];
+}
+
+/**
+ * What a parent or student gets: the place of an event they already see on
+ * the calendar, nothing else (no staff, headcount or seen state).
+ */
+export interface CalendarFamilyEventPlaceDto {
+  eventKey: string;
+  date: string;
+  eventType: CalendarEvent['eventType'];
+  isAllDay: boolean;
+  startTime?: string;
+  endTime?: string;
+  location: string;
+}
+
+export interface CalendarFamilyDayPlacesDto {
+  schoolId: string;
+  date: string;
+  view: 'family';
+  items: CalendarFamilyEventPlaceDto[];
+}
+
+export interface CalendarFamilyRangePlacesDto {
+  schoolId: string;
+  from: string;
+  to: string;
+  view: 'family';
+  items: CalendarFamilyEventPlaceDto[];
+}
+
+/**
+ * Event types whose place a family never gets, even when the event is shown
+ * to them: meetings may be one family's or one student's. Staff-only types are
+ * already hidden by the calendar's own family filter.
+ */
+export const FAMILY_PLACE_WITHHELD_TYPES: ReadonlySet<CalendarEvent['eventType']> = new Set(['conference_day']);
+
+/**
+ * The places of one day's events for a family viewer. Keys are computed over
+ * every event of the day, so they match the staff answer. Only events the
+ * calendar's family filter shows, outside the withheld types, with a place.
+ */
+export function familyPlaces(
+  date: string,
+  events: readonly CalendarEvent[],
+  details: ReadonlyMap<string, Pick<CalendarEventDetail, 'location'>>,
+  scope: FamilyViewerScope,
+): CalendarFamilyEventPlaceDto[] {
+  const keys = eventKeysFor(events);
+  const shown = new Set(filterCalendarEventsForFamily(events, scope));
+  const out: CalendarFamilyEventPlaceDto[] = [];
+  events.forEach((ev, i) => {
+    const location = details.get(keys[i])?.location;
+    if (!location || !shown.has(ev) || FAMILY_PLACE_WITHHELD_TYPES.has(ev.eventType)) return;
+    out.push({
+      eventKey: keys[i],
+      date,
+      eventType: ev.eventType,
+      isAllDay: ev.isAllDay,
+      ...(ev.startTime && { startTime: ev.startTime }),
+      ...(ev.endTime && { endTime: ev.endTime }),
+      location,
+    });
+  });
+  return out;
 }
 
 export interface CalendarDayEventsDto {
@@ -137,6 +264,7 @@ export function toEventItem(
   staffUsers: ReadonlyMap<string, string>,
   viewer: ViewerFacts,
   unreadStaff: ReadonlySet<string> = new Set(),
+  staffNames: ReadonlyMap<string, string> = new Map(),
 ): CalendarEventItemDto {
   const stamp = changeStamp(event, detail);
   const staff = detail?.responsibleStaffIds ?? [];
@@ -161,7 +289,16 @@ export function toEventItem(
     ...(day.blockName && { blockName: day.blockName }),
     ...(detail?.location && { location: detail.location }),
     ...(staff.length > 0 && { responsibleStaffIds: staff }),
+    ...(staff.length > 0 && {
+      responsibleStaff: staff.map((id) => {
+        const name = staffNames.get(id);
+        return name ? { staffId: id, name } : { staffId: id };
+      }),
+    }),
     ...(detail?.expectedHeadcount !== undefined && { expectedHeadcount: detail.expectedHeadcount }),
+    ...(detail?.kind && { kind: detail.kind }),
+    ...(detail?.notes && { notes: detail.notes }),
+    ...(detail?.addedBy && { addedByMe: detail.addedBy === viewer.userId }),
     changeStamp: stamp,
     ...(detail?.updatedAt && { changedAt: detail.updatedAt }),
     seenByMe: seen.get(viewer.userId) === stamp,
