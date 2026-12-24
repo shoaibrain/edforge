@@ -433,13 +433,16 @@ export class RefundsService {
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
     const standing = await this.standing(schoolId, context);
     if (standing) assertMayDecide(standing, 'refund', existing.requestedBy, context, 'approve');
-    if (existing.requestedBy === context.userId) {
+    const own = existing.requestedBy === context.userId;
+    if (own && context.role !== 'TenantAdmin') {
       throw new ForbiddenException({
         code: FinanceErrors.SELF_APPROVAL,
         message: 'You asked for this refund, so another finance user must approve it.',
         params: { refundRequestId: refundId, conflict: 'requester' },
       });
     }
+
+    if (own) context.noSecondPerson = true;
 
     const extraFields: Record<string, any> = {
       approvedBy: context.userId,

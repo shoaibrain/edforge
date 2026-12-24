@@ -61,6 +61,18 @@ describe('LeaveService substitute validation', () => {
     expect(ddb.putItem).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['their own', 'user-me', true],
+    ["someone else's", 'user-other', false],
+  ])('an admin approving %s leave records whether a second person saw it', async (_label, userId, marked) => {
+    const leave = { tenantId: 't', leaveId: 'l1', staffId: 'absent', schoolId: 'sch', status: 'pending', startDate: '2026-08-03', endDate: '2026-08-03' };
+    const { svc, ddb } = build({ 'STAFF#absent#LEAVE#l1': leave, 'STAFF#absent': staff('absent', { userId }) });
+    await svc.approveLeaveRequest('absent', 'l1', {}, ctx);
+    const [, , , expr, values] = ddb.updateItem.mock.calls[0] as [unknown, unknown, unknown, string, Record<string, unknown>];
+    expect(expr.includes('noSecondPerson = :noSecondPerson')).toBe(marked);
+    expect(values[':noSecondPerson']).toBe(marked ? true : undefined);
+  });
+
   it('approve can name the cover, validated the same way', async () => {
     const leave = { tenantId: 't', leaveId: 'l1', staffId: 'absent', schoolId: 'sch', status: 'pending', startDate: '2026-08-03', endDate: '2026-08-03' };
     const { svc, ddb } = build({ 'STAFF#absent#LEAVE#l1': leave, 'STAFF#cover': staff('cover') });
