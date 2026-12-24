@@ -239,6 +239,7 @@ export function createRoleAssignment(
 export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   Principal: [
     'calendar:view,edit',
+    'calendar-events:create',  // school events, clubs, drills, deadlines, staff meetings
     'classwork:view',
     'students:*',
     'teachers:*',
@@ -269,6 +270,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   VicePrincipal: [
     'calendar:view,edit',
+    'calendar-events:create',
     'classwork:view',
     'students:view,edit',
     'teachers:view,edit',
@@ -316,6 +318,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Accountant: [
     'calendar:view',
+    'calendar-events:create',  // fee dates only, decided in the service
     'students:view',
     'billing:*',
     'payroll:view',
