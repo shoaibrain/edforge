@@ -5,7 +5,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { NoticeAudienceEntity, NoticeEntity } from './notices.service';
-import { guardianMayReceive, studentIsCurrent } from '../messaging/family-recipients';
+import { guardianMayReceive, skippedRecipients, studentIsCurrent, type SkippedRecipients } from '../messaging/family-recipients';
 
 /** One family member a notice reaches: a guardian or a portal student, with the students that bring them in. */
 export interface NoticeFamilyMember {
@@ -33,7 +33,8 @@ export class NoticeAudienceResolver {
     private readonly identity: Pick<IdentityClientService, 'getTenantTimezone'>,
   ) {}
 
-  async families(n: NoticeEntity, context: RequestContext): Promise<NoticeFamilyMember[]> {
+  /** `onSkipped` gets the counts, by reason, of linked guardians the family rule left out. */
+  async families(n: NoticeEntity, context: RequestContext, onSkipped?: (skipped: SkippedRecipients) => void): Promise<NoticeFamilyMember[]> {
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
     const filtered = !!(n.gradeLevels || n.sectionIds || n.tagIds || n.groupIds);
@@ -77,16 +78,16 @@ export class NoticeAudienceResolver {
       if (!m.students.some((s) => s.studentId === student.studentId)) m.students.push(student);
       out.set(party, m);
     };
-    for (const s of students) {
+    const reached = students.filter((s) => !filtered
+      || targeted.has(s.studentId) || inSections.has(s.studentId)
+      || (!!n.gradeLevels && !!s.currentGradeLevel && n.gradeLevels.includes(s.currentGradeLevel)));
+    for (const s of reached) {
       if (!studentIsCurrent(s, n.schoolId)) continue;
-      const reached = !filtered
-        || targeted.has(s.studentId) || inSections.has(s.studentId)
-        || (!!n.gradeLevels && !!s.currentGradeLevel && n.gradeLevels.includes(s.currentGradeLevel));
-      if (!reached) continue;
       const child = { studentId: s.studentId, name: fullName(s.firstName, s.lastName) };
       for (const g of s.guardians ?? []) if (guardianMayReceive(g)) add(`guardian:${g.userId}`, 'guardian', g.userId, fullName(g.firstName, g.lastName), child);
       if (s.portalUserId) add(`student:${s.studentId}`, 'student', s.portalUserId, child.name, child);
     }
+    onSkipped?.(skippedRecipients(reached, n.schoolId));
     return [...out.values()].sort((a, b) => (a.party < b.party ? -1 : a.party > b.party ? 1 : 0));
   }
 }

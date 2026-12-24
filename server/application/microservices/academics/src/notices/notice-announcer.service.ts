@@ -3,6 +3,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
+import type { SkippedRecipients } from '../messaging/family-recipients';
 import type { NoticeEntity } from './notices.service';
 import { NoticeAudienceResolver } from './notice-audience';
 
@@ -13,7 +14,8 @@ const SEND_CAP = 3000;
  * #1798 — tells families when a notice is published: an in-app message and a
  * push, to the guardians (and portal-enabled students) of the students the
  * notice reaches, by the same rule the notice board uses to show it (no filter
- * is every student; a grade, classroom, tag or group filter is any of them).
+ * is every student; a grade, classroom, tag or group filter is any of them),
+ * and only those `familyRecipients` allows.
  * A staff notice is not announced here. The message carries the notice's own
  * title and text, which the school wrote for families; it is sent once per
  * notice (the dedupe key is the notice), and a failure here never fails the
@@ -48,7 +50,9 @@ export class NoticeAnnouncerService {
   async announceOrThrow(notice: NoticeEntity, context: RequestContext, now: Date = new Date()): Promise<void> {
     if (notice.audience === 'staff' || notice.status !== 'published') return;
     if (notice.publishAt && new Date(notice.publishAt) > now) return;
-    const recipients = (await this.audience.families(notice, context)).map((m) => m.party);
+    let skipped: SkippedRecipients | undefined;
+    const recipients = (await this.audience.families(notice, context, (s) => { skipped = s; })).map((m) => m.party);
+    this.logger.log({ action: 'notices.announce_recipients', sent: recipients.length, skipped });
     for (let i = 0; i * SEND_CAP < recipients.length; i++) {
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId: notice.schoolId, source: 'notices.published', dedupeKey: `${notice.noticeId}:${i}`, category: 'notice',
