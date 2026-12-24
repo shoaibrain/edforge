@@ -139,6 +139,10 @@ export const FinanceErrors = {
   GATEWAY_AMOUNT_MISMATCH: 'GATEWAY_AMOUNT_MISMATCH',
   GATEWAY_CONFIG_INVALID: 'GATEWAY_CONFIG_INVALID',
   GATEWAY_CREDENTIALS_MISSING: 'GATEWAY_CREDENTIALS_MISSING',
+  // #2358 — a counter payment by a method the school switched off.
+  COUNTER_METHOD_DISABLED: 'COUNTER_METHOD_DISABLED',
+  // #2358 — a school payment setting only TenantAdmin, Principal or Accountant changes.
+  FINANCE_SETTINGS_EDITOR_REQUIRED: 'FINANCE_SETTINGS_EDITOR_REQUIRED',
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',

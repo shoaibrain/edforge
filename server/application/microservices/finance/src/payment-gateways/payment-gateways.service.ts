@@ -1,15 +1,26 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { paymentGatewayEnum } from '@aibrains/shared-types';
+import { COUNTER_METHODS, paymentGatewayEnum } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   GatewayConfigEntity,
   ResolvedGatewayConfig,
   createGatewayConfigEntity,
 } from '../common/entities/gateway-config.entity';
+import { CounterMethodsEntity, createCounterMethodsEntity } from '../common/entities/counter-methods.entity';
+import { financeFlagOn } from '../common/flags/finance-flags';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { GatewaySecretsService } from './gateway-secrets.service';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
-import type { PaymentGateway, PaymentGatewayPublicConfig, PaymentGatewayConfig, SaveGatewayConfigDto } from '@aibrains/shared-types';
+import type {
+  CounterMethod,
+  CounterMethodSwitches,
+  CounterMethodsResponse,
+  PaymentGateway,
+  PaymentGatewayPublicConfig,
+  PaymentGatewayConfig,
+  SaveCounterMethodsDto,
+  SaveGatewayConfigDto,
+} from '@aibrains/shared-types';
 
 /** Cache TTL in ms (5 minutes) */
 const CONFIG_CACHE_TTL = 5 * 60 * 1000;
@@ -17,6 +28,9 @@ const CONFIG_CACHE_TTL = 5 * 60 * 1000;
 /** What the admin screen gets back for every stored value; sending it again keeps the value. */
 export const MASKED_CREDENTIAL = '****';
 const CREDENTIAL_KEY = /^[A-Za-z0-9_]{1,64}$/;
+
+const ALL_COUNTER_METHODS_ON: CounterMethodSwitches = { cash: true, cheque: true, bank_transfer: true };
+const COUNTER_METHOD_LABEL: Record<CounterMethod, string> = { cash: 'Cash', cheque: 'Cheque', bank_transfer: 'Bank transfer' };
 
 interface CacheEntry<T> {
   data: T;
@@ -265,6 +279,106 @@ export class PaymentGatewaysService {
     return resolved;
   }
 
+  /**
+   * #2358 — the counter ways of paying the school takes. With
+   * `finCounterMethods` off, or nothing saved, all three are on.
+   */
+  async getCounterMethods(schoolId: string, context: RequestContext): Promise<CounterMethodsResponse> {
+    const switchOn = await financeFlagOn('finCounterMethods', context.tenantId);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const row = await this.dynamoDBClient.getItem<CounterMethodsEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.counterMethods(schoolId),
+    );
+    return toCounterMethodsResponse(schoolId, switchOn, row);
+  }
+
+  /** Callers sit behind FinanceFlagGuard('finCounterMethods'). */
+  async saveCounterMethods(
+    schoolId: string,
+    dto: SaveCounterMethodsDto,
+    context: RequestContext,
+  ): Promise<CounterMethodsResponse> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const entityKey = EntityKeyBuilder.counterMethods(schoolId);
+    const existing = await this.dynamoDBClient.getItem<CounterMethodsEntity>(
+      client,
+      context.tenantId,
+      entityKey,
+      { consistentRead: true },
+    );
+    if (dto.version !== undefined && dto.version !== (existing?.version ?? 0)) {
+      throw new ConflictException({
+        code: FinanceErrors.CONCURRENT_UPDATE,
+        message: 'The ways of paying were changed by someone else. Reload and save again.',
+      });
+    }
+    const methods: CounterMethodSwitches = {
+      cash: dto.methods.cash,
+      cheque: dto.methods.cheque,
+      bank_transfer: dto.methods.bank_transfer,
+    };
+    let saved: CounterMethodsEntity;
+    try {
+      if (existing) {
+        saved = await this.dynamoDBClient.updateItem<CounterMethodsEntity>(
+          client,
+          context.tenantId,
+          entityKey,
+          'SET methods = :methods, updatedAt = :now, updatedBy = :userId, #v = #v + :one',
+          {
+            ':methods': methods,
+            ':now': new Date().toISOString(),
+            ':userId': context.userId,
+            ':one': 1,
+            ':currentVersion': existing.version,
+          },
+          '#v = :currentVersion',
+          { '#v': 'version' },
+        );
+      } else {
+        saved = createCounterMethodsEntity(context.tenantId, schoolId, methods, context.userId);
+        await this.dynamoDBClient.putItem(client, saved, 'attribute_not_exists(entityKey)');
+      }
+    } catch (err) {
+      const name = (err as { name?: string })?.name;
+      if (err instanceof ConflictException || name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({
+          code: FinanceErrors.CONCURRENT_UPDATE,
+          message: 'The ways of paying were changed by someone else. Reload and save again.',
+        });
+      }
+      throw err;
+    }
+    this.logger.log({
+      action: 'counter_methods.saved',
+      tenantId: context.tenantId,
+      schoolId,
+      userId: context.userId,
+      methods,
+      created: !existing,
+    });
+    return toCounterMethodsResponse(schoolId, true, saved);
+  }
+
+  /**
+   * #2358 — refuses a counter payment by a method the school switched off.
+   * No-op while `finCounterMethods` is off, with nothing saved, or for a
+   * method outside cash, cheque and bank transfer.
+   */
+  async assertCounterMethodAllowed(schoolId: string, gateway: PaymentGateway, context: RequestContext): Promise<void> {
+    if (!(COUNTER_METHODS as readonly string[]).includes(gateway)) return;
+    const { methods } = await this.getCounterMethods(schoolId, context);
+    const method = gateway as CounterMethod;
+    if (methods[method]) return;
+    throw new BadRequestException({
+      code: FinanceErrors.COUNTER_METHOD_DISABLED,
+      message: `${COUNTER_METHOD_LABEL[method]} payments are switched off for this school`,
+      params: { method },
+    });
+  }
+
   private toPublicConfig(entity: GatewayConfigEntity): PaymentGatewayPublicConfig {
     return {
       id: entity.configId,
@@ -296,6 +410,16 @@ export class PaymentGatewaysService {
       credentials: maskedCredentials,
     };
   }
+}
+
+function toCounterMethodsResponse(
+  schoolId: string,
+  switchOn: boolean,
+  row: CounterMethodsEntity | null,
+): CounterMethodsResponse {
+  const base = { schoolId, switchOn, saved: !!row };
+  const methods = switchOn && row ? { ...ALL_COUNTER_METHODS_ON, ...row.methods } : { ...ALL_COUNTER_METHODS_ON };
+  return row ? { ...base, methods, updatedAt: row.updatedAt, version: row.version } : { ...base, methods };
 }
 
 function legacyStrings(map: Record<string, unknown> | undefined): Record<string, string> {

@@ -12,6 +12,7 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { CounterMethodsEditorGuard } from './counter-methods-editor.guard';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -27,6 +28,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
     IdentityClientService,
     PermissionGuard,
     FinanceStaffGuard,
+    CounterMethodsEditorGuard,
   ],
   exports: [PaymentGatewaysService, GatewaySecretsService, GatewayAdapterRegistryService],
 })

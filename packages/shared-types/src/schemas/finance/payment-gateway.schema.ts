@@ -48,3 +48,36 @@ export const saveGatewayConfigSchema = z.object({
 });
 
 export type SaveGatewayConfigDto = z.infer<typeof saveGatewayConfigSchema>;
+
+// ============================================================================
+// COUNTER METHODS (#2358) — which offline ways of paying the counter takes
+// ============================================================================
+
+export const COUNTER_METHODS = ['cash', 'cheque', 'bank_transfer'] as const;
+export const counterMethodEnum = z.enum(COUNTER_METHODS);
+export type CounterMethod = z.infer<typeof counterMethodEnum>;
+
+export const counterMethodSwitchesSchema = z.object({
+  cash: z.boolean(),
+  cheque: z.boolean(),
+  bank_transfer: z.boolean(),
+}).strict();
+export type CounterMethodSwitches = z.infer<typeof counterMethodSwitchesSchema>;
+
+export const saveCounterMethodsSchema = z.object({
+  methods: counterMethodSwitchesSchema,
+  /** The version last read; a stale one is a 409. */
+  version: z.number().int().min(1).optional(),
+}).strict();
+export type SaveCounterMethodsDto = z.infer<typeof saveCounterMethodsSchema>;
+
+/** With the `finCounterMethods` switch off, or nothing saved, every method is on. */
+export const counterMethodsResponseSchema = z.object({
+  schoolId: z.string(),
+  switchOn: z.boolean(),
+  saved: z.boolean(),
+  methods: counterMethodSwitchesSchema,
+  updatedAt: z.string().optional(),
+  version: z.number().int().optional(),
+});
+export type CounterMethodsResponse = z.infer<typeof counterMethodsResponseSchema>;
