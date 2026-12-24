@@ -11,6 +11,7 @@ const ctx = (role = 'StandardUser') => ({ tenantId: 't', userId: 'user-me', emai
 
 const me = { studentId: 'me', entityType: 'STUDENT', primarySchoolId: SCHOOL, portalUserId: 'user-me' };
 const other = { studentId: 'other', entityType: 'STUDENT', primarySchoolId: SCHOOL, portalUserId: 'user-other' };
+const section = { entityType: 'SECTION', sectionId: 'sec-1', primaryTeacherId: 'staff-mine', isActive: true };
 const row = { enrollmentId: 'e1', studentId: 'other', schoolId: SCHOOL, academicYearId: 'ay1', sectionId: 'sec-1', isActive: true };
 
 /** A parent's children come from the guardian links; a student's own record from the school's students. */
@@ -18,20 +19,20 @@ function ddb(linked: string[]) {
   return {
     getClient: jest.fn(async () => ({})),
     query: jest.fn(async () => ({ items: linked.map((studentId) => ({ studentId, schoolId: SCHOOL })), hasMore: false })),
-    queryGSI: jest.fn(async (...args: unknown[]) => ({ items: args[3] === 'STUDENT#' ? [me, other] : [row], hasMore: false })),
+    queryGSI: jest.fn(async (...args: unknown[]) => ({ items: args[3] === 'STUDENT#' ? [me, other] : args[3] === 'SECTION#' ? [section] : [row], hasMore: false })),
     getItem: jest.fn(async (_c: unknown, _t: unknown, key: string) => [me, other].map((s) => (linked.includes(s.studentId) ? { ...s, guardians: [{ userId: 'user-me' }] } : s)).find((s) => key.endsWith(s.studentId)) ?? null),
   };
 }
 
-const identity = (role: string) => ({
-  getUserRole: jest.fn(async () => ({ role })),
+const identity = (role: string, staffId?: string) => ({
+  getUserRole: jest.fn(async () => ({ role, staffId })),
   getAcademicYears: jest.fn(async () => []),
   getCurrentAcademicYear: jest.fn(async () => ({ yearId: 'ay1' })),
 });
 
-function reads(role: string, linked: string[] = []) {
+function reads(role: string, linked: string[] = [], { staffId }: { staffId?: string } = {}) {
   const d = ddb(linked);
-  const scope = new DataScopeService(identity(role) as never, d as never);
+  const scope = new DataScopeService(identity(role, staffId) as never, d as never);
   const sections = Object.create(SectionEnrollmentService.prototype);
   Object.assign(sections, { dynamoDBClient: d, dataScopeService: scope, identityClient: identity(role), logger: { debug() {}, warn() {}, log() {} } });
   const timeline = new StudentTimelineService(d as never, identity(role) as never, scope);
@@ -61,6 +62,20 @@ describe('per-student reads by a family account', () => {
     const r = reads(role, linked);
     await expect(r.timeline(studentId)).resolves.toMatchObject({ total: 1 });
     await expect(r.sections(studentId)).resolves.toHaveLength(1);
+  });
+});
+
+describe('per-student reads by a teacher', () => {
+  it.each([
+    ['a teacher reads a student of their class', 'other', 'staff-mine', true],
+    ['a teacher of another class does not', 'other', 'staff-else', false],
+    ['a teacher reads nobody outside their class lists', 'me', 'staff-mine', false],
+  ])('%s', async (_name, studentId, staffId, allowed) => {
+    const r = reads('Teacher', [], { staffId });
+    for (const read of [r.timeline(studentId), r.sections(studentId)]) {
+      if (allowed) await expect(read).resolves.toBeDefined();
+      else await expect(read).rejects.toMatchObject({ status: 404 });
+    }
   });
 });
 
