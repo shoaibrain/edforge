@@ -52,6 +52,7 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
       const fail = () => Object.assign(new Error('conditional'), { name: 'ConditionalCheckFailedException' });
       if (!row) throw fail();
       if (expr.startsWith('SET calendarEvents = list_append')) {
+        if ((row.calendarEvents?.length ?? 0) !== values[':size']) throw fail();
         row.calendarEvents = [...(row.calendarEvents ?? []), ...values[':added']];
       } else {
         const i = Number(/REMOVE calendarEvents\[(\d+)\]/.exec(expr)![1]);
@@ -186,6 +187,19 @@ describe('add one event: the write', () => {
     expect(day()!.calendarEvents.map((e) => e.description).sort()).toEqual(['Chess club', 'Science fair judging']);
   });
 
+  it('gives one of two adds of the same title at the same moment a 409, so no two events share a key', async () => {
+    const { service, day, items } = setup({ events: [] });
+    const results = await Promise.allSettled([
+      service.addEvent(SCHOOL, fair, ctx('principal-u')),
+      service.addEvent(SCHOOL, fair, ctx('vp-u')),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
+    expect(day()!.calendarEvents).toHaveLength(1);
+    const winner = (results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<any>).value;
+    expect(items.get(CalendarEventKeys.detail(SCHOOL, DATE, winner.eventKey)).addedBy).toBe(results[0].status === 'fulfilled' ? 'principal-u' : 'vp-u');
+  });
+
   it('refuses the same title twice on a day (409), so a double tap adds one', async () => {
     const { service, day } = setup();
     await service.addEvent(SCHOOL, fair, ctx('principal-u'));
@@ -238,6 +252,22 @@ describe('add one event: undo', () => {
     expect(day()!.calendarEvents).toEqual([{ eventType: 'holiday', description: 'Winter break', isAllDay: true }]);
     expect(items.has(CalendarEventKeys.detail(SCHOOL, DATE, item.eventKey))).toBe(false);
     expect(audit.emit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'delete' }));
+  });
+
+  it('still lets the adder undo after a leader set its place, and keeps its kind and notes', async () => {
+    const { service, day, items, item } = await added();
+    await service.putDetail(SCHOOL, DATE, item.eventKey, { location: 'Front office' }, ctx('principal-u'));
+    expect(items.get(CalendarEventKeys.detail(SCHOOL, DATE, item.eventKey))).toMatchObject({ location: 'Front office', kind: 'fees', notes: 'Judges meet at the door', addedBy: 'acct-u' });
+    await service.removeEvent(SCHOOL, DATE, item.eventKey, ctx('acct-u'));
+    expect(day()!.calendarEvents).toHaveLength(1);
+  });
+
+  it('takes the seen marks off with the event', async () => {
+    const { service, items, item } = await added();
+    await service.markSeen(SCHOOL, DATE, item.eventKey, ctx('principal-u'));
+    expect([...items.keys()].some((k) => k.includes('#SEEN#'))).toBe(true);
+    await service.removeEvent(SCHOOL, DATE, item.eventKey, ctx('acct-u'));
+    expect([...items.keys()].some((k) => k.includes('#SEEN#'))).toBe(false);
   });
 
   it.each([['principal-u', ctx('principal-u')], ['vp-u', ctx('vp-u')], ['TenantAdmin', admin]])('lets %s at the school take it off', async (_n, who) => {

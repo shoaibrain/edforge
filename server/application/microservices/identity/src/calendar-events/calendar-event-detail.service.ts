@@ -86,7 +86,7 @@ export class CalendarEventDetailService {
       });
     }
     if (!this.calendarDates) throw new ServiceUnavailableException({ code: 'CALENDAR_UNAVAILABLE', errorCode: 'CALENDAR_UNAVAILABLE', message: 'The calendar is not available' });
-    const day = await this.calendarDates.ensureDayRow(schoolId, dto.date, context);
+    let day = await this.calendarDates.ensureDayRow(schoolId, dto.date, context);
     const event: CalendarEvent = {
       eventType: ADD_KIND_EVENT_TYPE[dto.kind],
       description: dto.title,
@@ -95,19 +95,36 @@ export class CalendarEventDetailService {
       ...(dto.endTime && { endTime: dto.endTime }),
       audience: dto.audience === 'staff' ? 'faculty' : 'all',
     };
-    if ((day.calendarEvents ?? []).some((ev) => sameEvent(ev, event))) {
-      throw new ConflictException({
-        code: 'CALENDAR_EVENT_DUPLICATE', errorCode: 'CALENDAR_EVENT_DUPLICATE',
-        message: 'An event with this title is already on this day', meta: { date: dto.date },
-      });
-    }
     const now = new Date().toISOString();
-    const updated = await this.ddb.updateItem<CalendarDate>(
-      client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, dto.date),
-      'SET calendarEvents = list_append(if_not_exists(calendarEvents, :none), :added), updatedAt = :now, updatedBy = :by',
-      { ':none': [], ':added': [event], ':now': now, ':by': context.userId },
-      'attribute_exists(entityKey)',
-    );
+    const dayKey = CalendarDateKeyBuilder.calendarDate(schoolId, dto.date);
+    let updated: CalendarDate | undefined;
+    // The write holds only if the list is still the one checked for a duplicate,
+    // so two adds of one title at once can never share an event key.
+    for (let attempt = 0; !updated; attempt++) {
+      if ((day.calendarEvents ?? []).some((ev) => sameEvent(ev, event))) {
+        throw new ConflictException({
+          code: 'CALENDAR_EVENT_DUPLICATE', errorCode: 'CALENDAR_EVENT_DUPLICATE',
+          message: 'An event with this title is already on this day', meta: { date: dto.date },
+        });
+      }
+      const size = day.calendarEvents?.length ?? 0;
+      try {
+        updated = await this.ddb.updateItem<CalendarDate>(
+          client, context.tenantId, dayKey,
+          'SET calendarEvents = list_append(if_not_exists(calendarEvents, :none), :added), updatedAt = :now, updatedBy = :by',
+          { ':none': [], ':added': [event], ':now': now, ':by': context.userId, ':size': size },
+          size === 0 ? 'attribute_exists(entityKey) AND (attribute_not_exists(calendarEvents) OR size(calendarEvents) = :size)' : 'attribute_exists(entityKey) AND size(calendarEvents) = :size',
+        );
+      } catch (err: any) {
+        if (err?.name !== 'ConditionalCheckFailedException' || attempt >= 2) {
+          if (err?.name === 'ConditionalCheckFailedException') {
+            throw new ConflictException({ code: 'CALENDAR_DAY_CHANGED', errorCode: 'CALENDAR_DAY_CHANGED', message: 'The day changed while adding the event; try again' });
+          }
+          throw err;
+        }
+        day = (await this.ddb.getItem<CalendarDate>(client, context.tenantId, dayKey)) ?? day;
+      }
+    }
     const events = updated.calendarEvents ?? [];
     const keys = eventKeysFor(events);
     let index = events.length - 1;
@@ -182,6 +199,9 @@ export class CalendarEventDetailService {
         throw new ConflictException({ code: 'CALENDAR_DAY_CHANGED', errorCode: 'CALENDAR_DAY_CHANGED', message: 'The day changed while removing the event; reload and try again' });
       }
       if (detail) await this.ddb.deleteItem(client, context.tenantId, detailKey);
+      const seenPrefix = CalendarEventKeys.seen(schoolId, date, eventKey, '');
+      const seen = await queryEveryPage<CalendarEventSeen>(this.ddb, client, context.tenantId, seenPrefix, undefined, undefined);
+      for (const row of seen) await this.ddb.deleteItem(client, context.tenantId, row.entityKey);
       await this.auditedWrite.emit(context, {
         schoolId,
         targetEntity: 'CALENDAR_DATE',
@@ -291,6 +311,9 @@ export class CalendarEventDetailService {
       ...(dto.location && { location: dto.location }),
       ...(staffIds?.length && { responsibleStaffIds: staffIds }),
       ...(dto.expectedHeadcount !== undefined && { expectedHeadcount: dto.expectedHeadcount }),
+      ...(existing?.kind && { kind: existing.kind }),
+      ...(existing?.notes && { notes: existing.notes }),
+      ...(existing?.addedBy && { addedBy: existing.addedBy }),
       createdAt: existing?.createdAt ?? now,
       createdBy: existing?.createdBy ?? context.userId,
       updatedAt: now,
