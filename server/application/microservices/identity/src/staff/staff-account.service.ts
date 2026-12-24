@@ -170,7 +170,7 @@ export class StaffAccountService {
     const mine = await this.scope.principalSchools(context);
     for (const a of assignments) {
       if (!mine.has(a.schoolId)) throw refuse();
-      const answers = await schoolAnswers(this.dynamoDBClient, client, context.tenantId, a.schoolId);
+      const answers = await schoolAnswers(this.dynamoDBClient, client, context, a.schoolId);
       const { allowed } = decide('staffSignIns', { isTenantAdmin: false, roles: ['Principal'] }, answers, {
         moneyApprovals: false,
         givingSeniority: ROLE_SENIORITY[staffRoleToSchoolRole(a.role as StaffRole)],

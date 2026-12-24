@@ -9,11 +9,11 @@ export const accessChoicesKey = (schoolId: string): string => `SCHOOL#${schoolId
 export async function schoolAnswers(
   db: DynamoDBClientService,
   client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-  tenantId: string,
+  context: { tenantId: string },
   schoolId: string,
 ): Promise<SchoolAnswers> {
-  if (!academicFlagOn('acadSchoolAccessChoices', tenantId)) return {};
-  const row = await db.getItem<{ answers?: SchoolAnswers }>(client, tenantId, accessChoicesKey(schoolId));
+  if (!academicFlagOn('acadSchoolAccessChoices', context.tenantId)) return {};
+  const row = await db.getItem<{ answers?: SchoolAnswers }>(client, context.tenantId, accessChoicesKey(schoolId));
   return row?.answers ?? {};
 }
 

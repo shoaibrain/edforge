@@ -825,7 +825,7 @@ export class RolesService {
       };
     }
 
-    const answers = await schoolAnswers(this.dynamoDBClient, client, context.tenantId, checkPermissionDto.schoolId);
+    const answers = await schoolAnswers(this.dynamoDBClient, client, context, checkPermissionDto.schoolId);
     if (checkPermissionDto.resource === SCHOOL_NOTICES) return noticesAllowed(role, answers);
     const answered = withSchoolAnswers(role, answers);
 
@@ -897,7 +897,7 @@ export class RolesService {
     const lock = await this.dynamoDBClient.getItem<{ mode?: string }>(client, context.tenantId, accessLockKey(userId));
     const readOnly = lock?.mode === 'read-only';
     const answeredRoles = await Promise.all(activeRoles.map(async (row) =>
-      withSchoolAnswers(row, await schoolAnswers(this.dynamoDBClient, client, context.tenantId, row.schoolId))));
+      withSchoolAnswers(row, await schoolAnswers(this.dynamoDBClient, client, context, row.schoolId))));
     const schools = answeredRoles.map((row) => ({
       schoolId: row.schoolId,
       roles: [...effectiveSchoolRoles(row)].sort((a, b) => (ROLE_SENIORITY[b] ?? 0) - (ROLE_SENIORITY[a] ?? 0)),
