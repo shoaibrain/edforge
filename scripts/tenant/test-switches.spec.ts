@@ -217,10 +217,10 @@ describe('test-switches: a parameter at the 4 KB limit', () => {
     expect([...big.puts, ...standard.puts]).toEqual([]);
   });
 
-  it('every own-key switch is one the all-on list does not answer, in the service that reads it', () => {
+  it('every own-key switch is a test sink or one the all-on list does not answer, in the service that reads it', () => {
     for (const [service, keys] of Object.entries(OWN_KEY_SWITCHES)) {
       for (const key of keys) {
-        expect(NEVER_ALL_ON.has(key) || READ_WITHOUT_LIST.has(key)).toBe(true);
+        expect(NEVER_ALL_ON.has(key) || READ_WITHOUT_LIST.has(key) || /^acadTestSink/.test(key)).toBe(true);
         if (key !== 'acadSchoolSearch') expect((ACADEMIC_FLAGS as Record<string, string>)[key]).toBe(service);
       }
     }

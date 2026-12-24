@@ -55,13 +55,14 @@ export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHoste
 
 /**
  * Switches the all-on list does not answer: school search is read without it,
- * and the rest are in NEVER_ALL_ON. On a test tenant none of them reaches
+ * the test sinks get a key so a failed tag read on the list cannot let a real
+ * message out, and the rest are in NEVER_ALL_ON. On a test tenant none of them reaches
  * anyone by itself: no SMS provider exists, pushes go to the test sink, and a
  * fee reminder leaves only when a person sends one.
  */
 export const OWN_KEY_SWITCHES: Readonly<Record<string, readonly string[]>> = {
-  academics: ['acadSchoolSearch', 'acadSmsWallet', 'acadResidenceRoomRules', 'acadTransportTripEvents', 'acadTransportPlanChanges', 'acadIncidents'],
-  identity: ['acadSchoolSearch'],
+  academics: ['acadSchoolSearch', 'acadSmsWallet', 'acadResidenceRoomRules', 'acadTransportTripEvents', 'acadTransportPlanChanges', 'acadIncidents', 'acadTestSinkPush'],
+  identity: ['acadSchoolSearch', 'acadTestSinkEmail'],
 };
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;
@@ -173,7 +174,7 @@ export const READ_WITHOUT_LIST: ReadonlySet<string> = new Set(['acadSchoolSearch
 export function coveredTenantKeys(raw: string, service: string, tenantId: string): string[] {
   const flags = parseFlags(raw);
   return Object.entries(ACADEMIC_FLAGS)
-    .filter(([key, owner]) => owner === service && !NEVER_ALL_ON.has(key) && !READ_WITHOUT_LIST.has(key))
+    .filter(([key, owner]) => owner === service && !NEVER_ALL_ON.has(key) && !READ_WITHOUT_LIST.has(key) && !OWN_KEY_SWITCHES[service]?.includes(key))
     .map(([key]) => `${key}@tenant:${tenantId}`)
     .filter((k) => flags[k] === 'on' || flags[k] === 'enforce');
 }
