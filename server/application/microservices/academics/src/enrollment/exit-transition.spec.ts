@@ -134,6 +134,9 @@ describe('the other writers of the association use the same token (ACAD-QA-1)', 
       expect(items[1].Update).toMatchObject({ Key: { entityKey: EntityKeyBuilder.section(SCHOOL, i === 0 ? 'sec-a' : 'sec-b') }, ConditionExpression: 'currentEnrollment > :zero' });
       expect(items[2].Put.Item).toMatchObject({ action: 'SECTION_STUDENT_DROPPED' });
     }
+    // sec-b was joined after the exit date, so it is marked as covering no day.
+    expect(ends[0][0].Update.UpdateExpression).not.toContain('endedBeforeBegin');
+    expect(ends[1][0].Update.UpdateExpression).toContain('endedBeforeBegin = :true');
   });
 
   it('the cascade goes on past an association already ended, and ends one whose counter has drifted to zero without the decrement', async () => {
@@ -150,6 +153,50 @@ describe('the other writers of the association use the same token (ACAD-QA-1)', 
     expect(sectionEnds(ddb).map((items: any[]) => [items[0].Update.Key.entityKey, items.length])).toEqual([
       [memberships[0].entityKey, 3], [memberships[1].entityKey, 3], [memberships[1].entityKey, 2],
     ]);
+  });
+
+  const withdraw = (s: EnrollmentService) => s.withdrawStudent(SCHOOL, YEAR, STUDENT, { withdrawalDate: '2026-09-01', reason: 'Moved' } as any, ctx);
+  const failSectionEnds = (ddb: ReturnType<typeof harness>['ddb']) => {
+    const exit = ddb.transactWrite.getMockImplementation();
+    ddb.transactWrite.mockImplementation(async (_c: unknown, items: any[]) => {
+      if (items[0].Update?.Key.entityKey.startsWith('SEC_ENROLL#')) throw cancelled('TransactionConflict', 'None', 'None');
+      return exit?.(_c, items);
+    });
+  };
+
+  it('a classroom place that cannot be ended is tried three times, then the withdrawal answers that it is not finished', async () => {
+    const { service, ddb } = harness();
+    ddb.queryGSI.mockResolvedValueOnce({ items: [memberships[0]] });
+    failSectionEnds(ddb);
+    const err = await withdraw(service).catch((e) => e);
+    expect(err.getStatus()).toBe(503);
+    expect(err.getResponse()).toMatchObject({ code: 'CLASSROOMS_NOT_ENDED' });
+    expect(sectionEnds(ddb)).toHaveLength(3);
+    expect(service.financeWebhooks.send).toHaveBeenCalled();
+  });
+
+  it('a failed read of the classroom places is not finished either', async () => {
+    const { service, ddb } = harness();
+    ddb.queryGSI.mockRejectedValueOnce(new Error('throttled'));
+    const err = await withdraw(service).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'CLASSROOMS_NOT_ENDED' });
+  });
+
+  it.each([
+    ['withdraw', { status: 'withdrawn', exitWithdrawDate: '2026-09-01' }, withdraw],
+    ['no-show', { status: 'withdrawn', exitWithdrawDate: '2026-09-01', notes: 'Marked as no-show — student never attended' },
+      (s: EnrollmentService) => s.markNoShow(SCHOOL, YEAR, STUDENT, ctx)],
+    ['transfer', { status: 'transferred', exitWithdrawDate: '2026-09-01' },
+      (s: EnrollmentService) => s.transferStudent(SCHOOL, YEAR, STUDENT, { newSchoolId: 'school-2', effectiveDate: '2026-09-01' } as any, ctx)],
+  ] as const)('%s sent again ends what was left open, and is refused once nothing is', async (_name, stored, exit) => {
+    const { service, ddb } = harness({ ...stored });
+    ddb.queryGSI.mockResolvedValueOnce({ items: [memberships[0]] });
+    await expect(exit(service)).resolves.toMatchObject({ status: stored.status });
+    expect(sectionEnds(ddb)).toHaveLength(1);
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+
+    ddb.queryGSI.mockResolvedValueOnce({ items: [] });
+    await expect(exit(service)).rejects.toThrow(/transition/i);
   });
 
   it.each([

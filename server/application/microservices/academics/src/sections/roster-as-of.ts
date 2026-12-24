@@ -10,6 +10,8 @@
  *   `beginDate` to the same day; that day belongs to the new classroom, so a
  *   moved association's `endDate` is exclusive.
  * - A legacy ended row with no `endDate` ends before the day it was dropped.
+ * - One the student left the school before joining (`endedBeforeBegin`)
+ *   covers no date.
  */
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, queryEveryPage } from '@app/common-utils';
@@ -17,9 +19,10 @@ import { GSIKeyBuilder } from '../common/entities/base.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 
-type Association = Pick<SectionEnrollment, 'enrolledAt' | 'beginDate' | 'endDate' | 'droppedAt' | 'dropReason'> & { isActive: unknown };
+type Association = Pick<SectionEnrollment, 'enrolledAt' | 'beginDate' | 'endDate' | 'droppedAt' | 'dropReason' | 'endedBeforeBegin'> & { isActive: unknown };
 
 export function associationCoversDate(a: Association, date: string): boolean {
+  if (a.endedBeforeBegin) return false;
   const began = (a.beginDate ?? a.enrolledAt)?.slice(0, 10);
   if (began && date < began) return false;
   if (a.isActive === true || a.isActive === 'true') return true;

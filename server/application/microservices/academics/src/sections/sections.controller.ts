@@ -12,6 +12,7 @@ import {
   createSectionSchema,
   dropStudentFromSectionSchema,
   enrollStudentInSectionSchema,
+  correctSectionBeginDateSchema,
   moveStudentBetweenSectionsSchema,
   reopenSectionSchema,
   sectionRollNumbersSchema,
@@ -85,6 +86,7 @@ import {
   CreateSectionDtoZ,
   UpdateSectionDtoZ,
   EnrollStudentInSectionDtoZ,
+  CorrectSectionBeginDateDtoZ,
   SectionAvailabilityQueryDtoZ,
   SectionIdentifierAvailabilityQueryDtoZ,
 } from '../common/dto/zod-dtos';
@@ -545,7 +547,7 @@ export class SectionsController {
   ): Promise<StudentSectionResponseDto> {
     this.logger.log(`POST /academics/sections/${sectionId}/students — schoolId=${schoolId} studentId=${dto.studentId}`);
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context);
+    return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context, dto.beginDate);
   }
 
   /**
@@ -565,7 +567,7 @@ export class SectionsController {
     @Req() req: Request,
   ): Promise<SectionBatchEnrollResponseDto> {
     this.logger.log(`POST /academics/sections/${sectionId}/students/batch — schoolId=${schoolId} count=${dto.studentIds.length}`);
-    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req));
+    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req), dto.beginDate);
   }
 
   /**
@@ -651,6 +653,25 @@ export class SectionsController {
   ): Promise<SectionRollNumbersResponseDto> {
     this.logger.log(`PUT /academics/sections/${sectionId}/roll-numbers — schoolId=${schoolId} items=${dto.items.length}`);
     return this.enrollmentService.setRollNumbers(sectionId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Correct when a student's place in the classroom began (school leaders).
+   * PATCH /academics/sections/:id/students/:studentId/begin-date?schoolId=xxx
+   */
+  @Patch(':id/students/:studentId/begin-date')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'delete' })
+  @StrictBody(correctSectionBeginDateSchema, 'sections.beginDate')
+  async correctBeginDate(
+    @Param('id') sectionId: string,
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: CorrectSectionBeginDateDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ sectionId: string; studentId: string; beginDate: string }> {
+    return this.enrollmentService.correctBeginDate(sectionId, schoolId, studentId, dto.beginDate, this.buildContext(tenant, req));
   }
 
   /**
