@@ -196,4 +196,42 @@ describe('CalendarFeedsService.render — the feed', () => {
     expect(ics).not.toContain('Too old');
     expect(db.queryKeyRange).toHaveBeenCalledWith('system', T, sk('DATE#2026-11-08'), sk('DATE#2027-12-08'), expect.anything());
   });
+
+  it('applies the calendar audience filter for a parent or student, and none for a teacher', async () => {
+    const sk = (x: string) => `SCHOOL#${SCHOOL}#${x}`;
+    const day = (db: ReturnType<typeof fakeDb>) => db.put({
+      tenantId: T, entityKey: sk('DATE#2026-12-20'), entityType: 'CALENDARDATE', date: '2026-12-20', isHoliday: false,
+      calendarEvents: [
+        { eventType: 'school_program', description: 'Science fair', audience: 'all' },
+        { eventType: 'other', description: 'Staff meeting', audience: 'faculty' },
+        { eventType: 'in_service', description: 'Training day' },
+        { eventType: 'school_program', description: 'Parents evening', audience: 'parents' },
+      ],
+    });
+    const summaries = (ics: string | null) => ics!.split('\r\n').filter((l) => l.startsWith('SUMMARY:')).map((l) => l.slice(8));
+    for (const [role, expected] of [
+      ['Teacher', ['Science fair', 'Staff meeting', 'Training day', 'Parents evening']],
+      ['Parent', ['Science fair', 'Parents evening']],
+      ['Student', ['Science fair']],
+    ] as const) {
+      const { db, svc, token } = await withFeed({ role: { role, roles: [role] } });
+      day(db);
+      expect(summaries(await svc.render(`${token}.ics`, NOW))).toEqual(expected);
+    }
+  });
+
+  it('leaves staff-only blocks out of a parent or student feed, and keeps them for a teacher', async () => {
+    const sk = (x: string) => `SCHOOL#${SCHOOL}#${x}`;
+    const summaries = (ics: string | null) => ics!.split('\r\n').filter((l) => l.startsWith('SUMMARY:')).map((l) => l.slice(8));
+    for (const [role, expected] of [
+      ['Teacher', ['Winter break', 'Teacher training']],
+      ['Parent', ['Winter break']],
+      ['Student', ['Winter break']],
+    ] as const) {
+      const { db, svc, token } = await withFeed({ role: { role, roles: [role] } });
+      db.put({ tenantId: T, entityKey: sk('BLOCK#b1'), entityType: 'CALENDARBLOCK', blockId: 'b1', blockName: 'Winter break', blockDescriptor: 'school_vacation', childEventType: 'holiday', startDate: '2026-12-25', endDate: '2027-01-05' });
+      db.put({ tenantId: T, entityKey: sk('BLOCK#b2'), entityType: 'CALENDARBLOCK', blockId: 'b2', blockName: 'Teacher training', blockDescriptor: 'other', childEventType: 'in_service', startDate: '2027-01-06', endDate: '2027-01-07' });
+      expect(summaries(await svc.render(`${token}.ics`, NOW))).toEqual(expected);
+    }
+  });
 });

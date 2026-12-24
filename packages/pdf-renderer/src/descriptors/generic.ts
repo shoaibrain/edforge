@@ -42,7 +42,7 @@ export function genericTemplateDefaults(docType: DocType, archetype: Archetype):
   const official = OFFICIAL.has(docType);
   return {
     pageSize: 'A4',
-    orientation: docType === 'SEAT_PLAN' || docType === 'INVIGILATION_ROSTER' ? 'landscape' : 'portrait',
+    orientation: docType === 'SEAT_PLAN' || docType === 'INVIGILATION_ROSTER' || docType === 'EXAM_ROUTINE' ? 'landscape' : 'portrait',
     margins: { top: 15, right: 15, bottom: 15, left: 15 },
     header: { showLogo: true, showSchoolName: true, showSchoolAddress: true, showContact: true },
     footer: { showPageNumbers: !official },
