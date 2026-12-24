@@ -321,7 +321,6 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Staff: [
     'calendar:view',
-    'calendar-events:create',  // school events, clubs and deadlines, decided in the service
     'classwork:view',
     'students:view',
     'attendance:view',
