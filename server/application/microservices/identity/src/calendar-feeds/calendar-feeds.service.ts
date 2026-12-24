@@ -20,7 +20,8 @@ import type { CalendarFeedListItemDto, CalendarFeedCreatedDto } from '@aibrains/
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { User } from '../common/entities/user.entity';
-import type { RoleAssignment } from '../common/entities/role-assignment.entity';
+import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/role-assignment.entity';
+import { filterCalendarEventsForFamily, resolveFamilyViewerScope, type FamilyViewerScope } from '../common/utils/calendar-audience';
 import type { School } from '../common/entities/school.entity';
 import type { CalendarDate } from '../common/entities/calendar-date.entity';
 import type { CalendarBlock } from '../common/entities/calendar-block.entity';
@@ -154,7 +155,11 @@ export class CalendarFeedsService {
     if (!school || RETIRED_SCHOOL_STATUSES.has(String(school.status)) || (school as { archivedAt?: string }).archivedAt) return null;
 
     const today = now.toISOString().slice(0, 10); // allow-utc-today: a feed window of weeks either side; a 5:45 h edge moves nothing a subscriber sees
-    const events = await this.events(system, tenantId, schoolId, addDays(today, -PAST_DAYS), addDays(today, FUTURE_DAYS));
+    // A parent's or student's feed holds only the days' events their calendar shows: never staff-only ones.
+    const family = user.globalRole === 'TenantAdmin' || !assignment
+      ? null
+      : resolveFamilyViewerScope(effectiveSchoolRoles(assignment) as Parameters<typeof resolveFamilyViewerScope>[0]);
+    const events = await this.events(system, tenantId, schoolId, addDays(today, -PAST_DAYS), addDays(today, FUTURE_DAYS), family);
     return buildCalendar(school.name || 'School calendar', events, now);
   }
 
@@ -163,7 +168,7 @@ export class CalendarFeedsService {
   }
 
   /** The school's dates in [from, to]: terms, exam windows, blocks, holidays and named calendar days. */
-  async events(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, from: string, to: string): Promise<IcsEvent[]> {
+  async events(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, from: string, to: string, family: FamilyViewerScope | null = null): Promise<IcsEvent[]> {
     const overlaps = (start?: string, end?: string) => !!start && !!end && start <= to && end >= from;
     const [yearRows, blocks, dates] = await Promise.all([
       this.queryPrefix<Record<string, unknown>>(client, tenantId, `SCHOOL#${schoolId}#YEAR#`),
@@ -192,7 +197,8 @@ export class CalendarFeedsService {
     for (const d of dates) {
       const date = day(d.date);
       if (d.entityType !== 'CALENDARDATE' || !date || d.blockId) continue;
-      const shown = (d.calendarEvents ?? []).filter((e) => e.eventType !== 'instructional_day' && !(e.eventType === 'exam_window' && e.sourceTermId));
+      const visible = family ? filterCalendarEventsForFamily(d.calendarEvents ?? [], family) : (d.calendarEvents ?? []);
+      const shown = visible.filter((e) => e.eventType !== 'instructional_day' && !(e.eventType === 'exam_window' && e.sourceTermId));
       if (!shown.length && !d.isHoliday) continue;
       const names = shown.length ? shown.map((e) => e.description?.trim() || humanize(e.eventType)) : ['Holiday'];
       [...new Set(names)].forEach((summary, i) => {
