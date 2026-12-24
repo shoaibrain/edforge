@@ -219,4 +219,19 @@ describe('CalendarFeedsService.render — the feed', () => {
       expect(summaries(await svc.render(`${token}.ics`, NOW))).toEqual(expected);
     }
   });
+
+  it('leaves staff-only blocks out of a parent or student feed, and keeps them for a teacher', async () => {
+    const sk = (x: string) => `SCHOOL#${SCHOOL}#${x}`;
+    const summaries = (ics: string | null) => ics!.split('\r\n').filter((l) => l.startsWith('SUMMARY:')).map((l) => l.slice(8));
+    for (const [role, expected] of [
+      ['Teacher', ['Winter break', 'Teacher training']],
+      ['Parent', ['Winter break']],
+      ['Student', ['Winter break']],
+    ] as const) {
+      const { db, svc, token } = await withFeed({ role: { role, roles: [role] } });
+      db.put({ tenantId: T, entityKey: sk('BLOCK#b1'), entityType: 'CALENDARBLOCK', blockId: 'b1', blockName: 'Winter break', blockDescriptor: 'school_vacation', childEventType: 'holiday', startDate: '2026-12-25', endDate: '2027-01-05' });
+      db.put({ tenantId: T, entityKey: sk('BLOCK#b2'), entityType: 'CALENDARBLOCK', blockId: 'b2', blockName: 'Teacher training', blockDescriptor: 'other', childEventType: 'in_service', startDate: '2027-01-06', endDate: '2027-01-07' });
+      expect(summaries(await svc.render(`${token}.ics`, NOW))).toEqual(expected);
+    }
+  });
 });

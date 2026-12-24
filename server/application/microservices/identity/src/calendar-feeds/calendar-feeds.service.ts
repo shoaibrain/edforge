@@ -21,7 +21,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { User } from '../common/entities/user.entity';
 import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/role-assignment.entity';
-import { filterCalendarEventsForFamily, resolveFamilyViewerScope, type FamilyViewerScope } from '../common/utils/calendar-audience';
+import { STRICTEST_FAMILY_SCOPE, filterCalendarEventsForFamily, isStaffOnlyBlockEventType, resolveFamilyViewerScope, type FamilyViewerScope } from '../common/utils/calendar-audience';
 import type { School } from '../common/entities/school.entity';
 import type { CalendarDate } from '../common/entities/calendar-date.entity';
 import type { CalendarBlock } from '../common/entities/calendar-block.entity';
@@ -156,9 +156,11 @@ export class CalendarFeedsService {
 
     const today = now.toISOString().slice(0, 10); // allow-utc-today: a feed window of weeks either side; a 5:45 h edge moves nothing a subscriber sees
     // A parent's or student's feed shows what their calendar reads show.
-    const family = user.globalRole === 'TenantAdmin' || !assignment
+    const family = user.globalRole === 'TenantAdmin'
       ? null
-      : resolveFamilyViewerScope(effectiveSchoolRoles(assignment) as Parameters<typeof resolveFamilyViewerScope>[0]);
+      : !assignment
+        ? STRICTEST_FAMILY_SCOPE
+        : resolveFamilyViewerScope(effectiveSchoolRoles(assignment) as Parameters<typeof resolveFamilyViewerScope>[0]);
     const events = await this.events(system, tenantId, schoolId, addDays(today, -PAST_DAYS), addDays(today, FUTURE_DAYS), family);
     return buildCalendar(school.name || 'School calendar', events, now);
   }
@@ -191,6 +193,7 @@ export class CalendarFeedsService {
     for (const b of blocks) {
       const [start, end] = [day(b.startDate), day(b.endDate)];
       if (b.entityType !== 'CALENDARBLOCK' || !start || !end || !overlaps(start, end)) continue;
+      if (family && isStaffOnlyBlockEventType(b.childEventType)) continue;
       events.push({ uid: `block-${b.blockId}@edforge`, summary: b.blockName, startDate: start, endDate: end, categories: b.blockDescriptor === 'exam_block' ? 'Exams' : 'Holiday' });
     }
     const namedDates = new Set<string>();
