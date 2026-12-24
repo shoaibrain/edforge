@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { CalendarEventDetailController } from './calendar-event-detail.controller';
+import { CalendarEventDetailController, CalendarEventRangeController } from './calendar-event-detail.controller';
 import { CalendarEventDetailService } from './calendar-event-detail.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -8,7 +8,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { RolesService } from '../roles/roles.service';
 
 @Module({
-  controllers: [CalendarEventDetailController],
+  controllers: [CalendarEventRangeController, CalendarEventDetailController],
   providers: [
     CalendarEventDetailService,
     DynamoDBClientService,
