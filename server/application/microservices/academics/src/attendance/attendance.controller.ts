@@ -478,6 +478,9 @@ export class AttendanceController {
     @Req() req: Request
   ): Promise<AttendanceAlertsResponseDto> {
     this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '[policy]'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'} limit=${limit || '20'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    if (!startDate || !endDate) {
+      throw new BadRequestException('startDate and endDate are required');
+    }
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getAttendanceAlerts(
       schoolId,
