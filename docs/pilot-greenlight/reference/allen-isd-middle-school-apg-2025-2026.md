@@ -104,7 +104,7 @@ Students who show readiness and willingness to challenge themselves with advance
 
  		o Advanced courses in English/Language Arts, Science, and Social Studies are open enrollment (self-select) courses.  
 
-o Students must qualify for placement in Math 7 Advanced. Multiple measures are used as  qualification criteria and may include STAAR tests, MAP tests, and report card grades. All current  6th grade students are automatically evaluated for Math 7 Advanced qualification. No action needs  to be taken on the course selection form to request qualification and course placement.  Qualifications can be found on the Advanced Academics Webpage. Students new to Allen ISD who wish to be placed in Math 7 Advanced should email advancedacademics@allenisd.org. 
+o Students must qualify for placement in Math 7 Advanced. Multiple measures are used as  qualification criteria and may include STAAR tests, MAP tests, and report card grades. All current  6th grade students are automatically evaluated for Math 7 Advanced qualification. No action needs  to be taken on the course selection form to request qualification and course placement.  Qualifications can be found on the Advanced Academics Webpage. Students new to Allen ISD who wish to be placed in Math 7 Advanced should contact the advanced academics office. 
 
 o Students who successfully complete Math 7 Advanced will be eligible for Algebra I Advanced in Grade 8\. 
 
@@ -135,7 +135,7 @@ o Students who successfully complete Math 7 Advanced will be eligible for Algebr
 
 ● To qualify for gifted and talented services, a student must complete the district's identification process and meet  qualification standards. Students may be registered to test according to the district process and timeline. 
 
-● GT Students who opt not to take any GT courses should furlough or exit services should email **gifted@allenisd.org** for information on furlough or exit procedures.  More information about the Gifted and Talented program can be found on the [Allen ISD Gifted & Talented Services webpage.](https://www.allenisd.org/page/gifted-and-talented-services)
+● GT Students who opt not to take any GT courses should furlough or exit services should contact the gifted services office for information on furlough or exit procedures.  More information about the Gifted and Talented program can be found on the [Allen ISD Gifted & Talented Services webpage.](https://www.allenisd.org/page/gifted-and-talented-services)
 
 
 **No Pass-No Play:**  
@@ -308,7 +308,7 @@ Humanities 8 GT/Advanced is a course designed to prepare students for advanced s
 Math 7 is a course designed to continue and expand the concepts developed in elementary mathematics. This course emphasizes number and operations, proportionality, expressions, equations and relationships, measurement and data.
 
 
-**Math 7 Advanced MA2M7A /MA2M7B (Year), Multiple measures are used as qualification criteria and may include STAAR tests, MAP tests, and report  card grades. New students to Allen ISD interested in entering the program must submit a request to** Advanced Academics@allenisd.org **. All students not placed initially will be reevaluated in the summer.** Math 7 Advanced is a course designed to prepare students for advanced study of math at the high school level,  including Advanced and Pre-IB courses. This course covers concepts from Mathematics 7 and Mathematics 8 with a  concentration in Pre-Algebra and emphasizes proportionality; expressions, equations, relationships, and foundations  of functions; and measurement and data. The students will use algebra in working with proportionality; expressions,  equations, and relationships, and foundations of functions, and measurement and data. 
+**Math 7 Advanced MA2M7A /MA2M7B (Year), Multiple measures are used as qualification criteria and may include STAAR tests, MAP tests, and report  card grades. New students to Allen ISD interested in entering the program must submit a request to the advanced academics office. All students not placed initially will be reevaluated in the summer.** Math 7 Advanced is a course designed to prepare students for advanced study of math at the high school level,  including Advanced and Pre-IB courses. This course covers concepts from Mathematics 7 and Mathematics 8 with a  concentration in Pre-Algebra and emphasizes proportionality; expressions, equations, relationships, and foundations  of functions; and measurement and data. The students will use algebra in working with proportionality; expressions,  equations, and relationships, and foundations of functions, and measurement and data. 
 
 **Math 8 (Pre-Algebra) MA1M8A / MA1M8B (Year)** 
 
