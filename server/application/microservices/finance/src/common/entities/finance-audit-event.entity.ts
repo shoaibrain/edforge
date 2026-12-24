@@ -92,7 +92,9 @@ export type FinanceAuditEventType =
   | 'finance.instalment_plan.cancelled'
   // #2362 — a decision about a fee billed twice. `metadata` carries the pair key, its invoices, the reason, the previous decision and, for a void, the invoice to void.
   | 'finance.billed_twice.kept_both'
-  | 'finance.billed_twice.void_requested';
+  | 'finance.billed_twice.void_requested'
+  // #2357 — the family agreed to a plan the principal approved; it starts from here.
+  | 'finance.instalment_plan.agreed';
 
 export interface FinanceAuditEventEntity extends BaseEntity {
   entityType: 'FINANCE_AUDIT_EVENT';

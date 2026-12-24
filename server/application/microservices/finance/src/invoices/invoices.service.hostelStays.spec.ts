@@ -295,3 +295,8 @@ describe('flag on: bulk agrees with the single bill', () => {
     await expect(none.service.generateForBulkWorker(SCHOOL_ID, workerDto as any, ctx)).rejects.toMatchObject(notAssigned);
   });
 });
+
+// Finance switches refuse when the flag store has never been read; these specs run on an empty, known store.
+const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });

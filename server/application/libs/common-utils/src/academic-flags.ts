@@ -38,13 +38,16 @@ export const ACADEMIC_FLAGS = {
   acadStudentDocuments: 'academics',
   acadIssuedDocuments: 'academics',
   acadDocVerify: 'academics',
+  acadPaperCheckCodes: 'academics',
   acadResultPapers: 'academics',
   acadIdCards: 'academics',
   acadAdmitCards: 'academics',
   acadSeatPlans: 'academics',
+  acadExamRoutinePdf: 'academics',
   acadInvigilationRoster: 'academics',
   acadGuardianDocuments: 'academics',
   acadStudentMerge: 'academics',
+  acadDuplicateDismiss: 'academics',
   acadTestRecords: 'academics',
   acadImportReturningMatch: 'academics',
   acadStaffMessages: 'academics',
@@ -60,6 +63,8 @@ export const ACADEMIC_FLAGS = {
   acadDayState: 'academics',
   acadDiary: 'academics',
   acadRecordDocuments: 'academics',
+  acadVehicleDocuments: 'academics',
+  acadPaperExpiryWarnings: 'academics',
   acadNotices: 'academics',
   acadPtm: 'academics',
   acadGuardianForms: 'academics',
@@ -81,15 +86,25 @@ export const ACADEMIC_FLAGS = {
   acadLibrary: 'academics',
   acadExamSetupPreview: 'academics',
   acadRolloverSections: 'academics',
+  acadRolloverOfferings: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
+  acadStudentListPhone: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
+  acadCounselorFollowUps: 'academics',
+  acadSchoolSearch: 'academics',
+  acadClassTeacherRead: 'academics',
+  acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
+  acadStaffSelfLeave: 'identity',
+  acadStaffAttendanceLeaveCheck: 'identity',
+  acadCoarseActivity: 'identity',
+  acadCalendarEventDetail: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
@@ -114,9 +129,80 @@ export function tenantFlagKey(key: AcademicFlag, tenantId: string): string {
 }
 
 /**
+ * #2394 — the SSM key whose value lists test tenants (comma separated ids) for
+ * which every academic flag in that service reads as `enforce`, so a test
+ * school can exercise every screen. One key per service parameter keeps the
+ * parameter small; `scripts/tenant/test-switches.ts` adds a tenant to it only
+ * after proving the tenant is tagged `internal-*`.
+ */
+export const TEST_TENANTS_ALL_ON_KEY = 'acadAllOn@tenants';
+
+/** Whether `tenantId` is listed, exactly, in the service's all-on key. */
+export function listedAllOn(flags: Record<string, unknown>, tenantId: string): boolean {
+  const raw = flags[TEST_TENANTS_ALL_ON_KEY];
+  if (!tenantId || typeof raw !== 'string') return false;
+  return raw.split(',').some((id) => id.trim() === tenantId);
+}
+
+/**
+ * Switches the all-on list never turns on: anything that reaches a real
+ * person outside the app (SMS, WhatsApp, texts, reminders to inquirers, a
+ * public link) or that cannot be undone (rollover, merging students). A
+ * tenant's own `<flag>@tenant:<id>` key can still turn one on.
+ */
+export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
+  'acadSmsWallet',
+  'acadWhatsappQueue',
+  'acadAbsenceTexts',
+  'acadInquiryReminders',
+  'acadInquiryPublicLink',
+  'acadYearRollover',
+  'acadRolloverSections',
+  'acadStudentMerge',
+  'acadStaffMessages',
+]);
+
+const TEST_TAG = /^internal-[a-z0-9-]+$/;
+const TAG_TTL_MS = 5 * 60_000;
+let allOnTagReader: ((tenantId: string) => Promise<string | undefined>) | undefined;
+const tagCache = new Map<string, { test: boolean; exp: number }>();
+
+/**
+ * The service's reader of a tenant's tag. Without one the all-on list is
+ * ignored, so a service that cannot read tags never applies it.
+ */
+export function setAllOnTagReader(reader: ((tenantId: string) => Promise<string | undefined>) | undefined): void {
+  allOnTagReader = reader;
+  tagCache.clear();
+}
+
+/**
+ * Whether the all-on list turns `key` on for `tenantId`: listed, not in
+ * NEVER_ALL_ON, and the tenant's tag read now as `internal-*`. A production
+ * or untagged tenant listed by mistake reads nothing from the list; a failed
+ * tag read reads nothing either (not cached).
+ */
+export async function allOnApplies(flags: Record<string, unknown>, tenantId: string, key: string): Promise<boolean> {
+  if (NEVER_ALL_ON.has(key) || !listedAllOn(flags, tenantId) || !allOnTagReader) return false;
+  const now = Date.now();
+  const cached = tagCache.get(tenantId);
+  if (cached && cached.exp > now) return cached.test;
+  let tag: string | undefined;
+  try {
+    tag = await allOnTagReader(tenantId);
+  } catch {
+    return false;
+  }
+  const test = typeof tag === 'string' && TEST_TAG.test(tag);
+  tagCache.set(tenantId, { test, exp: now + TAG_TTL_MS });
+  return test;
+}
+
+/**
  * The flag's mode for the tenant, with `on` read as `enforce`. A tenant key
  * wins over the global key, so the runbook can switch a flag on for the test
- * tenant first. Both are read from one snapshot: `flag()` answers `off` for a
+ * tenant first; next, a test tenant listed in `TEST_TENANTS_ALL_ON_KEY` reads
+ * `enforce`. Both are read from one snapshot: `flag()` answers `off` for a
  * missing key, which would hide a global `on`. Pass the tenant from the
  * verified token or the job item, never the `x-tenant-id` header; `''` reads
  * the global value only.
@@ -127,6 +213,7 @@ export async function academicFlag(key: AcademicFlag, tenantId: string): Promise
     const tenantKey = tenantFlagKey(key, tenantId);
     const tenantValue = flags[tenantKey];
     if (typeof tenantValue === 'string' && tenantValue) return normaliseAcademicFlagMode(tenantKey, tenantValue);
+    if (await allOnApplies(flags, tenantId, key)) return 'enforce';
   }
   const value = flags[key];
   return normaliseAcademicFlagMode(key, typeof value === 'string' ? value : undefined);

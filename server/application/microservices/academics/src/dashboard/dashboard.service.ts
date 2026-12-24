@@ -19,6 +19,8 @@ import { AttendanceService } from '../attendance/attendance.service';
 import { addDaysUTC } from '../common/school-calendar';
 import { MarksLeftService } from './marks-left.service';
 import { readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
+import type { Enrollment } from '../common/entities/enrollment.entity';
+import { countHouseholds, enrolledStudentIds, readHouseholdLinks } from './family-count';
 import {
   GSIKeyBuilder,
   RequestContext,
@@ -63,6 +65,8 @@ function getCacheKey(
 
 const TREND_WINDOW_DAYS = 30;
 const ALERTS_WINDOW_DAYS = 90;
+/** include=families (#2404): the school's leaders and accountant; office staff, counselors and nurses see no school figures (#2393). */
+const FAMILY_COUNT_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Accountant']);
 
 // ============================================================================
 // SERVICE
@@ -119,6 +123,14 @@ export class DashboardService {
     if (includes.has('setup') && (await this.scopeCacheKey(schoolId, context)) !== 'school') {
       throw new ForbiddenException('The setup steps are for school-wide staff');
     }
+    if (includes.has('families')) {
+      if (!(await academicFlagOn('acadFamilyCount', context.tenantId))) {
+        throw new NotFoundException({ code: 'FAMILY_COUNT_DISABLED', message: 'The family count is not turned on for this tenant', meta: { flag: 'acadFamilyCount' } });
+      }
+      if (!(await this.mayCountFamilies(schoolId, context))) {
+        throw new ForbiddenException({ code: 'FAMILY_COUNT_NOT_ALLOWED', message: 'The family count is for the school\'s leaders and accountant' });
+      }
+    }
     const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
     // The overview is computed within the caller's data scope (a Teacher's
@@ -147,14 +159,18 @@ export class DashboardService {
       context.jwtToken,
     );
 
-    const windowEnd = includes.has('trend') || includes.has('alerts') ? await this.windowEnd(date, context) : date;
-    const [enrollmentData, sectionsData, attendanceData, attendanceTrend, alertCount, marksLeft] = await Promise.all([
-      this.queryEnrollmentSummary(client, context, schoolId, academicYearId),
+    const windowEnd = includes.has('trend') || includes.has('alerts') || includes.has('families') ? await this.windowEnd(date, context) : date;
+    const yearEnrollments = academicYearId
+      ? readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId)
+      : Promise.resolve<Enrollment[]>([]);
+    const [enrollmentData, sectionsData, attendanceData, attendanceTrend, alertCount, marksLeft, familyCount] = await Promise.all([
+      this.queryEnrollmentSummary(yearEnrollments, context, schoolId, academicYearId),
       this.queryActiveSectionsCount(client, context, schoolId, academicYearId),
       this.queryAttendanceSummary(client, context, schoolId, date, academicYearId),
       includes.has('trend') || includes.has('setup') ? this.attendanceTrend(schoolId, windowEnd, context) : undefined,
       includes.has('alerts') ? this.alertCount(schoolId, academicYearId, windowEnd, context) : undefined,
       includes.has('marksLeft') ? this.marksLeft(client, schoolId, academicYearId, context) : undefined,
+      includes.has('families') ? this.familyCount(client, yearEnrollments, schoolId, windowEnd, context) : undefined,
     ]);
 
     const result: DashboardOverviewDto = {
@@ -167,6 +183,7 @@ export class DashboardService {
       ...(includes.has('trend') && attendanceTrend && { attendanceTrend }),
       ...(alertCount !== undefined && { alertCount }),
       ...(marksLeft && { marksLeft }),
+      ...(familyCount !== undefined && { familyCount }),
       ...(includes.has('setup') && {
         setup: await this.setup(schoolId, enrollmentData.totalEnrolled, sectionsData, attendanceData, attendanceTrend, context),
       }),
@@ -199,6 +216,36 @@ export class DashboardService {
       return await this.marksLeftService.marksLeft(client, context, schoolId, academicYearId, scope);
     } catch (error) {
       this.logger.warn(`dashboard marks left unavailable for ${schoolId}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
+  private async mayCountFamilies(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    try {
+      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+      return scope.type === 'school' && FAMILY_COUNT_ROLES.has(scope.role ?? '');
+    } catch {
+      return false;
+    }
+  }
+
+  /** include=families (#2404): households with a child enrolled on `asOf`; left out when a read fails. */
+  private async familyCount(
+    client: DynamoDBDocumentClient,
+    yearEnrollments: Promise<Enrollment[]>,
+    schoolId: string,
+    asOf: string,
+    context: RequestContext,
+  ): Promise<number | undefined> {
+    try {
+      const [enrollments, links] = await Promise.all([
+        yearEnrollments,
+        readHouseholdLinks(this.dynamoDBClient, client, context.tenantId, schoolId),
+      ]);
+      return countHouseholds(enrolledStudentIds(enrollments, asOf), links.associations, links.members, links.activeFamilyIds);
+    } catch (error) {
+      this.logger.warn(`dashboard family count unavailable for ${schoolId}: ${(error as Error).message}`);
       return undefined;
     }
   }
@@ -317,14 +364,14 @@ export class DashboardService {
   // --------------------------------------------------------------------------
 
   private async queryEnrollmentSummary(
-    client: any,
+    yearEnrollments: Promise<Enrollment[]>,
     context: RequestContext,
     schoolId: string,
     academicYearId: string,
   ): Promise<DashboardEnrollmentSummary> {
     try {
       if (!academicYearId) return summariseEnrollments([]);
-      return summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId), new Date(), undefined,
+      return summariseEnrollments(await yearEnrollments, new Date(), undefined,
         await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
     } catch (error) {
       this.logger.error(

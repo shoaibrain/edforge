@@ -158,7 +158,7 @@ describe('PaymentsService.getReceiptPdf (Sprint C.1.6)', () => {
         lastName: 'Sharma',
         gradeLevel: '8',
         studentNumber: 'STU-2026-0042',
-        emisStudentId: '1708400128200043',
+        emisStudentId: '1708400129999002',
       }),
       getUserDisplayName: jest.fn().mockResolvedValue('Ramesh Adhikari'),
     };
@@ -362,7 +362,7 @@ describe('PaymentsService.getReceiptPdf (Sprint C.1.6)', () => {
       expect(identityClient.getStudentInfo).toHaveBeenCalledWith('student-uuid', ctx);
       const renderArg = renderReceiptToPdfBuffer.mock.calls[0][0];
       expect(renderArg.studentNumber).toBe('STU-2026-0042');
-      expect(renderArg.emisStudentId).toBe('1708400128200043');
+      expect(renderArg.emisStudentId).toBe('1708400129999002');
       // Internal UUID must NOT leak as a top-level renderer input — the
       // renderer derives it from `invoice.studentId` only when explicitly
       // needed, and the receipt template no longer renders it.

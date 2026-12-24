@@ -37,10 +37,12 @@ export type FinanceEntityType =
   | 'SEQUENCE'
   | 'DISCOUNT_RULE'
   | 'CREDIT_NOTE'
+  | 'CREDIT_NOTE_REASONS'
   | 'COLLECTION_NOTE'
   | 'INSTALMENT_PLAN'
   | 'BILLED_TWICE_DECISION'
   | 'REFUND_REQUEST'
+  | 'MONEY_REQUEST'
   | 'DRAWER_CLOSE'
   // Sprint 0 foundations:
   | 'IDEMPOTENCY_KEY'
@@ -386,6 +388,10 @@ export interface RequestContext {
   /** The request's correlation id (X-Correlation-Id, else generated), as on every log line. */
   correlationId?: string;
   schoolId?: string;
+  /** #2357 — set while a principal carries out an approved money request; its id. */
+  moneyRequestId?: string;
+  /** #2357 — set when the caller made a money change directly while holding both an asking role and Principal: no second person saw it. */
+  noSecondPerson?: boolean;
   jwtToken: string;
   username?: string;
   /**
