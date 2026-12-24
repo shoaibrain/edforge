@@ -14,6 +14,7 @@ import { OpaqueCursorInterceptor, setAllOnTagReader } from '@app/common-utils';
 import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { RevokedSessionGuard } from './common/guards/revoked-session.guard';
+import { ReadOnlyAccessGuard } from './common/guards/read-only-access.guard';
 import { PlanGuard } from './common/guards/plan.guard';
 import { ConfigModule } from '@nestjs/config';
 import { HttpClientModule } from '@app/http-client';
@@ -122,6 +123,8 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
     // CORE-9.B02 — a revoked identity session is refused here too.
     { provide: APP_GUARD, useClass: RevokedSessionGuard },
+    // #2395 — 403 READ_ONLY_ACCESS on any write by a read-only (review) account; audits its reads.
+    { provide: APP_GUARD, useClass: ReadOnlyAccessGuard },
     // #1958 — 403 PLAN_READ_ONLY / PLAN_SUSPENDED by the tenant's plan row.
     { provide: APP_GUARD, useClass: PlanGuard },
   ],

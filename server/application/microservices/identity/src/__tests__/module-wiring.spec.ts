@@ -40,6 +40,7 @@ import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { SchoolsModule } from '../schools/schools.module';
 import { CalendarModule } from '../schools/calendar.module';
 import { CalendarBlockModule } from '../calendar-blocks/calendar-block.module';
+import { CalendarEventDetailModule } from '../calendar-events/calendar-event-detail.module';
 import { RolloverRunsModule } from '../academic-years/rollover-runs/rollover-runs.module';
 import { HolidaySeedModule } from '../holiday-seeds/holiday-seed.module';
 import { ReportingSnapshotModule } from '../external-reporting/reporting-snapshot.module';
@@ -80,6 +81,7 @@ import { SchoolArchivedInterceptor } from '../common/guards/school-archived';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
 import { PeopleAuditReader } from '../roles/people-audit.reader';
 import { RolesModule } from '../roles/roles.module';
+import { ReviewAccessService } from '../roles/review-access.service';
 import { ProfilePhotosModule } from '../profile-photos/profile-photos.module';
 import { ProfilePhotoService } from '../profile-photos/profile-photo.service';
 import { StaffPhotoReadGuard } from '../profile-photos/staff-photo-read.guard';
@@ -142,6 +144,8 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: BrandingModule, name: 'BrandingModule' },
       // R4B-11 — BellScheduleService + ClassPeriodService audit create/update/delete.
       { module: MasterScheduleModule, name: 'MasterScheduleModule' },
+      // #2425 — CalendarEventDetailService audits event detail writes.
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -173,6 +177,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       // Gate 1 (CF-06) — HolidaySeedController uses PermissionGuard (needs DynamoDBClientService).
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
       { module: RolloverRunsModule, name: 'RolloverRunsModule' },
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -248,6 +253,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: CalendarBlockModule, name: 'CalendarBlockModule' },
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
       { module: RolloverRunsModule, name: 'RolloverRunsModule' },
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -456,6 +462,14 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('RolesModule.providers contains PeopleAuditReader + DynamoDBClientService', () => {
       const providers = getModuleProviders(RolesModule);
       expect(providers).toContain(PeopleAuditReader);
+      expect(providers).toContain(DynamoDBClientService);
+    });
+  });
+
+  describe('Review access wiring (#2395)', () => {
+    it('RolesModule.providers contains ReviewAccessService + DynamoDBClientService', () => {
+      const providers = getModuleProviders(RolesModule);
+      expect(providers).toContain(ReviewAccessService);
       expect(providers).toContain(DynamoDBClientService);
     });
   });

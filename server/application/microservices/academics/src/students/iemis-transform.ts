@@ -13,7 +13,7 @@
  *
  * Quirks handled:
  *   - BS date format variants: `2072-3-13` (non-padded) vs `2072-06-10`
- *   - Whitespace on every field (`"   Roshani  Khatun   "`)
+ *   - Whitespace on every field (`"   Mira  Lamsal   "`)
  *   - Address literals like `-null,` treated as null
  *   - Parent name `Na`/`NA`/`na` treated as null
  *   - Placeholder phone `123` treated as null (with warning, not error)
@@ -438,7 +438,7 @@ export function normalizeGradeLevel(raw: string): string {
 }
 
 /**
- * Parse a Nepali-style address like `Kshireshwarnath-9, Dhanusha` into an
+ * Parse a Nepali-style address like `Ramnagar-9, Dhanusha` into an
  * EdForge address shape. Best-effort — IEMIS doesn't give us structured
  * address fields, so we preserve the original string in `street1` and
  * attempt to extract district + ward from the comma pattern.
@@ -450,7 +450,7 @@ function parseNepaliAddress(
   const parts = addr.split(',').map((p) => p.trim()).filter(Boolean);
   const municipality = parts[0] || addr;
   const district = parts[1];
-  // Try to extract ward number from "Kshireshwarnath-9"
+  // Try to extract ward number from "Ramnagar-9"
   const wardMatch = municipality.match(/-(\d+)\s*$/);
   const wardNumber = wardMatch ? wardMatch[1] : undefined;
   return {
