@@ -169,6 +169,34 @@ describe('HealthRoomService (#2384)', () => {
     await expect(service.create({ ...arrive, sentByStaffId: OTHER_STAFF }, ctx('Nurse'))).rejects.toMatchObject(code('HEALTH_SENDER_NOT_AT_SCHOOL'));
   });
 
+  it('a void landing during "I\'ve read it" is not undone', async () => {
+    const { service, store } = setup();
+    const made = await service.create({ ...arrive, ...log, familyMessage: MESSAGE }, ctx('Nurse'));
+    const key = [...store.keys()].find((k) => k === `HEALTH_VISIT#${SCHOOL}#${made.visitId}`) as string;
+    // The void committed after the notice was read: the visit carries it, the notice read did not.
+    store.set(key, { ...store.get(key), voided: { at: new Date().toISOString(), reason: VOID_REASON } });
+    await expect(service.acknowledge(made.visitId, ASHA, ctx('Parent'))).rejects.toMatchObject(code('HEALTH_VISIT_NOT_FOUND'));
+  });
+
+  it('refuses a student of another school, and a change once the student has left', async () => {
+    const { service, store } = setup();
+    const nurse = ctx('Nurse');
+    const made = await service.create(arrive, nurse);
+    const blake = store.get(`STUDENT#${BLAKE}`);
+    store.set(`STUDENT#${BLAKE}`, { ...blake, primarySchoolId: OTHER_SECTION });
+    await expect(service.create({ schoolId: SCHOOL, studentId: BLAKE }, nurse)).rejects.toMatchObject(code('HEALTH_STUDENT_NOT_AT_SCHOOL'));
+    store.set(`STUDENT#${ASHA}`, { ...store.get(`STUDENT#${ASHA}`), status: 'withdrawn' });
+    await expect(service.update(made.visitId, { schoolId: SCHOOL, why: 'other' }, nurse)).rejects.toMatchObject(code('HEALTH_STUDENT_NOT_AT_SCHOOL'));
+  });
+
+  it('keeps a student who went home gone when the same answer is sent again', async () => {
+    const { service } = setup();
+    const nurse = ctx('Nurse');
+    const made = await service.create({ ...arrive, why: 'fever', then: 'going_home' }, nurse);
+    await service.update(made.visitId, { schoolId: SCHOOL, leftAt: new Date().toISOString() }, nurse);
+    expect((await service.update(made.visitId, { schoolId: SCHOOL, then: 'going_home' }, nurse)).status).toBe('gone_home');
+  });
+
   it('gives leaders today only', async () => {
     const { service } = setup();
     await expect(service.day({ schoolId: SCHOOL, date: '2020-01-01' }, ctx('Principal'))).rejects.toMatchObject(code('HEALTH_ROOM_TODAY_ONLY'));

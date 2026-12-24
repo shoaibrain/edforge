@@ -128,7 +128,10 @@ export class HealthRoomService {
     this.assertHere(students.get(dto.studentId), dto.schoolId);
     if (dto.idempotencyKey) {
       const first = await this.dynamoDb.getItem<VisitRow>(client, context.tenantId, HealthKeys.visit(dto.schoolId, visitId), true);
-      if (first && first.studentId === dto.studentId) return toVisit(first, students);
+      if (first && first.studentId === dto.studentId) {
+        await this.audit.commit(client, context, [], [this.event(first, 'HEALTH_VISIT_OPENED')]);
+        return toVisit(first, students);
+      }
     }
     const arrivedAt = this.when(dto.arrivedAt ?? new Date().toISOString());
     const timezone = await this.identity.getTenantTimezone(context).catch(() => null);
@@ -227,6 +230,7 @@ export class HealthRoomService {
     const next: NoticeRow = { ...notice, acknowledgedAt: new Date().toISOString() };
     const table = this.dynamoDb.getTableName();
     const visit = await this.row(client, context, schoolId, visitId);
+    if (visit.voided) throw notFound(visitId);
     await this.commit(client, context, visitId, [
       { Put: { TableName: table, Item: next } },
       this.replace(visit, { ...visit, family: visit.family && { ...visit.family, acknowledgedAt: next.acknowledgedAt }, version: visit.version + 1 }),
@@ -245,7 +249,9 @@ export class HealthRoomService {
     };
     if (dto.then) {
       if (!next.why) throw new BadRequestException({ code: 'HEALTH_VISIT_REASON_REQUIRED', message: 'Say why the student came before what happens next' });
-      next.leftAt = dto.then === 'back_to_class' ? row.leftAt ?? now : null;
+      // Resending the same answer never brings back a student who has left.
+      if (dto.then === 'back_to_class') next.leftAt = row.leftAt ?? now;
+      else if (dto.then !== row.then) next.leftAt = null;
     }
     return next;
   }
