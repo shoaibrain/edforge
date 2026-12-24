@@ -324,6 +324,9 @@ export const conversationListQuerySchema = z.object({
 });
 export type ConversationListQueryDto = z.infer<typeof conversationListQuerySchema>;
 
+/** #1798 M6 — files on one message. */
+export const MESSAGE_MAX_ATTACHMENTS = 3;
+
 export const startConversationSchema = z.object({
   schoolId: z.string().uuid(),
   kind: z.enum(CONVERSATION_KINDS),
@@ -337,6 +340,8 @@ export const startConversationSchema = z.object({
   studentId: z.string().uuid().optional(),
   /** Retrying with the same id returns the first result instead of sending again. */
   clientMessageId: z.string().uuid(),
+  /** #2372 — files announced with the draft-attachments route and uploaded by the caller. */
+  attachmentIds: z.array(z.string().uuid()).max(MESSAGE_MAX_ATTACHMENTS).optional(),
 }).superRefine((v, ctx) => {
   if (v.kind === 'group' && v.parties.some((p) => p.kind !== 'staff')) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A group is for school staff' });
   if (v.kind === 'group' && v.studentId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['studentId'], message: 'A group is not about a child' });
@@ -351,12 +356,13 @@ export type StartConversationDto = z.infer<typeof startConversationSchema>;
 /** #1798 M6 — a file on a conversation message: PDF or image, up to 5 MB, three to a message. */
 export const MESSAGE_ATTACHMENT_TYPES = ['application/pdf', 'image/jpeg', 'image/png'] as const;
 export const MESSAGE_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
-export const MESSAGE_MAX_ATTACHMENTS = 3;
 export const messageAttachmentSchema = z.object({
   attachmentId: z.string().uuid(),
   fileName: z.string(),
   fileType: z.enum(MESSAGE_ATTACHMENT_TYPES),
   fileSize: z.number().int(),
+  /** #2372 — a 96px copy is made after the safety scan: fetch it with the thumbnail route. */
+  thumbnail: z.boolean().optional(),
 });
 export type MessageAttachmentDto = z.infer<typeof messageAttachmentSchema>;
 
@@ -385,6 +391,14 @@ export const conversationAttachmentDownloadSchema = messageAttachmentSchema.exte
   downloadUrl: z.string().optional(),
 });
 export type ConversationAttachmentDownloadDto = z.infer<typeof conversationAttachmentDownloadSchema>;
+
+/** #2372 — an image's 96px JPEG, readable once the scan passed and the copy is written. */
+export const conversationAttachmentThumbnailSchema = z.object({
+  attachmentId: z.string().uuid(),
+  scan: z.enum(['pending', 'clean', 'rejected']),
+  thumbnailUrl: z.string().optional(),
+});
+export type ConversationAttachmentThumbnailDto = z.infer<typeof conversationAttachmentThumbnailSchema>;
 
 export const sendConversationMessageSchema = z.object({
   schoolId: z.string().uuid(),
