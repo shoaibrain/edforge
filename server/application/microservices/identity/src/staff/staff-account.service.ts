@@ -76,11 +76,11 @@ export class StaffAccountService {
   async giveLogin(staffId: string, dto: CreateStaffAccountDto, context: RequestContext): Promise<StaffAccountResultDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const staff = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId));
+    // A principal is checked first, so a refusal says nothing about the record.
+    if (context.globalRole !== 'TenantAdmin') await this.assertPrincipalMayGive(client, staff, dto, context);
     if (!staff) throw new NotFoundException('Staff member not found');
     if (staff.userId) throw new ConflictException({ code: 'STAFF_ALREADY_HAS_LOGIN', message: 'This staff member already has a login' });
     assertAssignable(staff);
-
-    if (context.globalRole !== 'TenantAdmin') await this.assertPrincipalMayGive(client, staff, dto, context);
 
     const email = normaliseEmail(staff.email);
     const existing = await this.userByEmail(client, email, context);
@@ -162,18 +162,19 @@ export class StaffAccountService {
    * Every school the person works at must allow it, only for a role below the
    * principal's, and never with a password the principal chose.
    */
-  private async assertPrincipalMayGive(client: DynamoDBDocumentClient, staff: Staff, dto: CreateStaffAccountDto, context: RequestContext): Promise<void> {
+  private async assertPrincipalMayGive(client: DynamoDBDocumentClient, staff: Staff | null, dto: CreateStaffAccountDto, context: RequestContext): Promise<void> {
     const refuse = () => new ForbiddenException({ code: 'SIGN_IN_NOT_ALLOWED', message: 'You cannot give this person a sign-in. Ask the tenant admin' });
-    if (dto.temporaryPassword) throw refuse();
+    if (!staff || dto.temporaryPassword) throw refuse();
     const assignments = await this.activeAssignments(client, staff, context);
     if (assignments.length === 0) throw refuse();
     const mine = await this.scope.principalSchools(context);
     for (const a of assignments) {
+      const role = staffRoleToSchoolRole(a.role as StaffRole);
       if (!mine.has(a.schoolId)) throw refuse();
       const answers = await schoolAnswers(this.dynamoDBClient, client, context, a.schoolId);
       const { allowed } = decide('staffSignIns', { isTenantAdmin: false, roles: ['Principal'] }, answers, {
         moneyApprovals: false,
-        givingSeniority: ROLE_SENIORITY[staffRoleToSchoolRole(a.role as StaffRole)],
+        givingSeniority: ROLE_SENIORITY[role],
         ownSeniority: ROLE_SENIORITY.Principal,
       });
       if (!allowed) throw refuse();

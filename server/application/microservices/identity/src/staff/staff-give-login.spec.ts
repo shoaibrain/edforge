@@ -160,8 +160,8 @@ describe("POST /staff/:staffId/account — a principal, by the school's answer",
     const adminsOnly = ready();
     allow(adminsOnly, SCHOOL, 'adminsOnly');
     await refused(adminsOnly);
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: {} });
     process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [`acadSchoolAccessChoices@tenant:${T}`]: 'off' } });
+    await refused(ready());
   });
 
   it('refuses a chosen password, another school, and a role not below the principal', async () => {
@@ -173,6 +173,14 @@ describe("POST /staff/:staffId/account — a principal, by the school's answer",
     const nowhere = ready();
     nowhere.table.rows.delete(`${T}|STAFF#s1#ASSIGN#a1`);
     await refused(nowhere);
+  });
+
+  it('answers the same refusal before saying anything about the record', async () => {
+    for (const staff of [{ userId: 'someone' }, { employmentStatus: 'terminated' }]) {
+      await refused(ready({ ...staff, schoolAssignments: [{ schoolId: 'elsewhere', role: 'teacher' }] }));
+    }
+    const s = ready();
+    await expect(s.svc.giveLogin('nope', {}, principal)).rejects.toMatchObject({ response: { code: 'SIGN_IN_NOT_ALLOWED' } });
   });
 
   it('never links an existing sign-in', async () => {

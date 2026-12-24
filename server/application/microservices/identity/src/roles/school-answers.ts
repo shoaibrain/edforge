@@ -12,7 +12,7 @@ export async function schoolAnswers(
   context: { tenantId: string },
   schoolId: string,
 ): Promise<SchoolAnswers> {
-  if (!academicFlagOn('acadSchoolAccessChoices', context.tenantId)) return {};
+  if (!(await academicFlagOn('acadSchoolAccessChoices', context.tenantId))) return {};
   const row = await db.getItem<{ answers?: SchoolAnswers }>(client, context.tenantId, accessChoicesKey(schoolId));
   return row?.answers ?? {};
 }

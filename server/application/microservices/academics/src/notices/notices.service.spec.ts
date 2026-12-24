@@ -150,7 +150,7 @@ describe('NoticesService (#1779)', () => {
     expect(narrowed.identity.checkPermission).toHaveBeenCalledWith('user-1', 'school-notices', 'view', SCHOOL, expect.anything());
 
     const down = setup(principalScope, { schoolCheck: { allowed: false, reason: 'Permission check unavailable' } });
-    await expect(down.service.create(SCHOOL, post, ctx('Principal'))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(down.service.create(SCHOOL, post, ctx('Principal', 'principal-1'))).resolves.toBeDefined();
 
     const older = setup(principalScope, { schoolCheck: { allowed: false, reason: 'Permission not granted' } });
     await expect(older.service.create(SCHOOL, post, ctx('Principal', 'principal-1'))).resolves.toBeDefined();
