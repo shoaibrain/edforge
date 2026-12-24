@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import {
   buildTransactions,
@@ -162,6 +165,81 @@ describe('run', () => {
       return { Items: [], ScannedCount: 0 };
     });
     expect((await run(conflicted as any, { ...args, apply: true }, () => undefined)).counts.written).toBe(0);
+  });
+});
+
+describe('--invoice and --record', () => {
+  const args = { table: 'tbl', region: 'r', tenant: T, apply: false, undo: false, actor: 'op' };
+  const fakeDoc = (rows: Rows) => {
+    const byPrefix: Record<string, unknown[]> = {
+      'BILLING_ACCOUNT#': rows.accounts, 'INVOICE#': rows.invoices, 'LEDGER#': rows.ledger, 'CREDIT_NOTE#': [], 'PAYMENT#': [],
+    };
+    return { send: jest.fn(async (cmd: any) => {
+      if (cmd instanceof TransactWriteCommand) return {};
+      const items = byPrefix[cmd.input.ExpressionAttributeValues[':prefix']] ?? [];
+      return { Items: items, ScannedCount: items.length };
+    }) };
+  };
+  const writes = (doc: ReturnType<typeof fakeDoc>) => doc.send.mock.calls.filter(([c]) => c instanceof TransactWriteCommand);
+  const file = () => join(mkdtempSync(join(tmpdir(), 'fin91-')), 'record.json');
+
+  it('parses a repeatable --invoice and a --record path', () => {
+    const base = ['--table', 't', '--region', 'r', '--tenant', T];
+    expect(parseArgs([...base, '--invoice', 'a', '--invoice', 'b', '--record', 'f.json'])).toMatchObject({ invoices: ['a', 'b'], record: 'f.json' });
+    expect(() => parseArgs([...base, '--invoice'])).toThrow(/--invoice/);
+  });
+
+  it('changes only the named invoice, by number, and lists the rest as untouched', async () => {
+    const doc = fakeDoc(books());
+    const lines: string[] = [];
+    const r = await run(doc as any, { ...args, apply: true, invoices: ['N-still-owed'] }, (l) => lines.push(l));
+    expect(r.counts.written).toBe(1);
+    expect(writes(doc)).toHaveLength(1);
+    expect(lines.filter((l) => l.endsWith(',untouched')).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('stops before writing when a named invoice has nothing to change', async () => {
+    const doc = fakeDoc(books());
+    await expect(run(doc as any, { ...args, apply: true, invoices: ['N-still-owed', 'N-live'] }, () => undefined)).rejects.toThrow(/N-live/);
+    expect(writes(doc)).toHaveLength(0);
+  });
+
+  it('a dry run records before, after and the ledger line, and writes nothing to the table', async () => {
+    const doc = fakeDoc(books());
+    const record = file();
+    await run(doc as any, { ...args, record, invoices: ['still-owed'] }, () => undefined);
+    expect(writes(doc)).toHaveLength(0);
+    const saved = JSON.parse(readFileSync(record, 'utf8'));
+    expect(saved.howToUndo).toMatch(/--undo/);
+    expect(saved.transactions).toEqual([expect.objectContaining({
+      outcome: 'would_write',
+      invoices: [expect.objectContaining({ invoiceId: 'still-owed', amountDueBefore: 1000, amountDueAfter: 0, versionBefore: 2 })],
+      account: { accountId: 'a1', balanceBefore: 1000, balanceAfter: 0, versionBefore: 3, totalPaid: 0 },
+      ledgerEntries: [expect.objectContaining({ entryType: 'adjustment', debit: -1000, credit: 0, balance: 0 })],
+    })]);
+  });
+
+  it('never overwrites a record, and stops before writing to the table', async () => {
+    const record = file();
+    await run(fakeDoc(books()) as any, { ...args, record }, () => undefined);
+    const doc = fakeDoc(books());
+    await expect(run(doc as any, { ...args, record, apply: true }, () => undefined)).rejects.toThrow(/EEXIST/);
+    expect(writes(doc)).toHaveLength(0);
+    expect(existsSync(record)).toBe(true);
+  });
+
+  it('the record is on disk, marked pending, before the first write', async () => {
+    const record = file();
+    const doc = fakeDoc(books());
+    const read = doc.send.getMockImplementation()!;
+    const seen: string[] = [];
+    doc.send.mockImplementation(async (cmd: any) => {
+      if (cmd instanceof TransactWriteCommand) seen.push(JSON.parse(readFileSync(record, 'utf8')).transactions[0].outcome);
+      return read(cmd);
+    });
+    await run(doc as any, { ...args, record, apply: true }, () => undefined);
+    expect(seen[0]).toBe('pending');
+    expect(JSON.parse(readFileSync(record, 'utf8')).transactions.every((t: any) => t.outcome === 'written')).toBe(true);
   });
 });
 
