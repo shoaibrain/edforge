@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
 import type { CreditNoteCreateType, CreditNoteReasonsResponse, SetCreditNoteReasonLabelsDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -45,7 +45,25 @@ export class CreditNoteReasonsService {
       updatedBy: context.userId,
       version: (row?.version ?? 0) + 1,
     };
-    await this.dynamoDBClient.putItem(client, next);
+    if (row) {
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        next.entityKey,
+        'SET labels = :labels, updatedAt = :now, updatedBy = :by, version = :next',
+        { ':labels': labels, ':now': now, ':by': context.userId, ':next': next.version, ':read': row.version },
+        'version = :read',
+      );
+    } else {
+      try {
+        await this.dynamoDBClient.putItem(client, next, 'attribute_not_exists(entityKey)');
+      } catch (error) {
+        if ((error as { name?: string })?.name === 'ConditionalCheckFailedException') {
+          throw new ConflictException('Record was modified by another request. Please retry.');
+        }
+        throw error;
+      }
+    }
     return view(labels);
   }
 }

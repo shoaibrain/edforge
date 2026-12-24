@@ -1,4 +1,5 @@
 /** #2364: credit notes can be a sibling discount or charged in error, and a school names each reason in its own words. */
+import { ConflictException } from '@nestjs/common';
 import { createCreditNoteSchema, setCreditNoteReasonLabelsSchema } from '@aibrains/shared-types';
 import { CreditNotesService } from './credit-notes.service';
 import { CreditNoteReasonsService } from './credit-note-reasons.service';
@@ -58,6 +59,7 @@ describe('CreditNoteReasonsService (#2364)', () => {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(stored),
       putItem: jest.fn().mockResolvedValue(undefined),
+      updateItem: jest.fn().mockResolvedValue(undefined),
     };
     return { service: new CreditNoteReasonsService(ddb as any), ddb };
   }
@@ -79,17 +81,41 @@ describe('CreditNoteReasonsService (#2364)', () => {
   });
 
   it('saving names keeps the others, and an empty name goes back to none', async () => {
-    const { service, ddb } = reasons({ labels: { grant: 'Bursary', sibling_discount: 'Second child' } });
+    const { service, ddb } = reasons({ labels: { grant: 'Bursary', sibling_discount: 'Second child' }, version: 3 });
     const { items } = await service.set(S, { labels: { sibling_discount: null, charged_in_error: 'Billed by mistake' } }, ctx);
     expect(items.filter((r) => r.label)).toEqual([
       { code: 'grant', label: 'Bursary' },
       { code: 'charged_in_error', label: 'Billed by mistake' },
     ]);
-    expect(ddb.putItem).toHaveBeenCalledWith({}, expect.objectContaining({
-      entityKey: `CREDIT_NOTE_REASONS#${S}`,
-      labels: { grant: 'Bursary', charged_in_error: 'Billed by mistake' },
-      updatedBy: 'p-1',
-    }));
+    expect(ddb.updateItem).toHaveBeenCalledWith(
+      {},
+      T,
+      `CREDIT_NOTE_REASONS#${S}`,
+      expect.any(String),
+      expect.objectContaining({ ':labels': { grant: 'Bursary', charged_in_error: 'Billed by mistake' }, ':by': 'p-1', ':read': 3, ':next': 4 }),
+      'version = :read',
+    );
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it("a school's first save creates the row only if nobody created it first", async () => {
+    const { service, ddb } = reasons();
+    await service.set(S, { labels: { grant: 'Bursary' } }, ctx);
+    expect(ddb.putItem).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ entityKey: `CREDIT_NOTE_REASONS#${S}`, labels: { grant: 'Bursary' }, version: 1 }),
+      'attribute_not_exists(entityKey)',
+    );
+  });
+
+  it('a save that lost a race to another save answers 409', async () => {
+    const changed = reasons({ labels: {}, version: 2 });
+    changed.ddb.updateItem.mockRejectedValue(new ConflictException('Record was modified by another request. Please retry.'));
+    await expect(changed.service.set(S, { labels: { grant: 'Bursary' } }, ctx)).rejects.toBeInstanceOf(ConflictException);
+
+    const created = reasons();
+    created.ddb.putItem.mockRejectedValue(Object.assign(new Error('conditional'), { name: 'ConditionalCheckFailedException' }));
+    await expect(created.service.set(S, { labels: { grant: 'Bursary' } }, ctx)).rejects.toMatchObject({ status: 409 });
   });
 
   it('a name is for a reason that exists, and is kept short', () => {

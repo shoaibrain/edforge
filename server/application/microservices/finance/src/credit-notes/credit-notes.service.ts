@@ -212,9 +212,9 @@ export class CreditNotesService {
    * the same write, with its own `credit_note.applied` audit row. Payments
    * respect `amountCredited`, so a later payment no longer erases the credit.
    *
-   * Only a scholarship, grant or fee_waiver note applies, between its
-   * effectiveDate and expiryDate (the school's today), in the invoice's
-   * currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
+   * Only a note created for one of the create reasons (creditNoteCreateTypeEnum)
+   * applies, between its effectiveDate and expiryDate (the school's today), in
+   * the invoice's currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
    * CHARGE_ADJUSTMENTS_DISABLED, as for a charge adjustment.
    */
   async apply(

@@ -15,7 +15,7 @@ export type CreditNoteType = z.infer<typeof creditNoteTypeEnum>;
 
 /**
  * The reasons a credit note can be created for; `refund` and `adjustment` stay
- * readable. `sibling_discount` and `charged_in_error` (#2364) need the school's
+ * readable. `sibling_discount` and `charged_in_error` (#2364) need the tenant's
  * finCreditNoteReasons switch.
  */
 export const creditNoteCreateTypeEnum = z.enum(['scholarship', 'grant', 'fee_waiver', 'sibling_discount', 'charged_in_error']);
