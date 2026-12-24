@@ -167,6 +167,8 @@ export const transportRiderSchema = z.object({
   directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)).optional(),
   /** #2437: 0 Sunday to 6 Saturday; absent means every day. */
   days: z.array(z.number().int()).optional(),
+  /** #2432, with `acadTransportPlanChanges` on: the trips today the family said the child is not riding. */
+  notRiding: z.array(z.lazy(() => notRidingEntrySchema)).optional(),
 });
 export type TransportRiderDto = z.infer<typeof transportRiderSchema>;
 
@@ -178,6 +180,58 @@ export const transportRidersResponseSchema = z.object({ route: transportRouteRes
 
 /** The consent text a driver accepts; a new text gets a new version. */
 export const BUS_LOCATION_CONSENT_VERSION = 'bus-location-v1';
+
+// ---- Plan changes from families (#2432, flag `acadTransportPlanChanges`) ----
+
+export const PLAN_CHANGE_MAX_DATES = 14;
+/** How far ahead a family may say a child is not riding, in days from the school's today. */
+export const PLAN_CHANGE_MAX_DAYS_AHEAD = 30;
+
+/**
+ * `POST /academics/transport/students/{studentId}/plan-changes`: the child is
+ * not riding on these trips. Directions use the trip words (`to_school` is the
+ * morning trip, `from_school` the afternoon one). Only `notRiding` for now;
+ * "someone else collects" follows the collectors list (#2431).
+ */
+export const createPlanChangeSchema = z.object({
+  schoolId: uuid,
+  /** One per change, sent again with every retry: a repeat returns the same change. */
+  mutationId: uuid,
+  kind: z.literal('notRiding'),
+  directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)).min(1).max(2)
+    .refine((d) => new Set(d).size === d.length, 'Each direction once'),
+  dates: z.array(isoDate).min(1).max(PLAN_CHANGE_MAX_DATES)
+    .refine((d) => new Set(d).size === d.length, 'Each date once'),
+}).strict();
+export type CreatePlanChangeDto = z.infer<typeof createPlanChangeSchema>;
+
+/** Who said it, as the crew and the family see it ("Mother said not riding"); never contact details. */
+export const planChangeAuthorSchema = z.object({
+  name: z.string(),
+  /** The guardian's relationship to the child (`mother`), or the staff member's role. */
+  relation: z.string(),
+});
+
+export const planChangeResponseSchema = z.object({
+  changeId: z.string(),
+  studentId: z.string(),
+  routeId: z.string(),
+  kind: z.literal('notRiding'),
+  directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)),
+  dates: z.array(z.string()),
+  by: planChangeAuthorSchema,
+  createdAt: z.string(),
+});
+export type PlanChangeResponseDto = z.infer<typeof planChangeResponseSchema>;
+
+/** One trip the child is not riding. */
+export const notRidingEntrySchema = z.object({
+  changeId: z.string(),
+  direction: z.enum(BUS_TRIP_DIRECTIONS),
+  date: z.string(),
+  by: planChangeAuthorSchema,
+});
+export type NotRidingEntryDto = z.infer<typeof notRidingEntrySchema>;
 
 export const busSchoolQuerySchema = z.object({ schoolId: uuid });
 
@@ -301,6 +355,8 @@ export const studentBusViewSchema = z.object({
   trip: tripViewSchema.nullable(),
   /** On the running trip: when the child got on and off, from the driver's card scans. */
   ride: z.object({ boardedAt: z.string().optional(), droppedAt: z.string().optional() }).nullable(),
+  /** #2432, with `acadTransportPlanChanges` on: the family's not-riding notices for today and later. */
+  notRiding: z.array(notRidingEntrySchema).optional(),
 });
 export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
 

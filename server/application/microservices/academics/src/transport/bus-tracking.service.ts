@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundExce
 import { randomUUID } from 'crypto';
 import { UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { parseStudentCardCode } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -14,7 +14,8 @@ import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRider, TransportRoute, TransportVehicle } from './transport.service';
 import { BusKeys, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
 import { BusAlertsService } from './bus-alerts.service';
-import { BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type StartTripDto, type TripLocationsDto } from '@aibrains/shared-types';
+import { notRidingForStudent } from './plan-changes.service';
+import { BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type NotRidingEntryDto, type StartTripDto, type TripLocationsDto } from '@aibrains/shared-types';
 
 type Crew = 'driver' | 'aide';
 
@@ -93,6 +94,8 @@ export interface StudentBusView {
   trip: TripView | null;
   /** On the running trip: when the child got on and off, from the driver's card scans. */
   ride: { boardedAt?: string; droppedAt?: string } | null;
+  /** #2432, with `acadTransportPlanChanges` on: the trips from today on the child is not riding. */
+  notRiding?: NotRidingEntryDto[];
 }
 
 /**
@@ -382,12 +385,14 @@ export class BusTrackingService {
     const ride = running
       ? await this.dynamoDb.getItem<Ride>(client, context.tenantId, BusKeys.ride(schoolId, running.tripId, studentId), true)
       : null;
+    const notRiding = await this.notRiding(client, schoolId, studentId, context);
     return {
       studentId, routeId: route.routeId, routeName: route.name,
       pickupStopId: assignment.pickupStopId, dropStopId: assignment.dropStopId, stops: route.stops,
       // Classroom scope (teachers) gets the route but not the live position; see bus-tracking-rules.
       trip: scope.type !== 'section' && running ? view(running, now) : null,
       ride: ride ? { ...(ride.boardedAt && { boardedAt: ride.boardedAt }), ...(ride.droppedAt && { droppedAt: ride.droppedAt }) } : null,
+      ...(notRiding && { notRiding }),
     };
   }
 
@@ -456,6 +461,14 @@ export class BusTrackingService {
   }
 
   // ── helpers ─────────────────────────────────────────────────────────────
+
+  /** Left out while the switch is off, or when the school's day cannot be told. */
+  private async notRiding(client: DynamoDBDocumentClient, schoolId: string, studentId: string, context: RequestContext): Promise<NotRidingEntryDto[] | null> {
+    if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    if (!timeZone) return null;
+    return notRidingForStudent(this.dynamoDb, client, context.tenantId, schoolId, studentId, localIsoDate(timeZone));
+  }
 
   /** Who the caller is on this trip: the driver who started it, the route's current aide (under `acadBusAides`), or nobody. */
   private async crewOfTrip(client: DynamoDBDocumentClient, trip: LiveTrip, aidesOn: boolean, context: RequestContext): Promise<Crew | null> {
