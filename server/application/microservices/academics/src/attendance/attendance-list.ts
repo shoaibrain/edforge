@@ -61,6 +61,7 @@ export function sectionRecordToDto(r: SectionAttendance): AttendanceResponseDto 
     sectionId: r.sectionId,
     courseName: r.courseName,
     excuseReason: r.reason,
+    ...(r.excused && { excused: true }),
     notes: r.note,
     parentNotified: r.parentNotified ?? false,
     parentNotifiedAt: r.parentNotifiedAt,
