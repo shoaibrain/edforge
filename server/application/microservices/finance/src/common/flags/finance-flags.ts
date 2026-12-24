@@ -7,11 +7,13 @@ import { allOnApplies, runtimeFlags } from '@app/common-utils';
  * own parameter only). A tenant key `<flag>@tenant:<tenantId>` wins over the
  * global key, so a switch can go on for the test school first. Only `on`
  * (or `enforce`) switches a feature on; missing, unknown or failed reads are off.
+ * `acadSchoolSearch` keeps the school search's one name across identity,
+ * academics and finance (#2401).
  * A tenant listed in the parameter's `acadAllOn@tenants` key (a test tenant,
  * #2394) reads every switch on unless its own tenant key says otherwise, but
  * only where a tag reader confirms the tenant is `internal-*` (see allOnApplies).
  */
-export const FINANCE_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration'] as const;
+export const FINANCE_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons'] as const;
 
 export type FinanceFlag = (typeof FINANCE_FLAGS)[number];
 
