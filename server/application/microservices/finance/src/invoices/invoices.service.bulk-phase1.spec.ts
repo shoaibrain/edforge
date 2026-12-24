@@ -531,3 +531,8 @@ describe('InvoicesService.bulkPreview — Sprint C Phase 1 segment counters', ()
   // length=0 shortcut in computePreviewSegmentCounters is never reached
   // via bulkPreview() in practice, so no test for that path here.
 });
+
+// Finance switches refuse when the flag store has never been read; these specs run on an empty, known store.
+const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });

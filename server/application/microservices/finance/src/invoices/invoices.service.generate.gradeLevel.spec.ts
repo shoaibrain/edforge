@@ -64,6 +64,11 @@ function makeDto(overrides: Partial<{ gradeLevel: string; enrollmentId: string }
   } as any;
 }
 
+// The agreements switch reads the finance runtime flags (no tenant key here, so it stays on); serve them locally instead of from SSM.
+const savedCoreFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedCoreFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedCoreFlags; });
+
 describe('InvoicesService.generate — gradeLevel snapshot (Sprint A.1)', () => {
   let service: InvoicesService;
   let dynamoDBClient: any;

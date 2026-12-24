@@ -274,14 +274,16 @@ export class ExamCoursesService {
     examId: string,
     examCourseId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<ExamCourseResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.assertExamAtSchool(client, examId, context, schoolId);
     const ec = await this.dynamoDBClient.getItem<ExamCourse>(
       client,
       context.tenantId,
       EntityKeyBuilder.examCourse(examId, examCourseId),
     );
-    if (!ec) {
+    if (!ec || (schoolId && ec.schoolId && ec.schoolId !== schoolId)) {
       throw new NotFoundException(`ExamCourse ${examCourseId} not found in exam ${examId}`);
     }
     return examCourseEntityToDto(ec);
@@ -290,9 +292,11 @@ export class ExamCoursesService {
   async listExamCourses(
     examId: string,
     context: RequestContext,
+    schoolId?: string,
     limit: number = 100,
   ): Promise<PaginatedResult<ExamCourseResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.assertExamAtSchool(client, examId, context, schoolId);
 
     const result = await this.dynamoDBClient.queryGSI<ExamCourse>(
       client,
@@ -308,10 +312,32 @@ export class ExamCoursesService {
     );
 
     return {
-      items: result.items.map(examCourseEntityToDto),
+      items: result.items
+        .filter(ec => !schoolId || !ec.schoolId || ec.schoolId === schoolId)
+        .map(examCourseEntityToDto),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  /** The papers are read by exam id alone, so the exam must be found at the school the caller was checked at. */
+  private async assertExamAtSchool(client: any, examId: string, context: RequestContext, schoolId?: string): Promise<void> {
+    if (!schoolId) {
+      if (context.role === 'TenantAdmin') return;
+      throw new NotFoundException(`Exam ${examId} not found`);
+    }
+    const exam = await this.dynamoDBClient.getItem<Exam>(client, context.tenantId, EntityKeyBuilder.exam(schoolId, examId));
+    if (!exam || (exam.status === 'draft' && !(await this.canSeeDrafts(schoolId, context)))) {
+      throw new NotFoundException(`Exam ${examId} not found`);
+    }
+  }
+
+  /** #1927 — the same rule as the exam read: a draft is private to the staff who set exams up. */
+  private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    if (typeof this.identityClient?.checkPermission !== 'function') return false;
+    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    return !!decision?.allowed;
   }
 
   // ============================================================================

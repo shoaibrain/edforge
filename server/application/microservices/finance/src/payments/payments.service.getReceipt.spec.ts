@@ -98,7 +98,7 @@ describe('PaymentsService.getReceipt — governance-correct student identifiers'
         lastName: 'Sharma',
         gradeLevel: '8',
         studentNumber: 'STU-2026-0042',
-        emisStudentId: '1708400128200043',
+        emisStudentId: '1708400129999002',
       }),
       getUserDisplayName: jest.fn().mockResolvedValue('Ramesh Adhikari'),
     };
@@ -134,7 +134,7 @@ describe('PaymentsService.getReceipt — governance-correct student identifiers'
 
     expect(identityClient.getStudentInfo).toHaveBeenCalledWith(STUDENT_ID, ctx);
     expect(receipt.studentNumber).toBe('STU-2026-0042');
-    expect(receipt.emisStudentId).toBe('1708400128200043');
+    expect(receipt.emisStudentId).toBe('1708400129999002');
   });
 
   it('identity lookup returns null → receipt still resolves with both identifiers undefined', async () => {

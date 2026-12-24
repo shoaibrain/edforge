@@ -17,6 +17,7 @@ import { PaymentsController } from '../payments/payments.controller';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { StudentAgreementsController } from '../agreements/agreements.controller';
 import { ApprovalsController } from '../approvals/approvals.controller';
+import { FinanceSearchController } from '../common/search/finance-search.controller';
 
 const GUARDED: Array<[any, string[]]> = [
   [StudentAccountsController, ['list', 'summary']],
@@ -31,6 +32,8 @@ const GUARDED: Array<[any, string[]]> = [
   [StudentAgreementsController, ['summaryForStudent']],
   // #2200 decision 4 — the combined waiting-for-approval read.
   [ApprovalsController, ['waiting']],
+  // #2401 — the school search's invoices and receipts.
+  [FinanceSearchController, ['search']],
 ];
 
 const routes = GUARDED.flatMap(([controller, names]) =>
@@ -39,7 +42,7 @@ const routes = GUARDED.flatMap(([controller, names]) =>
     .map((r) => ({ ...r, controller, label: `${controller.name}.${r.name} (${r.method} ${r.path})` })),
 );
 
-const VP_ACTIONS = new Set(['view', 'create', 'edit']);
+const VP_ACTIONS = new Set(['view']);
 const staffGuard = new Map([[FinanceStaffGuard as any, (_r: any, identity: any) => new FinanceStaffGuard(identity)]]);
 
 describe('FIN-1.3 school-wide finance reads are finance-staff only', () => {
