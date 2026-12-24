@@ -126,3 +126,41 @@ export const noticeReceiptsSchema = z.object({
   })),
 });
 export type NoticeReceiptsDto = z.infer<typeof noticeReceiptsSchema>;
+
+/** #2369 — one person in a notice's audience, on the readers report (staff only). */
+const noticeReaderPersonSchema = z.object({
+  party: z.string(),
+  kind: z.enum(['guardian', 'student', 'staff']),
+  name: z.string(),
+  /** Families: the students that bring this person into the audience. */
+  students: z.array(z.object({ studentId: z.string(), name: z.string() })).optional(),
+  /** Staff: their role at the school. */
+  role: z.string().optional(),
+});
+
+export const noticeReadersSchema = z.object({
+  noticeId: z.string().uuid(),
+  audience: noticeAudienceSchema,
+  requiresAck: z.boolean(),
+  audienceCount: z.number().int().min(0),
+  readCount: z.number().int().min(0),
+  notReadCount: z.number().int().min(0),
+  acknowledgedCount: z.number().int().min(0),
+  read: z.array(noticeReaderPersonSchema.extend({ readAt: isoDateSchema, acknowledgedAt: isoDateSchema.optional() })),
+  notRead: z.array(noticeReaderPersonSchema),
+  /** Reads by people outside today's audience (a leader previewing, a family that has left). */
+  otherReadCount: z.number().int().min(0),
+  remindedToday: z.object({ date: z.string(), at: isoDateSchema, count: z.number().int().min(0) }).optional(),
+  /** True when the school's staff list could not be read in full. */
+  partial: z.boolean().optional(),
+});
+export type NoticeReadersDto = z.infer<typeof noticeReadersSchema>;
+
+export const NOTICE_REMIND_STATUSES = ['sent', 'already_sent', 'nobody', 'disabled'] as const;
+export const noticeRemindResultSchema = z.object({
+  status: z.enum(NOTICE_REMIND_STATUSES),
+  /** The school-day the reminder belongs to (school time zone). */
+  date: z.string(),
+  count: z.number().int().min(0),
+});
+export type NoticeRemindResultDto = z.infer<typeof noticeRemindResultSchema>;

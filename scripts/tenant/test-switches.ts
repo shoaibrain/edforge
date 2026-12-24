@@ -42,7 +42,7 @@ import { TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-ut
 export class Refusal extends Error {}
 
 /** finance-flags.ts FINANCE_FLAGS (that file needs the service's path aliases; the spec pins the two equal). */
-export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration'] as const;
+export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons'] as const;
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;
 const SSM_STANDARD_LIMIT = 4096;
