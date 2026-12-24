@@ -72,10 +72,10 @@ export class ExamCoursesController {
     @Param('examId') examId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-    @Query('schoolId') _schoolId?: string, // extracted by PermissionGuard for non-TenantAdmin
+    @Query('schoolId') schoolId?: string,
   ): Promise<ExamCourseListResponseDto> {
     this.logger.log(`GET /academics/exams/${examId}/courses`);
-    return this.examCoursesService.listExamCourses(examId, this.buildContext(tenant, req));
+    return this.examCoursesService.listExamCourses(examId, this.buildContext(tenant, req), schoolId);
   }
 
   @Get(':examCourseId')
@@ -86,9 +86,9 @@ export class ExamCoursesController {
     @Param('examCourseId') examCourseId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-    @Query('schoolId') _schoolId?: string, // extracted by PermissionGuard for non-TenantAdmin
+    @Query('schoolId') schoolId?: string,
   ): Promise<ExamCourseResponseDto> {
-    return this.examCoursesService.getExamCourse(examId, examCourseId, this.buildContext(tenant, req));
+    return this.examCoursesService.getExamCourse(examId, examCourseId, this.buildContext(tenant, req), schoolId);
   }
 
   @Patch(':examCourseId')

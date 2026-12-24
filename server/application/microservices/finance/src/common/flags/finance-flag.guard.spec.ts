@@ -1,3 +1,4 @@
+import { setAllOnTagReader } from '@app/common-utils';
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { NotFoundException } from '@nestjs/common';
 import { FinanceFlagGuard } from './finance-flag.guard';
@@ -26,6 +27,24 @@ describe('finance runtime switches', () => {
     withFlags({ finApprovalsRead: 'on', 'finApprovalsRead@tenant:t-1': 'off' });
     expect(await financeFlagOn('finApprovalsRead', 't-1')).toBe(false);
     expect(await financeFlagOn('finApprovalsRead', 't-2')).toBe(true);
+  });
+
+  it('without a tag reader (finance has none) the all-on list is ignored (#2394)', async () => {
+    setAllOnTagReader(undefined);
+    withFlags({ 'acadAllOn@tenants': 't-1' });
+    expect(await financeFlagOn('finApprovalsRead', 't-1')).toBe(false);
+  });
+
+  it('with a tag reader, a listed internal-* tenant reads every switch on; its own tenant key still wins (#2394)', async () => {
+    setAllOnTagReader(async (id) => (id === 't-1' ? 'internal-dev' : 'production'));
+    withFlags({ 'acadAllOn@tenants': 't-0,t-1,t-2' });
+    expect(await financeFlagOn('finApprovalsRead', 't-1')).toBe(true);
+    expect(await financeFlagOn('finCheques', 't-1')).toBe(true);
+    expect(await financeFlagOn('finApprovalsRead', 't-2')).toBe(false);
+    expect(await financeFlagOn('finApprovalsRead', '')).toBe(false);
+    withFlags({ 'acadAllOn@tenants': 't-1', 'finCheques@tenant:t-1': 'off' });
+    expect(await financeFlagOn('finCheques', 't-1')).toBe(false);
+    setAllOnTagReader(undefined);
   });
 
   it('the guard answers 404 FEATURE_DISABLED while off, and without a verified tenant', async () => {

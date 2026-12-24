@@ -105,7 +105,7 @@ function receiptSampleData(archetype: Archetype, _locale: string): ReceiptDocume
     paidBy: isPabson ? 'सरस्वती शर्मा' : 'Saraswati Sharma',
     studentName: isPabson ? 'सरस्वती शर्मा' : 'Saraswati Sharma',
     studentNumber: 'STU-2025-0042',
-    emisStudentId: isPabson ? '1708400128200043' : undefined,
+    emisStudentId: isPabson ? '1708400129999002' : undefined,
     gradeLevel: '8',
     academicYear: '2025-2026',
     billingPeriod: isPabson ? 'चैत 2082' : 'Q1 2026',
