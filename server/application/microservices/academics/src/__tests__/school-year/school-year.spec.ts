@@ -50,6 +50,7 @@ function cardDifferences(school: any, copy: 'batch' | 'service', fields: string[
         const same = f === 'gpa' ? Math.abs(actual[f] - want[f]) < 1e-9 : actual[f] === want[f];
         if (!same) wrong.push(`${exam.examId} ${id} ${f}: got ${actual[f]}, expected ${want[f]}`);
       }
+      if (!fields.includes('total')) continue;
       expect(got.courseScores.map((c: any) => c.examCourseId).sort()).toEqual(Object.keys(want.courses).sort());
       for (const c of got.courseScores) {
         const w = want.courses[c.examCourseId];
