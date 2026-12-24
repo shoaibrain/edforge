@@ -75,6 +75,7 @@ staff GET /finance/schools/:schoolId/dashboard/summary
 staff GET /finance/schools/:schoolId/families/:familyId/open-invoices
 staff GET /finance/schools/:schoolId/families/:familyId/summary
 staff GET /finance/schools/:schoolId/invoices/bulk-preview
+staff GET /finance/schools/:schoolId/invoices/draft-duplicates
 staff GET /finance/schools/:schoolId/collection-notes
 staff GET /finance/schools/:schoolId/instalment-plans
 staff GET /finance/schools/:schoolId/invoices/export
