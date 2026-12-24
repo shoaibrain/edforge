@@ -1456,3 +1456,8 @@ describe('the invoice reads behind billing count only the billing school (review
     expect(otherPreview.blockers).not.toEqual(expect.arrayContaining([expect.objectContaining({ invoiceId: 'inv-other' })]));
   });
 });
+
+// Finance switches refuse when the flag store has never been read; these specs run on an empty, known store.
+const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });
