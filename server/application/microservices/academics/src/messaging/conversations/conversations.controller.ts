@@ -5,7 +5,7 @@ import { TenantContext, TenantCredentials } from '@app/auth';
 import {
   assignConversationSchema, closeConversationSchema, type ConversationSummaryDto,
   createConversationAttachmentSchema, markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
-  leaveConversationSchema, muteConversationSchema, type ConversationSummaryDto, type LeaveConversationResultDto,
+  leaveConversationSchema, muteConversationSchema, type LeaveConversationResultDto,
   type ConversationAttachmentDownloadDto, type ConversationAttachmentThumbnailDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
