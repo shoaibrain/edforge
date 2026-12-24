@@ -10,6 +10,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -31,6 +32,7 @@ import {
   PaginatedResult,
 } from '../common/entities/base.entity';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
+import { VisitingStaffLeave } from './visiting-staff-leave';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateLeaveRequestDto,
@@ -57,6 +59,7 @@ export class LeaveService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: IdentityEventsService,
+    @Optional() private readonly visiting?: VisitingStaffLeave,
   ) {}
 
   // ============================================
@@ -208,8 +211,8 @@ export class LeaveService {
   // ============================================
 
   /**
-   * Every leave row whose staff member's primary school is `schoolId` and
-   * whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
+   * Every leave row filed under `schoolId` (the staff member's primary school),
+   * plus approved leave of staff who also work there, whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
    * (SCHOOL#id, LEAVE#startDate) holds them, so a month is one or two pages,
    * not a call per person. The partition is read newest start first from
    * `to`, so when the page cap hits (`truncated`) it is the oldest rows that
@@ -249,8 +252,24 @@ export class LeaveService {
       pages += 1;
     } while (cursor && pages < SCHOOL_LEAVE_MAX_PAGES);
 
-    items.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
-    return { items: items.map((l) => this.toLeaveResponse(l)), truncated: !!cursor };
+    const away = !range.status || range.status === 'approved'
+      ? await this.visiting?.approvedElsewhere(client, context.tenantId, schoolId, range)
+      : undefined;
+    // The other school needs the dates, not why: the HR detail stays with the school the leave is filed under.
+    const rows = [
+      ...items.map((l) => this.toLeaveResponse(l)),
+      ...(away ?? []).map((l) => ({
+        ...this.toLeaveResponse(l),
+        reason: undefined,
+        notes: undefined,
+        documentUrl: undefined,
+        documentFileName: undefined,
+        emergencyContact: undefined,
+      })),
+    ];
+
+    rows.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
+    return { items: rows, truncated: !!cursor };
   }
 
   /**
