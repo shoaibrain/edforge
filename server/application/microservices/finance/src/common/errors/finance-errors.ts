@@ -330,6 +330,7 @@ export const FinanceErrors = {
   BILLED_TWICE_ROLE_REQUIRED: 'BILLED_TWICE_ROLE_REQUIRED',
   // #2362 — the invoices named are not one fee repeated for one student on live invoices.
   BILLED_TWICE_NOT_A_PAIR: 'BILLED_TWICE_NOT_A_PAIR',
+  BILLED_TWICE_REQUEST_WAITING: 'BILLED_TWICE_REQUEST_WAITING',
 
   // #2357 (finMoneyApprovals) — money that lowers what a family owes or
   // reverses a payment. `params.kind` names the kind.

@@ -8,10 +8,11 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { MoneyRequestsModule } from '../money-requests/money-requests.module';
 import { BilledTwiceReadGuard, BilledTwiceWriteGuard } from './billed-twice-role.guard';
 
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, MoneyRequestsModule],
   controllers: [BilledTwiceDecisionsController],
   providers: [
     BilledTwiceDecisionsService, DynamoDBClientService, IdentityClientService, FinanceAuditService,
