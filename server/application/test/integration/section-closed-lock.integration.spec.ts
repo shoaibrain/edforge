@@ -35,6 +35,10 @@ describe('closed classroom write lock (DynamoDB Local, ACAD-3.B10)', () => {
   const closed = section('closed');
   const racing = section();
   const noop = new Proxy({}, { get: () => async () => undefined });
+  const identity = new Proxy(
+    { getAcademicYear: async () => ({ yearId: year, startDate: '2026-04-14', endDate: '2027-04-13' }) },
+    { get: (known, name) => (name in known ? known[name as keyof typeof known] : async () => undefined) },
+  );
   const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isStudentInScope: () => true, isSectionInScope: () => true, checkSectionWrite: async () => undefined };
   let ddb: DynamoDBClientService;
 
@@ -49,6 +53,10 @@ describe('closed classroom write lock (DynamoDB Local, ACAD-3.B10)', () => {
     process.env.TABLE_NAME = table;
     await client.send(new BatchWriteCommand({ RequestItems: { [table]: [
       closed, racing,
+      JSON.parse(JSON.stringify({
+        ...createSectionEnrollmentEntity(tenantId, schoolId, closed.sectionId, student, { courseId: closed.courseId, academicYearId: year, enrolledBy: 'op' }),
+        enrolledAt: '2026-04-14T00:00:00.000Z',
+      })),
       { tenantId, entityKey: EntityKeyBuilder.student(student), entityType: 'STUDENT', status: 'active', firstName: 'A', lastName: 'B' },
       { tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, year, student), entityType: 'ENROLLMENT', status: 'enrolled' },
     ].map(Item => ({ PutRequest: { Item } })) } }));
@@ -65,7 +73,7 @@ describe('closed classroom write lock (DynamoDB Local, ACAD-3.B10)', () => {
     else process.env.CORE_FLAGS_JSON = oldFlags;
   });
 
-  const attendance = () => new SectionAttendanceService(ddb, noop as never, noop as never, scope as never, noop as never, new AcademicAuditService(ddb));
+  const attendance = () => new SectionAttendanceService(ddb, noop as never, identity as never, scope as never, noop as never, new AcademicAuditService(ddb));
   const bulk = () => attendance().recordBulkSectionAttendance({
     sectionId: closed.sectionId, schoolId, date: '2026-11-19', records: [{ studentId: student, status: 'present' }],
   } as never, ctx);

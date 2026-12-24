@@ -24,6 +24,10 @@ import { SectionEnrollmentService } from '../../microservices/academics/src/sect
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
 import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
 import { SectionRosterPdfService } from '../../microservices/academics/src/sections/section-roster-pdf.service';
+import { SectionsSummaryService } from '../../microservices/academics/src/sections/sections-summary.service';
+import { SectionTimetableService } from '../../microservices/academics/src/sections/section-timetable.service';
+import { SectionAttentionService } from '../../microservices/academics/src/sections/section-attention.service';
+import { SectionCopyYearService } from '../../microservices/academics/src/sections/section-copy-year.service';
 import { ClassworkController } from '../../microservices/academics/src/classwork/classwork.controller';
 import { ClassworkService } from '../../microservices/academics/src/classwork/classwork.service';
 import { StandardAlignmentService } from '../../microservices/academics/src/standards/standard-alignment.service';
@@ -92,6 +96,10 @@ describe('classroom reads follow the caller\'s scope (DynamoDB Local, W1C-1.1)',
         SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
         ClassworkService, DataScopeService,
         { provide: StandardAlignmentService, useValue: {} },
+        { provide: SectionsSummaryService, useValue: {} },
+        { provide: SectionTimetableService, useValue: {} },
+        { provide: SectionAttentionService, useValue: {} },
+        { provide: SectionCopyYearService, useValue: {} },
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },
         { provide: IdentityClientService, useValue: identity },

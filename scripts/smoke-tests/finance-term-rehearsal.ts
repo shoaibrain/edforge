@@ -47,10 +47,11 @@
  *     sent twice: the retry must post nothing (payments, refunds, the
  *     adjustment, the opening balance, bulk-generate).
  *   - Cleanup runs whatever happens: run() records an unexpected error as a
- *     FAIL and still soft-deletes the fees.
- *   - The run's fee structures are soft-deleted at the end (`--keep-fees`
- *     keeps them). Invoices and payments stay, labelled; use students kept
- *     for rehearsals, never a real family.
+ *     FAIL and still removes the fees.
+ *   - At the end the run's fee structures are deleted, or retired when they
+ *     were billed (`--keep-fees` leaves them as they are). Invoices and
+ *     payments stay, labelled; use students kept for rehearsals, never a
+ *     real family.
  *
  * Output: a sanitised summary (counts, totals, pass/fail; no ids, ARNs, emails
  * or hostnames) on stdout, and with `--summary <file>` as JSON too.
@@ -290,6 +291,7 @@ export interface RehearsalDriver {
   listFeeStructureNames(academicYear: string): Promise<string[]>;
   createFeeStructure(input: FeeStructureInput): Promise<{ id: string }>;
   deleteFeeStructure(id: string): Promise<void>;
+  retireFeeStructure(id: string): Promise<void>;
   bulkGenerate(input: BulkGenerateInput, idempotencyKey: string): Promise<BulkGenerateOutput>;
   issueInvoices(invoiceIds: string[]): Promise<{ issued: number; failed: number }>;
   listInvoices(studentId: string): Promise<InvoiceView[]>;
@@ -699,7 +701,7 @@ export class Rehearsal {
       if (existing.some((n) => n.includes(this.label))) {
         throw new Error('this run id has already been used at the school; start a new run');
       }
-      // The fee list hides the run's fees once cleanup soft-deletes them; its invoices stay.
+      // The fee list hides a fee cleanup deleted; its invoices keep the label.
       for (const id of this.opts.studentIds) {
         if ((await this.driver.listInvoices(id)).some((i) => i.billingPeriod === this.label)) {
           throw new Error('this run id has already been used at the school; start a new run');
@@ -1048,9 +1050,19 @@ export class Rehearsal {
   async cleanup(): Promise<void> {
     if (this.opts.keepFees || this.state.feeIds.length === 0) return;
     this.beginPhase('Cleanup');
-    await this.step("Soft-delete the run's fee structures", async () => {
-      for (const id of this.state.feeIds) await this.driver.deleteFeeStructure(id);
-      return `${this.state.feeIds.length} removed from the school's fee list; invoices keep their lines`;
+    await this.step("Remove the run's fee structures", async () => {
+      let retired = 0;
+      for (const id of this.state.feeIds) {
+        try {
+          await this.driver.deleteFeeStructure(id);
+        } catch (e) {
+          // A billed fee cannot be deleted; retiring it keeps its billing history.
+          if (!(e instanceof RehearsalRefusal && e.code === 'FEE_STRUCTURE_BILLED')) throw e;
+          await this.driver.retireFeeStructure(id);
+          retired++;
+        }
+      }
+      return `${this.state.feeIds.length - retired} deleted, ${retired} billed and retired; invoices keep their lines`;
     });
   }
 
@@ -1166,6 +1178,10 @@ export class HttpDriver implements RehearsalDriver {
 
   async deleteFeeStructure(id: string): Promise<void> {
     await this.as('admin')('DELETE', `${this.s}/fee-structures/${id}`);
+  }
+
+  async retireFeeStructure(id: string): Promise<void> {
+    await this.as('admin')('PATCH', `${this.s}/fee-structures/${id}`, { isActive: false });
   }
 
   bulkGenerate(input: BulkGenerateInput, idempotencyKey: string): Promise<BulkGenerateOutput> {

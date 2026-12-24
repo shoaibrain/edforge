@@ -92,15 +92,16 @@ describe('transfer certificate and student documents (DynamoDB Local, ACAD-8.B09
     const storage = {
       uploadUrl: jest.fn().mockResolvedValue('https://upload.example.test/put'),
       downloadUrl: jest.fn().mockResolvedValue('https://upload.example.test/get'),
-      head: jest.fn().mockResolvedValue({ contentType: 'image/jpeg', contentLength: 5000 }),
+      inspect: jest.fn().mockResolvedValue({ contentType: 'image/jpeg', contentLength: 5000, scan: 'clean' }),
+      firstBytes: jest.fn().mockResolvedValue(new Uint8Array([0xff, 0xd8, 0xff])),
     };
-    const docs = new StudentDocumentsService(ddb, { resolveScope: async () => ({ type: 'school', schoolId }), checkStudentInScope: async () => true } as never, storage as never);
+    const docs = new StudentDocumentsService(ddb, { resolveScope: async () => ({ type: 'school', role: 'TenantAdmin', schoolId }), checkStudentInScope: async () => true } as never, storage as never, new AcademicAuditService(ddb));
     const { id } = await enrolled();
     const added = await docs.add(schoolId, id, { documentType: 'photo', fileName: 'asha.jpg', fileType: 'image/jpeg', fileSize: 5000 }, ctx);
     expect((await docs.list(schoolId, id, ctx)).items).toEqual([]);
     await docs.complete(schoolId, id, added.document.documentId, ctx);
     expect((await docs.list(schoolId, id, ctx)).items.map((d) => [d.documentType, d.downloadUrl])).toEqual([['photo', 'https://upload.example.test/get']]);
-    expect(storage.uploadUrl.mock.calls[0][1]).toBe(`tenants/${tenantId}/academics/students/${schoolId}/${id}/${added.document.documentId}`);
+    expect(storage.uploadUrl.mock.calls[0][1]).toBe(`tenants/${tenantId}/documents/${schoolId}/student/${id}/${added.document.documentId}/v1/original`);
     await docs.remove(schoolId, id, added.document.documentId, ctx);
     expect((await docs.list(schoolId, id, ctx)).items).toEqual([]);
     expect((await docs.list(otherSchool, id, ctx)).items).toEqual([]);

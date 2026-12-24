@@ -11,6 +11,7 @@ import { randomUUID } from 'crypto';
 import { BatchWriteCommand, GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { SharedContactsService } from '../../microservices/academics/src/students/shared-contacts';
+import { ContactsService } from '../../microservices/academics/src/students/contacts/contacts.service';
 import { GuardianDirectoryService } from '../../microservices/academics/src/students/guardian-directory';
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
@@ -32,6 +33,7 @@ describe('shared guardians (DynamoDB Local, ACAD-6.B02)', () => {
   const father = kids.map(() => randomUUID());
   let contacts: SharedContactsService;
   let directory: GuardianDirectoryService;
+  let shared: ContactsService;
 
   const get = async (studentId: string) => (await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey: EntityKeyBuilder.student(studentId) } }))).Item!;
   const audits = async () => ((await client.send(new QueryCommand({
@@ -56,7 +58,8 @@ describe('shared guardians (DynamoDB Local, ACAD-6.B02)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', role: 'Principal' }) };
     directory = new GuardianDirectoryService(ddb, dataScope);
-    contacts = new SharedContactsService(ddb, dataScope, new AcademicAuditService(ddb), directory);
+    shared = new ContactsService(ddb, dataScope, new AcademicAuditService(ddb), directory);
+    contacts = new SharedContactsService(ddb, shared);
   });
 
   afterAll(async () => {
@@ -111,9 +114,9 @@ describe('shared guardians (DynamoDB Local, ACAD-6.B02)', () => {
   });
 
   it('a row that moved meanwhile fails the whole edit and nothing changes', async () => {
-    const svc = contacts as any;
-    const realRows = svc.rowsOf.bind(svc);
-    jest.spyOn(svc, 'rowsOf').mockImplementationOnce(async (...args: unknown[]) => {
+    const svc = shared as any;
+    const realRows = svc.linkedRows.bind(svc);
+    jest.spyOn(svc, 'linkedRows').mockImplementationOnce(realRows).mockImplementationOnce(async (...args: unknown[]) => {
       const rows = await realRows(...args);
       await client.send(new UpdateCommand({
         TableName: table, Key: { tenantId, entityKey: EntityKeyBuilder.student(kids[1]) },

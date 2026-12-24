@@ -112,6 +112,10 @@ class ServiceDriver implements RehearsalDriver {
     await refusals(() => this.fees.delete(SCHOOL, id, ctx('admin')));
   }
 
+  async retireFeeStructure(id: string): Promise<void> {
+    await refusals(() => this.fees.update(SCHOOL, id, { isActive: false }, ctx('admin')));
+  }
+
   bulkGenerate(input: BulkGenerateInput, idempotencyKey: string): Promise<BulkGenerateOutput> {
     this.calls.push('bulkGenerate');
     return this.idempotent(idempotencyKey, () =>
@@ -341,7 +345,9 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => 
     expect((await r.account(b)).balance).toBe(5200 - 2600 - 500);
     // C: 600 due again after the return-money refund, plus the revised previous balance.
     expect((await r.account(c)).balance).toBe(600 + 2000);
-    expect(await driver.listFeeStructureNames('2083')).toEqual([]);
+    // Both fees were billed, so cleanup retired them: still listed, no longer active.
+    expect(await driver.listFeeStructureNames('2083')).toHaveLength(2);
+    expect((await driver.fees.list(SCHOOL, ctx('admin'), { academicYear: '2083', isActive: true, limit: 100 })).items).toEqual([]);
   });
 
   it('the statements of three new students read as docs/operations/finance-accountant-review.md predicts', async () => {
@@ -430,12 +436,15 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => 
     expect((await driver.loadBooks()).invoices.length).toBe(before);
   });
 
-  it('a run id is refused again after a full run whose cleanup removed its fee structures', async () => {
+  it('a run id is refused again after a full run whose cleanup retired its billed fee structures', async () => {
     const runId = newRunId();
     const students = studentsOf(8);
     const ours = async () => (await driver.listFeeStructureNames('2083')).filter((n) => n.includes(runLabel(runId)));
     expect((await rehearsal(students, runId).run()).result).toBe('PASS');
-    expect(await ours()).toEqual([]);
+    const left = await ours();
+    const active = (await driver.fees.list(SCHOOL, ctx('admin'), { academicYear: '2083', isActive: true, limit: 100 })).items;
+    expect(left).toHaveLength(2);
+    expect(active.filter((f) => f.name.includes(runLabel(runId)))).toEqual([]);
     const before = driver.calls.length;
     const rows = (await driver.loadBooks()).invoices.length;
 
@@ -444,6 +453,6 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => 
     expect(summary.steps[0]).toMatchObject({ step: 'Fee structures for the term', status: 'FAIL', detail: expect.stringContaining('already been used') });
     expect(driver.calls.slice(before)).toEqual([]);
     expect((await driver.loadBooks()).invoices.length).toBe(rows);
-    expect(await ours()).toEqual([]);
+    expect(await ours()).toEqual(left);
   });
 });

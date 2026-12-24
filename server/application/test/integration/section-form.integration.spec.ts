@@ -27,6 +27,10 @@ import { SectionEnrollmentService } from '../../microservices/academics/src/sect
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
 import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
 import { SectionRosterPdfService } from '../../microservices/academics/src/sections/section-roster-pdf.service';
+import { SectionsSummaryService } from '../../microservices/academics/src/sections/sections-summary.service';
+import { SectionTimetableService } from '../../microservices/academics/src/sections/section-timetable.service';
+import { SectionAttentionService } from '../../microservices/academics/src/sections/section-attention.service';
+import { SectionCopyYearService } from '../../microservices/academics/src/sections/section-copy-year.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
@@ -76,16 +80,22 @@ describe('classroom form backend (DynamoDB Local, ACAD-3.B09)', () => {
       validateSchoolExists: async () => true,
       validateStaffExists: async () => true,
       getStaff: async () => ({ firstName: 'Sita', lastSurname: 'Rai' }),
+      getStaffIfExists: async () => ({ firstName: 'Sita', lastSurname: 'Rai' }),
       getAcademicYears: async () => [{ yearId: year, status: 'active' }],
       getClassPeriod: async (_s: string, id: string) => ({ periodId: id, classPeriodName: 'P' }),
       getLocation: async () => null,
       getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }),
+      listBellSchedules: async () => [],
       listClassPeriods: async () => [{ periodId: p1, classPeriodName: 'First' }, { periodId: p2, classPeriodName: 'Second' }],
     };
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
         SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
+        { provide: SectionsSummaryService, useValue: {} },
+        { provide: SectionTimetableService, useValue: {} },
+        { provide: SectionAttentionService, useValue: {} },
+        { provide: SectionCopyYearService, useValue: {} },
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: { publishSectionCreated: async () => undefined, publishSectionUpdated: async () => undefined } },
         { provide: IdentityClientService, useValue: identity },

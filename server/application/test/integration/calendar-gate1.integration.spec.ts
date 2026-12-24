@@ -326,7 +326,7 @@ describe('Calendar Gate 1 (PR 1A) — DynamoDB Local integration', () => {
       adminCtx,
     );
 
-    // Page through bsMonth=2083-08 (2026-11-16..2026-12-15 = 30 days) with limit=12
+    // Page through bsMonth=2083-08 (2026-11-17..2026-12-15 = 29 days) with limit=12
     const seen: string[] = [];
     let cursor: string | undefined;
     let pages = 0;
@@ -342,10 +342,10 @@ describe('Calendar Gate 1 (PR 1A) — DynamoDB Local integration', () => {
     } while (cursor);
 
     expect(pages).toBe(3);
-    expect(seen).toHaveLength(30);
-    expect(seen[0]).toBe('2026-11-16');
+    expect(seen).toHaveLength(29);
+    expect(seen[0]).toBe('2026-11-17');
     expect(seen[seen.length - 1]).toBe('2026-12-15');
-    expect(new Set(seen).size).toBe(30);
+    expect(new Set(seen).size).toBe(29);
 
     // Parent caller sees Science Fair but NOT teacher_only or staff notes
     const parentList = await dateService.listCalendarDates(

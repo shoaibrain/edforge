@@ -26,7 +26,7 @@ describe('attendance overview classroom completion (DynamoDB Local, ACAD-1.B09)'
 
   const section = (sectionId: string, academicYearId = year, isActive = true) => ({
     tenantId, entityKey: `SECTION#${schoolId}#${sectionId}`, entityType: 'SECTION', sectionId, schoolId,
-    academicYearId, isActive, sectionNumber: sectionId.slice(-3), courseName: 'Science',
+    courseId: 'course-science', academicYearId, isActive, sectionNumber: sectionId.slice(-3), courseName: 'Science',
     gsi1pk: partition, gsi1sk: `SECTION#${sectionId}`,
   });
   const roster = (sectionId: string, studentId: string, isActive = true) => ({
