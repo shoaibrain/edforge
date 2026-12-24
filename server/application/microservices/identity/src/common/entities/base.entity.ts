@@ -62,6 +62,8 @@ export type EntityType =
   | 'CALENDARDATE'
   | 'CALENDAR'
   | 'CALENDARBLOCK'           // Sprint C4 — multi-day event blocks
+  | 'CALENDAREVENTDETAIL'     // #2425 — place, staff and headcount of one day event
+  | 'CALENDAREVENTSEEN'       // #2425 — the version of a day event a person last saw
   | 'REPORTING_SNAPSHOT'      // Sprint E.1.1 — CEHRD IEMIS Flash I/II + future external reports
   | 'ACADEMIC_SESSION'
   | 'ROLLOVER_RUN'            // #1944 ROLL-2 — year rollover run record
@@ -115,7 +117,7 @@ export type GlobalRole = 'TenantAdmin' | 'TenantUser';
 /**
  * School roles (per-school assignment)
  */
-export type SchoolRole = 'Principal' | 'VicePrincipal' | 'Teacher' | 'Accountant' | 'Staff' | 'Counselor' | 'Nurse' | 'Student' | 'Parent';
+export type SchoolRole = 'Principal' | 'VicePrincipal' | 'Teacher' | 'Accountant' | 'Staff' | 'Counselor' | 'Nurse' | 'TransportCrew' | 'Student' | 'Parent';
 
 /**
  * User status
@@ -310,6 +312,10 @@ export const GSIKeyBuilder = {
    */
   schoolUserRole: (role: string, userId: string): string =>
     `ROLE#${role}#USER#${userId}`,
+
+  /** A review account's row: outside `ROLE#`, so no school member or leader list (GSI3 `ROLE#` queries) includes it. */
+  schoolReviewer: (userId: string): string =>
+    `REVIEW#USER#${userId}`,
 
   /**
    * GSI1PK (EdOrg: LEA/ESC by SEA): TENANT#{tenantId}#SEA#{seaId}

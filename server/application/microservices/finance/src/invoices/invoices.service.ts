@@ -1,4 +1,5 @@
 import { bsToGregorian, csvCell } from '@aibrains/shared-types';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
@@ -102,8 +103,11 @@ import type {
   InvoicesDueResponse,
 } from '@aibrains/shared-types';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
+import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
+import { draftRunDuplicates, type DraftDuplicatesSummary } from './draft-duplicates';
 import { addDays } from '../common/utils/school-days';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
@@ -209,6 +213,18 @@ interface AgreementAlreadyPriced {
 
 /** One bulk-issue request carries at most this many invoices (#2261 validates the body shape). */
 export const BULK_ISSUE_MAX_INVOICES = 100;
+/** #2361 — a run's draft read stops after this many GSI14 pages of 500, and its student reads after this many students. */
+export const DRAFT_DUPLICATES_MAX_PAGES = 20;
+export const DRAFT_DUPLICATES_MAX_STUDENTS = 1000;
+
+export type DraftDuplicatesResponse = DraftDuplicatesSummary & {
+  schoolId: string;
+  gradeLevel: string;
+  billingPeriod: string;
+  draftCount: number;
+  familiesKnown: boolean;
+  truncated: boolean;
+};
 
 const TRANSACTION_CONFLICT_ATTEMPTS = 3;
 
@@ -1306,7 +1322,7 @@ export class InvoicesService {
     overrideReason?: string,
   ): Promise<AgreementDecision> {
     const none: AgreementDecision = { plan: null, bypass: null, alreadyPriced: null };
-    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return none;
+    if (!(await financeSwitchOn('finAgreements', context.tenantId))) return none;
     // Spec-harness tolerance only (see constructor note) — Nest DI always
     // wires the resolver in production.
     if (!this.agreementResolver) return none;
@@ -2354,7 +2370,7 @@ export class InvoicesService {
     const checkOneTimeAndAnnual = !opts.duplicatesChecked;
     const checkDuplicates = !dto.enrollmentId && !opts.duplicatesChecked;
     let scanned: Promise<InvoiceEntity[]> | undefined;
-    const studentInvoices = (): Promise<InvoiceEntity[]> => (scanned ??= this.scanStudentInvoices(dto.studentId, context));
+    const studentInvoices = (): Promise<InvoiceEntity[]> => (scanned ??= this.scanStudentInvoices(schoolId, dto.studentId, context));
 
     // 1c. Prevent duplicate one-time fee invoices (#553 structured blocker; #1553 runs on enrollment invoices too)
     if (checkOneTimeAndAnnual) {
@@ -3234,7 +3250,7 @@ export class InvoicesService {
       ? await this.readStudentEnrollmentType(schoolId, studentId, fees, query.academicYear, context)
       : null;
 
-    const invoices = await this.scanStudentInvoices(studentId, context);
+    const invoices = await this.scanStudentInvoices(schoolId, studentId, context);
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, fees, context);
     // A termly fee reads ordinals as the school's terms, any other fee as quarters.
     const [rangeOf, termRangeOf] = query.billingPeriod
@@ -3302,7 +3318,7 @@ export class InvoicesService {
     studentId: string,
     context: RequestContext,
   ): Promise<{ agreementId: string; coveredFeeTypes: Set<string> } | null> {
-    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false' || !this.agreementResolver) return null;
+    if (!this.agreementResolver || !(await financeSwitchOn('finAgreements', context.tenantId))) return null;
     try {
       const resolved = await this.agreementResolver.getActiveAgreementForStudent(
         studentId,
@@ -4691,6 +4707,9 @@ export class InvoicesService {
           params: { amountPaid: existing.amountPaid },
         });
       }
+      if (dto.status === 'cancelled' && existing.status !== 'draft' && (await moneyRulesOn(context))) {
+        await actDirectly(this.identityClient, schoolId, context, 'invoice_void');
+      }
       if (dto.status === 'written_off') {
         await assertConcessionApprover(this.identityClient, schoolId, context, 'write_off');
       }
@@ -5558,7 +5577,7 @@ export class InvoicesService {
     dto: CreateChargeAdjustmentDto,
     context: RequestContext,
   ): Promise<Invoice> {
-    if (process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+    if (!(await financeSwitchOn('finChargeAdjustments', context.tenantId))) {
       throw new NotFoundException({
         code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
         message: 'Charge adjustments are not enabled.',
@@ -6469,7 +6488,7 @@ export class InvoicesService {
     applicableByStudent: Map<string, string[]>,
     context: RequestContext,
   ): Promise<PreviewBillingSource[] | undefined> {
-    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return undefined;
+    if (!(await financeSwitchOn('finAgreements', context.tenantId))) return undefined;
     if (!this.agreementResolver) return undefined;
 
     try {
@@ -6697,6 +6716,7 @@ export class InvoicesService {
 
     const applicableFees = feeStructures.filter(fs => applicableFeeIds.includes(fs.feeStructureId));
     const duplicate = await this.findBulkDuplicate(
+      schoolId,
       studentId,
       applicableFees,
       {
@@ -7000,7 +7020,7 @@ export class InvoicesService {
     }
     const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
     const agreementInvoices = this.agreementResolver && dto.academicYear
-      ? otherChainAgreementInvoices(await this.scanStudentInvoices(dto.studentId, context), agreementPlan)
+      ? otherChainAgreementInvoices(await this.scanStudentInvoices(schoolId, dto.studentId, context), agreementPlan)
       : [];
     if (agreementInvoices.length > 0) {
       const pricedFee = findAgreementPricedFee(
@@ -7123,6 +7143,106 @@ export class InvoicesService {
       .catch((err) => this.logger.error(`Failed to publish InvoiceGenerated: ${err.message}`));
 
     return invoiceEntityToDto(entity);
+  }
+
+  /**
+   * #2361 — before a run of drafts (a grade and a billing period) is issued:
+   * which of its drafts would charge a student a fee already on another live
+   * invoice of theirs (issued, paid, overdue or another draft), by the
+   * billed-twice rule (`billed-twice.ts`). Reads the grade's drafts (GSI14),
+   * then each of the run's students' invoices of the run's years (GSI2).
+   */
+  async draftDuplicates(
+    schoolId: string,
+    query: { gradeLevel: string; billingPeriod: string; academicYear?: string },
+    context: RequestContext,
+  ): Promise<DraftDuplicatesResponse> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const runKey = normaliseBillingPeriod(query.billingPeriod);
+    const filterParts = ['#status = :draft', 'schoolId = :schoolId'];
+    const values: Record<string, unknown> = { ':draft': 'draft', ':schoolId': schoolId };
+    if (query.academicYear) {
+      filterParts.push('academicYear = :academicYear');
+      values[':academicYear'] = query.academicYear;
+    }
+    const run: InvoiceEntity[] = [];
+    let truncated = false;
+    let cursor: string | undefined;
+    for (let page = 0; ; page++) {
+      if (page >= DRAFT_DUPLICATES_MAX_PAGES) {
+        truncated = true;
+        break;
+      }
+      const result = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
+        client,
+        'GSI14',
+        GSIKeyBuilder.schoolGradeScope(context.tenantId, schoolId, query.gradeLevel) as string,
+        'INVOICE#',
+        'begins_with',
+        filterParts.join(' AND '),
+        values,
+        { '#status': 'status' },
+        500,
+        true,
+        decodeCursor(cursor),
+      );
+      run.push(...result.items.filter((inv) => billingPeriodKeyOf(inv) === runKey));
+      if (!result.lastEvaluatedKey) break;
+      cursor = result.lastEvaluatedKey;
+    }
+
+    let studentIds = [...new Set(run.map((inv) => inv.studentId))];
+    if (studentIds.length > DRAFT_DUPLICATES_MAX_STUDENTS) {
+      truncated = true;
+      studentIds = studentIds.slice(0, DRAFT_DUPLICATES_MAX_STUDENTS);
+    }
+    const years = new Set(run.map((inv) => inv.academicYear).filter(Boolean));
+    const byId = new Map(run.map((inv) => [inv.invoiceId, inv]));
+    const runIds = new Set(byId.keys());
+    for (let i = 0; i < studentIds.length; i += LIST_FOR_STUDENTS_CONCURRENCY) {
+      const batch = studentIds.slice(i, i + LIST_FOR_STUDENTS_CONCURRENCY);
+      const reads = await Promise.all(
+        batch.map((studentId) =>
+          this.queryStudentInvoicesExhaustive(client, studentId, 'schoolId = :schoolId', { ':schoolId': schoolId }, undefined, true, context)
+            .catch((err: unknown) => {
+              if (!(err instanceof ConflictException)) throw err;
+              truncated = true;
+              return [] as InvoiceEntity[];
+            }),
+        ),
+      );
+      for (const inv of reads.flat()) if (years.has(inv.academicYear) && !byId.has(inv.invoiceId)) byId.set(inv.invoiceId, inv);
+    }
+
+    const [catalogs, families] = await Promise.all([
+      Promise.all([...years].map((year) => this.feeStructuresService.listAllForYear(schoolId, year, context))),
+      studentIds.length ? this.identityClient.listFamilies(schoolId, context) : Promise.resolve([]),
+    ]);
+    const catalog = catalogs.flat();
+    const rule = feeRuleFromCatalog(catalog);
+    const names = new Map<string, string>();
+    for (const fs of catalog) {
+      const key = rule.feeKeyOf(fs.feeStructureId);
+      if (!names.has(key) || (fs.isActive && !fs.deletedAt)) names.set(key, fs.name);
+    }
+    const familyOf = new Map<string, string>();
+    for (const f of families ?? []) for (const id of f.memberStudentIds) familyOf.set(id, f.id);
+
+    const summary = draftRunDuplicates(
+      findBilledTwice([...byId.values()], rule),
+      runIds,
+      (key) => names.get(key) ?? key,
+      (studentId) => familyOf.get(studentId),
+    );
+    return {
+      schoolId,
+      gradeLevel: query.gradeLevel,
+      billingPeriod: query.billingPeriod,
+      draftCount: run.length,
+      familiesKnown: families !== null,
+      ...summary,
+      truncated,
+    };
   }
 
   /**
@@ -7429,7 +7549,7 @@ export class InvoicesService {
    * any filtering) and silently double-generate.
    */
   async findDuplicateInvoice(
-    _schoolId: string,
+    schoolId: string,
     studentId: string,
     feeStructureIds: string[],
     billingPeriod: string | undefined,
@@ -7440,7 +7560,7 @@ export class InvoicesService {
   ): Promise<{ invoiceId: string; invoiceNumber: string; feeStructureIds: string[] } | null> {
     if (!billingPeriod) return null; // No billing period → no duplicate check
 
-    const invoices = await this.scanStudentInvoices(studentId, context);
+    const invoices = await this.scanStudentInvoices(schoolId, studentId, context);
     const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines, families, rangeOf);
     return duplicate
       ? {
@@ -7453,13 +7573,15 @@ export class InvoicesService {
 
   /** Every invoice row for the student (GSI2, read to exhaustion). */
   /** FIN-AG.17 — today in the tenant's timezone (UTC when it is unknown; never throws). */
-  private async schoolToday(context: RequestContext): Promise<string> {
+  async schoolToday(context: RequestContext): Promise<string> {
     return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
   }
 
-  private async scanStudentInvoices(studentId: string, context: RequestContext): Promise<InvoiceEntity[]> {
+  /** The student index spans schools, so only the billing school's invoices count. */
+  private async scanStudentInvoices(schoolId: string, studentId: string, context: RequestContext): Promise<InvoiceEntity[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    return this.queryStudentInvoicesExhaustive(client, studentId, undefined, undefined, undefined, false, context);
+    const invoices = await this.queryStudentInvoicesExhaustive(client, studentId, undefined, undefined, undefined, false, context);
+    return invoices.filter(inv => !inv.schoolId || inv.schoolId === schoolId);
   }
 
   /**
@@ -7471,6 +7593,7 @@ export class InvoicesService {
    * under any id of its family (`families`). One scan answers all three.
    */
   async findBulkDuplicate(
+    schoolId: string,
     studentId: string,
     applicableFees: FeeStructureEntity[],
     dto: {
@@ -7491,7 +7614,7 @@ export class InvoicesService {
     const yearly = dto.academicYear && oneTimeIds.length + annualIds.length > 0;
     if (!dto.billingPeriod && !yearly) return null;
 
-    const invoices = await this.scanStudentInvoices(studentId, context);
+    const invoices = await this.scanStudentInvoices(schoolId, studentId, context);
     const period = findPeriodDuplicate(
       invoices,
       applicableFees.map(fs => fs.feeStructureId),

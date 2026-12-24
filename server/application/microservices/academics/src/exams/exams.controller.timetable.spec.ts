@@ -19,7 +19,15 @@ describe('ExamsController GET :examId?view=timetable', () => {
     await expect(controller.getExam('e1', 's1', 'timetable', tenant, req)).resolves.toEqual({ examId: 'e1', days: [] });
     expect(timetable).toHaveBeenCalledWith('e1', 's1', expect.objectContaining({ tenantId: 't1', userId: 'u1', jwtToken: 'tok' }));
     expect(summary).not.toHaveBeenCalled();
-    expect(getExam).not.toHaveBeenCalled();
+    expect(getExam).toHaveBeenCalledWith('e1', 's1', expect.objectContaining({ tenantId: 't1' }));
+  });
+
+  it('a draft the caller cannot see reads as missing on the timetable and summary views too', async () => {
+    getExam.mockRejectedValue(new NotFoundException('Exam e1 not found'));
+    await expect(controller.getExam('e1', 's1', 'timetable', tenant, req)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(controller.getExam('e1', 's1', 'summary', tenant, req)).rejects.toBeInstanceOf(NotFoundException);
+    expect(timetable).not.toHaveBeenCalled();
+    expect(summary).not.toHaveBeenCalled();
   });
 
   it('passes an unknown exam through as 404', async () => {

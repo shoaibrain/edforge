@@ -40,6 +40,7 @@ import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { SchoolsModule } from '../schools/schools.module';
 import { CalendarModule } from '../schools/calendar.module';
 import { CalendarBlockModule } from '../calendar-blocks/calendar-block.module';
+import { CalendarEventDetailModule } from '../calendar-events/calendar-event-detail.module';
 import { RolloverRunsModule } from '../academic-years/rollover-runs/rollover-runs.module';
 import { HolidaySeedModule } from '../holiday-seeds/holiday-seed.module';
 import { ReportingSnapshotModule } from '../external-reporting/reporting-snapshot.module';
@@ -47,13 +48,17 @@ import { BrandingModule } from '../branding/branding.module';
 import { PdfTemplatesModule } from '../pdf-templates/pdf-templates.module';
 import { MasterScheduleModule } from '../schools/master-schedule.module';
 import { StaffModule } from '../staff/staff.module';
+import { StaffService } from '../staff/staff.service';
+import { SchoolSearchController } from '../staff/school-search.controller';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { StaffAccountService } from '../staff/staff-account.service';
+import { StaffNamesService } from '../staff/staff-names.service';
 import { StaffAccessService } from '../staff/staff-access.service';
 import { UsersModule } from '../users/users.module';
 import { LoginReissueService } from '../users/login-reissue.service';
 import { CredentialsModule } from '../credentials/credentials.module';
 import { LeaveModule } from '../leave/leave.module';
+import { LeaveService } from '../leave/leave.service';
 import { StaffAttendanceModule } from '../staff-attendance/staff-attendance.module';
 import { StaffTrainingsModule } from '../staff-trainings/staff-trainings.module';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -77,6 +82,7 @@ import { SchoolArchivedInterceptor } from '../common/guards/school-archived';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
 import { PeopleAuditReader } from '../roles/people-audit.reader';
 import { RolesModule } from '../roles/roles.module';
+import { ReviewAccessService } from '../roles/review-access.service';
 import { ProfilePhotosModule } from '../profile-photos/profile-photos.module';
 import { ProfilePhotoService } from '../profile-photos/profile-photo.service';
 import { StaffPhotoReadGuard } from '../profile-photos/staff-photo-read.guard';
@@ -139,6 +145,8 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: BrandingModule, name: 'BrandingModule' },
       // R4B-11 — BellScheduleService + ClassPeriodService audit create/update/delete.
       { module: MasterScheduleModule, name: 'MasterScheduleModule' },
+      // #2425 — CalendarEventDetailService audits event detail writes.
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -170,6 +178,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       // Gate 1 (CF-06) — HolidaySeedController uses PermissionGuard (needs DynamoDBClientService).
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
       { module: RolloverRunsModule, name: 'RolloverRunsModule' },
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -245,6 +254,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: CalendarBlockModule, name: 'CalendarBlockModule' },
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
       { module: RolloverRunsModule, name: 'RolloverRunsModule' },
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -288,6 +298,12 @@ describe('Module wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffReadScopeService);
     });
 
+    it('StaffModule registers SchoolSearchController, whose deps it provides (#2401)', () => {
+      expect(Reflect.getMetadata('controllers', StaffModule)).toContain(SchoolSearchController);
+      expect(Reflect.getMetadata('design:paramtypes', SchoolSearchController)).toEqual([StaffService, StaffReadScopeService]);
+      expect(getModuleProviders(StaffModule)).toEqual(expect.arrayContaining([StaffService, StaffReadScopeService, StaffReadGuard]));
+    });
+
     it('StaffModule.providers contains StaffLifecycleService (CORE-6.B02; injected by StaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffLifecycleService);
       expect(getModuleProviders(StaffModule)).toContain(AcademicsSectionUsageReaderService);
@@ -301,6 +317,10 @@ describe('Module wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffAccessService);
     });
 
+    it('StaffModule.providers contains StaffNamesService (staff names for messaging; injected by SchoolStaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffNamesService);
+    });
+
     it('UsersModule.providers contains IdempotencyService (CORE-8.B06; injected by UsersController)', () => {
       expect(getModuleProviders(UsersModule)).toContain(IdempotencyService);
     });
@@ -308,6 +328,11 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('StaffModule.providers contains LoginReissueService + IdempotencyService (login email change; injected by StaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(LoginReissueService);
       expect(getModuleProviders(StaffModule)).toContain(IdempotencyService);
+    });
+
+    it('StaffAttendanceModule imports LeaveModule, which exports LeaveService (#2429; injected by StaffAttendanceService)', () => {
+      expect(getModuleImports(StaffAttendanceModule)).toContain(LeaveModule);
+      expect(getModuleExports(LeaveModule)).toContain(LeaveService);
     });
 
     it.each(consumerModules)(
@@ -442,6 +467,14 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('RolesModule.providers contains PeopleAuditReader + DynamoDBClientService', () => {
       const providers = getModuleProviders(RolesModule);
       expect(providers).toContain(PeopleAuditReader);
+      expect(providers).toContain(DynamoDBClientService);
+    });
+  });
+
+  describe('Review access wiring (#2395)', () => {
+    it('RolesModule.providers contains ReviewAccessService + DynamoDBClientService', () => {
+      const providers = getModuleProviders(RolesModule);
+      expect(providers).toContain(ReviewAccessService);
       expect(providers).toContain(DynamoDBClientService);
     });
   });

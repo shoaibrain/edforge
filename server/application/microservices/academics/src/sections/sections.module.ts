@@ -16,6 +16,8 @@ import { SectionsSummaryService } from './sections-summary.service';
 import { SectionTimetableService } from './section-timetable.service';
 import { SectionAttentionService } from './section-attention.service';
 import { SectionCopyYearService } from './section-copy-year.service';
+import { CoverOffersController } from './cover-offers.controller';
+import { CoverOffersService } from './cover-offers.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -30,7 +32,7 @@ import { AuthModule } from '@app/auth';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [SectionsController],
+  controllers: [SectionsController, CoverOffersController],
   providers: [
     SectionsService,
     SectionEnrollmentService,
@@ -41,6 +43,7 @@ import { AuthModule } from '@app/auth';
     SectionTimetableService,
     SectionAttentionService,
     SectionCopyYearService,
+    CoverOffersService,
     AcademicAuditService,
     DynamoDBClientService,
     AcademicsEventsService,

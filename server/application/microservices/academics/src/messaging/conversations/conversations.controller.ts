@@ -3,12 +3,14 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantContext, TenantCredentials } from '@app/auth';
 import {
+  assignConversationSchema, closeConversationSchema, type ConversationSummaryDto,
   createConversationAttachmentSchema, markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
   leaveConversationSchema, muteConversationSchema, type ConversationSummaryDto, type LeaveConversationResultDto,
-  type ConversationAttachmentDownloadDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
+  type ConversationAttachmentDownloadDto, type ConversationAttachmentThumbnailDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
 import {
+  AssignConversationDtoZ, CloseConversationDtoZ,
   ConversationAttachmentQueryDtoZ, ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, CreateConversationAttachmentDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
   LeaveConversationDtoZ, MuteConversationDtoZ,
 } from '../../common/dto/zod-dtos';
@@ -51,6 +53,20 @@ export class ConversationsController {
   @StrictBody(startConversationSchema, 'messages.conversations.start')
   start(@Body() dto: StartConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<StartConversationResultDto> {
     return this.conversations.start(dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/draft-attachments — #2372: announce a file for the first message of a conversation, get its presigned upload */
+  @Post('draft-attachments')
+  @HttpCode(200)
+  @StrictBody(createConversationAttachmentSchema, 'messages.conversations.draftAttachments.create')
+  createDraftAttachment(@Body() dto: CreateConversationAttachmentDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentUploadDto> {
+    return this.conversations.createDraftAttachment(dto, contextOf(tenant, req));
+  }
+
+  /** GET /messages/conversations/draft-attachments/:attachmentId?schoolId= — the uploader's own unsent file: scan state, and a link once clean */
+  @Get('draft-attachments/:attachmentId')
+  draftAttachment(@Param('attachmentId', ParseUUIDPipe) attachmentId: string, @Query() q: ConversationAttachmentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentDownloadDto> {
+    return this.conversations.draftAttachmentDownload(attachmentId, q, contextOf(tenant, req));
   }
 
   /** GET /messages/conversations/:conversationId/messages?schoolId=&before=&limit= */
@@ -97,12 +113,34 @@ export class ConversationsController {
     return this.conversations.leave(id, dto, contextOf(tenant, req));
   }
 
+  /** GET /messages/conversations/:conversationId/attachments/:attachmentId/thumbnail?schoolId= — #2372: a short-lived link to an image's 96px copy */
+  @Get(':conversationId/attachments/:attachmentId/thumbnail')
+  thumbnail(@Param('conversationId', ParseUUIDPipe) id: string, @Param('attachmentId', ParseUUIDPipe) attachmentId: string, @Query() q: ConversationAttachmentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentThumbnailDto> {
+    return this.conversations.attachmentThumbnail(id, attachmentId, q, contextOf(tenant, req));
+  }
+
   /** POST /messages/conversations/:conversationId/read */
   @Post(':conversationId/read')
   @HttpCode(200)
   @StrictBody(markConversationReadSchema, 'messages.conversations.read')
   read(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: MarkConversationReadDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ read: true }> {
     return this.conversations.markRead(id, dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/assign — office staff, an office conversation (#2371, acadOfficeAssign) */
+  @Post(':conversationId/assign')
+  @HttpCode(200)
+  @StrictBody(assignConversationSchema, 'messages.conversations.assign')
+  assign(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: AssignConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationSummaryDto> {
+    return this.conversations.assign(id, dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/close — office staff, an office conversation (#2371, acadOfficeAssign) */
+  @Post(':conversationId/close')
+  @HttpCode(200)
+  @StrictBody(closeConversationSchema, 'messages.conversations.close')
+  close(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: CloseConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationSummaryDto> {
+    return this.conversations.close(id, dto, contextOf(tenant, req));
   }
 }
 

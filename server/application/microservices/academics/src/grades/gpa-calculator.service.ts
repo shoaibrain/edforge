@@ -18,6 +18,7 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { Grade } from '../common/entities/grade.entity';
 import { Course } from '../common/entities/course.entity';
@@ -95,6 +96,7 @@ export class GpaCalculatorService {
     studentId: string,
     academicYearId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<GpaResult> {
     this.logger.debug(
       `calculateGpa: entry, studentId=${studentId}, academicYearId=${academicYearId}`,
@@ -102,19 +104,17 @@ export class GpaCalculatorService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Get all grades for student in this academic year
-    const gradeResult = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI2',
-      studentId,
-      `GRADE#${academicYearId}#`,
-      'begins_with',
-      'tenantId = :tenantId',
-      { ':tenantId': context.tenantId },
-      undefined,
-      100,
-    );
+    const allGrades = await queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI2', studentId, `GRADE#${academicYearId}#`, 'begins_with',
+        'tenantId = :tenantId', { ':tenantId': context.tenantId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
 
-    const grades = gradeResult.items;
+    // The index is keyed by student across schools, so only the named school's grades count.
+    const grades = schoolId ? allGrades.filter(g => g.schoolId === schoolId) : allGrades;
 
     // Only use finalized grades for GPA
     const finalGrades = grades.filter(g => g.isFinal && g.gpaPoints !== undefined);
@@ -143,9 +143,9 @@ export class GpaCalculatorService {
     // D.1.4 — resolve scale caps from school's default GradingPolicy.
     // Pulls schoolId from the first finalized Grade (a student belongs to
     // one school per AY by current invariants).
-    const schoolId = finalGrades[0]?.schoolId;
-    const { honorsCap, apCap } = schoolId
-      ? await this.resolveScaleCaps(schoolId, context)
+    const policySchoolId = schoolId ?? finalGrades[0]?.schoolId;
+    const { honorsCap, apCap } = policySchoolId
+      ? await this.resolveScaleCaps(policySchoolId, context)
       : { honorsCap: 4.5, apCap: 5.0 };
 
     let courses: Course[] = [];
