@@ -7459,7 +7459,7 @@ export class InvoicesService {
 
   /** Every invoice row for the student (GSI2, read to exhaustion). */
   /** FIN-AG.17 — today in the tenant's timezone (UTC when it is unknown; never throws). */
-  private async schoolToday(context: RequestContext): Promise<string> {
+  async schoolToday(context: RequestContext): Promise<string> {
     return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
   }
 

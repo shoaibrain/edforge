@@ -22,6 +22,35 @@ export const globalSearchOpenSchema = z.object({
   paymentId: z.string().optional(),
 });
 
+/**
+ * A student row's facts, so the page can write its second line in the
+ * reader's language. `classSection` is the class letter for the year ("B" in
+ * "Grade 8 B"), present only where class sections are on
+ * (`acadStudentClassSection`) and the student has one.
+ */
+export const globalSearchStudentFactsSchema = z.object({
+  gradeLevel: z.string().optional(),
+  classSection: z.string().optional(),
+  studentNumber: z.string().optional(),
+});
+
+/**
+ * An invoice row's facts, so the page can write "$4,500 · 11 days late".
+ * `isOverdue` and `daysLate` come from the school's own day (tenant time
+ * zone), so the page never counts days with the device's clock.
+ */
+export const globalSearchInvoiceFactsSchema = z.object({
+  studentName: z.string().optional(),
+  billingPeriod: z.string().optional(),
+  amountDue: z.number(),
+  currency: z.string(),
+  dueDate: z.string(),
+  status: z.string(),
+  isOverdue: z.boolean().optional(),
+  /** Whole days past `dueDate`; present only while the invoice is overdue. */
+  daysLate: z.number().int().min(1).optional(),
+});
+
 export const globalSearchRowSchema = z.object({
   id: z.string(),
   kind: globalSearchKindSchema,
@@ -29,6 +58,8 @@ export const globalSearchRowSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
   open: globalSearchOpenSchema,
+  student: globalSearchStudentFactsSchema.optional(),
+  invoice: globalSearchInvoiceFactsSchema.optional(),
 });
 export type GlobalSearchRowDto = z.infer<typeof globalSearchRowSchema>;
 

@@ -3,6 +3,7 @@ import type {
   GlobalSearchGroupDto, GlobalSearchGroupKey, GlobalSearchQueryDto, GlobalSearchResponseDto, GlobalSearchRowDto,
   GuardianDirectoryItemDto, SectionResponseDto, StudentListItemDto,
 } from '@aibrains/shared-types';
+import { academicFlagOn } from '@app/common-utils';
 import type { RequestContext } from '../common/entities/base.entity';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -17,14 +18,22 @@ function join(...parts: Array<string | undefined>): string | undefined {
   return text || undefined;
 }
 
+/** The second line is the student's class ("8 B"), else the grade; the number stays in `student`. */
 export function studentRow(s: StudentListItemDto, schoolId: string): GlobalSearchRowDto {
+  const grade = s.currentGradeLevel?.trim();
+  const classLabel = grade && s.classSection ? `${grade} ${s.classSection}` : grade;
   return {
     id: s.studentId,
     kind: 'student',
     schoolId,
     title: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' '),
-    subtitle: join(s.currentGradeLevel, s.studentNumber, s.status && s.status !== 'active' ? s.status : undefined),
+    subtitle: join(classLabel, s.status && s.status !== 'active' ? s.status : undefined),
     open: { studentId: s.studentId },
+    student: {
+      ...(grade && { gradeLevel: grade }),
+      ...(s.classSection && { classSection: s.classSection }),
+      ...(s.studentNumber && { studentNumber: s.studentNumber }),
+    },
   };
 }
 
@@ -88,7 +97,10 @@ export class AcademicsSearchService {
     const reads: Array<[GlobalSearchGroupKey, () => Promise<GlobalSearchGroupDto>]> = [];
     if (studentsView) {
       reads.push(['students', async () => {
-        const page = await this.students.listStudents(schoolId, { ...context, schoolId }, limit, undefined, { search: q });
+        const withClass = await academicFlagOn('acadStudentClassSection', context.tenantId);
+        const page = await this.students.listStudents(
+          schoolId, { ...context, schoolId }, limit, undefined, { search: q }, withClass ? { include: ['classSection'] } : {},
+        );
         return { items: page.items.slice(0, limit).map((s) => studentRow(s, schoolId)), hasMore: page.hasMore };
       }]);
       reads.push(['contacts', async () => {

@@ -229,6 +229,16 @@ POST /messages/system/read
 # student must belong to that school (404). Flag acadFeeReminders hides it (404).
 POST /messages/fee-reminders
 
+# ── A family's own incident notices (#2419): acts only on the caller's child ──
+# A Parent holds no `incidents` permission. IncidentsService.family() resolves
+# the caller's scope at the named child's own school (DataScopeService), then
+# admits only a guardian row on the child with the caller's userId, no contact
+# restriction, and a live GUARDIAN_LINK#{userId}#{studentId}; anything else is
+# 404 STUDENT_NOT_FOUND. It reads only that child's notices, as sent. Flag
+# acadIncidents hides both (404).
+GET /academics/incidents/family
+POST /academics/incidents/:incidentId/acknowledge
+
 # ── The caller's own message settings and push devices (#1798) ─────────────────
 # The party is resolved from the verified token and the role the request acts
 # in at the school (SystemInboxService.party: 403 without a role there, 404
