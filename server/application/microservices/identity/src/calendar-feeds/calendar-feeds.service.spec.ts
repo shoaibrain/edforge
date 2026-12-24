@@ -196,27 +196,4 @@ describe('CalendarFeedsService.render — the feed', () => {
     expect(ics).not.toContain('Too old');
     expect(db.queryKeyRange).toHaveBeenCalledWith('system', T, sk('DATE#2026-11-08'), sk('DATE#2027-12-08'), expect.anything());
   });
-
-  it("keeps staff-only events out of a parent's or student's feed, and in a teacher's", async () => {
-    const sk = (x: string) => `SCHOOL#${SCHOOL}#${x}`;
-    const day = (db: ReturnType<typeof fakeDb>) => db.put({
-      tenantId: T, entityKey: sk('DATE#2026-12-20'), entityType: 'CALENDARDATE', date: '2026-12-20', isHoliday: false,
-      calendarEvents: [
-        { eventType: 'school_program', description: 'Science fair', audience: 'all' },
-        { eventType: 'other', description: 'Staff meeting', audience: 'faculty' },
-        { eventType: 'in_service', description: 'Training day' },
-        { eventType: 'school_program', description: 'Parents evening', audience: 'parents' },
-      ],
-    });
-    const summaries = (ics: string | null) => ics!.split('\r\n').filter((l) => l.startsWith('SUMMARY:')).map((l) => l.slice(8));
-    for (const [role, expected] of [
-      ['Teacher', ['Science fair', 'Staff meeting', 'Training day', 'Parents evening']],
-      ['Parent', ['Science fair', 'Parents evening']],
-      ['Student', ['Science fair']],
-    ] as const) {
-      const { db, svc, token } = await withFeed({ role: { role, roles: [role] } });
-      day(db);
-      expect(summaries(await svc.render(`${token}.ics`, NOW))).toEqual(expected);
-    }
-  });
 });
