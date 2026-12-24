@@ -48,6 +48,7 @@ import { requireEnv, requireEnvList } from './lib/require-env';
 import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIG
@@ -201,6 +202,7 @@ function enumerateRange(start: string, end: string): string[] {
   // PRE-FLIGHT
   // ============================================
   section('Pre-flight — auth + tenant resolution');
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   const meRes = await req('GET', '/users/me');
   if (meRes.status !== 200) {
     fail(

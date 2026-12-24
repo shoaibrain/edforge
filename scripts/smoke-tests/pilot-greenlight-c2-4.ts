@@ -44,6 +44,7 @@ import {
   type DayClassification,
 } from '@edforge/pilot-fixtures';
 import { bsToGregorian, getBsMonthDays } from '@aibrains/shared-types';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ── config ─────────────────────────────────────────────────────────────────
 
@@ -251,6 +252,7 @@ async function main(): Promise<void> {
   console.log('');
   console.log('── 2. Per-sample rejection verification ────');
 
+  await requireDevTenant(BASE, RAW_TOKEN);
   for (const s of samples) {
     const dow = bsDayOfWeek(
       ...(s.bsDate.split('/').map(Number) as [number, number, number]),

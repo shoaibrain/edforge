@@ -320,6 +320,8 @@ export const FinanceErrors = {
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
   // A route behind a finance runtime switch that is off for the tenant (404).
   FEATURE_DISABLED: 'FEATURE_DISABLED',
+  // GET /finance/flags/my from a family member, or a user with no staff role at the school (403).
+  SWITCHES_STAFF_ONLY: 'SWITCHES_STAFF_ONLY',
   // #2362 — the billed-twice decisions need Accountant or TenantAdmin to write, and Principal to read; never VicePrincipal.
   BILLED_TWICE_ROLE_REQUIRED: 'BILLED_TWICE_ROLE_REQUIRED',
   // #2362 — the invoices named are not one fee repeated for one student on live invoices.

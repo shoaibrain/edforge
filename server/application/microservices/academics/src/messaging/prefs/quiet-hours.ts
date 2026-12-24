@@ -26,3 +26,15 @@ export function inQuietHours(quiet: { start: string; end: string } | null | unde
   if (start === end) return false;
   return start < end ? at >= start && at < end : at >= start || at < end;
 }
+
+/**
+ * When the quiet window that `now` falls in ends, or undefined when `now` is
+ * not quiet. Counted in whole minutes of the school's clock, so a held push
+ * goes out at the first minute after the window.
+ */
+export function quietHoursEnd(quiet: { start: string; end: string } | null | undefined, timeZone: string | undefined, now: Date): Date | undefined {
+  if (!inQuietHours(quiet, timeZone, now) || !quiet || !timeZone) return undefined;
+  const wait = (minutesOf(quiet.end) - localMinutes(timeZone, now) + 1440) % 1440;
+  const minuteStart = Math.floor(now.getTime() / 60_000) * 60_000;
+  return new Date(minuteStart + wait * 60_000);
+}

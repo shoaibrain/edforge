@@ -54,6 +54,8 @@ export interface SchoolAttendance extends BaseEntity {
   /** #1657: the section that owns the day under daily_presence, and the day's counting weight (#1655). */
   ownerSectionId?: string;
   dayWeight?: number;
+  /** Present, and no class saw the student for a whole day; see attendance/counted-day.ts. */
+  halfDay?: boolean;
   /**
    * #1660: a direct row kept while section roll call says otherwise. Set by the
    * day-state projection, cleared by the school-level resolution.
