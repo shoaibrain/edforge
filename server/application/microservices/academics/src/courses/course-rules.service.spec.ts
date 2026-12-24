@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import {
   CourseRulesService,
   normalizeCourseName,
@@ -419,10 +419,24 @@ describe('CourseRulesService', () => {
       );
     });
 
-    it('leaves out an offering whose session is not found', async () => {
-      db.queryGSI.mockImplementation(rows({ 'COURSE#': [{ courseId: 'c-1', academicSessionId: 'gone' }] }));
-      identity.getAcademicSession.mockResolvedValue(null);
-      await expect(service.usage(SCHOOL, YEAR, context)).resolves.toEqual({ academicYearId: YEAR, items: [] });
+    it('refuses with 404 ACADEMIC_SESSION_NOT_FOUND, instead of leaving out an offering, when one session is unknown', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [
+        { courseId: 'c-1', academicSessionId: 'term-1' }, { courseId: 'c-2', academicSessionId: 'gone' },
+      ] }));
+      identity.getAcademicSession.mockImplementation(async (_s: string, id: string) =>
+        id === 'gone' ? null : { academicSessionId: id, academicYearId: YEAR });
+
+      const error = await service.usage(SCHOOL, YEAR, context).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(NotFoundException);
+      expect((error as NotFoundException).getResponse()).toMatchObject({ code: 'ACADEMIC_SESSION_NOT_FOUND', message: 'Academic session gone not found' });
+    });
+
+    it('passes an identity failure through instead of reporting "not found"', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [{ courseId: 'c-1', academicSessionId: 'term-1' }] }));
+      const outage = new ServiceUnavailableException('Identity service is unreachable. Please try again later.');
+      identity.getAcademicSession.mockRejectedValue(outage);
+      await expect(service.usage(SCHOOL, YEAR, context)).rejects.toBe(outage);
     });
   });
 

@@ -246,7 +246,14 @@ export class CourseRulesService {
       const session = await this.identityClient.getAcademicSession(schoolId, sessionId, {
         userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId,
       });
-      sessionYear.set(sessionId, session?.academicYearId);
+      // A count without this session's offerings would look complete, so refuse instead.
+      if (!session) {
+        throw new NotFoundException({
+          code: 'ACADEMIC_SESSION_NOT_FOUND',
+          message: `Academic session ${sessionId} not found`,
+        });
+      }
+      sessionYear.set(sessionId, session.academicYearId);
     }));
 
     const enrolled = new Set(yearEnrollments.filter((e) => isEnrolled(e.status)).map((e) => e.studentId));
