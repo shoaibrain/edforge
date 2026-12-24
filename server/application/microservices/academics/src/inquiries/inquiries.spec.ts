@@ -540,3 +540,53 @@ describe('#1938 public inquiry link', () => {
     expect(r.code).toBe(413);
   });
 });
+
+describe('the list is paged when asked (#2584)', () => {
+  const rows = ['2026-12-01', '2026-12-03', '2026-12-02', '2026-12-03', '2026-12-04'].map((day, n) =>
+    inquiry({ inquiryId: `id-${n}`, createdAt: `${day}T00:00:00Z`, nextFollowUpOn: day, entityKey: `k${n}` }));
+
+  function build(items: Inquiry[]) {
+    flags({ acadInquiries: 'on' });
+    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn(async () => ({ items, hasMore: false })) };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: 'Principal' }) };
+    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+    return new InquiriesService(ddb, scope, {} as any, identity, {} as any);
+  }
+  const walk = async (service: InquiriesService, extra: Record<string, unknown> = {}) => {
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await service.list({ schoolId: SCHOOL, limit: 2, cursor, ...extra } as any, ctx);
+      seen.push(...page.items.map((i) => i.inquiryId));
+      cursor = page.lastEvaluatedKey;
+      expect(page.hasMore).toBe(!!cursor);
+    } while (cursor);
+    return seen;
+  };
+
+  it('without limit or cursor the answer is the whole list and nothing else', async () => {
+    const res = await build([...rows]).list({ schoolId: SCHOOL } as any, ctx);
+    expect(Object.keys(res)).toEqual(['items']);
+    expect(res.items.map((i) => i.inquiryId)).toEqual(['id-4', 'id-3', 'id-1', 'id-2', 'id-0']);
+  });
+
+  it('pages give every row once, in the same order, newest or due first', async () => {
+    expect(await walk(build([...rows]))).toEqual(['id-4', 'id-3', 'id-1', 'id-2', 'id-0']);
+    expect(await walk(build([...rows]), { due: 'true' })).toEqual(['id-0', 'id-2', 'id-1', 'id-3', 'id-4']);
+  });
+
+  it('an inquiry added between pages does not repeat a row', async () => {
+    const items = [...rows];
+    const service = build(items);
+    const first = await service.list({ schoolId: SCHOOL, limit: 2 } as any, ctx);
+    items.push(inquiry({ inquiryId: 'new', createdAt: '2026-12-09T00:00:00Z', entityKey: 'kn' }));
+    const second = await service.list({ schoolId: SCHOOL, limit: 2, cursor: first.lastEvaluatedKey } as any, ctx);
+    expect(second.items.map((i) => i.inquiryId)).toEqual(['id-1', 'id-2']);
+  });
+
+  it('a cursor this list did not give out answers 400, and the limit is bounded', async () => {
+    await expect(build([...rows]).list({ schoolId: SCHOOL, cursor: 'nonsense' } as any, ctx)).rejects.toMatchObject({ status: 400 });
+    expect(inquiryListQuerySchema.safeParse({ schoolId: SCHOOL, limit: '25' }).success).toBe(true);
+    expect(inquiryListQuerySchema.safeParse({ schoolId: SCHOOL, limit: '101' }).success).toBe(false);
+  });
+});
