@@ -113,6 +113,9 @@ export type EntityType =
   | 'NOTICE_REMIND'
   // #1779 — a lesson planned for a classroom, marked covered when taught
   | 'LESSON'
+  // #2392 — a class period offered for one day's cover, and the substitute's dated staff-section link
+  | 'COVER_OFFER'
+  | 'COVER_LINK'
   // #2389 — the explicit topic order of a classroom's lesson plan
   | 'LESSON_ORDER'
   // Sprint A.3 — Exam Subsystem

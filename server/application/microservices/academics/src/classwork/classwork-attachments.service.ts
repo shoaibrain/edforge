@@ -9,7 +9,7 @@ import {
   type ClassworkAttachmentListDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
+import { DataScopeService, type DataScope, coverScope } from '../common/services/data-scope.service';
 import { AcademicFileStorageService, UPLOAD_URL_SECONDS } from '../common/services/academic-file-storage.service';
 import { assertSectionOpen, assertSectionTermOpen } from '../common/section-state';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
@@ -42,7 +42,8 @@ export class ClassworkAttachmentsService {
 
   async list(schoolId: string, sectionId: string, itemId: string, context: RequestContext): Promise<ClassworkAttachmentListDto> {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
-    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    // #2392: plus the classroom the caller covers today (classwork and attendance only).
+    const scope = await coverScope(this.dataScope, await this.dataScope.resolveScope(context.userId, schoolId, context), schoolId, sectionId, context);
     if (!(await this.readsSection(client, scope, schoolId, sectionId, context))) {
       throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'This classroom is outside your access', meta: { sectionId } });
     }
@@ -122,7 +123,7 @@ export class ClassworkAttachmentsService {
     if (!(await academicFlagOn('acadClassworkAttachments', context.tenantId))) {
       throw new ConflictException({ code: 'CLASSWORK_ATTACHMENTS_DISABLED', message: 'Classwork attachments are not turned on for this tenant', meta: { flag: 'acadClassworkAttachments' } });
     }
-    await this.dataScope.checkSectionWrite(schoolId, sectionId, context, route);
+    await this.dataScope.checkSectionWrite(schoolId, sectionId, context, route, undefined, true);
     await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, route);
     await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, route);
     return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
