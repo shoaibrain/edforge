@@ -421,6 +421,38 @@ export const conversationMemberSchema = z.object({
 });
 export type ConversationMemberDto = z.infer<typeof conversationMemberSchema>;
 
+/**
+ * #2371 — who in the school office has a family conversation, and whether it
+ * is closed. Shown to office staff only, never to families. `version` is
+ * passed back on assign and close so two people cannot both take it.
+ */
+export const CONVERSATION_OFFICE_STATES = ['open', 'closed'] as const;
+export const conversationOfficeSchema = z.object({
+  state: z.enum(CONVERSATION_OFFICE_STATES),
+  assignee: conversationMemberSchema.pick({ party: true, label: true }).optional(),
+  assignedBy: conversationPartySchema.optional(),
+  assignedAt: isoDateSchema.optional(),
+  closedAt: isoDateSchema.optional(),
+  closedBy: conversationPartySchema.optional(),
+  version: z.number().int(),
+});
+export type ConversationOfficeDto = z.infer<typeof conversationOfficeSchema>;
+
+export const assignConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Omitted: the caller takes it. */
+  staffId: z.string().uuid().optional(),
+  /** `office.version` as last read. */
+  version: z.number().int().min(0),
+});
+export type AssignConversationDto = z.infer<typeof assignConversationSchema>;
+
+export const closeConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+  version: z.number().int().min(0),
+});
+export type CloseConversationDto = z.infer<typeof closeConversationSchema>;
+
 export const conversationSummarySchema = z.object({
   conversationId: z.string().uuid(),
   schoolId: z.string().uuid(),
@@ -437,6 +469,8 @@ export const conversationSummarySchema = z.object({
   /** Messages the caller has not read. */
   unread: z.number().int(),
   createdAt: isoDateSchema,
+  /** A family conversation with the school office, for office staff (#2371). */
+  office: conversationOfficeSchema.optional(),
 });
 export type ConversationSummaryDto = z.infer<typeof conversationSummarySchema>;
 
@@ -465,6 +499,8 @@ export const conversationMessagesSchema = z.object({
   reads: z.array(z.object({ party: conversationPartySchema, lastReadSeq: z.number().int() })),
   /** Pass as `before` for older messages; absent at the first message. */
   nextBefore: z.number().int().optional(),
+  /** A family conversation with the school office, for office staff (#2371). */
+  office: conversationOfficeSchema.optional(),
 });
 export type ConversationMessagesDto = z.infer<typeof conversationMessagesSchema>;
 

@@ -256,3 +256,6 @@ GET /messages/conversations/:conversationId/attachments/:attachmentId
 # Supervised view: school leaders only (checked in the service from the live role); each page read is audited.
 GET /messages/conversations/supervised
 GET /messages/conversations/supervised/:conversationId/messages
+# Office assign/close (#2371): office staff only (OFFICE_ROLES from the live role at the school, checked in the service); 404 unless the conversation is held by the school office; flag acadOfficeAssign off = 409.
+POST /messages/conversations/:conversationId/assign
+POST /messages/conversations/:conversationId/close
