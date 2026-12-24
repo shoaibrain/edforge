@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Academics: cover offers take `action: 'release'` (cancel an accepted cover), with optional `version`; the offer answers `released` and `substituteNotified`.
 - Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
 
 ## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
