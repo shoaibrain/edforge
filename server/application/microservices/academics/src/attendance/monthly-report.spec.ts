@@ -85,6 +85,17 @@ describe('MonthlyReportService', () => {
     expect(out.rows[0]).toMatchObject({ halfDays: 1, attendedDays: 0.5 });
   });
 
+  it('the IEMIS monthly return counts a flagged half day whole, while the school\'s own figures count it half', async () => {
+    const day = (date: string) => ({ studentId: 's1', date, status: 'present', halfDay: true, academicYearId: 'ay' });
+    const { svc } = make({ records: { '2026-10-18': [day('2026-10-18')], '2026-10-19': [day('2026-10-19')] }, archetype: 'PABSON' });
+    const out = await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07', format: 'auto' }, ctx);
+    expect(out.rows[0]).toMatchObject({ halfDays: 2, attendedDays: 1, iemisAttendanceDays: 2 });
+    expect(out.file!.content.split('\r\n')[1].split(',')[5]).toBe('2');
+    const filed = await svc.iemisExport(SCHOOL, '2026-10', 'ay', ctx);
+    expect(filed.rows[0]).toMatchObject({ presentDays: 2, attendedDays: 2 });
+    expect(filed.totals.iemisAttendanceDays).toBe(2);
+  });
+
   it('ACAD-7.B02: "through today" is today in the tenant timezone, not the UTC day', async () => {
     jest.useFakeTimers({ now: new Date('2026-10-18T20:30:00.000Z'), doNotFake: ['nextTick', 'setImmediate'] }); // 02:15 on 19 October in Kathmandu
     try {

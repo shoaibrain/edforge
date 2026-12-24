@@ -131,7 +131,8 @@ export class MonthlyReportService {
   async iemisExport(schoolId: string, yearMonth: string, academicYearId: string | undefined, context: RequestContext): Promise<IemisAttendanceExportResponseDto> {
     const [y, m] = yearMonth.split('-').map(Number);
     const to = `${yearMonth}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
-    const p = await this.project(schoolId, { academicYearId, from: `${yearMonth}-01`, to }, context, false);
+    // A filed return: no official rule for a half day, so it counts as the yearly Flash II does.
+    const p = await this.project(schoolId, { academicYearId, from: `${yearMonth}-01`, to }, context, false, false);
     const rows = p.rows.map((r) => ({
       studentId: r.studentId,
       ...(r.studentName && { studentName: r.studentName }),
@@ -159,6 +160,7 @@ export class MonthlyReportService {
     window: { academicYearId?: string; calendarMonth?: string; from?: string; to?: string },
     context: RequestContext,
     withMissingClassrooms: boolean,
+    weighHalfDays = true,
   ) {
     const [calendar, timeZone, policy] = await Promise.all([
       this.schoolCalendar.range(schoolId, window, context),
@@ -178,8 +180,8 @@ export class MonthlyReportService {
     const missingClassroomDays = withMissingClassrooms
       ? await this.missingClassroomDays(client, context, schoolId, calendar.academicYearId, instructional, calendar.schoolWeek, scope)
       : [];
-    const records = await this.withHalfDays(client, context, schoolId,
-      allRecords.filter((r) => !r.academicYearId || r.academicYearId === calendar.academicYearId));
+    const ofYear = allRecords.filter((r) => !r.academicYearId || r.academicYearId === calendar.academicYearId);
+    const records = weighHalfDays ? await this.withHalfDays(client, context, schoolId, ofYear) : ofYear;
     const students = await this.students(client, context.tenantId, [...new Set([...enrollments.map((e) => e.studentId), ...records.map((r) => r.studentId)])]);
     const membership = resolveAttendanceMembership(enrollments, {
       testStudentIds: [...students.values()].filter((s) => s.isTestRecord).map((s) => s.studentId),
@@ -192,9 +194,12 @@ export class MonthlyReportService {
     const offCalendar = new Map<string, string[]>();
     const built = members.map((m) => {
       const own = byStudent.get(m.studentId) ?? [];
+      const dates = expectedDatesFor(instructionalDates, m.spans);
       const metrics = studentAttendanceMetrics(
-        expectedDatesFor(instructionalDates, m.spans), own.map((r) => ({ date: r.date, status: countedStatus(r) })), policy,
+        dates, own.map((r) => ({ date: r.date, status: weighHalfDays ? countedStatus(r) : r.status })), policy,
       );
+      // The IEMIS whole-day figure reads the row's status only, like Flash II.
+      const filedDays = studentAttendanceMetrics(dates, own, policy).attendedDays;
       if (metrics.offCalendarRecords) {
         const expected = new Set(expectedDatesFor(instructionalDates, m.spans));
         offCalendar.set(m.studentId, own.filter((r) => !expected.has(r.date)).map((r) => r.date).sort());
@@ -214,7 +219,7 @@ export class MonthlyReportService {
           reportingId: students.get(m.studentId)?.emisStudentId ?? '',
           halfDays: metrics.halfDays,
           attendedDays: metrics.attendedDays,
-          iemisAttendanceDays: iemisWholeDays(metrics.attendedDays),
+          iemisAttendanceDays: iemisWholeDays(filedDays),
           expectedRate: metrics.expectedRate,
           markedRate: metrics.markedRate,
           coveragePct: metrics.coveragePct,
