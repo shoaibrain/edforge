@@ -251,6 +251,10 @@ export class AbsenceTextsService {
   async recordConsent(dto: RecordMessageConsentDto, context: RequestContext): Promise<MessageConsentDto> {
     await requireMessaging('acadAbsenceTexts', context.tenantId, 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
     const student = await this.studentInScope(dto.schoolId, dto.studentId, context);
+    // Consent counts at every school, so only the student's current school records it.
+    if (context.role !== 'TenantAdmin' && student.primarySchoolId && student.primarySchoolId !== dto.schoolId) {
+      throw new NotFoundException({ code: 'STUDENT_NOT_AT_SCHOOL', message: 'The student no longer attends this school', meta: { studentId: dto.studentId } });
+    }
     const guardian = student.guardians?.find((g) => g.guardianId === dto.guardianId);
     if (!guardian) throw new NotFoundException({ code: 'GUARDIAN_NOT_FOUND', message: 'No such guardian on this student', meta: { guardianId: dto.guardianId } });
     const digest = phoneDigest(context.tenantId, guardian.phone);

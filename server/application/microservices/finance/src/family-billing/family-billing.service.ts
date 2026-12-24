@@ -1,4 +1,5 @@
 import { localIsoDate } from '@app/common-utils';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 /**
  * Family billing read service — EPIC-FB Sprint FB-4.6.
  *
@@ -279,7 +280,7 @@ export class FamilyBillingService {
     );
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const agreementsEnabled = process.env.BILLING_AGREEMENTS_ENABLED !== 'false';
+    const agreementsEnabled = await financeSwitchOn('finAgreements', context.tenantId);
     const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
     const agreementMemo: AgreementResolutionMemo = new Map();
 
