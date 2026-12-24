@@ -37,6 +37,7 @@ import { requireEnv } from './lib/require-env';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -1818,6 +1819,7 @@ async function main() {
   console.log(`  Time:      ${new Date().toISOString()}`);
   console.log(`  Cleanup:   DISABLED (data persists for frontend)\n`);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     // ── SETUP ──
     await module0_setup();

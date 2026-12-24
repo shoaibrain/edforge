@@ -30,6 +30,8 @@ import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
 import { ResultCardsController } from './result-cards.controller';
 import { ResultCardsService } from './result-cards.service';
+import { PortalResultsService } from './portal-results.service';
+import { DataScopeService } from '../common/services/data-scope.service';
 import { TermAggregationService } from './term-aggregation.service';
 import { ResultsScheduleController } from './results-schedule.controller';
 import { ResultsScheduleService } from './results-schedule.service';
@@ -51,6 +53,8 @@ import { EnrollmentFlipService } from '../enrollment/enrollment-flip.service';
   controllers: [ResultCardsController, ResultsScheduleController],
   providers: [
     ResultCardsService,
+    PortalResultsService,
+    DataScopeService,
     TermAggregationService,
     DynamoDBClientService,
     AcademicsEventsService,

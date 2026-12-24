@@ -18,6 +18,7 @@ import { requireEnv } from './lib/require-env';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -278,6 +279,7 @@ async function main() {
   console.log(`   Base URL: ${BASE_URL}`);
   console.log(`   School: ${SCHOOL_ID}`);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   await testCreateParentAccount();
   await testCreateStudentAccount();
   await testLinkGuardian();

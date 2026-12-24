@@ -32,6 +32,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
@@ -91,6 +92,7 @@ async function main(): Promise<void> {
   // ── Provision temp staff ─────────────────────────────────────────────────
   console.log('\n— Provisioning temp staff —');
   const uniqueSuffix = `${Date.now()}`.slice(-6);
+  await requireDevTenant(BASE, TOKEN);
   const staffCreate = await call('POST', '/staff', {
     staffUniqueId: `SMOKE-B-${uniqueSuffix}`,
     firstName: 'SmokeB',

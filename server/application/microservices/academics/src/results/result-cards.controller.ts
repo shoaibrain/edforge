@@ -37,6 +37,9 @@ import { ResultCardsService } from './result-cards.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { PortalResultsRead } from '../common/decorators/portal-results-read.decorator';
+import { PortalResultsService } from './portal-results.service';
+import type { DataScope } from '../common/services/data-scope.service';
 import type { ResultCardResponseDto, BulkPublishResultCardsResponseDto } from '@aibrains/shared-types';
 import {
   UpdateResultCardConductDtoZ,
@@ -57,7 +60,10 @@ interface ResultCardListResponseDto {
 export class ResultCardsController {
   private readonly logger = new Logger(ResultCardsController.name);
 
-  constructor(private readonly resultCardsService: ResultCardsService) {}
+  constructor(
+    private readonly resultCardsService: ResultCardsService,
+    private readonly portalResults: PortalResultsService,
+  ) {}
 
   // ==========================================================================
   // GET single
@@ -66,11 +72,12 @@ export class ResultCardsController {
   @Get(':cardId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'result-cards', action: 'view' })
+  @PortalResultsRead()
   async getResultCard(
     @Param('cardId') cardId: string,
     @Query('enrollmentId') enrollmentId: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request,
+    @Req() req: Request & { portalResultsScope?: DataScope },
     @Query('schoolId') schoolId?: string,
   ): Promise<ResultCardResponseDto> {
     if (!enrollmentId) {
@@ -80,6 +87,9 @@ export class ResultCardsController {
       });
     }
     this.logger.log(`GET /academics/result-cards/${cardId}?enrollmentId=${enrollmentId}`);
+    if (req.portalResultsScope) {
+      return this.portalResults.get(cardId, enrollmentId, req.portalResultsScope.schoolId, req.portalResultsScope, this.buildContext(tenant, req));
+    }
     return this.resultCardsService.getResultCard(
       cardId,
       enrollmentId,
@@ -114,6 +124,7 @@ export class ResultCardsController {
   @Get()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'result-cards', action: 'view' })
+  @PortalResultsRead()
   async listResultCards(
     @Query('schoolId') schoolId: string,
     @Query('examId') examId: string,
@@ -127,12 +138,28 @@ export class ResultCardsController {
     @Query('limit') limit: string,
     @Query('cursor') cursor: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request,
+    @Req() req: Request & { portalResultsScope?: DataScope },
   ): Promise<ResultCardListResponseDto> {
     this.logger.log(
       `GET /academics/result-cards schoolId=${schoolId || '-'} examId=${examId || '-'} enrollmentId=${enrollmentId || '-'}`,
     );
     const parsedLimit = limit ? Math.max(1, Math.min(100, parseInt(limit, 10))) : 50;
+    if (req.portalResultsScope) {
+      return this.portalResults.list(
+        {
+          schoolId: req.portalResultsScope.schoolId,
+          examId: examId || undefined,
+          termId: termId || undefined,
+          academicYearId: academicYearId || undefined,
+          enrollmentId: enrollmentId || undefined,
+          studentId: studentId || undefined,
+          status: (status as any) || undefined,
+          isTerminalExam: isTerminalExam ? isTerminalExam === 'true' : undefined,
+        },
+        req.portalResultsScope,
+        this.buildContext(tenant, req),
+      );
+    }
     return this.resultCardsService.listResultCards(
       {
         schoolId: schoolId || undefined,
@@ -236,12 +263,9 @@ export class ResultCardsController {
       });
     }
     this.logger.log(`PATCH /academics/result-cards/${cardId}/publish`);
-    return this.resultCardsService.publishResultCard(
-      cardId,
-      enrollmentId,
-      dto,
-      this.buildContext(tenant, req),
-    );
+    const context = this.buildContext(tenant, req);
+    const published = await this.resultCardsService.publishResultCard(cardId, enrollmentId, dto, context);
+    return this.resultCardsService.withReadPositions(published, context);
   }
 
   // ==========================================================================

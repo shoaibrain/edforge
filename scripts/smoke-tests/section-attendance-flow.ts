@@ -17,6 +17,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios, { AxiosRequestConfig } from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -106,6 +107,7 @@ async function main() {
   console.log(`  Student:    ${STUDENT_ID}`);
   console.log(`  Date:       ${today}\n`);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   // Test 1: Record single section attendance
   await runTest('Record single section attendance', async () => {
     const res = await api('POST', '/academics/section-attendance', {

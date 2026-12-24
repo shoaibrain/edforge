@@ -417,23 +417,81 @@ function mapGuardianEntityToDto(entity: EntityGuardian, all: EntityGuardian[]): 
 
 /**
  * CORE-11.B07 (POL-12) — the student as a portal reader (a guardian or the
- * student) receives it: a guardian marked `contactRestricted` keeps their
- * name and relationship but loses their email, phones and address, unless
- * the reader is that guardian. Staff responses are not changed.
+ * student) receives it. The school's own record-keeping is left out (operator
+ * notes, programmes, the poverty flag, notes on a disability). A guardian
+ * marked `contactRestricted` keeps their name and relationship but loses their
+ * contact details and workplace, here and as an emergency contact, unless the
+ * reader is that guardian. Staff responses are not changed.
  */
-const RESTRICTED_CONTACT_FIELDS = ['email', 'phone', 'phoneType', 'alternatePhone', 'address'] as const;
+const STAFF_ONLY_FIELDS = ['notes', 'specialPrograms', 'belowPovertyLine'] as const;
+const RESTRICTED_CONTACT_FIELDS = ['email', 'phone', 'phoneType', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
 
-export function studentResponseForPortal(entity: Student, readerUserId: string): StudentResponseDto {
-  const dto = studentEntityToDto(entity);
-  if (!dto.guardians?.length) return dto;
-  const guardians = dto.guardians.map((g, i) => {
-    const stored = entity.guardians?.[i];
-    if (!stored?.contactRestricted || stored.userId === readerUserId) return g;
-    const masked: GuardianResponseDto = { ...g };
+const digits = (phone: string | undefined): string => (phone ?? '').replace(/\D/g, '');
+const words = (name: string | undefined): string => (name ?? '').toLowerCase().split(/\s+/).filter(Boolean).sort().join(' ');
+/** One number written with or without a country code or a leading zero: the same last 8 digits, or the same digits when shorter. */
+const sameNumber = (a: string, b: string): boolean => (a.length < 8 || b.length < 8 ? a === b : a.slice(-8) === b.slice(-8));
+
+export function forPortalReader<T extends StudentResponseDto | StudentListItemDto>(dto: T, entity: Student, readerUserId: string): T {
+  const out = { ...dto } as Record<string, any>;
+  for (const field of STAFF_ONLY_FIELDS) delete out[field];
+  if (out.disabilities) out.disabilities = out.disabilities.map(({ notes: _, ...d }: { notes?: string }) => d);
+
+  const hidden = (entity.guardians ?? []).map((g) => !!g.contactRestricted && g.userId !== readerUserId);
+  if (!hidden.includes(true)) return out as T;
+  out.guardians = out.guardians?.map((g: Record<string, unknown>, i: number) => {
+    if (!hidden[i]) return g;
+    const masked = { ...g };
     for (const field of RESTRICTED_CONTACT_FIELDS) delete masked[field];
+    if ('hasPhone' in masked) masked.hasPhone = false;
     return masked;
   });
-  return { ...dto, guardians };
+  const restricted = (entity.guardians ?? []).filter((_, i) => hidden[i]);
+  const numbers = restricted.flatMap((g) => [digits(g.phone), digits(g.alternatePhone)]).filter(Boolean);
+  const names = new Set(restricted.map((g) => words(`${g.firstName} ${g.lastName}`)));
+  out.emergencyContacts = out.emergencyContacts?.filter(
+    (c: { name?: string; phone?: string; alternatePhone?: string }) =>
+      !names.has(words(c.name)) && ![digits(c.phone), digits(c.alternatePhone)].some((d) => d && numbers.some((n) => sameNumber(n, d))),
+  );
+  return out as T;
+}
+
+/**
+ * A staff reader's copy of one student record, cut to the approved student
+ * record by role. Demographics are for leaders, the counselor and the family.
+ * A reader who sees guardians' contacts masked on lists (a Teacher) keeps the
+ * numbers to call and the home address, and gets no email, no other contact
+ * details and no notes on the family's money.
+ */
+const DEMOGRAPHICS_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Counselor']);
+const DEMOGRAPHIC_FIELDS = [
+  'ethnicity', 'ethnicityDescriptor', 'primaryLanguage', 'homeLanguage', 'languageDescriptor',
+  'motherTongueDescriptor', 'countryOfBirth', 'belowPovertyLine',
+] as const;
+const UNDRAWN_GUARDIAN_FIELDS = ['email', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
+
+export function forStaffReader<T extends StudentResponseDto>(dto: T, reader: { role: string | undefined; fullContact: boolean }): T {
+  const out = { ...dto } as Record<string, any>;
+  if (!DEMOGRAPHICS_ROLES.has(reader.role ?? '')) {
+    for (const field of DEMOGRAPHIC_FIELDS) delete out[field];
+  }
+  if (reader.fullContact) return out as T;
+
+  delete out.scholarshipCategory;
+  delete out.scholarshipAmountNpr;
+  if (out.contactInfo) {
+    const { address } = out.contactInfo;
+    out.contactInfo = { address };
+  }
+  out.guardians = out.guardians?.map((g: Record<string, unknown>) => {
+    const cut = { ...g };
+    for (const field of UNDRAWN_GUARDIAN_FIELDS) delete cut[field];
+    return cut;
+  });
+  return out as T;
+}
+
+export function studentResponseForPortal(entity: Student, readerUserId: string): StudentResponseDto {
+  return forPortalReader(studentEntityToDto(entity), entity, readerUserId);
 }
 
 /**

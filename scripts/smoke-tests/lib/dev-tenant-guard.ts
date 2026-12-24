@@ -20,7 +20,8 @@ export async function requireDevTenant(
   fetchImpl: FetchLike = defaultFetch,
 ): Promise<void> {
   try {
-    const api = new Api(fetchImpl, baseUrl, token);
+    // Some scripts hold the header value; Api adds its own `Bearer `.
+    const api = new Api(fetchImpl, baseUrl, token.replace(/^Bearer\s+/i, ''));
     const tenant = await api.get<{ name?: string; tenantTag?: string }>(`/tenants/${tenantOfToken(token)}`);
     assertTestTenant(ok(tenant) ? tenant.body : undefined, confirm);
   } catch (err) {

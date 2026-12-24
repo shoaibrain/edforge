@@ -36,6 +36,7 @@ import { requireEnv, requireEnvList } from './lib/require-env';
 import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const BASE_URL =
   requireApiBase('SMOKE_BASE_URL');
@@ -264,6 +265,7 @@ async function main(): Promise<void> {
   console.log(`${C.gray}  templateId=${TEMPLATE_ID}${C.reset}`);
   console.log(`${C.gray}  academicYearBs=${ACADEMIC_YEAR_BS}${C.reset}\n`);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     await preflight();
   } catch (e) {
