@@ -29,6 +29,7 @@ const CATALOG: Record<string, any> = Object.fromEntries([HOSTEL, HOSTEL_V2].map(
 jest.mock('../common/flags/finance-flags', () => ({
   ...jest.requireActual('../common/flags/finance-flags'),
   financeFlagOn: jest.fn(),
+  financeSwitchOn: jest.fn(async () => true),
 }));
 const flag = financeFlagOn as jest.MockedFunction<typeof financeFlagOn>;
 
