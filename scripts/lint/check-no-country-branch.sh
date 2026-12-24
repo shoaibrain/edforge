@@ -90,8 +90,34 @@ if [[ "${1:-}" == "--self-test" ]]; then
       echo "SELF-TEST FAIL (false positive): $s"; fail=1
     fi
   done
+
+  # The scan itself, run end to end from a copy of this script in a throwaway tree,
+  # by the same bash. Its allowlist first holds only comments, as the real one does.
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  src="$tmp/server/application/microservices/sample/src"
+  mkdir -p "$tmp/scripts/lint" "$src"
+  cp "${BASH_SOURCE[0]}" "$tmp/scripts/lint/check.sh"
+  expect_scan() { # <exit code> <what the tree holds>
+    local rc=0
+    "$BASH" "$tmp/scripts/lint/check.sh" >/dev/null 2>&1 || rc=$?
+    if [[ $rc -ne $1 ]]; then
+      echo "SELF-TEST FAIL (scan exit $rc, expected $1): $2"; fail=1
+    fi
+  }
+  printf '# no entries\n' > "$tmp/scripts/lint/no-country-branch-allowlist.txt"
+  printf '%s\n' "const c = { country: 'NPL' };" "// if (country === 'NPL')" \
+    "if (country === 'NPL') {} // allow-country-branch: fixture" > "$src/clean.ts"
+  expect_scan 0 "no live branch, empty allowlist"
+  printf '%s\n' "if (country === 'NPL') {}" > "$src/listed.ts"
+  expect_scan 1 "a branch, empty allowlist"
+  printf 'sample/src/listed.ts\n' >> "$tmp/scripts/lint/no-country-branch-allowlist.txt"
+  expect_scan 0 "a branch in a listed file"
+  printf '%s\n' "switch (country) { case 'NPL': break }" > "$src/other.ts"
+  expect_scan 1 "a branch in an unlisted file beside a listed one"
+
   if [[ $fail -eq 0 ]]; then
-    echo "check-no-country-branch self-test OK (${#should_match[@]} positive, ${#should_not_match[@]} negative)."
+    echo "check-no-country-branch self-test OK (${#should_match[@]} positive, ${#should_not_match[@]} negative, 4 scans)."
     exit 0
   fi
   exit 1
@@ -120,7 +146,8 @@ done < <(grep -v '^[[:space:]]*\(#\|$\)' "$ALLOWLIST" | sed 's/[[:space:]]*$//')
 violations=()
 while IFS= read -r f; do
   is_allowed=0
-  for a in "${allowed[@]}"; do
+  # bash 3.2 (macOS) calls an empty array unbound under `set -u`, hence the `+` guard.
+  for a in ${allowed[@]+"${allowed[@]}"}; do
     case "$f" in
       *"$a") is_allowed=1; break ;;
     esac
