@@ -67,6 +67,7 @@ export const ACADEMIC_FLAGS = {
   acadVehicleDocuments: 'academics',
   acadPaperExpiryWarnings: 'academics',
   acadNotices: 'academics',
+  acadNoticeReaders: 'academics',
   acadPtm: 'academics',
   acadGuardianForms: 'academics',
   acadResidential: 'academics',
