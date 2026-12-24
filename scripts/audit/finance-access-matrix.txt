@@ -22,9 +22,11 @@ staff DELETE /finance/schools/:schoolId/fee-structures/:feeStructureId/assignmen
 staff PATCH /finance/schools/:schoolId/discount-rules/:id
 staff PATCH /finance/schools/:schoolId/fee-structures/:id
 staff POST /finance/schools/:schoolId/collection-notes
+staff POST /finance/schools/:schoolId/billed-twice/decisions
 staff POST /finance/schools/:schoolId/credit-notes
 staff POST /finance/schools/:schoolId/credit-notes/:id/apply
 staff POST /finance/schools/:schoolId/discount-rules
+staff POST /finance/schools/:schoolId/fee-reminders
 staff POST /finance/schools/:schoolId/fee-structures
 staff POST /finance/schools/:schoolId/fee-structures/:feeStructureId/assignments/bulk
 staff POST /finance/schools/:schoolId/instalment-plans
@@ -67,6 +69,7 @@ family POST /finance/schools/:schoolId/payments/initiate
 permission POST /finance/schools/:schoolId/instalment-plans/:planId/agree
 
 # School-wide reads
+staff GET /finance/schools/:schoolId/billed-twice/decisions
 staff GET /finance/audit/bulk-export
 staff GET /finance/schools/:schoolId/audit
 staff GET /finance/schools/:schoolId/credit-notes
@@ -75,7 +78,9 @@ staff GET /finance/schools/:schoolId/dashboard/summary
 staff GET /finance/schools/:schoolId/families/:familyId/open-invoices
 staff GET /finance/schools/:schoolId/families/:familyId/summary
 staff GET /finance/schools/:schoolId/invoices/bulk-preview
+staff GET /finance/schools/:schoolId/invoices/draft-duplicates
 staff GET /finance/schools/:schoolId/collection-notes
+staff GET /finance/schools/:schoolId/fee-reminders/:noteId
 staff GET /finance/schools/:schoolId/instalment-plans
 staff GET /finance/schools/:schoolId/invoices/export
 staff GET /finance/schools/:schoolId/invoices/totals
@@ -130,5 +135,6 @@ permission GET /finance/schools/:schoolId/instalment-plans/waiting
 authn GET /finance/jobs/:jobId
 authn GET /finance/payments/verify/:sessionId
 internal POST /internal/webhooks/enrollment-completed
+internal POST /internal/webhooks/hostel-fee-preview
 internal POST /internal/webhooks/residential-fees
 internal POST /internal/webhooks/student-withdrawn

@@ -6,7 +6,9 @@ import {
   createNoticeSchema,
   updateNoticeSchema,
   type NoticeListDto,
+  type NoticeReadersDto,
   type NoticeReceiptsDto,
+  type NoticeRemindResultDto,
   type NoticeResponseDto,
 } from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -14,6 +16,7 @@ import { StrictBody } from '../common/dto/strict-body';
 import { CreateNoticeDtoZ, NoticeListQueryDtoZ, NoticeSchoolQueryDtoZ, UpdateNoticeDtoZ } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
 import { NoticesService } from './notices.service';
+import { NoticeReadersService } from './notice-readers.service';
 
 function contextOf(tenant: TenantContext, req: Request): RequestContext {
   return {
@@ -35,7 +38,7 @@ function contextOf(tenant: TenantContext, req: Request): RequestContext {
 @Controller('academics/notices')
 @UseGuards(JwtAuthGuard)
 export class NoticesController {
-  constructor(private readonly notices: NoticesService) {}
+  constructor(private readonly notices: NoticesService, private readonly readersService: NoticeReadersService) {}
 
   /** GET /academics/notices?schoolId=&view=mine|manage */
   @Get()
@@ -92,5 +95,22 @@ export class NoticesController {
   @RequirePermission({ resource: 'students', action: 'view' })
   async receipts(@Param('noticeId') noticeId: string, @Query() q: NoticeSchoolQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<NoticeReceiptsDto> {
     return this.notices.receipts(q.schoolId, noticeId, contextOf(tenant, req));
+  }
+
+  /** GET /academics/notices/:noticeId/readers?schoolId= — #2369: who has and hasn't read, by name; staff only. */
+  @Get(':noticeId/readers')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async readers(@Param('noticeId') noticeId: string, @Query() q: NoticeSchoolQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<NoticeReadersDto> {
+    return this.readersService.readers(q.schoolId, noticeId, contextOf(tenant, req));
+  }
+
+  /** POST /academics/notices/:noticeId/remind?schoolId= — #2369: remind who hasn't read, once a school day. */
+  @Post(':noticeId/remind')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async remind(@Param('noticeId') noticeId: string, @Query() q: NoticeSchoolQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<NoticeRemindResultDto> {
+    return this.readersService.remind(q.schoolId, noticeId, contextOf(tenant, req));
   }
 }

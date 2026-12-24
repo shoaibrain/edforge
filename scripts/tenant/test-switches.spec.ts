@@ -73,10 +73,10 @@ describe('test-switches: the runtime-flag parameter edit', () => {
 });
 
 describe('test-switches: the finance parameter gets tenant keys, not the list', () => {
-  it('names exactly the finance service flags', () => {
+  it('names every finance service flag except the one that sends to families', () => {
     const src = readFileSync(resolve(__dirname, '../../server/application/microservices/finance/src/common/flags/finance-flags.ts'), 'utf8');
     const declared = /FINANCE_FLAGS = \[([^\]]*)\]/.exec(src)?.[1].match(/'([^']+)'/g)?.map((q) => q.slice(1, -1));
-    expect(declared).toEqual([...FINANCE_TENANT_FLAGS]);
+    expect(declared?.filter((k) => k !== 'finRemindSend')).toEqual([...FINANCE_TENANT_FLAGS]);
   });
 
   it('sets each finance flag on for the tenant, keeps a key already set, and keeps every other key', () => {

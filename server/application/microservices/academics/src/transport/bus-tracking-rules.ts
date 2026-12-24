@@ -53,6 +53,7 @@ export const BusKeys = {
   live: (schoolId: string, routeId: string) => `TRANSPORT_LIVE#${schoolId}#${routeId}`,
   livePrefix: (schoolId: string) => `TRANSPORT_LIVE#${schoolId}#`,
   ride: (schoolId: string, tripId: string, studentId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#${studentId}`,
+  ridePrefix: (schoolId: string, tripId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#`,
 };
 
 /** A ride row is removed this many days after its trip started. */

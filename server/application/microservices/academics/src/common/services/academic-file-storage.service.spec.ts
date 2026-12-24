@@ -28,3 +28,18 @@ describe('AcademicFileStorageService.head (ACAD-8.B08/B09)', () => {
     await expect(storage.head('jwt', key)).rejects.toThrow('InternalError');
   });
 });
+
+describe('AcademicFileStorageService.copy (#2372)', () => {
+  beforeAll(() => { process.env.DOCUMENTS_BUCKET = 'docs'; });
+  afterAll(() => { delete process.env.DOCUMENTS_BUCKET; });
+
+  it('copies within the documents bucket and leaves the copy untagged for the scanner', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const storage = new AcademicFileStorageService(async () => ({ send }) as never);
+    await storage.copy('jwt', 'tenants/t1/documents/messages/s/drafts/a/original', 'tenants/t1/documents/messages/s/c/a/original', 'documents');
+    expect(send.mock.calls[0][0].input).toEqual({
+      Bucket: 'docs', Key: 'tenants/t1/documents/messages/s/c/a/original',
+      CopySource: 'docs/tenants/t1/documents/messages/s/drafts/a/original', TaggingDirective: 'REPLACE',
+    });
+  });
+});

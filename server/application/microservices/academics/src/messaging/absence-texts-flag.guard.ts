@@ -2,10 +2,9 @@ import { CanActivate, ExecutionContext, Injectable, NotFoundException } from '@n
 import { messagingOn } from './messaging-common';
 
 /**
- * #1628 keeps absence texts out of V1. These routes are not in the API spec, but
- * API Gateway forwards the whole /messages prefix, so the app must hide them
- * itself: every route 404s unless acadAbsenceTexts is on for the caller's
- * tenant. 404, not 403, so the flag state is not probeable.
+ * #1628 keeps absence texts out of V1. API Gateway forwards the whole /messages
+ * prefix, so the app hides them itself: every route 404s unless acadAbsenceTexts
+ * is on for the caller's tenant. 404, not 403, so the flag state is not probeable.
  */
 @Injectable()
 export class AbsenceTextsFlagGuard implements CanActivate {
