@@ -282,3 +282,5 @@ POST /messages/conversations/:conversationId/assign
 POST /messages/conversations/:conversationId/close
 # Who can do what: admin or the school's principal, checked in AccessChoicesService.get; flag acadSchoolAccessChoices off = 404.
 GET /schools/:schoolId/access-choices
+# Staff sign-in (#who-can-do-what): TenantAdmin or a principal (SignInGiverGuard); which person a principal may give one to is the school's answer, checked in StaffAccountService.
+POST /staff/:staffId/account

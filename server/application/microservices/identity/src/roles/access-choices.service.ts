@@ -32,7 +32,8 @@ export interface AccessChoicesResponse {
   }>;
 }
 
-const QUESTIONS = Object.keys(CHOICES) as Question[];
+/** Only the questions a service already enforces; an answer nothing reads must not be offered. */
+const QUESTIONS: readonly Question[] = ['staffSignIns', 'results', 'notices'];
 
 /** Each school's answers to "who can do what". A TenantAdmin changes them; the school's principal reads them. */
 @Injectable()
@@ -61,7 +62,7 @@ export class AccessChoicesService {
       throw new ForbiddenException({ code: 'ACCESS_CHOICES_ADMIN_ONLY', message: 'Only an organization admin changes who can do what' });
     }
     for (const [question, choice] of Object.entries(changes)) {
-      const known = Object.prototype.hasOwnProperty.call(CHOICES, question);
+      const known = (QUESTIONS as readonly string[]).includes(question);
       if (!known || (choice !== null && !Object.prototype.hasOwnProperty.call(CHOICES[question as Question], choice))) {
         throw new BadRequestException({ code: 'ACCESS_CHOICE_UNKNOWN', message: `Unknown question or choice: ${question}` });
       }

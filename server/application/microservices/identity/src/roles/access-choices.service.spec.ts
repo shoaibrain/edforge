@@ -1,5 +1,4 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { CHOICES } from '@app/common-utils';
 import { AccessChoicesService } from './access-choices.service';
 import { accessChoicesKey } from './school-answers';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -50,9 +49,9 @@ describe('AccessChoicesService', () => {
     const { service } = setup();
     const view = await service.get('s1', principal);
     expect(view.version).toBe(0);
-    expect(view.questions.map((q) => q.question)).toEqual(Object.keys(CHOICES));
+    expect(view.questions.map((q) => q.question)).toEqual(['staffSignIns', 'results', 'notices']);
     expect(view.questions.every((q) => q.answer === null)).toBe(true);
-    expect(view.questions.find((q) => q.question === 'refunds')).toMatchObject({ default: 'accountant', defaultWithMoneyApprovals: 'principal' });
+    expect(view.questions.find((q) => q.question === 'results')).toMatchObject({ default: 'vicePrincipal' });
     await expect(service.get('s1', teacher)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.get('s1', admin)).resolves.toMatchObject({ schoolId: 's1' });
   });
@@ -81,7 +80,7 @@ describe('AccessChoicesService', () => {
   });
 
   it.each<[Record<string, string>]>([
-    [{ nonsense: 'principal' }], [{ results: 'office' }], [{ results: 'toString' }], [{ constructor: 'principal' }],
+    [{ nonsense: 'principal' }], [{ refunds: 'principal' }], [{ results: 'office' }], [{ results: 'toString' }], [{ constructor: 'principal' }],
   ])('refuses %o and saves nothing', async (answers) => {
     const { service, ddb } = setup();
     await expect(service.change('s1', 0, answers, admin)).rejects.toBeInstanceOf(BadRequestException);

@@ -6,6 +6,7 @@
  * `staff.assignment.{created,edited,deleted}` IEMIS audit events.
  */
 
+import { SignInGiverGuard } from '../common/guards/sign-in-giver.guard';
 import { Module, forwardRef } from '@nestjs/common';
 import { StaffService } from './staff.service';
 import { StaffAssignmentService } from './staff-assignment.service';
@@ -36,7 +37,7 @@ import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard
 @Module({
   imports: [forwardRef(() => UsersModule), RolesModule, IdentityAnalyticsEventsModule, IemisModule, LeaveModule],
   controllers: [StaffController, SchoolStaffController, StaffAssignmentController, SchoolSearchController],
-  providers: [StaffAttendanceTodayService, StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, AcademicsSectionUsageReaderService, StaffAccountService, StaffAccessService, StaffNamesService, LoginReissueService, IdempotencyService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard, StaffWriteScopeGuard],
+  providers: [StaffAttendanceTodayService, StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, AcademicsSectionUsageReaderService, StaffAccountService, StaffAccessService, StaffNamesService, LoginReissueService, IdempotencyService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard, StaffWriteScopeGuard, SignInGiverGuard],
   exports: [StaffService, StaffAssignmentService, StaffEmploymentHistoryService],
 })
 export class StaffModule {}

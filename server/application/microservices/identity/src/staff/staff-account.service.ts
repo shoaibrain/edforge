@@ -1,8 +1,8 @@
-import { ConflictException, Inject, Injectable, Logger, NotFoundException, forwardRef } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, forwardRef } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
 import { maskEmail } from '@app/logger';
-import { normaliseEmail } from '@app/common-utils';
+import { decide, normaliseEmail } from '@app/common-utils';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail } from '../common/errors/email-not-deliverable';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -10,6 +10,10 @@ import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.e
 import { StaffKeyBuilder, type Staff, type StaffRole } from '../common/entities/staff.entity';
 import type { User } from '../common/entities/user.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
+import { staffRoleToSchoolRole } from '../common/utils/role-mapper';
+import { ROLE_SENIORITY } from '../common/entities/role-assignment.entity';
+import { schoolAnswers } from '../roles/school-answers';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { UsersService } from '../users/users.service';
 import { StaffService } from './staff.service';
 import { assertAssignable } from './staff-assignment.service';
@@ -39,6 +43,7 @@ export class StaffAccountService {
     @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
     private readonly roleSync: RoleSyncService,
+    private readonly scope: StaffReadScopeService,
   ) {}
 
   async createWithLogin(dto: CreateStaffWithUserDto, context: RequestContext): Promise<StaffWithUserResponseDto> {
@@ -75,8 +80,14 @@ export class StaffAccountService {
     if (staff.userId) throw new ConflictException({ code: 'STAFF_ALREADY_HAS_LOGIN', message: 'This staff member already has a login' });
     assertAssignable(staff);
 
+    if (context.globalRole !== 'TenantAdmin') await this.assertPrincipalMayGive(client, staff, dto, context);
+
     const email = normaliseEmail(staff.email);
     const existing = await this.userByEmail(client, email, context);
+    // Linking hands an existing login a role, so only the admin does it.
+    if (existing && context.globalRole !== 'TenantAdmin') {
+      throw new ForbiddenException({ code: 'SIGN_IN_LINK_ADMIN_ONLY', message: 'This email already has a sign-in. Only the tenant admin can link it' });
+    }
     if (!existing) assertDeliverableEmail(email);
     if (existing?.staffId && existing.staffId !== staffId) {
       throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(email)} already signs in as another staff member` });
@@ -146,8 +157,30 @@ export class StaffAccountService {
     }
   }
 
-  /** The staff roles of every active assignment (rows, and legacy embedded ones at schools without a row). */
-  async syncActiveAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, userId: string, context: RequestContext): Promise<number> {
+  /**
+   * "Who can do what": the school's answer may let its principal give a sign-in.
+   * Every school the person works at must allow it, only for a role below the
+   * principal's, and never with a password the principal chose.
+   */
+  private async assertPrincipalMayGive(client: DynamoDBDocumentClient, staff: Staff, dto: CreateStaffAccountDto, context: RequestContext): Promise<void> {
+    const refuse = () => new ForbiddenException({ code: 'SIGN_IN_NOT_ALLOWED', message: 'You cannot give this person a sign-in. Ask the tenant admin' });
+    if (dto.temporaryPassword) throw refuse();
+    const assignments = await this.activeAssignments(client, staff, context);
+    if (assignments.length === 0) throw refuse();
+    const mine = await this.scope.principalSchools(context);
+    for (const a of assignments) {
+      if (!mine.has(a.schoolId)) throw refuse();
+      const answers = await schoolAnswers(this.dynamoDBClient, client, context.tenantId, a.schoolId);
+      const { allowed } = decide('staffSignIns', { isTenantAdmin: false, roles: ['Principal'] }, answers, {
+        moneyApprovals: false,
+        givingSeniority: ROLE_SENIORITY[staffRoleToSchoolRole(a.role as StaffRole)],
+        ownSeniority: ROLE_SENIORITY.Principal,
+      });
+      if (!allowed) throw refuse();
+    }
+  }
+
+  private async activeAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, context: RequestContext): Promise<Array<Pick<AssignmentRow, 'schoolId' | 'role'>>> {
     const rows: AssignmentRow[] = [];
     let cursor: Record<string, unknown> | undefined;
     do {
@@ -162,6 +195,12 @@ export class StaffAccountService {
       ...rows,
       ...(staff.schoolAssignments ?? []).filter((a) => !a.endDate && !rowSchools.has(a.schoolId)),
     ];
+    return assignments;
+  }
+
+  /** The staff roles of every active assignment (rows, and legacy embedded ones at schools without a row). */
+  async syncActiveAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, userId: string, context: RequestContext): Promise<number> {
+    const assignments = await this.activeAssignments(client, staff, context);
     for (const a of assignments) {
       await this.roleSync.syncRoleAssignment(userId, a.schoolId, a.role as StaffRole, context, staff.staffId);
     }
