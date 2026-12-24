@@ -5,13 +5,13 @@ import { FinanceErrors } from '../errors/finance-errors';
 import { financeFlagOn } from '../flags/finance-flags';
 
 /**
- * #2357 — owner rule (17 Dec): only the school's principal approves anything
- * that lowers what a family owes or reverses a payment. The admin and the
- * accountant ask; a vice principal has no money job at all (ruling R-9). Applies
- * while `finMoneyApprovals` is on for the tenant; off keeps today's rules.
+ * #2357 — only the school's principal approves anything that lowers what a
+ * family owes or reverses a payment; the accountant asks and a vice principal
+ * has no money job at all (ruling R-9). Applies while `finMoneyApprovals` is on
+ * for the tenant; off keeps today's rules.
  *
- * Decided on the roles held at the school, so a TenantAdmin approves only if
- * they also hold Principal there.
+ * A TenantAdmin is never refused (owner rule, 24 Dec): they act and approve
+ * alone, their own requests too, and the audit rows carry `noSecondPerson`.
  */
 export type MoneyKind = 'refund' | 'credit_note' | 'invoice_void' | 'payment_void' | 'instalment_plan' | 'cheque_bounce' | 'discount_rule' | 'discount_rule_change';
 
@@ -28,9 +28,10 @@ export async function moneyStanding(
   schoolId: string,
   context: RequestContext,
 ): Promise<MoneyStanding> {
+  if (context.role === 'TenantAdmin') return 'principal';
   const roles = await identity.getSchoolRoles(context.userId, schoolId, context);
   if (roles.includes('Principal')) return 'principal';
-  if (context.role === 'TenantAdmin' || roles.includes('Accountant')) return 'asker';
+  if (roles.includes('Accountant')) return 'asker';
   return 'none';
 }
 
@@ -60,7 +61,7 @@ export function assertMayAsk(standing: MoneyStanding, kind: MoneyKind): void {
   throw notAllowed(kind);
 }
 
-/** The caller approves or declines a request: a Principal, and never their own for approve. */
+/** The caller approves or declines a request: a Principal, never their own for approve unless a TenantAdmin. */
 export function assertMayDecide(standing: MoneyStanding, kind: MoneyKind, requestedBy: string, context: RequestContext, decision: 'approve' | 'decline'): void {
   if (standing !== 'principal') {
     throw new ForbiddenException({
@@ -69,7 +70,7 @@ export function assertMayDecide(standing: MoneyStanding, kind: MoneyKind, reques
       params: { action: kind },
     });
   }
-  if (decision === 'approve' && requestedBy === context.userId) {
+  if (decision === 'approve' && requestedBy === context.userId && context.role !== 'TenantAdmin') {
     throw new ForbiddenException({
       code: FinanceErrors.SELF_APPROVAL,
       message: 'You asked for this, so another principal must approve it.',
@@ -80,10 +81,10 @@ export function assertMayDecide(standing: MoneyStanding, kind: MoneyKind, reques
 
 /**
  * The caller makes the change now: `assertActsDirectly` on their standing.
- * Someone who holds Principal and an asking role (Accountant, or TenantAdmin)
- * may, but unless they are carrying out someone else's request the context is
- * marked `noSecondPerson`, so every audit row of the change records that
- * nobody else saw it.
+ * A TenantAdmin, or someone who holds Principal and Accountant, may, but unless
+ * they are carrying out someone else's request the context is marked
+ * `noSecondPerson`, so every audit row of the change records that nobody else
+ * saw it.
  */
 export async function actDirectly(
   identity: Pick<IdentityClientService, 'getSchoolRoles'>,
@@ -91,7 +92,11 @@ export async function actDirectly(
   context: RequestContext,
   kind: MoneyKind,
 ): Promise<void> {
-  const roles = await identity.getSchoolRoles(context.userId, schoolId, context);
-  assertActsDirectly(roles.includes('Principal') ? 'principal' : context.role === 'TenantAdmin' || roles.includes('Accountant') ? 'asker' : 'none', kind);
-  if (!context.moneyRequestId && (context.role === 'TenantAdmin' || roles.includes('Accountant'))) context.noSecondPerson = true;
+  let alone = context.role === 'TenantAdmin';
+  if (!alone) {
+    const roles = await identity.getSchoolRoles(context.userId, schoolId, context);
+    assertActsDirectly(roles.includes('Principal') ? 'principal' : roles.includes('Accountant') ? 'asker' : 'none', kind);
+    alone = roles.includes('Accountant');
+  }
+  if (alone && !context.moneyRequestId) context.noSecondPerson = true;
 }
