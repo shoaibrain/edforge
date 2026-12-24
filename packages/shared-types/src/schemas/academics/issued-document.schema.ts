@@ -166,6 +166,9 @@ export const seatPlanQuerySchema = z.object({
 });
 export type SeatPlanQueryDto = z.infer<typeof seatPlanQuerySchema>;
 
+export const examRoutineQuerySchema = z.object({ schoolId: z.string().uuid() });
+export type ExamRoutineQueryDto = z.infer<typeof examRoutineQuerySchema>;
+
 export const INVIGILATION_MAX_STAFF = 200;
 
 /**

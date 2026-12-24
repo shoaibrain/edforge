@@ -61,6 +61,9 @@ export interface RoleAssignment extends BaseEntity {
   assignedAt: string;
   assignedBy: string;
   expiresAt?: string;  // Optional: for temporary assignments
+
+  /** #2395 — a review grant: read-only Principal + Accountant, always with expiresAt. Writes are refused by the account's lock. */
+  readOnly?: boolean;
   
   // Status
   isActive: boolean;

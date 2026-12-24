@@ -937,6 +937,7 @@ export class TenantTemplateStack extends cdk.Stack {
     TenantTemplateStack.applyFinanceDirectReadGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyIdentitySchoolPurgeGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyAcademicsFinanceReadGrant(this, info, abacRole, tier);
+    TenantTemplateStack.applyAcademicsIdentityStaffReadGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyPlatformPlanReadGrant(this, info, abacRole);
     TenantTemplateStack.applyDataExportDownloadGrant(this, info, abacRole);
 
@@ -1461,6 +1462,34 @@ export class TenantTemplateStack extends cdk.Stack {
     );
     info.environment = info.environment || ({} as ContainerInfo['environment']);
     info.environment.FINANCE_TABLE_NAME = table;
+  }
+
+  /**
+   * #2388 — the paper expiry warning reads the tenant's staff roles from the
+   * identity table on the day it is sent, through a session tagged with the
+   * outbox item's tenant: Query only, main table only (no index), and held to
+   * that tenant by `dynamodb:LeadingKeys`.
+   */
+  static applyAcademicsIdentityStaffReadGrant(
+    scope: Construct,
+    info: ContainerInfo,
+    abacRole: iam.IRole,
+    tier: string,
+  ): void {
+    if (info.name !== 'academics') {
+      return;
+    }
+    const stack = cdk.Stack.of(scope);
+    abacRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['dynamodb:Query'],
+        resources: [`arn:aws:dynamodb:${stack.region}:${stack.account}:table/edforge-identity-${tier.toLowerCase()}`],
+        conditions: {
+          'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['${aws:PrincipalTag/tenant}'] },
+        },
+      }),
+    );
   }
 
   /**

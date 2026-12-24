@@ -24,4 +24,5 @@ export * from './dashboard.schema';
 export * from './audit.schema';
 export * from './finance-reports.schema';
 export * from './approvals.schema';
+export * from './money-request.schema';
 export * from './year-dues.schema';
