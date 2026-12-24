@@ -36,14 +36,8 @@ import { requireApiBase } from './lib/api-base';
 import * as fs from 'fs';
 import axios from 'axios';
 
-import {
-  loadPilotFixture,
-  shiftProfileForDate,
-  bsDayOfWeek,
-  type PilotFixture,
-  type DayClassification,
-} from '@edforge/pilot-fixtures';
-import { bsToGregorian, getBsMonthDays } from '@aibrains/shared-types';
+import { loadPilotFixture, type PilotFixture, type DayClassification } from '@edforge/pilot-fixtures';
+import { bsDaysBetween, nonInstructionalKind, type BsDay, type NonInstructionalKind } from './lib/bs-days';
 import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ── config ─────────────────────────────────────────────────────────────────
@@ -123,60 +117,22 @@ async function postAttendance(
   return { status: r.status, body: r.data };
 }
 
-function bsToAd(bsDate: string): string {
-  const [y, m, d] = bsDate.split('/').map(Number);
-  return bsToGregorian(y, m, d);
-}
-
-interface SampledDate {
-  bsDate: string;
-  adDate: string;
-  classification: DayClassification;
+interface SampledDate extends BsDay {
+  classification: NonInstructionalKind;
 }
 
 /**
- * Walk every BS date in the AY and bucket by fixture classification.
+ * Walk every BS date in the AY and bucket the days with no classes.
  * Deterministic enumeration.
  */
-function bucketAllDates(fixture: PilotFixture): {
-  holiday: SampledDate[];
-  weekend: SampledDate[];
-  vacation: SampledDate[];
-} {
-  const year = parseInt(fixture.metadata.primaryAcademicYearId.split('-')[1], 10);
-  const start = fixture.academicStructure.startBsDate;
-  const end = fixture.academicStructure.endBsDate;
-  const [, startM, startD] = start.split('/').map(Number);
-  const [, endM, endD] = end.split('/').map(Number);
-
-  const holiday: SampledDate[] = [];
-  const weekend: SampledDate[] = [];
-  const vacation: SampledDate[] = [];
-
-  let m = startM;
-  let d = startD;
-  while (true) {
-    const bsDate = `${year}/${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}`;
-    const profile = shiftProfileForDate(fixture, bsDate);
-    const sample: SampledDate = {
-      bsDate,
-      adDate: bsToAd(bsDate),
-      classification: profile.classification,
-    };
-    if (profile.classification === 'holiday') holiday.push(sample);
-    else if (profile.classification === 'weekend') weekend.push(sample);
-    else if (profile.classification === 'vacation') vacation.push(sample);
-
-    if (m === endM && d === endD) break;
-    d++;
-    const monthLen = getBsMonthDays(year, m);
-    if (d > monthLen) {
-      m++;
-      d = 1;
-    }
+function bucketAllDates(fixture: PilotFixture): Record<NonInstructionalKind, SampledDate[]> {
+  const buckets: Record<NonInstructionalKind, SampledDate[]> = { holiday: [], weekend: [], vacation: [] };
+  const { startBsDate, endBsDate } = fixture.academicStructure;
+  for (const day of bsDaysBetween(startBsDate, endBsDate)) {
+    const classification = nonInstructionalKind(fixture, day);
+    if (classification) buckets[classification].push({ ...day, classification });
   }
-
-  return { holiday, weekend, vacation };
+  return buckets;
 }
 
 function pickN<T>(candidates: T[], n: number): T[] {
@@ -254,11 +210,8 @@ async function main(): Promise<void> {
 
   await requireDevTenant(BASE, RAW_TOKEN);
   for (const s of samples) {
-    const dow = bsDayOfWeek(
-      ...(s.bsDate.split('/').map(Number) as [number, number, number]),
-    );
     console.log(
-      `\n  ▸ ${s.adDate} (BS ${s.bsDate}, ${dow}) — fixture says ${s.classification}`,
+      `\n  ▸ ${s.adDate} (BS ${s.bsDate}, ${s.weekday}) — fixture says ${s.classification}`,
     );
 
     const res = await postAttendance(s.adDate);

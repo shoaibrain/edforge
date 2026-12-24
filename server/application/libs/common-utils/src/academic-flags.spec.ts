@@ -273,6 +273,7 @@ describe('academic flags: every read passes the verified tenant', () => {
     switchesFor: 0,
     identitySwitches: 0,
     absenceAutoNoticeOn: 0,
+    teacherNoticesOn: 0,
     resolvedSwitches: 0,
     scoreSheetsOn: 0,
   };

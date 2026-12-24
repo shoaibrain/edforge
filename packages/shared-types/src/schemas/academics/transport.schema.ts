@@ -439,6 +439,8 @@ export const studentBusViewSchema = z.object({
     aideFirstName: z.string().optional(),
     plate: z.string().optional(),
     busColour: z.string().optional(),
+    /** The bus's own name ("Bus 2"); the stand-in bus's on a stand-in trip. */
+    busLabel: z.string().optional(),
   }).nullable().optional(),
   /** #2432, with `acadTransportPlanChanges` on: the family's not-riding notices for today and later. */
   notRiding: z.array(notRidingEntrySchema).optional(),
@@ -454,6 +456,9 @@ export const myTripSchema = z.object({
   routeName: z.string(),
   vehicle: z.object({ vehicleId: z.string(), label: z.string() }).nullable(),
   crewRole: z.enum(['driver', 'aide']),
+  /** First names only; absent when the school's staff names cannot be read. */
+  driverFirstName: z.string().optional(),
+  aideFirstName: z.string().optional(),
   stops: z.array(routeStopSchema),
   riders: z.array(z.object({
     studentId: z.string(),
@@ -477,5 +482,16 @@ export const myTripSchema = z.object({
   })),
 });
 export type MyTripDto = z.infer<typeof myTripSchema>;
-export const myTripsResponseSchema = z.object({ items: z.array(myTripSchema) });
+export const myTripsResponseSchema = z.object({
+  items: z.array(myTripSchema),
+  /** The school's day, so a closed day can say so; absent when the calendar cannot be read. */
+  today: z.object({
+    date: isoDate,
+    isSchoolDay: z.boolean(),
+    reason: z.string().optional(),
+    name: z.string().optional(),
+    /** When closed: the next school day within 60 days. */
+    nextSchoolDate: isoDate.optional(),
+  }).optional(),
+});
 export type MyTripsResponseDto = z.infer<typeof myTripsResponseSchema>;
