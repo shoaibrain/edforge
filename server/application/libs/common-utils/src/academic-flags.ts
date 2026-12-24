@@ -73,6 +73,7 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',
   acadInquiryReminders: 'academics',
@@ -82,6 +83,7 @@ export const ACADEMIC_FLAGS = {
   acadBusTracking: 'academics',
   acadTransportFees: 'academics',
   acadTransportRiderDays: 'academics',
+  acadBusAides: 'academics',
   acadQrScan: 'academics',
   acadDevices: 'academics',
   acadLibrary: 'academics',
@@ -94,6 +96,7 @@ export const ACADEMIC_FLAGS = {
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
+  acadIncidents: 'academics',
   acadCounselorFollowUps: 'academics',
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
@@ -105,6 +108,9 @@ export const ACADEMIC_FLAGS = {
   acadStaffSelfLeave: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
+  // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.
+  acadTestSinkEmail: 'identity',
+  acadTestSinkPush: 'academics',
   acadCalendarEventDetail: 'identity',
 } as const;
 

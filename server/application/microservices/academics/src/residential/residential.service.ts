@@ -22,6 +22,8 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomUUID } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type {
+  HostelFeePreviewQueryDto,
+  HostelFeePreviewResponseDto,
   CreateResidenceDto,
   EndResidencyDto,
   ListResidenciesQueryDto,
@@ -80,8 +82,37 @@ export interface ResidenceRoomRow {
   name: string;
   beds: string[];
   status: 'available' | 'maintenance';
+  floor?: string;
+  position?: { side?: 'left' | 'right'; order: number };
+  suits?: { gender?: string; gradeLevels?: string[] };
+  outOfUse?: { reason: string; until?: string };
   createdAt: string;
   updatedAt: string;
+}
+
+type RoomRuleFields = Pick<ResidenceRoomRow, 'floor' | 'position' | 'suits' | 'outOfUse'>;
+const ROOM_RULE_KEYS = ['floor', 'position', 'suits', 'outOfUse'] as const;
+type RoomRuleWarning = NonNullable<ResidencyResponseDto['warnings']>[number];
+
+/**
+ * #2440 — the rules of the room the student does not meet, or cannot be
+ * judged on; each one is a warning, never a refusal. Gender is judged like
+ * the residence's `restrictedTo`.
+ */
+export function roomRuleWarnings(room: Pick<ResidenceRoomRow, 'suits'>, student: Pick<Student, 'gender' | 'currentGradeLevel'> | undefined): RoomRuleWarning[] {
+  const suits = room.suits;
+  if (!suits) return [];
+  const out: RoomRuleWarning[] = [];
+  if (suits.gender) {
+    if (!student?.gender) out.push({ code: 'ROOM_RULE_UNKNOWN', meta: { rule: 'gender' } });
+    else if (student.gender !== suits.gender) out.push({ code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gender' } });
+  }
+  if (suits.gradeLevels?.length) {
+    const grade = student?.currentGradeLevel?.trim().toUpperCase();
+    if (!grade) out.push({ code: 'ROOM_RULE_UNKNOWN', meta: { rule: 'gradeLevel' } });
+    else if (!suits.gradeLevels.some((g) => g.trim().toUpperCase() === grade)) out.push({ code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gradeLevel' } });
+  }
+  return out;
 }
 
 export interface ResidencyRow {
@@ -132,6 +163,30 @@ export const failedAt = (error: unknown): number[] => {
   if (e?.name !== 'TransactionCanceledException') return [];
   return (e.CancellationReasons ?? []).flatMap((r, i) => (r?.Code === 'ConditionalCheckFailed' ? [i] : []));
 };
+
+function pickRules(from: Partial<RoomRuleFields>): RoomRuleFields {
+  return {
+    ...(from.floor !== undefined && { floor: from.floor }),
+    ...(from.position !== undefined && { position: from.position }),
+    ...(from.suits !== undefined && { suits: from.suits }),
+    ...(from.outOfUse !== undefined && { outOfUse: from.outOfUse }),
+  };
+}
+
+/** A save's rule fields over the room's: null clears, left out keeps. Saving the room as available ends an out-of-use note it does not repeat. */
+function mergeRules(current: Partial<RoomRuleFields>, dto: SaveResidenceRoomDto): RoomRuleFields {
+  const next: Record<string, unknown> = { ...pickRules(current) };
+  for (const k of ROOM_RULE_KEYS) {
+    if (dto[k] === null) delete next[k];
+    else if (dto[k] !== undefined) next[k] = dto[k];
+  }
+  if (dto.status === 'available' && dto.outOfUse === undefined) delete next.outOfUse;
+  return next as RoomRuleFields;
+}
+
+function withWarnings(r: ResidencyResponseDto, warnings: RoomRuleWarning[]): ResidencyResponseDto {
+  return warnings.length ? { ...r, warnings } : r;
+}
 
 function toResidency(r: ResidencyRow): ResidencyResponseDto {
   return {
@@ -249,6 +304,10 @@ export class ResidentialService {
   /** Creates or replaces a room. A bed with someone in it cannot be removed. */
   async saveRoom(schoolId: string, residenceId: string, roomId: string, dto: SaveResidenceRoomDto, context: RequestContext): Promise<ResidenceOccupancyResponseDto['rooms'][number]> {
     const client = await this.gate(schoolId, context);
+    const rulesOn = await academicFlagOn('acadResidenceRoomRules', context.tenantId);
+    if (!rulesOn && ROOM_RULE_KEYS.some((k) => dto[k] !== undefined)) {
+      throw new ConflictException({ code: 'RESIDENCE_ROOM_RULES_DISABLED', message: 'Room places, rules and out-of-use notes are not turned on for this tenant', meta: { flag: 'acadResidenceRoomRules' } });
+    }
     await this.residence(client, schoolId, residenceId, context);
     const key = ResidentialKeys.room(schoolId, residenceId, roomId);
     const [current, holds] = await Promise.all([
@@ -263,9 +322,12 @@ export class ResidentialService {
     }
     const removed = (current?.beds ?? []).filter((b) => !kept.has(b.toUpperCase()));
     const now = new Date().toISOString();
+    // With the switch off a save keeps whatever rules the room already has, so turning it off loses nothing.
+    const rules: RoomRuleFields = rulesOn ? mergeRules(current ?? {}, dto) : pickRules(current ?? {});
     const row: ResidenceRoomRow = {
       tenantId: context.tenantId, entityKey: key, entityType: 'RESIDENCE_ROOM', roomId, residenceId, schoolId,
-      name: dto.name, beds, status: dto.status, createdAt: current?.createdAt ?? now, updatedAt: now,
+      name: dto.name, beds, status: rulesOn && rules.outOfUse ? 'maintenance' : dto.status, createdAt: current?.createdAt ?? now, updatedAt: now,
+      ...rules,
     };
     await this.audit.commit(client, context, [
       {
@@ -284,15 +346,15 @@ export class ResidentialService {
       })),
     ], [{
       schoolId, action: 'RESIDENCE_ROOM_SAVED', target: { type: 'residence', id: residenceId },
-      before: current ? { roomId, name: current.name, beds: current.beds, status: current.status } : undefined,
-      after: { roomId, name: row.name, beds: row.beds, status: row.status },
+      before: current ? { roomId, name: current.name, beds: current.beds, status: current.status, ...pickRules(current) } : undefined,
+      after: { roomId, name: row.name, beds: row.beds, status: row.status, ...rules },
     }]).catch((e) => {
       const at = failedAt(e);
       const held = at.filter((i) => i > 0 && i <= removed.length).map((i) => removed[i - 1]);
       if (held.length) throw new ConflictException({ code: 'BED_OCCUPIED', message: 'Someone was just placed in a bed being removed; reload and try again', meta: { beds: held } });
       throw at.includes(0) ? this.changedMeanwhile() : e;
     });
-    return this.roomView(row, holds, new Map());
+    return this.roomView(row, holds, new Map(), rulesOn);
   }
 
   async occupancy(schoolId: string, residenceId: string, context: RequestContext): Promise<ResidenceOccupancyResponseDto> {
@@ -302,10 +364,13 @@ export class ResidentialService {
       this.all<ResidenceRoomRow>(client, ResidentialKeys.roomPrefix(schoolId, residenceId), context),
       this.all<BedHoldRow>(client, ResidentialKeys.bedHoldPrefix(schoolId, residenceId), context),
     ]);
-    const names = await this.studentNames(client, holds.map((h) => h.studentId), context);
+    const [names, rulesOn] = await Promise.all([
+      this.studentNames(client, holds.map((h) => h.studentId), context),
+      academicFlagOn('acadResidenceRoomRules', context.tenantId),
+    ]);
     return {
       residence: this.toResidence(residence, rooms, holds),
-      rooms: rooms.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).map((r) => this.roomView(r, holds, names)),
+      rooms: rooms.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).map((r) => this.roomView(r, holds, names, rulesOn)),
     };
   }
 
@@ -322,13 +387,32 @@ export class ResidentialService {
       .map(toResidency);
   }
 
+  /**
+   * #2391 — a boarder's hostel fee for one billing period, as the invoice would bill it.
+   * A warden asks only about a student who has stayed in a residence they keep.
+   */
+  async hostelFeePreview(schoolId: string, studentId: string, query: HostelFeePreviewQueryDto, context: RequestContext): Promise<HostelFeePreviewResponseDto> {
+    const access = await this.access(schoolId, context);
+    if (!(await academicFlagOn('acadHostelFees', context.tenantId))) {
+      throw new ConflictException({ code: 'HOSTEL_FEES_DISABLED', message: 'Hostel fees are not turned on for this tenant', meta: { flag: 'acadHostelFees' } });
+    }
+    if (access.wardenOf) {
+      const wardenOf = access.wardenOf;
+      const stays = (await this.all<ResidencyRow>(access.client, ResidentialKeys.residencyPrefix(schoolId), context)).filter((r) => r.studentId === studentId);
+      if (!stays.some((r) => wardenOf.has(r.residenceId))) {
+        throw new ForbiddenException({ code: 'NOT_YOUR_RESIDENCE', message: 'Wardens work only in the residences they keep' });
+      }
+    }
+    return this.fees.preview(schoolId, studentId, query, context);
+  }
+
   async start(schoolId: string, dto: StartResidencyDto, context: RequestContext): Promise<ResidencyResponseDto> {
     const client = await this.gate(schoolId, context);
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(dto.studentId));
     if (!student || student.gsi1pk !== GSIKeyBuilder.schoolScope(context.tenantId, schoolId) || student.mergedIntoStudentId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: `Student ${dto.studentId} not found at the school` });
     }
-    const { bed, unchanged, residence } = await this.checkBed(client, schoolId, dto, student, context);
+    const { bed, unchanged, residence, warnings } = await this.checkBed(client, schoolId, dto, student, context);
     const now = new Date().toISOString();
     const row = this.newStay(schoolId, dto.studentId, { ...dto, bed }, dto.startDate, now, context, { reason: dto.reason });
     if (residence.hostelFeeStructureId) Object.assign(row, { fee: { feeStructureId: residence.hostelFeeStructureId, from: dto.startDate }, feeSync: 'pending' });
@@ -351,7 +435,7 @@ export class ResidentialService {
       throw e;
     }
     const [sent] = await this.pushFees(client, schoolId, [row], context);
-    return toResidency(sent);
+    return withWarnings(toResidency(sent), warnings);
   }
 
   /** Ends the stay on `date` and starts one in the new bed from `date`, in one transaction. */
@@ -362,7 +446,7 @@ export class ResidentialService {
       throw new BadRequestException({ code: 'MOVE_BEFORE_START', message: 'A move cannot be dated before the stay began', meta: { startDate: current.startDate } });
     }
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(current.studentId));
-    const { bed, unchanged, residence } = await this.checkBed(client, schoolId, dto, student ?? undefined, context);
+    const { bed, unchanged, residence, warnings } = await this.checkBed(client, schoolId, dto, student ?? undefined, context);
     if (dto.residenceId === current.residenceId && dto.roomId === current.roomId && bed.toUpperCase() === current.bed.toUpperCase()) {
       throw new BadRequestException({ code: 'SAME_BED', message: 'The student is already in this bed' });
     }
@@ -418,7 +502,7 @@ export class ResidentialService {
       ...current, status: 'ended', endDate: dto.date, endReason: 'moved', movedToResidencyId: next.residencyId, updatedAt: now, updatedBy: context.userId, ...endedFee,
     };
     const [, moved] = await this.pushFees(client, schoolId, [ended, next], context);
-    return toResidency(moved);
+    return withWarnings(toResidency(moved), warnings);
   }
 
   async end(schoolId: string, residencyId: string, dto: EndResidencyDto, context: RequestContext): Promise<ResidencyResponseDto> {
@@ -528,19 +612,26 @@ export class ResidentialService {
    */
   private async checkBed(
     client: Client, schoolId: string, place: { residenceId: string; roomId: string; bed: string }, student: Student | undefined, context: RequestContext,
-  ): Promise<{ bed: string; unchanged: TransactItem[]; residence: ResidenceRow }> {
+  ): Promise<{ bed: string; unchanged: TransactItem[]; residence: ResidenceRow; warnings: RoomRuleWarning[] }> {
     const residence = await this.residence(client, schoolId, place.residenceId, context);
     if (residence.restrictedTo?.length && !(student?.gender && residence.restrictedTo.includes(student.gender))) {
       throw new ConflictException({ code: 'RESIDENCE_RESTRICTED', message: 'This residence does not admit this student', meta: { restrictedTo: residence.restrictedTo } });
     }
     const room = await this.dynamoDb.getItem<ResidenceRoomRow>(client, context.tenantId, ResidentialKeys.room(schoolId, place.residenceId, place.roomId));
     if (!room) throw new NotFoundException({ code: 'ROOM_NOT_FOUND', message: `Room ${place.roomId} not found in the residence` });
-    if (room.status !== 'available') throw new ConflictException({ code: 'ROOM_UNAVAILABLE', message: 'The room is under maintenance' });
+    const rulesOn = await academicFlagOn('acadResidenceRoomRules', context.tenantId);
+    if (room.status !== 'available') {
+      if (rulesOn && room.outOfUse) {
+        throw new ConflictException({ code: 'ROOM_OUT_OF_USE', message: 'The room is out of use', meta: { reason: room.outOfUse.reason, ...(room.outOfUse.until && { until: room.outOfUse.until }) } });
+      }
+      throw new ConflictException({ code: 'ROOM_UNAVAILABLE', message: 'The room is under maintenance' });
+    }
     const bed = room.beds.find((b) => b.toUpperCase() === place.bed.trim().toUpperCase());
     if (!bed) throw new NotFoundException({ code: 'BED_NOT_FOUND', message: `Bed ${place.bed} is not in room ${room.name}`, meta: { beds: room.beds } });
     return {
       bed,
       residence,
+      warnings: rulesOn ? roomRuleWarnings(room, student) : [],
       unchanged: [
         { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: room.entityKey }, ConditionExpression: 'updatedAt = :was', ExpressionAttributeValues: { ':was': room.updatedAt } } },
         {
@@ -666,10 +757,11 @@ export class ResidentialService {
     return new Map(students.map((s) => [s.studentId, [s.firstName, s.middleName, s.lastName].map((p) => p?.trim()).filter(Boolean).join(' ')]));
   }
 
-  private roomView(room: ResidenceRoomRow, holds: BedHoldRow[], names: Map<string, string>): ResidenceOccupancyResponseDto['rooms'][number] {
+  private roomView(room: ResidenceRoomRow, holds: BedHoldRow[], names: Map<string, string>, rulesOn: boolean): ResidenceOccupancyResponseDto['rooms'][number] {
     const held = new Map(holds.filter((h) => h.roomId === room.roomId).map((h) => [h.bed.toUpperCase(), h]));
     return {
       roomId: room.roomId, residenceId: room.residenceId, name: room.name, status: room.status,
+      ...(rulesOn && (pickRules(room) as Pick<ResidenceOccupancyResponseDto['rooms'][number], 'floor' | 'position' | 'suits' | 'outOfUse'>)),
       beds: room.beds.map((bed) => {
         const h = held.get(bed.toUpperCase());
         const name = h && names.get(h.studentId);

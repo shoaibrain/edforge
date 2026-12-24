@@ -345,6 +345,15 @@ export class FeeStructuresService {
     return this.readCatalogForYear(schoolId, academicYear, true, context);
   }
 
+  /** Every fee structure row of the year, active, retired or deleted: what the billed-twice rule reads (#2361). */
+  async listAllForYear(
+    schoolId: string,
+    academicYear: string,
+    context: RequestContext,
+  ): Promise<FeeStructureEntity[]> {
+    return this.readCatalogForYear(schoolId, academicYear, false, context);
+  }
+
   /**
    * The family of each fee in `fees` (see `fee-families.ts`), from every fee
    * structure in their academic years, active or retired. One catalog read
