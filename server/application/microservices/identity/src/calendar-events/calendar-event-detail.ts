@@ -17,6 +17,12 @@ export interface CalendarEventDetail extends BaseEntity {
   location?: string;
   responsibleStaffIds?: string[];
   expectedHeadcount?: number;
+  /** ext:EventKindDescriptor, set when the event came from "add one event". */
+  kind?: CalendarAddKind;
+  /** Notes for the staff it is for. Never sent to families or students. */
+  notes?: string;
+  /** Who added the event through "add one event": only they may undo it. */
+  addedBy?: string;
 }
 
 export interface CalendarEventSeen {
@@ -86,6 +92,44 @@ export const putCalendarEventDetailSchema = z
   .strict();
 export type PutCalendarEventDetailDto = z.infer<typeof putCalendarEventDetailSchema>;
 
+/** The kinds "add one event" takes (ext:EventKindDescriptor). No school stays on the whole-day write. */
+export const CALENDAR_ADD_KINDS = ['school', 'club', 'drill', 'deadline', 'staff_meeting', 'fees'] as const;
+export type CalendarAddKind = (typeof CALENDAR_ADD_KINDS)[number];
+
+/** How each kind is stored as an Ed-Fi calendar event. */
+export const ADD_KIND_EVENT_TYPE: Record<CalendarAddKind, CalendarEvent['eventType']> = {
+  school: 'school_program',
+  club: 'school_program',
+  drill: 'other',
+  deadline: 'other',
+  staff_meeting: 'other',
+  fees: 'other',
+};
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const addCalendarEventSchema = z
+  .object({
+    kind: z.enum(CALENDAR_ADD_KINDS),
+    title: z.string().trim().min(1).max(120),
+    date: z.string(),
+    isAllDay: z.boolean(),
+    startTime: z.string().regex(HHMM).optional(),
+    endTime: z.string().regex(HHMM).optional(),
+    location: z.string().trim().min(1).max(120).optional(),
+    notes: z.string().trim().min(1).max(1000).optional(),
+    audience: z.enum(['whole_school', 'staff']),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.isAllDay && (v.startTime || v.endTime)) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'An all-day event has no times' });
+    if (!v.isAllDay && (!v.startTime || !v.endTime)) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'A timed event needs a start and an end' });
+    if (v.startTime && v.endTime && v.endTime <= v.startTime) ctx.addIssue({ code: 'custom', path: ['endTime'], message: 'It ends before it starts' });
+    if (v.kind === 'staff_meeting' && v.audience !== 'staff') ctx.addIssue({ code: 'custom', path: ['audience'], message: 'A staff meeting is for staff only' });
+    if (v.kind === 'fees' && v.audience !== 'whole_school') ctx.addIssue({ code: 'custom', path: ['audience'], message: 'A fee date is for the whole school' });
+  });
+export type AddCalendarEventDto = z.infer<typeof addCalendarEventSchema>;
+
 export interface CalendarEventItemDto {
   eventKey: string;
   eventType: CalendarEvent['eventType'];
@@ -111,6 +155,11 @@ export interface CalendarEventItemDto {
   unknownStaffIds?: string[];
   /** The responsible staff with their names; `name` is absent when the record could not be read. */
   responsibleStaff?: Array<{ staffId: string; name?: string }>;
+  /** Staff answer only: the kind and notes of an event added through "add one event". */
+  kind?: CalendarAddKind;
+  notes?: string;
+  /** True when this caller added the event, so may undo it. */
+  addedByMe?: boolean;
 }
 
 export type CalendarRangeEventItemDto = CalendarEventItemDto & { date: string };
@@ -247,6 +296,9 @@ export function toEventItem(
       }),
     }),
     ...(detail?.expectedHeadcount !== undefined && { expectedHeadcount: detail.expectedHeadcount }),
+    ...(detail?.kind && { kind: detail.kind }),
+    ...(detail?.notes && { notes: detail.notes }),
+    ...(detail?.addedBy && { addedByMe: detail.addedBy === viewer.userId }),
     changeStamp: stamp,
     ...(detail?.updatedAt && { changedAt: detail.updatedAt }),
     seenByMe: seen.get(viewer.userId) === stamp,

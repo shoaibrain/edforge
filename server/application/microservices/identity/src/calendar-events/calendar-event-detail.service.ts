@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -16,13 +18,18 @@ import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/ro
 import { resolveFamilyViewerScope, type FamilyViewerScope } from '../common/utils/calendar-audience';
 import { CalendarDateKeyBuilder, type CalendarDate } from '../common/entities/calendar-date.entity';
 import { StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
+import { CalendarDateService } from '../schools/calendar-date.service';
+import type { CalendarEvent } from '../common/entities/calendar-date.entity';
 import {
+  ADD_KIND_EVENT_TYPE,
   CalendarEventKeys,
   EVENT_KEY_RE,
   changeStamp,
   eventKeysFor,
   familyPlaces,
   toEventItem,
+  type AddCalendarEventDto,
+  type CalendarAddKind,
   type CalendarDayEventsDto,
   type CalendarEventDetail,
   type CalendarEventItemDto,
@@ -45,6 +52,15 @@ export const MAX_RANGE_DAYS = 42;
 type Viewer = { kind: 'staff'; facts: ViewerFacts } | { kind: 'family'; scope: FamilyViewerScope };
 const LEADER_ROLES: ReadonlySet<string> = new Set(['Principal', 'VicePrincipal']);
 
+/** Who may add which kind, by role at the school (TenantAdmin counts as a leader at every school). */
+const ADD_KINDS_BY_ROLE: Record<string, readonly CalendarAddKind[]> = {
+  Principal: ['school', 'club', 'drill', 'deadline', 'staff_meeting'],
+  VicePrincipal: ['school', 'club', 'drill', 'deadline', 'staff_meeting'],
+  Accountant: ['fees'],
+};
+const sameEvent = (a: CalendarEvent, b: CalendarEvent) =>
+  a.eventType === b.eventType && (a.description ?? '').trim().toLowerCase() === (b.description ?? '').trim().toLowerCase();
+
 @Injectable()
 export class CalendarEventDetailService {
   private readonly logger = new Logger(CalendarEventDetailService.name);
@@ -52,7 +68,150 @@ export class CalendarEventDetailService {
   constructor(
     private readonly ddb: DynamoDBClientService,
     private readonly auditedWrite: AuditedWriteService,
+    @Optional() private readonly calendarDates?: CalendarDateService,
   ) {}
+
+  /**
+   * Adds one event to a day without touching the rest of it: the event is
+   * appended in one conditional write, so two people adding at once both
+   * keep theirs. Kind and audience follow the caller's role at the school.
+   */
+  async addEvent(schoolId: string, dto: AddCalendarEventDto, context: RequestContext): Promise<CalendarRangeEventItemDto> {
+    const client = await this.openAdd(dto.date, context);
+    const adder = await this.adder(client, schoolId, context);
+    if (!adder.kinds.has(dto.kind)) {
+      throw new ForbiddenException({
+        code: 'CALENDAR_EVENT_ADD_NOT_ALLOWED', errorCode: 'CALENDAR_EVENT_ADD_NOT_ALLOWED',
+        message: 'You cannot add this kind of event at this school', meta: { kind: dto.kind },
+      });
+    }
+    if (!this.calendarDates) throw new ServiceUnavailableException({ code: 'CALENDAR_UNAVAILABLE', errorCode: 'CALENDAR_UNAVAILABLE', message: 'The calendar is not available' });
+    let day = await this.calendarDates.ensureDayRow(schoolId, dto.date, context);
+    const event: CalendarEvent = {
+      eventType: ADD_KIND_EVENT_TYPE[dto.kind],
+      description: dto.title,
+      isAllDay: dto.isAllDay,
+      ...(dto.startTime && { startTime: dto.startTime }),
+      ...(dto.endTime && { endTime: dto.endTime }),
+      audience: dto.audience === 'staff' ? 'faculty' : 'all',
+    };
+    const now = new Date().toISOString();
+    const dayKey = CalendarDateKeyBuilder.calendarDate(schoolId, dto.date);
+    let updated: CalendarDate | undefined;
+    // The write holds only if the list is still the one checked for a duplicate,
+    // so two adds of one title at once can never share an event key.
+    for (let attempt = 0; !updated; attempt++) {
+      if ((day.calendarEvents ?? []).some((ev) => sameEvent(ev, event))) {
+        throw new ConflictException({
+          code: 'CALENDAR_EVENT_DUPLICATE', errorCode: 'CALENDAR_EVENT_DUPLICATE',
+          message: 'An event with this title is already on this day', meta: { date: dto.date },
+        });
+      }
+      const size = day.calendarEvents?.length ?? 0;
+      try {
+        updated = await this.ddb.updateItem<CalendarDate>(
+          client, context.tenantId, dayKey,
+          'SET calendarEvents = list_append(if_not_exists(calendarEvents, :none), :added), updatedAt = :now, updatedBy = :by',
+          { ':none': [], ':added': [event], ':now': now, ':by': context.userId, ':size': size },
+          size === 0 ? 'attribute_exists(entityKey) AND (attribute_not_exists(calendarEvents) OR size(calendarEvents) = :size)' : 'attribute_exists(entityKey) AND size(calendarEvents) = :size',
+        );
+      } catch (err: any) {
+        if (err?.name !== 'ConditionalCheckFailedException' || attempt >= 2) {
+          if (err?.name === 'ConditionalCheckFailedException') {
+            throw new ConflictException({ code: 'CALENDAR_DAY_CHANGED', errorCode: 'CALENDAR_DAY_CHANGED', message: 'The day changed while adding the event; try again' });
+          }
+          throw err;
+        }
+        day = (await this.ddb.getItem<CalendarDate>(client, context.tenantId, dayKey)) ?? day;
+      }
+    }
+    const events = updated.calendarEvents ?? [];
+    const keys = eventKeysFor(events);
+    let index = events.length - 1;
+    while (index >= 0 && !sameEvent(events[index], event)) index--;
+    const eventKey = keys[index];
+
+    const detail: CalendarEventDetail = {
+      tenantId: context.tenantId,
+      entityKey: CalendarEventKeys.detail(schoolId, dto.date, eventKey),
+      entityType: 'CALENDAREVENTDETAIL',
+      schoolId,
+      date: dto.date,
+      eventKey,
+      ...(dto.location && { location: dto.location }),
+      kind: dto.kind,
+      ...(dto.notes && { notes: dto.notes }),
+      addedBy: context.userId,
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    };
+    await this.ddb.putItem(client, detail);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'CALENDAR_DATE',
+      targetEntityId: `${schoolId}::${dto.date}::${eventKey}`,
+      action: 'create',
+      changes: [
+        { field: 'event.kind', oldValue: null, newValue: dto.kind },
+        { field: 'event.audience', oldValue: null, newValue: event.audience },
+        { field: 'event.timed', oldValue: null, newValue: !dto.isAllDay },
+        { field: 'event.location', oldValue: null, newValue: dto.location ? '[present]' : null },
+      ],
+    });
+    return {
+      date: dto.date,
+      ...toEventItem(updated, events[index], eventKey, detail, new Map(), new Map(), { userId: context.userId, leader: adder.leader }),
+    };
+  }
+
+  /**
+   * Takes one event off a day: by the person who added it, or a leader at
+   * the school. Only that list entry is removed, and only if it is still the
+   * same event; its detail row goes with it.
+   */
+  async removeEvent(schoolId: string, date: string, eventKey: string, context: RequestContext): Promise<void> {
+    const client = await this.openAdd(date, context);
+    const adder = await this.adder(client, schoolId, context);
+    const detailKey = CalendarEventKeys.detail(schoolId, date, eventKey);
+    for (let attempt = 0; ; attempt++) {
+      const { day, event } = await this.findEvent(client, schoolId, date, eventKey, context);
+      const detail = await this.ddb.getItem<CalendarEventDetail>(client, context.tenantId, detailKey);
+      if (!detail?.addedBy) {
+        throw new ConflictException({ code: 'CALENDAR_EVENT_USE_DAY_EDIT', errorCode: 'CALENDAR_EVENT_USE_DAY_EDIT', message: 'This event was not added here; change it through the day itself' });
+      }
+      if (!adder.leader && detail.addedBy !== context.userId) {
+        throw new ForbiddenException({ code: 'CALENDAR_EVENT_NOT_YOURS', errorCode: 'CALENDAR_EVENT_NOT_YOURS', message: 'Only the person who added this event, or a school leader, can remove it' });
+      }
+      const index = eventKeysFor(day.calendarEvents).indexOf(eventKey);
+      const at = `calendarEvents[${index}]`;
+      const values: Record<string, unknown> = { ':t': event.eventType, ':now': new Date().toISOString(), ':by': context.userId };
+      let condition = `${at}.eventType = :t AND `;
+      if (event.description === undefined) condition += `attribute_not_exists(${at}.description)`;
+      else { condition += `${at}.description = :d`; values[':d'] = event.description; }
+      try {
+        await this.ddb.updateItem(client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, date), `REMOVE ${at} SET updatedAt = :now, updatedBy = :by`, values, condition);
+      } catch (err: any) {
+        if (err?.name !== 'ConditionalCheckFailedException') throw err;
+        if (attempt === 0) continue;
+        throw new ConflictException({ code: 'CALENDAR_DAY_CHANGED', errorCode: 'CALENDAR_DAY_CHANGED', message: 'The day changed while removing the event; reload and try again' });
+      }
+      if (detail) await this.ddb.deleteItem(client, context.tenantId, detailKey);
+      const seenPrefix = CalendarEventKeys.seen(schoolId, date, eventKey, '');
+      const seen = await queryEveryPage<CalendarEventSeen>(this.ddb, client, context.tenantId, seenPrefix, undefined, undefined);
+      for (const row of seen) await this.ddb.deleteItem(client, context.tenantId, row.entityKey);
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'CALENDAR_DATE',
+        targetEntityId: `${schoolId}::${date}::${eventKey}`,
+        action: 'delete',
+        changes: [{ field: 'event.kind', oldValue: detail?.kind ?? event.eventType, newValue: null }],
+      });
+      return;
+    }
+  }
 
   async listDay(schoolId: string, date: string, context: RequestContext): Promise<CalendarDayEventsDto | CalendarFamilyDayPlacesDto> {
     const client = await this.open(date, context);
@@ -152,6 +311,9 @@ export class CalendarEventDetailService {
       ...(dto.location && { location: dto.location }),
       ...(staffIds?.length && { responsibleStaffIds: staffIds }),
       ...(dto.expectedHeadcount !== undefined && { expectedHeadcount: dto.expectedHeadcount }),
+      ...(existing?.kind && { kind: existing.kind }),
+      ...(existing?.notes && { notes: existing.notes }),
+      ...(existing?.addedBy && { addedBy: existing.addedBy }),
       createdAt: existing?.createdAt ?? now,
       createdBy: existing?.createdBy ?? context.userId,
       updatedAt: now,
@@ -204,6 +366,39 @@ export class CalendarEventDetailService {
     return { eventKey, changeStamp: stamp, seenAt };
   }
 
+  private async openAdd(date: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
+    if (!(await academicFlagOn('acadCalendarAddEvent', context.tenantId))) {
+      throw new NotFoundException({ code: 'CALENDAR_ADD_EVENT_OFF', errorCode: 'CALENDAR_ADD_EVENT_OFF', message: 'Not found' });
+    }
+    if (!isIsoDay(date)) {
+      throw new BadRequestException({ code: 'INVALID_DATE', errorCode: 'INVALID_DATE', message: 'date must be YYYY-MM-DD' });
+    }
+    return this.ddb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  /** The kinds this caller may add at the school, from their live role there. */
+  private async adder(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<{ kinds: Set<CalendarAddKind>; leader: boolean }> {
+    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(ADD_KINDS_BY_ROLE.Principal), leader: true };
+    const roles = await this.liveRoles(client, schoolId, context);
+    const kinds = new Set(roles.flatMap((r) => ADD_KINDS_BY_ROLE[r] ?? []));
+    if (kinds.size === 0) {
+      throw new ForbiddenException({ code: 'CALENDAR_EVENT_ADD_NOT_ALLOWED', errorCode: 'CALENDAR_EVENT_ADD_NOT_ALLOWED', message: 'You cannot add events at this school' });
+    }
+    return { kinds, leader: roles.some((r) => LEADER_ROLES.has(r)) };
+  }
+
+  private async liveRoles(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<string[]> {
+    let row: RoleAssignment | null;
+    try {
+      row = await this.ddb.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(context.userId, schoolId));
+    } catch (err: any) {
+      this.logger.error(`calendar event viewer lookup failed: ${err?.message ?? err}`);
+      throw new ServiceUnavailableException({ code: 'CALENDAR_SCOPE_UNAVAILABLE', errorCode: 'CALENDAR_SCOPE_UNAVAILABLE', message: 'Unable to verify calendar viewer scope; please retry.' });
+    }
+    const live = row && row.isActive && !(row.expiresAt && new Date(row.expiresAt) <= new Date());
+    return live ? effectiveSchoolRoles(row as RoleAssignment) : [];
+  }
+
   private async open(date: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
     if (!(await academicFlagOn('acadCalendarEventDetail', context.tenantId))) {
       throw new NotFoundException({ code: 'CALENDAR_EVENT_DETAIL_OFF', errorCode: 'CALENDAR_EVENT_DETAIL_OFF', message: 'Not found' });
@@ -228,15 +423,7 @@ export class CalendarEventDetailService {
    */
   private async viewer(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<Viewer> {
     if (context.globalRole === 'TenantAdmin') return { kind: 'staff', facts: { userId: context.userId, leader: true } };
-    let row: RoleAssignment | null;
-    try {
-      row = await this.ddb.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(context.userId, schoolId));
-    } catch (err: any) {
-      this.logger.error(`calendar event viewer lookup failed: ${err?.message ?? err}`);
-      throw new ServiceUnavailableException({ code: 'CALENDAR_SCOPE_UNAVAILABLE', errorCode: 'CALENDAR_SCOPE_UNAVAILABLE', message: 'Unable to verify calendar viewer scope; please retry.' });
-    }
-    const live = row && row.isActive && !(row.expiresAt && new Date(row.expiresAt) <= new Date());
-    const roles: string[] = live ? effectiveSchoolRoles(row as RoleAssignment) : [];
+    const roles = await this.liveRoles(client, schoolId, context);
     if (roles.length === 0) throw staffOnly();
     const family = resolveFamilyViewerScope(roles as Parameters<typeof resolveFamilyViewerScope>[0]);
     if (family) return { kind: 'family', scope: family };
