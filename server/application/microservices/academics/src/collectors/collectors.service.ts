@@ -41,6 +41,7 @@ import { ResidentialWardensService } from '../residential/residential-wardens.se
 import { ResidentialKeys, type ResidencyRow } from '../residential/residential.service';
 import { TransportKeys } from '../transport/transport-rules';
 import type { TransportRider, TransportRoute } from '../transport/transport.service';
+import { photoCheckItem } from './collector-photo-retention';
 
 /** Stored status: `needsOfficeCheck` is never stored, it is worked out against the never-hand-to list on every read. */
 type StoredStatus = 'active' | 'awaitingAcceptance';
@@ -347,6 +348,8 @@ export class CollectorsService {
       createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     };
     await this.dynamoDb.putItem(client, row, 'attribute_not_exists(entityKey)');
+    // The photo's deletion is scheduled before anything can be uploaded (collector-photo-retention).
+    await this.dynamoDb.putItem(client, photoCheckItem(context.tenantId, { schoolId, studentId, photoUploadId }, new Date(Date.now() + 2 * DAY_SECONDS * 1000)), 'attribute_not_exists(entityKey)');
     const uploadUrl = await this.storage.uploadUrl(context.jwtToken, row.storageKey, row.fileType, row.fileSize);
     return { photoUploadId, uploadUrl, uploadExpiresIn: UPLOAD_URL_SECONDS };
   }
