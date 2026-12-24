@@ -167,8 +167,9 @@ export function listedAllOn(flags: Record<string, unknown>, tenantId: string): b
 /**
  * Switches the all-on list never turns on: anything that reaches a real
  * person outside the app (SMS, WhatsApp, texts, reminders to inquirers, a
- * public link) or that cannot be undone (rollover, merging students). A
- * tenant's own `<flag>@tenant:<id>` key can still turn one on.
+ * public link), that cannot be undone (rollover, merging students), or whose
+ * behaviour still waits for a ruling. A tenant's own `<flag>@tenant:<id>` key
+ * can still turn one on.
  */
 export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadSmsWallet',
@@ -180,6 +181,11 @@ export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadRolloverSections',
   'acadStudentMerge',
   'acadStaffMessages',
+  // Off on test tenants too until their open rulings are made (a help call alerts nobody yet).
+  'acadResidenceRoomRules',
+  'acadTransportPlanChanges',
+  'acadTransportTripEvents',
+  'acadIncidents',
 ]);
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;
