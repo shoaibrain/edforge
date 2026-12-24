@@ -3,7 +3,7 @@ import { v4 as uuid } from 'uuid';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
-import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
+import { PaymentEntity, PaymentApplication, RefundIdempotencySentinel } from '../common/entities/payment.entity';
 import { addMoney, cmpMoney, fromPaisa, subMoney, sumMoney, toPaisa } from '../common/utils/money';
 import type { TransactItem } from '../common/services/dynamodb-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -15,7 +15,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { AuditLoggerService, AuditAction } from '@app/logger';
-import type { RefundRequest, CreateRefundRequestDto } from '@aibrains/shared-types';
+import type { RefundRequest, CreateRefundRequestDto, Payment } from '@aibrains/shared-types';
 
 function assertRefundRequestShape(dto: CreateRefundRequestDto): void {
   const problem = !dto.bills
@@ -361,16 +361,14 @@ export class RefundsService {
     return entity;
   }
 
-  private async applyTransition(
-    client: any,
+  private transition(
     context: RequestContext,
     schoolId: string,
     existing: RefundRequestEntity,
     targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn'>,
-    extraFields: Record<string, any> = {},
+    extraFields: Record<string, any>,
     reason?: string,
-    alsoWrite: TransactItem[] = [],
-  ): Promise<RefundRequest> {
+  ) {
     this.validateTransition(existing.status, targetStatus);
 
     const now = new Date().toISOString();
@@ -393,26 +391,50 @@ export class RefundsService {
       exprValues[`:f_${key}`] = value;
     }
 
+    const auditPut = buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+      action: `refund_request.${targetStatus}` as const,
+      subjectType: 'REFUND_REQUEST',
+      subjectId: existing.refundId,
+      schoolId,
+      studentId: existing.studentId,
+      reason,
+      amount: existing.amount,
+      refs: { paymentId: existing.paymentId, invoiceId: existing.invoiceId },
+      before: { status: existing.status },
+      after: { status: targetStatus },
+    }, context);
+
+    return {
+      now,
+      entityKey,
+      update: `SET ${setParts.join(', ')}`,
+      values: exprValues,
+      names: exprNames,
+      condition: '#v = :currentVersion AND #s = :expectedStatus',
+      auditPut,
+    };
+  }
+
+  private async applyTransition(
+    client: any,
+    context: RequestContext,
+    schoolId: string,
+    existing: RefundRequestEntity,
+    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn'>,
+    extraFields: Record<string, any> = {},
+    reason?: string,
+    alsoWrite: TransactItem[] = [],
+  ): Promise<RefundRequest> {
+    const t = this.transition(context, schoolId, existing, targetStatus, extraFields, reason);
     const updated = await this.dynamoDBClient.updateItemWithAudit<RefundRequestEntity>(
       client,
       context.tenantId,
-      entityKey,
-      `SET ${setParts.join(', ')}`,
-      exprValues,
-      '#v = :currentVersion AND #s = :expectedStatus',
-      exprNames,
-      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
-        action: `refund_request.${targetStatus}` as const,
-        subjectType: 'REFUND_REQUEST',
-        subjectId: existing.refundId,
-        schoolId,
-        studentId: existing.studentId,
-        reason,
-        amount: existing.amount,
-        refs: { paymentId: existing.paymentId, invoiceId: existing.invoiceId },
-        before: { status: existing.status },
-        after: { status: targetStatus },
-      }, context),
+      t.entityKey,
+      t.update,
+      t.values,
+      t.condition,
+      t.names,
+      t.auditPut,
       alsoWrite,
     );
 
@@ -577,9 +599,9 @@ export class RefundsService {
   /**
    * Closes a request by returning the money. The refund is made on the payment
    * itself (`PaymentsService.refund`), which reverses the payment, its invoice
-   * and the ledger in one transaction; if the operator already made that
-   * refund by hand, completing only records it. Refuses when the payment's
-   * completed refunds still do not cover the request.
+   * and the ledger, and closes the request, in one transaction. A refund already
+   * made for the request (while money rules are off, one made by hand too) is
+   * only recorded.
    */
   async complete(
     schoolId: string,
@@ -613,13 +635,25 @@ export class RefundsService {
     const alreadyClosed = counted
       ? fromPaisa(payment.refundRequestsClosedPaisa as number)
       : await this.completedAmountOnPayment(schoolId, existing.paymentId, refundId, context);
-    let refundedOnPayment = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
-    let refunded = subMoney(refundedOnPayment, alreadyClosed);
+    const closedPaisa = toPaisa(addMoney(alreadyClosed, existing.amount));
+    // #655 — while money rules are on, only a refund made for this request
+    // counts toward it. Otherwise (#1879) a refund the operator made by hand
+    // does too, less what other requests on the payment have already claimed.
+    const tiedOnly = await moneyRulesOn(context);
+    const madeFor = tiedOnly ? await this.madeForRequest(client, schoolId, refundId, context) : undefined;
+    const refundedFor = (refunds: PaymentEntity['refunds'] | Payment['refunds']) =>
+      tiedOnly
+        ? sumMoney(refunds ?? [], r => (r.status === 'completed' && madeFor!(r) ? r.amount : 0))
+        : subMoney(sumMoney(refunds ?? [], r => (r.status === 'completed' ? r.amount : 0)), alreadyClosed);
+
+    let refunded = refundedFor(payment.refunds);
     if (cmpMoney(refunded, existing.amount) < 0) {
       // #1879: completing makes the refund itself, so the operator does not have
-      // to know to refund the payment first. Same call, same one transaction
-      // (payment, invoice, ledger); a retry posts once because the key is fixed.
+      // to know to refund the payment first. The refund, the request's close and
+      // the payment's claim are one transaction; a retry posts once because the
+      // key is fixed.
       const shortfall = subMoney(existing.amount, refunded);
+      const done = this.transition(context, schoolId, existing, 'completed', { processedAt: new Date().toISOString() });
       const after = await this.paymentsService.refund(
         schoolId,
         existing.paymentId,
@@ -629,10 +663,35 @@ export class RefundsService {
           idempotencyKey: this.refundKeyFor(refundId),
         },
         context,
-        ...(existing.bills && cmpMoney(shortfall, existing.amount) === 0 ? [{ invoiceLegs: existing.bills }] : []),
+        {
+          ...(existing.bills && cmpMoney(shortfall, existing.amount) === 0 ? { invoiceLegs: existing.bills } : {}),
+          closes: {
+            refundRequestId: refundId,
+            closedPaisa,
+            ...(counted ? { closedBeforePaisa: payment.refundRequestsClosedPaisa as number } : {}),
+            writes: [
+              {
+                Update: {
+                  TableName: this.dynamoDBClient.getTableName(),
+                  Key: { tenantId: context.tenantId, entityKey: done.entityKey },
+                  UpdateExpression: done.update,
+                  ExpressionAttributeValues: done.values,
+                  ExpressionAttributeNames: done.names,
+                  ConditionExpression: done.condition,
+                },
+              },
+              done.auditPut,
+            ],
+          },
+        },
       );
-      refundedOnPayment = sumMoney(after.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
-      refunded = subMoney(refundedOnPayment, alreadyClosed);
+      const closed = await this.dynamoDBClient.getItem<RefundRequestEntity>(client, context.tenantId, done.entityKey, { consistentRead: true });
+      if (closed?.status === 'completed') {
+        this.logCompleted(context, schoolId, existing);
+        return refundRequestEntityToDto(closed);
+      }
+      // A replayed refund writes nothing, so the request is still open here.
+      refunded = refundedFor(after.refunds);
     }
     if (cmpMoney(refunded, existing.amount) < 0) {
       throw new BadRequestException({
@@ -643,7 +702,6 @@ export class RefundsService {
       });
     }
 
-    const closedPaisa = toPaisa(addMoney(alreadyClosed, existing.amount));
     const claimOnPayment: TransactItem = {
       Update: {
         TableName: this.dynamoDBClient.getTableName(),
@@ -663,13 +721,27 @@ export class RefundsService {
       processedAt: new Date().toISOString(),
     }, undefined, [claimOnPayment]);
 
+    this.logCompleted(context, schoolId, existing);
+
+    return result;
+  }
+
+  private logCompleted(context: RequestContext, schoolId: string, request: RefundRequestEntity): void {
     this.auditLogger.log(
       AuditAction.REFUND_COMPLETED,
       { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
-      { type: 'REFUND_REQUEST', id: refundId },
-      { schoolId, amount: existing.amount, paymentId: existing.paymentId },
+      { type: 'REFUND_REQUEST', id: request.refundId },
+      { schoolId, amount: request.amount, paymentId: request.paymentId },
     );
+  }
 
-    return result;
+  /** #655 — a refund made for this request: it names it, or it is the one completing made before refunds named one. */
+  private async madeForRequest(client: any, schoolId: string, refundId: string, context: RequestContext) {
+    const sentinel = await this.dynamoDBClient.getItem<RefundIdempotencySentinel>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.refundIdempotency(schoolId, this.refundKeyFor(refundId)),
+    );
+    return (r: { id: string; refundRequestId?: string }) => r.refundRequestId === refundId || r.id === sentinel?.refundId;
   }
 }

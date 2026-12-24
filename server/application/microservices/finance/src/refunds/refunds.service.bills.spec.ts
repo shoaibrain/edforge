@@ -143,7 +143,7 @@ describe('RefundsService.complete with several bills (#2363)', () => {
       'pay-1',
       expect.objectContaining({ amount: 500 }),
       expect.anything(),
-      { invoiceLegs: bills() },
+      { invoiceLegs: bills(), closes: expect.objectContaining({ refundRequestId: 'rf-1' }) },
     );
   });
 });
