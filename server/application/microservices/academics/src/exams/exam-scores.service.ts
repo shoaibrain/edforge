@@ -26,7 +26,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
-import { v5 as uuidv5 } from 'uuid';
+import { examScoreIdFor } from './exam-score-id';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, encodeKey, flaggedRefusal, gsiItemKey, queryEveryPage, queryMatches, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -55,6 +55,10 @@ import {
 } from '@aibrains/shared-types';
 import { examScoreEntityToDto } from '../common/mappers/exam-score.mapper';
 import { acceptsScoreWrites, isExamTombstoned } from './exam-state-machine';
+import { ScoreSheetsService, scoreSheetsOn, type ScoreSheetGate } from './score-sheets/score-sheets.service';
+import { markOf, scoreVersionConflict } from './score-sheets/score-sheet.rules';
+import type { ExamScoreHistoryEntity } from './score-sheets/score-sheet.entity';
+import type { ExamScoreSource } from '@aibrains/shared-types';
 
 /**
  * Validate P1.5b per-component marks against the course's component split.
@@ -101,8 +105,6 @@ function validateComponentScores(
   }
 }
 
-const EXAM_SCORE_ID_NAMESPACE = uuidv5('edforge:exam-score', uuidv5.URL);
-
 /** A mark for a student whose grade the exam does not cover is refused (an exam with no grade list covers every grade). */
 function assertEnrollmentsInExamGrades(exam: { gradeLevels?: string[] }, enrollments: Array<Pick<Enrollment, 'gradeLevel' | 'studentId'> | undefined>): void {
   const grades = exam.gradeLevels ?? [];
@@ -117,10 +119,7 @@ function assertEnrollmentsInExamGrades(exam: { gradeLevels?: string[] }, enrollm
   }
 }
 
-/** The id of the (examCourseId, enrollmentId) row written from B10 on. */
-export function examScoreIdFor(examId: string, examCourseId: string, enrollmentId: string): string {
-  return uuidv5(`${examId}#${examCourseId}#${enrollmentId}`, EXAM_SCORE_ID_NAMESPACE);
-}
+export { examScoreIdFor };
 
 const isLive = (row: ExamScore): boolean => row.isActive !== false;
 const LIVE_FILTER = '(attribute_not_exists(isActive) OR isActive = :live)';
@@ -143,7 +142,20 @@ interface ScoreFields {
   componentScores?: Record<string, number>;
   notTaking?: boolean;
   correlationId?: string;
+  /** #2380 — written while acadScoreSheets is on. */
+  source?: ExamScoreSource;
 }
+
+/** #2380 — a version-conditioned write that failed: a concurrent edit or create. */
+function conditionFailed(err: unknown): boolean {
+  const e = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> } | null;
+  return e?.name === 'ConditionalCheckFailedException' || !!e?.CancellationReasons?.some((r) => r?.Code === 'ConditionalCheckFailed');
+}
+
+const versionRequired = (): BadRequestException => new BadRequestException({
+  code: 'SCORE_EXPECTED_VERSION_REQUIRED',
+  message: 'Send the version of the mark you read (expectedVersion)',
+});
 
 @Injectable()
 export class ExamScoresService {
@@ -153,7 +165,13 @@ export class ExamScoresService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
     private readonly dataScope: DataScopeService,
+    private readonly sheets?: ScoreSheetsService,
   ) {}
+
+  /** #2380 — whether score sheets gate this tenant's writes. */
+  private async sheetsOn(context: RequestContext): Promise<boolean> {
+    return !!this.sheets && (await scoreSheetsOn(context.tenantId));
+  }
 
   // ============================================================================
   // SINGLE SCORE WRITE (upsert)
@@ -205,8 +223,17 @@ export class ExamScoresService {
     const fields: ScoreFields = { rawScore, componentScores, notTaking, correlationId: dto.correlationId };
     const rows = await this.pairRows(client, context.tenantId, schoolId, examId, dto.examCourseId, dto.enrollmentId);
     const current = newestExamScore(rows.filter(isLive));
+    const sheetsOn = await this.sheetsOn(context);
+    if (sheetsOn) {
+      // The writer names the version read; none means it saw no mark.
+      const ownRetry = !!current && !!dto.correlationId && current.correlationId === dto.correlationId;
+      if (!ownRetry && current?.version !== dto.expectedVersion) throw scoreVersionConflict(current, dto.expectedVersion);
+      const gate = await this.sheets!.gate(client, context, schoolId, exam, [examCourse]);
+      gate.assertWritable(examCourse, studentId, current ? markOf(current) : undefined, { rawScore, componentScores, notTaking, isActive: true });
+      fields.source = dto.source ?? 'typed';
+    }
     if (current) {
-      const updated = await this.applyUpdate(client, context, current, fields, false);
+      const updated = await this.applyUpdate(client, context, current, fields, false, sheetsOn);
       this.publishUpdated(context, updated, ['rawScore', 'componentScores', 'notTaking']);
       return examScoreEntityToDto(updated);
     }
@@ -231,6 +258,7 @@ export class ExamScoresService {
         enteredBy: context.userId,
         enteredAt: now,
         correlationId: dto.correlationId,
+        ...(fields.source && { source: fields.source }),
         isActive: true,
         createdAt: now,
         createdBy: context.userId,
@@ -241,13 +269,22 @@ export class ExamScoresService {
     );
 
     try {
-      await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+      if (sheetsOn) {
+        await this.dynamoDBClient.transactWrite(client, [
+          { Put: { TableName: this.dynamoDBClient.getTableName(), Item: { ...entity } as Record<string, unknown>, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+          this.sheets!.historyItem(context, entity, 'recorded', now),
+        ]);
+      } else {
+        await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+      }
     } catch (err) {
-      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      if (sheetsOn ? !conditionFailed(err) : (err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
       // A concurrent create won, or a deleted row holds the id: update that row instead.
       const holder = await this.dynamoDBClient.getItem<ExamScore>(client, context.tenantId, entity.entityKey, true);
       if (!holder) throw err;
-      const updated = await this.applyUpdate(client, context, holder, fields, !isLive(holder));
+      // #2380 — with sheets on, a mark someone else just entered is never overwritten.
+      if (sheetsOn && isLive(holder)) throw scoreVersionConflict(holder, dto.expectedVersion);
+      const updated = await this.applyUpdate(client, context, holder, fields, !isLive(holder), sheetsOn);
       this.publishUpdated(context, updated, ['rawScore', 'componentScores', 'notTaking']);
       return examScoreEntityToDto(updated);
     }
@@ -354,7 +391,7 @@ export class ExamScoresService {
   ): Promise<ExamScoreResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.liveScore(client, context, schoolId, examId, examScoreId);
-    await this.writableExam(client, context, schoolId, examId, 'update scores');
+    const exam = await this.writableExam(client, context, schoolId, examId, 'update scores');
 
     // Entering marks on a not-taking score takes it back.
     const notTaking = dto.notTaking ?? (dto.rawScore !== undefined ? false : existing.notTaking === true);
@@ -381,7 +418,19 @@ export class ExamScoresService {
     const visible = await this.visibility(client, context, schoolId, examId);
     if (visible && !visible(existing)) throw outOfScope();
 
-    const updated = await this.applyUpdate(client, context, existing, { rawScore, componentScores, notTaking }, false);
+    const fields: ScoreFields = { rawScore, componentScores, notTaking };
+    const sheetsOn = await this.sheetsOn(context);
+    if (sheetsOn) {
+      if (dto.expectedVersion === undefined) throw versionRequired();
+      if (dto.expectedVersion !== existing.version) throw scoreVersionConflict(existing, dto.expectedVersion);
+      if (examCourse) {
+        const gate = await this.sheets!.gate(client, context, schoolId, exam, [examCourse]);
+        gate.assertWritable(examCourse, existing.studentId, markOf(existing), { rawScore, componentScores, notTaking, isActive: true });
+      }
+      fields.source = 'typed';
+    }
+
+    const updated = await this.applyUpdate(client, context, existing, fields, false, sheetsOn);
     this.publishUpdated(context, updated, Object.keys(dto));
     return examScoreEntityToDto(updated);
   }
@@ -395,21 +444,41 @@ export class ExamScoresService {
     examScoreId: string,
     schoolId: string,
     context: RequestContext,
+    expectedVersion?: number,
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.liveScore(client, context, schoolId, examId, examScoreId);
     if (existing.status === 'locked') throw this.scoreLocked(examScoreId);
-    await this.writableExam(client, context, schoolId, examId, 'delete scores');
+    const exam = await this.writableExam(client, context, schoolId, examId, 'delete scores');
     const visible = await this.visibility(client, context, schoolId, examId);
     if (visible && !visible(existing)) throw outOfScope();
 
     const now = new Date().toISOString();
+    const update = 'SET isActive = :false, deletedAt = :now, deletedBy = :by, updatedAt = :now, updatedBy = :by, version = version + :inc';
+    const values = { ':false': false, ':now': now, ':by': context.userId, ':inc': 1, ':currentVersion': existing.version };
+    if (await this.sheetsOn(context)) {
+      if (expectedVersion === undefined) throw versionRequired();
+      if (expectedVersion !== existing.version) throw scoreVersionConflict(existing, expectedVersion);
+      const examCourse = await this.dynamoDBClient.getItem<ExamCourse>(client, context.tenantId, EntityKeyBuilder.examCourse(examId, existing.examCourseId));
+      if (examCourse) (await this.sheets!.gate(client, context, schoolId, exam, [examCourse])).assertWritable(examCourse, existing.studentId, markOf(existing), null);
+      try {
+        await this.dynamoDBClient.transactWrite(client, [
+          { Update: { TableName: this.dynamoDBClient.getTableName(), Key: { tenantId: context.tenantId, entityKey: existing.entityKey }, UpdateExpression: update, ExpressionAttributeValues: values, ConditionExpression: 'version = :currentVersion' } },
+          this.sheets!.historyItem(context, { ...existing, isActive: false, version: existing.version + 1 }, 'deleted', now),
+        ]);
+      } catch (err) {
+        if (!conditionFailed(err)) throw err;
+        throw scoreVersionConflict(await this.dynamoDBClient.getItem<ExamScore>(client, context.tenantId, existing.entityKey, true) ?? undefined, expectedVersion);
+      }
+      this.publishUpdated(context, existing, ['isActive']);
+      return;
+    }
     await this.dynamoDBClient.updateItem<ExamScore>(
       client,
       context.tenantId,
       existing.entityKey,
-      'SET isActive = :false, deletedAt = :now, deletedBy = :by, updatedAt = :now, updatedBy = :by, version = version + :inc',
-      { ':false': false, ':now': now, ':by': context.userId, ':inc': 1, ':currentVersion': existing.version },
+      update,
+      values,
       'version = :currentVersion',
     );
     this.publishUpdated(context, existing, ['isActive']);
@@ -505,6 +574,48 @@ export class ExamScoresService {
     }
     const byId = new Map(allRows.map((row) => [row.examScoreId, row]));
 
+    // #2380 — with score sheets on: every mark names the version read, every
+    // sheet it touches is entering, and each write keeps a history row.
+    const sheetsOn = await this.sheetsOn(context);
+    if (sheetsOn) {
+      const conflicts = dto.scores.flatMap((s) => {
+        const live = liveByPair.get(pairKey(s.examCourseId, s.enrollmentId));
+        const ownRetry = !!live && live.correlationId === dto.correlationId;
+        return !ownRetry && live?.version !== s.expectedVersion ? [{ s, live }] : [];
+      });
+      if (conflicts.length > 0) {
+        const first = scoreVersionConflict(conflicts[0].live, conflicts[0].s.expectedVersion).getResponse() as Record<string, unknown>;
+        throw new ConflictException({
+          ...first,
+          message: `${conflicts.length} mark(s) were changed by someone else after you read them; reload the sheet`,
+          meta: {
+            ...(first.meta as Record<string, unknown>),
+            conflicts: conflicts.slice(0, 50).map(({ s, live }) => ({
+              examCourseId: s.examCourseId,
+              enrollmentId: s.enrollmentId,
+              expectedVersion: s.expectedVersion ?? null,
+              currentVersion: live?.version ?? null,
+              updatedBy: live?.updatedBy ?? null,
+              updatedAt: live?.updatedAt ?? null,
+            })),
+          },
+        });
+      }
+      const gate: ScoreSheetGate = await this.sheets!.gate(client, context, schoolId, exam, examCourses);
+      for (const s of dto.scores) {
+        const live = liveByPair.get(pairKey(s.examCourseId, s.enrollmentId));
+        const notTaking = s.notTaking === true;
+        gate.assertWritable(
+          examCourseById.get(s.examCourseId)!,
+          enrollments.get(s.enrollmentId)?.studentId ?? live?.studentId ?? 'unknown',
+          live ? markOf(live) : undefined,
+          { rawScore: notTaking ? 0 : s.rawScore ?? 0, componentScores: notTaking ? undefined : s.componentScores, notTaking, isActive: true },
+        );
+      }
+    }
+    // A history row per mark halves what fits in one transaction.
+    const chunkSize = sheetsOn ? EXAM_SCORE_BULK_CHUNK_SIZE / 2 : EXAM_SCORE_BULK_CHUNK_SIZE;
+
     const now = new Date().toISOString();
     const tableName = this.dynamoDBClient.getTableName();
     const chunks: BulkExamScoreResponseDto['chunks'] = [];
@@ -512,26 +623,30 @@ export class ExamScoresService {
     let totalUpdated = 0;
     let totalFailed = 0;
 
-    for (let i = 0; i < dto.scores.length; i += EXAM_SCORE_BULK_CHUNK_SIZE) {
-      const chunkScores = dto.scores.slice(i, i + EXAM_SCORE_BULK_CHUNK_SIZE);
-      const chunkIndex = i / EXAM_SCORE_BULK_CHUNK_SIZE;
+    for (let i = 0; i < dto.scores.length; i += chunkSize) {
+      const chunkScores = dto.scores.slice(i, i + chunkSize);
+      const chunkIndex = i / chunkSize;
       let created = 0;
       let updated = 0;
 
-      const transactItems = chunkScores.map(s => {
+      const transactItems = chunkScores.flatMap(s => {
         const notTaking = s.notTaking === true;
         const fields: ScoreFields = {
           rawScore: notTaking ? 0 : s.rawScore ?? 0,
           componentScores: notTaking ? undefined : s.componentScores,
           notTaking,
           correlationId: dto.correlationId,
+          ...(sheetsOn && { source: dto.source ?? 'typed' }),
         };
         const deterministicId = examScoreIdFor(examId, s.examCourseId, s.enrollmentId);
         const target = liveByPair.get(pairKey(s.examCourseId, s.enrollmentId)) ?? byId.get(deterministicId);
         if (target) {
           if (target.status === 'locked') throw this.scoreLocked(target.examScoreId);
           updated++;
-          return { Update: { TableName: tableName, ...this.updateInput(context, target, fields, !isLive(target), now) } };
+          const update = { Update: { TableName: tableName, ...this.updateInput(context, target, fields, !isLive(target), now) } };
+          if (!sheetsOn) return [update];
+          const after = this.afterUpdate(context, target, fields, !isLive(target), now);
+          return [update, this.sheets!.historyItem(context, after, historyAction(target, after), now)];
         }
         created++;
         const entity = createExamScoreEntity(
@@ -552,6 +667,7 @@ export class ExamScoresService {
             enteredBy: context.userId,
             enteredAt: now,
             correlationId: dto.correlationId,
+            ...(fields.source && { source: fields.source }),
             isActive: true,
             createdAt: now,
             createdBy: context.userId,
@@ -560,13 +676,14 @@ export class ExamScoresService {
             version: 1,
           },
         );
-        return {
+        const put = {
           Put: {
             TableName: tableName,
             Item: { ...entity } as Record<string, unknown>,
             ConditionExpression: 'attribute_not_exists(entityKey)',
           },
         };
+        return sheetsOn ? [put, this.sheets!.historyItem(context, entity, 'recorded', now)] : [put];
       });
 
       try {
@@ -742,6 +859,10 @@ export class ExamScoresService {
       set.push('correlationId = :correlationId');
       values[':correlationId'] = fields.correlationId;
     }
+    if (fields.source) {
+      set.push('#source = :source');
+      values[':source'] = fields.source;
+    }
     if (revive) {
       set.push('isActive = :live', 'enteredBy = :by', 'enteredAt = :now');
       values[':live'] = true;
@@ -752,7 +873,31 @@ export class ExamScoresService {
       UpdateExpression: `SET ${set.join(', ')}${remove.length ? ` REMOVE ${remove.join(', ')}` : ''}`,
       ConditionExpression: 'version = :currentVersion',
       ExpressionAttributeValues: values,
+      ...(fields.source && { ExpressionAttributeNames: { '#source': 'source' } }),
     };
+  }
+
+  /** #2380 — the row as an update leaves it, for its history row. */
+  private afterUpdate(context: RequestContext, row: ExamScore, fields: ScoreFields, revive: boolean, now: string): ExamScore {
+    const after: ExamScore = {
+      ...row,
+      rawScore: fields.rawScore,
+      componentScores: fields.componentScores,
+      notTaking: fields.notTaking ? true : undefined,
+      ...(fields.correlationId && { correlationId: fields.correlationId }),
+      ...(fields.source && { source: fields.source }),
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: row.version + 1,
+    };
+    if (!fields.componentScores) delete after.componentScores;
+    if (!fields.notTaking) delete after.notTaking;
+    if (revive) {
+      Object.assign(after, { isActive: true, enteredBy: context.userId, enteredAt: now });
+      delete after.deletedAt;
+      delete after.deletedBy;
+    }
+    return after;
   }
 
   private async applyUpdate(
@@ -761,9 +906,26 @@ export class ExamScoresService {
     row: ExamScore,
     fields: ScoreFields,
     revive: boolean,
+    withHistory = false,
   ): Promise<ExamScore> {
     if (row.status === 'locked') throw this.scoreLocked(row.examScoreId);
-    const input = this.updateInput(context, row, fields, revive, new Date().toISOString());
+    const now = new Date().toISOString();
+    const input = this.updateInput(context, row, fields, revive, now);
+    if (withHistory) {
+      // #2380 — the change and its history row commit together; a lost race is a 409, never an overwrite.
+      const after = this.afterUpdate(context, row, fields, revive, now);
+      try {
+        await this.dynamoDBClient.transactWrite(client, [
+          { Update: { TableName: this.dynamoDBClient.getTableName(), ...input } },
+          this.sheets!.historyItem(context, after, historyAction(row, after), now),
+        ]);
+      } catch (err) {
+        if (!conditionFailed(err)) throw err;
+        const current = await this.dynamoDBClient.getItem<ExamScore>(client, context.tenantId, row.entityKey, true);
+        throw scoreVersionConflict(current ?? undefined, row.version);
+      }
+      return after;
+    }
     return this.dynamoDBClient.updateItem<ExamScore>(
       client,
       context.tenantId,
@@ -831,4 +993,8 @@ export class ExamScoresService {
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
   }
+}
+
+function historyAction(before: ExamScore, after: ExamScore): ExamScoreHistoryEntity['action'] {
+  return before.isActive === false && after.isActive !== false ? 'restored' : 'updated';
 }

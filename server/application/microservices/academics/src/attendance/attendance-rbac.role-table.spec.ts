@@ -56,6 +56,8 @@ const EXPECTED = {
     'GET trend getAttendanceTrend': STAFF_AGGREGATE,
     'GET alerts getAttendanceAlerts': STAFF_AGGREGATE,
     'GET chronic getChronicAbsence': STAFF_AGGREGATE,
+    // #2393: the gate is students:view; the service then allows only Counselor and Principal (follow-ups.spec).
+    'GET follow-ups getFollowUps': 'TenantAdmin,Principal,VicePrincipal,Teacher,Accountant,Staff,Counselor,Nurse,Parent,Student',
     'GET student-trends getStudentTrends': READ,
     'PATCH :date/:studentId updateAttendance': WRITE,
   },

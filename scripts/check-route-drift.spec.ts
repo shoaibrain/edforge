@@ -144,8 +144,7 @@ describe('(5) checkExemptGates', () => {
   it('holds for the real exempt list', () => {
     const read = (f: string) => fs.readFileSync(path.join(REPO, f), 'utf8');
     const live = [
-      ...['/messages/guardians/absence', '/messages/guardians/absence/template', '/messages/guardians/absence/{sendId}', '/messages/consents']
-        .map((p) => ({ sourceFile: 'server/application/microservices/academics/src/messaging/guardian-messages.controller.ts', service: 'academics', method: 'GET', path: p })),
+      { sourceFile: 'server/application/microservices/identity/src/auth/auth.controller.ts', service: 'identity', method: 'GET', path: '/auth/health' },
     ];
     expect(checkExemptGates(live, undefined, read)).toEqual([]);
   });

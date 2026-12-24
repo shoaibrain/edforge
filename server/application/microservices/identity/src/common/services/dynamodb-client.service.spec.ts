@@ -31,6 +31,7 @@ describe('DynamoDBClientService — cross-tenant AccessDenied → 403 (R1.1/AUD.
     ['updateItem', (c) => svc.updateItem(c, 'tenant-b', 'USER#1', 'SET #x = :x', { ':x': 1 })],
     ['deleteItem', (c) => svc.deleteItem(c, 'tenant-b', 'USER#1')],
     ['batchGetItems', (c) => svc.batchGetItems(c, [{ tenantId: 'tenant-b', entityKey: 'USER#1' }])],
+    ['batchGetItemsReportingUnread', (c) => svc.batchGetItemsReportingUnread(c, [{ tenantId: 'tenant-b', entityKey: 'USER#1' }])],
     ['batchWriteItems', (c) => svc.batchWriteItems(c, [{ PutRequest: { Item: { tenantId: 'tenant-b', entityKey: 'USER#1' } } }])],
     ['transactWrite', (c) => svc.transactWrite(c, [{ Delete: { TableName: 't', Key: { tenantId: 'tenant-b', entityKey: 'USER#1' } } }])],
   ];
@@ -112,5 +113,49 @@ describe('DynamoDBClientService.queryGSI key conditions', () => {
       ExpressionAttributeValues: { ':pkValue': 'SCHOOL#s', ':skValue': 'LEAVE#2026-11-30~' },
       ScanIndexForward: false,
     });
+  });
+});
+
+describe('DynamoDBClientService.batchGetItemsReportingUnread', () => {
+  const svc = new DynamoDBClientService();
+  const key = (n: number) => ({ tenantId: 't', entityKey: `STAFF#${n}` });
+  // jest.setup.js mocks the commands as { type, params }.
+  const table = (cmd: any) => Object.keys(cmd.params.RequestItems)[0];
+
+  beforeEach(() => jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => { fn(); return 0 as any; }) as any));
+  afterEach(() => jest.restoreAllMocks());
+
+  it('retries the keys left unprocessed until every row is read', async () => {
+    const send = jest.fn()
+      .mockImplementationOnce(async (cmd: any) => ({ Responses: { [table(cmd)]: [key(1)] }, UnprocessedKeys: { [table(cmd)]: { Keys: [key(2)] } } }))
+      .mockImplementationOnce(async (cmd: any) => {
+        expect(cmd.params.RequestItems[table(cmd)].Keys).toEqual([key(2)]);
+        return { Responses: { [table(cmd)]: [key(2)] } };
+      });
+    const out = await svc.batchGetItemsReportingUnread({ send } as any, [key(1), key(2)]);
+    expect(out).toEqual({ items: [key(1), key(2)], unread: [] });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the keys still unread after the last retry instead of dropping them', async () => {
+    const send = jest.fn(async (cmd: any) => ({ Responses: { [table(cmd)]: [] }, UnprocessedKeys: { [table(cmd)]: { Keys: [key(3)] } } }));
+    const out = await svc.batchGetItemsReportingUnread({ send } as any, [key(3)], 2);
+    expect(out).toEqual({ items: [], unread: [key(3)] });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('asks for at most 100 keys at a time', async () => {
+    const send = jest.fn(async (cmd: any) => ({ Responses: { [table(cmd)]: cmd.params.RequestItems[table(cmd)].Keys } }));
+    const keys = Array.from({ length: 150 }, (_, i) => key(i));
+    const out = await svc.batchGetItemsReportingUnread({ send } as any, keys);
+    expect(send.mock.calls.map(([c]: any) => c.params.RequestItems[table(c)].Keys.length)).toEqual([100, 50]);
+    expect(out.items).toHaveLength(150);
+    expect(out.unread).toEqual([]);
+  });
+
+  it('makes no call for no keys', async () => {
+    const send = jest.fn();
+    expect(await svc.batchGetItemsReportingUnread({ send } as any, [])).toEqual({ items: [], unread: [] });
+    expect(send).not.toHaveBeenCalled();
   });
 });

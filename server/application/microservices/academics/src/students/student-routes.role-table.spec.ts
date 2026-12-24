@@ -52,11 +52,12 @@ async function withCodes(h: AccessHarness, route: Parameters<typeof roleTable>[1
 }
 
 describe('S5/S6 student routes: role tables (ACAD-REVIEW-56)', () => {
-  it('GET /academics/students/duplicate-candidates needs students:create: TenantAdmin and Principal', async () => {
+  it('GET /academics/students/duplicate-candidates needs students:edit: TenantAdmin, Principal and VicePrincipal', async () => {
     const out = await roleTable(createAccessHarness({ service: 'academics' }), {
       controller: StudentsController, handler: StudentsController.prototype.listDuplicateCandidates, query: { schoolId: SCHOOL },
     }, async () => undefined);
-    expect(allowed(out)).toEqual(leaders);
+    expect(allowed(out)).toEqual(['Principal', 'TenantAdmin', 'VicePrincipal']);
+    expect(out.Teacher).toBe(403);
   });
 
   it.each([

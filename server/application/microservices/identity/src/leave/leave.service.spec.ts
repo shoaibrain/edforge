@@ -15,7 +15,7 @@
  *   - LeaveCancelled event published with cancelledBy + reason
  */
 
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { LeaveService } from './leave.service';
 import type { Leave } from '../common/entities/leave.entity';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -128,6 +128,60 @@ describe('LeaveService.cancelLeaveRequest — C0.b.1', () => {
   });
 });
 
+describe('LeaveService.cancelLeaveRequest — a staff member withdrawing their own leave (#2374)', () => {
+  const conditionFailed = () => Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+
+  it('holds the write to the leave still being pending', async () => {
+    const updateItem = jest.fn().mockResolvedValue(makeLeave({ status: 'cancelled' } as Partial<Leave>));
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave({ status: 'pending' })), updateItem });
+    await svc.cancelLeaveRequest('s', 'l', 'plans changed', ctx, { onlyPending: true });
+    const [, , , , values, condition, names] = updateItem.mock.calls[0];
+    expect(condition).toBe('#status = :pending');
+    expect(values[':pending']).toBe('pending');
+    expect(names['#status']).toBe('status');
+  });
+
+  it('refuses with LEAVE_SELF_DECIDED when the leave is approved between the guard and the update', async () => {
+    const stored = makeLeave({ status: 'pending' });
+    const getItem = jest.fn().mockImplementation(async () => ({ ...stored }));
+    // The principal approves after the service read it as pending; DynamoDB then refuses the conditional write.
+    const updateItem = jest.fn().mockImplementation(async (_c, _t, _k, _e, values: Record<string, unknown>, condition?: string) => {
+      stored.status = 'approved' as Leave['status'];
+      if (condition === '#status = :pending' && stored.status !== values[':pending']) throw conditionFailed();
+      return { ...stored, status: 'cancelled' };
+    });
+    const { svc, publishEvent } = buildService({ getItem, updateItem });
+
+    const err = await svc.cancelLeaveRequest('s', 'l', 'plans changed', ctx, { onlyPending: true }).catch((e) => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toMatchObject({ code: 'LEAVE_SELF_DECIDED' });
+    expect(stored.status).toBe('approved');
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it('refuses an already approved leave before writing', async () => {
+    const updateItem = jest.fn();
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave({ status: 'approved' })), updateItem });
+    const err = await svc.cancelLeaveRequest('s', 'l', 'plans changed', ctx, { onlyPending: true }).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'LEAVE_SELF_DECIDED' });
+    expect(updateItem).not.toHaveBeenCalled();
+  });
+
+  it('leaves the principal and tenant admin path unconditional, so they still cancel approved leave', async () => {
+    const updateItem = jest.fn().mockResolvedValue(makeLeave({ status: 'cancelled' } as Partial<Leave>));
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave({ status: 'approved' })), updateItem });
+    await svc.cancelLeaveRequest('s', 'l', 'cleanup', ctx);
+    expect(updateItem.mock.calls[0][5]).toBeUndefined();
+    expect(updateItem.mock.calls[0][4][':pending']).toBeUndefined();
+  });
+
+  it('passes other write errors through', async () => {
+    const boom = Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave()), updateItem: jest.fn().mockRejectedValue(boom) });
+    await expect(svc.cancelLeaveRequest('s', 'l', 'x', ctx, { onlyPending: true })).rejects.toBe(boom);
+  });
+});
+
 describe('LeaveService.listSchoolLeave', () => {
   const page = (items: Partial<Leave>[], next?: Record<string, string>) => ({
     items: items.map((i) => makeLeave(i)),
@@ -212,5 +266,37 @@ describe('LeaveService.schoolLeaveCounts (R4B-9)', () => {
     expect(queryGSI.mock.calls[0][6]).toEqual(expect.objectContaining({ ':status': 'approved' }));
     expect(r).toEqual({ items: [{ date: '2026-11-16', count: 1 }, { date: '2026-11-17', count: 2 }], truncated: false });
     expect(JSON.stringify(r)).not.toMatch(/Anita|Bikash|s1|s2/);
+  });
+});
+
+describe('LeaveService.createLeaveRequest — a staff member asking for their own leave (#2374)', () => {
+  it('lands as pending with no decision, whatever else the body carries', async () => {
+    const { CreateLeaveRequestDtoZ } = await import('./leave.controller');
+    const body = (CreateLeaveRequestDtoZ as any).schema.parse({
+      leaveType: 'sick',
+      startDate: '2026-08-03',
+      endDate: '2026-08-03',
+      status: 'approved',
+      approvedBy: 'teacher-1',
+      approvedAt: '2026-08-01T00:00:00Z',
+      staffId: 'someone-else',
+    });
+    expect(body).not.toHaveProperty('status');
+    expect(body).not.toHaveProperty('approvedBy');
+    expect(body).not.toHaveProperty('staffId');
+
+    const putItem = jest.fn().mockResolvedValue(undefined);
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue({ staffId: 's', firstName: 'A', lastSurname: 'B', primarySchoolId: 'sch' }),
+      putItem,
+    } as any;
+    const svc = new LeaveService(ddb, { publishEvent: jest.fn().mockResolvedValue(undefined) } as any);
+    const res = await svc.createLeaveRequest('s', { ...body, status: 'approved', approvedBy: 'teacher-1' } as any, { ...ctx, userId: 'teacher-1', globalRole: 'TenantUser' } as RequestContext);
+
+    expect(res).toMatchObject({ staffId: 's', status: 'pending', schoolId: 'sch' });
+    expect(res.approvedBy).toBeUndefined();
+    expect(putItem.mock.calls[0][1]).toMatchObject({ staffId: 's', status: 'pending', createdBy: 'teacher-1' });
+    expect(putItem.mock.calls[0][1].approvedBy).toBeUndefined();
   });
 });

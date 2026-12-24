@@ -71,13 +71,6 @@ export const EXEMPT_PATH_GATES: Record<string, string> = {
   // Container-liveness probe (AuthController @Get('health')); no client calls
   // it and it returns no tenant data.
   '/auth/health': 'accepted: liveness probe, returns no data',
-
-  // #1628 out-of-V1: texting guardians of absent students stays unshown. The
-  // guard 404s every route on the controller unless acadAbsenceTexts is on.
-  '/messages/guardians/absence': 'AbsenceTextsFlagGuard',
-  '/messages/guardians/absence/template': 'AbsenceTextsFlagGuard',
-  '/messages/guardians/absence/{sendId}': 'AbsenceTextsFlagGuard',
-  '/messages/consents': 'AbsenceTextsFlagGuard',
 };
 const EXEMPT_PATHS = new Set<string>(Object.keys(EXEMPT_PATH_GATES));
 

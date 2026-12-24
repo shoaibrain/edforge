@@ -110,6 +110,36 @@ const SCHOOL_EXISTS_CACHE_MAX_SIZE = 10_000;
  */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+
+const BODYLESS_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
+
+/**
+ * The school named by the route, the query and (except on a read) the body.
+ * A read's handler takes the school from the route or the query, so the body
+ * never names it. Sources that disagree are refused.
+ */
+function consistentSchoolId(
+  request: { method?: string; params?: Record<string, unknown>; query?: Record<string, unknown>; body?: Record<string, unknown> },
+  schoolIdParam: string,
+): string | undefined {
+  const raw = [
+    request.params?.[schoolIdParam],
+    request.query?.[schoolIdParam],
+    ...(BODYLESS_METHODS.has(String(request.method ?? '').toUpperCase()) ? [] : [request.body?.[schoolIdParam]]),
+  ];
+  const distinct = new Set<string>();
+  for (const value of raw) {
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string') {
+      throw new BadRequestException({ code: 'INVALID_SCHOOL_ID', message: `Invalid ${schoolIdParam}: expected a single string value.` });
+    }
+    distinct.add(value);
+  }
+  if (distinct.size > 1) {
+    throw new BadRequestException({ code: 'SCHOOL_ID_MISMATCH', message: `Conflicting ${schoolIdParam} values across request path, query, and body.` });
+  }
+  return distinct.size === 1 ? [...distinct][0] : undefined;
+}
 @Injectable()
 export class PermissionGuard implements CanActivate {
   private readonly logger = new Logger(PermissionGuard.name);
@@ -136,10 +166,7 @@ export class PermissionGuard implements CanActivate {
     if (!user) throw new ForbiddenException('Authentication required');
 
     const schoolIdParam = permission.schoolIdParam || 'schoolId';
-    const schoolId =
-      request.params?.[schoolIdParam] ||
-      request.query?.[schoolIdParam] ||
-      request.body?.[schoolIdParam];
+    const schoolId = consistentSchoolId(request, schoolIdParam);
 
     // TenantAdmin bypasses the RBAC/ABAC check but NOT the school-existence
     // check below. The existence check is a separate contract: "the URL must

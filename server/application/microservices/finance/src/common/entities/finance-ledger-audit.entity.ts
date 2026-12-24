@@ -32,7 +32,7 @@ export const pickAuditFields = (source: object, keys: string[]): Record<string, 
 export function createLedgerAuditEntity(
   tenantId: string,
   input: LedgerAuditInput,
-  context: Pick<RequestContext, 'userId' | 'role' | 'schoolRole' | 'correlationId'>,
+  context: Pick<RequestContext, 'userId' | 'role' | 'schoolRole' | 'correlationId' | 'noSecondPerson'>,
   now: string = new Date().toISOString(),
 ): LedgerAuditEntity {
   const correlationId = context.correlationId ?? getLogContext()?.correlationId;
@@ -47,7 +47,7 @@ export function buildAuditPut(
   tableName: string,
   tenantId: string,
   input: LedgerAuditInput,
-  context: Pick<RequestContext, 'userId' | 'role' | 'schoolRole' | 'correlationId'>,
+  context: Pick<RequestContext, 'userId' | 'role' | 'schoolRole' | 'correlationId' | 'noSecondPerson'>,
 ): { Put: { TableName: string; Item: LedgerAuditEntity; ConditionExpression: string } } {
   return {
     Put: {
