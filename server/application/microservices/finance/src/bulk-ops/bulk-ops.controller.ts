@@ -107,7 +107,8 @@ export class BulkOpsController {
           job.schoolId,
           context,
         );
-        allowed = result?.allowed === true;
+        // Every job is started from a finance-staff-only route, so reading one needs that role too.
+        allowed = result?.allowed === true && !!(await this.identityClient.getFinanceStaffRole(job.schoolId, context));
       } catch (err) {
         // Fail-closed on transport failure — same 404 as a deny. Log
         // for ops visibility (the only difference between a deny and a

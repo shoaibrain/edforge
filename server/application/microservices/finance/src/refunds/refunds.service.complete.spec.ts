@@ -39,7 +39,7 @@ function build(opts: { requestStatus?: string; payment?: Record<string, unknown>
     transactWrite: jest.fn(),
   };
   const payments = { refund: jest.fn(async () => opts.afterRefund ?? { refunds: [] }) };
-  return { service: new RefundsService(dynamoDBClient as any, payments as any), dynamoDBClient, payments };
+  return { service: new RefundsService(dynamoDBClient as any, payments as any, {} as any), dynamoDBClient, payments };
 }
 
 const refund = (amount: number, status = 'completed') => ({ id: `r-${amount}`, amount, status });

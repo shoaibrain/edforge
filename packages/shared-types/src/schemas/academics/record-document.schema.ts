@@ -1,7 +1,7 @@
 /**
- * #1847 (D6) — staff and school documents: appointment letters, ID and
- * qualification copies, licences, the school's registration, tax
- * registration and agreements. Same storage, scan and audit as student
+ * #1847 (D6) — staff, school and vehicle documents: appointment letters, ID
+ * and qualification copies, licences, the school's registration, tax
+ * registration and agreements, a vehicle's inspection, insurance and permit. Same storage, scan and audit as student
  * documents; who may add and read each kind is the D0 catalog. A kind marked
  * `expires` may carry an expiry date, and the school's admins see what
  * expires soon (`GET /academics/school-documents/expiring`).
@@ -13,7 +13,7 @@ import {
   type DocumentOwnerType, type DocumentTypeId,
 } from './document-catalog.schema';
 
-export const RECORD_DOCUMENT_OWNER_TYPES = ['staff', 'school'] as const;
+export const RECORD_DOCUMENT_OWNER_TYPES = ['staff', 'school', 'vehicle'] as const;
 export type RecordDocumentOwnerType = (typeof RECORD_DOCUMENT_OWNER_TYPES)[number];
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
@@ -40,12 +40,16 @@ export function addRecordDocumentSchemaFor(ownerType: Extract<DocumentOwnerType,
 }
 export const addStaffDocumentSchema = addRecordDocumentSchemaFor('staff');
 export const addSchoolDocumentSchema = addRecordDocumentSchemaFor('school');
-export type AddRecordDocumentDto = z.infer<typeof addStaffDocumentSchema> | z.infer<typeof addSchoolDocumentSchema>;
+export const addVehicleDocumentSchema = addRecordDocumentSchemaFor('vehicle');
+export type AddRecordDocumentDto =
+  | z.infer<typeof addStaffDocumentSchema>
+  | z.infer<typeof addSchoolDocumentSchema>
+  | z.infer<typeof addVehicleDocumentSchema>;
 
 export const recordDocumentResponseSchema = z.object({
   documentId: z.string().uuid(),
   ownerType: z.enum(RECORD_DOCUMENT_OWNER_TYPES),
-  /** The staff id, or the school id for a school document. */
+  /** The staff id, the vehicle id, or the school id for a school document. */
   ownerId: z.string(),
   schoolId: z.string().uuid(),
   documentType: z.string(),
@@ -73,8 +77,12 @@ export type AddRecordDocumentResponseDto = z.infer<typeof addRecordDocumentRespo
 export const recordDocumentListSchema = z.object({ items: z.array(recordDocumentResponseSchema) });
 export type RecordDocumentListDto = z.infer<typeof recordDocumentListSchema>;
 
-export const EXPIRING_DEFAULT_DAYS = 30;
+/** Covers the first warning, 60 days before a paper runs out (#2388). */
+export const EXPIRING_DEFAULT_DAYS = 60;
 export const EXPIRING_MAX_DAYS = 120;
+
+export const EXPIRY_WARN_STAGES = ['expired', '30', '60', 'later'] as const;
+export type ExpiryWarnStage = (typeof EXPIRY_WARN_STAGES)[number];
 
 export const expiringDocumentsQuerySchema = z.object({
   schoolId: z.string().uuid(),
@@ -91,6 +99,10 @@ export const expiringDocumentSchema = z.object({
   expiresOn: z.string(),
   /** Already past its expiry date (in the school's time zone). */
   expired: z.boolean(),
+  /** The staff member's name, or the school's; absent when the lookup failed. */
+  ownerName: z.string().optional(),
+  /** Which warning the paper is in: past its date, within 30 days, within 60, or further off. */
+  warnStage: z.enum(EXPIRY_WARN_STAGES),
 });
 export type ExpiringDocumentDto = z.infer<typeof expiringDocumentSchema>;
 

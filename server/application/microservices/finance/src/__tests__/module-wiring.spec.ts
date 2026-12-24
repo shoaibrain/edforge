@@ -59,8 +59,14 @@ import { DiscountRulesModule } from '../discount-rules/discount-rules.module';
 import { CreditNotesModule } from '../credit-notes/credit-notes.module';
 import { RefundsModule } from '../refunds/refunds.module';
 import { CollectionNotesModule } from '../collection-notes/collection-notes.module';
+import { FeeRemindersService } from '../collection-notes/fee-reminders.service';
+import { FeeReminderMessagingClient } from '../collection-notes/fee-reminder-messaging';
+import { FeeRemindersController } from '../collection-notes/fee-reminders.controller';
+import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { FinanceSwitchesModule } from '../flags/finance-switches.module';
+import { BilledTwiceModule } from '../billed-twice/billed-twice.module';
+import { MoneyRequestsModule } from '../money-requests/money-requests.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
 import { FinanceAuditModule } from '../audit/audit.module';
 import { LedgerAuditService } from '../audit/ledger-audit.service';
@@ -139,6 +145,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: BilledTwiceModule, name: 'BilledTwiceModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       // Sprint D.4 — BulkOperationsModule's FinanceJobsService writes
@@ -181,6 +189,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: BilledTwiceModule, name: 'BilledTwiceModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       // Phase E hotfix incident #2 — FinanceAuditModule declares
       // PermissionGuard but pre-fix omitted IdentityClientService,
@@ -253,6 +263,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: BilledTwiceModule, name: 'BilledTwiceModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
     ];
@@ -541,6 +553,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: BilledTwiceModule, name: 'BilledTwiceModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
     ];
@@ -679,6 +693,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: BilledTwiceModule, name: 'BilledTwiceModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
@@ -1147,6 +1163,20 @@ describe('Finance module wiring — DI graph completeness', () => {
     it('PaymentsSummaryService injects exactly those two', () => {
       const deps: any[] = Reflect.getMetadata('design:paramtypes', PaymentsSummaryService) ?? [];
       expect(deps).toEqual([DynamoDBClientService, IdentityClientService]);
+    });
+  });
+
+  // #2359 — the fee reminder send lives in the collection-notes module.
+  describe('CollectionNotesModule provides the fee reminder send with its constructor deps', () => {
+    it('registers the controller and provides FeeRemindersService, its messaging client and their deps', () => {
+      const providers = getModuleProviders(CollectionNotesModule);
+      expect(Reflect.getMetadata('controllers', CollectionNotesModule)).toContain(FeeRemindersController);
+      expect(providers).toEqual(expect.arrayContaining([FeeRemindersService, FeeReminderMessagingClient, DynamoDBClientService, IdentityClientService]));
+      expect(Reflect.getMetadata('imports', CollectionNotesModule)).toContain(HttpClientModule);
+    });
+
+    it('FeeRemindersService injects exactly those', () => {
+      expect(Reflect.getMetadata('design:paramtypes', FeeRemindersService)).toEqual([DynamoDBClientService, IdentityClientService, FeeReminderMessagingClient]);
     });
   });
 

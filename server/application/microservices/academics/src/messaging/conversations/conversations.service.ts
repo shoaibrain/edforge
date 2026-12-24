@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey } from '@app/common-utils';
+import { academicFlagOn, decodeKey, thumbnailKey } from '@app/common-utils';
 import { MESSAGE_ATTACHMENT_MAX_BYTES } from '@aibrains/shared-types';
 import type {
-  ConversationAttachmentDownloadDto, ConversationAttachmentUploadDto, CreateConversationAttachmentDto, MessageAttachmentDto,
+  ConversationAttachmentDownloadDto, ConversationAttachmentThumbnailDto, ConversationAttachmentUploadDto, CreateConversationAttachmentDto, MessageAttachmentDto,
   ConversationListDto, ConversationMessageDto, ConversationMessagesDto, ConversationPartyDto, ConversationSummaryDto,
   MarkConversationReadDto, SendConversationMessageDto, StartConversationDto, StartConversationResultDto,
+  AssignConversationDto, CloseConversationDto, ConversationOfficeDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../../common/services/identity-client.service';
@@ -19,6 +20,7 @@ import type { Student } from '../../common/entities/student.entity';
 import { ChildTeachersService } from './child-teachers.service';
 import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
+import { guardianRecipients } from '../family-recipients';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -46,6 +48,8 @@ const SEND_ATTEMPTS = 3;
 const MAX_WATCHERS = 6;
 const MAX_OFFICE_WATCHERS = 25;
 const OFFICE_WATCH_DAYS = 30;
+/** #2372 — an unsent draft file's row lives two days; its bytes, tagged as a draft by the scanner, go after 7 days (documents bucket lifecycle). */
+const DRAFT_ATTACHMENT_DAYS = 2;
 /** One push when a conversation first has something unread, then a reminder every fifth unread message: a busy thread does not buzz a phone for every line. */
 const PUSH_AT_UNREAD = (unreadBefore: number) => unreadBefore <= 0 || unreadBefore % 5 === 0;
 /** Who may read the school's family and student conversations: the school's leaders. */
@@ -55,6 +59,8 @@ const leadParty = (schoolId: string) => `lead:${schoolId}`;
 const OFFICE_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 const officeParty = (schoolId: string) => `office:${schoolId}`;
 const OFFICE_LABEL = 'School office';
+/** Staff record roles that map to an office role at the school (identity's staff-role to school-role table). */
+const OFFICE_STAFF_ROLES = new Set(['principal', 'vice_principal', 'admin_staff', 'support_staff', 'it_staff', 'librarian', 'contractor', ...OFFICE_ROLES]);
 const GONE_STATUSES = new Set(['terminated', 'resigned', 'inactive']);
 
 const partyKey = (p: ConversationPartyDto): string => `${p.kind}:${p.id}`;
@@ -84,6 +90,14 @@ interface ConversationEntity {
   lastMessageAt: string;
   lastMessagePreview: string;
   ttl: number;
+  /** #2371 — the office's handling of a family conversation. Absent on rows never assigned or closed: open, version 0. */
+  officeState?: 'open' | 'closed';
+  officeVersion?: number;
+  assignee?: { party: string; label?: string };
+  assignedBy?: string;
+  assignedAt?: string;
+  closedAt?: string;
+  closedBy?: string;
 }
 
 interface MessageEntity {
@@ -105,7 +119,8 @@ interface MessageEntity {
 interface AttachmentEntity {
   tenantId: string;
   entityKey: string;
-  entityType: 'CONV_ATT';
+  /** CONV_DRAFT_ATT (#2372): announced before the conversation exists, bound to it by the start. */
+  entityType: 'CONV_ATT' | 'CONV_DRAFT_ATT';
   attachmentId: string;
   uploadedBy: string;
   fileName: string;
@@ -113,6 +128,8 @@ interface AttachmentEntity {
   fileSize: number;
   storageKey: string;
   attState: 'pending' | 'sent';
+  /** On a draft once sent: the conversation it went into. */
+  conversationId?: string;
   ttl: number;
 }
 
@@ -190,7 +207,7 @@ export class ConversationsService {
     this.assertStillTheirs(who, conv);
     if (own.readOnly) throw new ForbiddenException({ code: 'CONVERSATION_READ_ONLY', message: 'You can read this conversation but not write in it' });
     const attachmentId = randomUUID();
-    const storageKey = AcademicFileStorageService.documentKey(tenantId, 'messages', dto.schoolId, conversationId, attachmentId);
+    const storageKey = await this.attachmentStorageKey(context, dto, [dto.schoolId, conversationId, attachmentId]);
     const row: AttachmentEntity = {
       tenantId, entityKey: EntityKeyBuilder.conversationAttachment(dto.schoolId, conversationId, attachmentId), entityType: 'CONV_ATT', attachmentId,
       uploadedBy: who.party, fileName: dto.fileName, fileType: dto.fileType, fileSize: dto.fileSize, storageKey, attState: 'pending', ttl: expiresAt(now.toISOString()),
@@ -201,6 +218,48 @@ export class ConversationsService {
 
   /** A short-lived download link for a file on a message, for a member of the conversation (a watching guardian too). */
   async attachmentDownload(conversationId: string, attachmentId: string, query: { schoolId: string }, context: RequestContext): Promise<ConversationAttachmentDownloadDto> {
+    const att = await this.visibleAttachment(conversationId, attachmentId, query, context);
+    const scan = (await this.storage.scanState(context.jwtToken, att.storageKey)) ?? 'pending';
+    return {
+      ...attachmentDto(att), scan,
+      ...(scan === 'clean' ? { downloadUrl: await this.storage.downloadUrl(context.jwtToken, att.storageKey, att.fileName, 'documents') } : {}),
+    };
+  }
+
+  /**
+   * #2372 — announces a file for the first message of a conversation that does not exist yet, and returns the presigned upload.
+   * The start that names its id carries it; until then only its uploader can see or use it, exactly as on a conversation.
+   */
+  async createDraftAttachment(dto: CreateConversationAttachmentDto, context: RequestContext, now: Date = new Date()): Promise<ConversationAttachmentUploadDto> {
+    await this.assertDraftsOn(context);
+    const who = await this.caller(dto.schoolId, context);
+    const { tenantId } = context;
+    const attachmentId = randomUUID();
+    const storageKey = await this.attachmentStorageKey(context, dto, [dto.schoolId, 'drafts', attachmentId]);
+    const row: AttachmentEntity = {
+      tenantId, entityKey: EntityKeyBuilder.conversationDraftAttachment(dto.schoolId, who.party, attachmentId), entityType: 'CONV_DRAFT_ATT', attachmentId,
+      uploadedBy: who.party, fileName: dto.fileName, fileType: dto.fileType, fileSize: dto.fileSize, storageKey, attState: 'pending',
+      ttl: Math.floor(now.getTime() / 1000) + DRAFT_ATTACHMENT_DAYS * 86_400,
+    };
+    await this.ddb.putItem(this.ddb.getSystemClient(), row, 'attribute_not_exists(entityKey)');
+    return { attachmentId, uploadUrl: await this.storage.uploadUrl(context.jwtToken, storageKey, dto.fileType, dto.fileSize, 'documents'), uploadExpiresIn: UPLOAD_URL_SECONDS };
+  }
+
+  /** #2372 — the uploader's own unsent draft file: where the scan stands, and a link once clean. */
+  async draftAttachmentDownload(attachmentId: string, query: { schoolId: string }, context: RequestContext): Promise<ConversationAttachmentDownloadDto> {
+    await this.assertDraftsOn(context);
+    const who = await this.caller(query.schoolId, context);
+    const att = await this.ddb.getItem<AttachmentEntity>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.conversationDraftAttachment(query.schoolId, who.party, attachmentId));
+    if (!att || att.attState !== 'pending') throw new NotFoundException({ code: 'ATTACHMENT_NOT_FOUND', message: 'No such attachment' });
+    const scan = (await this.storage.scanState(context.jwtToken, att.storageKey)) ?? 'pending';
+    return {
+      ...attachmentDto(att), scan,
+      ...(scan === 'clean' ? { downloadUrl: await this.storage.downloadUrl(context.jwtToken, att.storageKey, att.fileName, 'documents') } : {}),
+    };
+  }
+
+  /** A file on a conversation the caller is in (a watching guardian too); a file not yet on a message only for the one who announced it. */
+  private async visibleAttachment(conversationId: string, attachmentId: string, query: { schoolId: string }, context: RequestContext): Promise<AttachmentEntity> {
     await this.assertAttachmentsOn(context);
     const who = await this.caller(query.schoolId, context);
     const { tenantId } = context;
@@ -211,11 +270,37 @@ export class ConversationsService {
     const att = await this.ddb.getItem<AttachmentEntity>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.conversationAttachment(query.schoolId, conversationId, attachmentId));
     // A file not yet on a message is visible only to the one who announced it, so they can see when the scan is done.
     if (!att || (att.attState !== 'sent' && att.uploadedBy !== who.party)) throw new NotFoundException({ code: 'ATTACHMENT_NOT_FOUND', message: 'No such attachment' });
+    return att;
+  }
+
+  /** #2372 — a short-lived link to an image's 96px copy, for whoever may download the file itself. */
+  async attachmentThumbnail(conversationId: string, attachmentId: string, query: { schoolId: string }, context: RequestContext): Promise<ConversationAttachmentThumbnailDto> {
+    if (!(await academicFlagOn('acadImageThumbnails', context.tenantId))) {
+      throw new ConflictException({ code: 'IMAGE_THUMBNAILS_DISABLED', message: 'Image thumbnails are not turned on for this tenant', meta: { flag: 'acadImageThumbnails' } });
+    }
+    const att = await this.visibleAttachment(conversationId, attachmentId, query, context);
+    const thumbKey = thumbnailOf(att);
+    if (!thumbKey) throw new NotFoundException({ code: 'THUMBNAIL_NOT_AVAILABLE', message: 'This file has no thumbnail' });
     const scan = (await this.storage.scanState(context.jwtToken, att.storageKey)) ?? 'pending';
+    // The scanner writes the copy, tagged clean, only after the original passed; until it is there the answer stays pending.
+    const ready = scan === 'clean' && (await this.storage.scanState(context.jwtToken, thumbKey)) === 'clean';
     return {
-      ...attachmentDto(att), scan,
-      ...(scan === 'clean' ? { downloadUrl: await this.storage.downloadUrl(context.jwtToken, att.storageKey, att.fileName, 'documents') } : {}),
+      attachmentId, scan: scan === 'clean' && !ready ? 'pending' : scan,
+      ...(ready ? { thumbnailUrl: await this.storage.downloadUrl(context.jwtToken, thumbKey, `${att.attachmentId}.jpg`, 'documents', 'inline') } : {}),
     };
+  }
+
+  /** With thumbnails on, a file is stored as `.../original` so the scanner writes its 96px copy beside it (images only). */
+  private async attachmentStorageKey(context: RequestContext, dto: CreateConversationAttachmentDto, parts: string[]): Promise<string> {
+    const thumbs = dto.fileType !== 'application/pdf' && (await academicFlagOn('acadImageThumbnails', context.tenantId));
+    return AcademicFileStorageService.documentKey(context.tenantId, 'messages', ...parts, ...(thumbs ? ['original'] : []));
+  }
+
+  private async assertDraftsOn(context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn('acadFirstMessageFiles', context.tenantId))) {
+      throw new ConflictException({ code: 'FIRST_MESSAGE_FILES_DISABLED', message: 'Files on a first message are not turned on for this tenant', meta: { flag: 'acadFirstMessageFiles' } });
+    }
+    await this.assertAttachmentsOn(context);
   }
 
   private async assertAttachmentsOn(context: RequestContext): Promise<void> {
@@ -235,8 +320,26 @@ export class ConversationsService {
     if (found.some((r) => !r || r.uploadedBy !== caller || r.attState !== 'pending')) {
       throw new BadRequestException({ code: 'ATTACHMENT_NOT_AVAILABLE', message: 'An attachment is unknown, not yours, or already sent' });
     }
+    return this.uploadedAsAnnounced(found as AttachmentEntity[], context);
+  }
+
+  /** #2372 — the draft files a start names: the caller's own (the key holds their party), still unsent, and uploaded as announced. */
+  private async loadDrafts(schoolId: string, ids: string[], caller: string, context: RequestContext): Promise<AttachmentEntity[]> {
+    await this.assertDraftsOn(context);
+    const { tenantId } = context;
+    const unique = [...new Set(ids)];
+    const rows = await this.ddb.batchGetItems<AttachmentEntity>(this.ddb.getSystemClient(), unique.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.conversationDraftAttachment(schoolId, caller, id) })));
+    const byId = new Map(rows.map((r) => [r.attachmentId, r]));
+    const found = unique.map((id) => byId.get(id));
+    if (found.some((r) => !r || r.entityType !== 'CONV_DRAFT_ATT' || r.uploadedBy !== caller || r.attState !== 'pending')) {
+      throw new BadRequestException({ code: 'ATTACHMENT_NOT_AVAILABLE', message: 'An attachment is unknown, not yours, or already sent' });
+    }
+    return this.uploadedAsAnnounced(found as AttachmentEntity[], context);
+  }
+
+  private async uploadedAsAnnounced(found: AttachmentEntity[], context: RequestContext): Promise<AttachmentEntity[]> {
     const ready: AttachmentEntity[] = [];
-    for (const a of found as AttachmentEntity[]) {
+    for (const a of found) {
       // Only a file the scanner passed can go on a message; its type was checked from the bytes, and an image may have been rewritten, so the size is read back.
       const scan = await this.storage.scanState(context.jwtToken, a.storageKey);
       if (scan === null) throw new ConflictException({ code: 'ATTACHMENT_NOT_UPLOADED', message: 'The file has not been uploaded yet', meta: { attachmentId: a.attachmentId } });
@@ -298,6 +401,7 @@ export class ConversationsService {
     const convs = await this.ddb.batchGetItems<ConversationEntity>(client, links.map((l) => ({ tenantId, entityKey: EntityKeyBuilder.conversation(query.schoolId, l.conversationId) })));
     const read = new Map(links.map((l) => [l.conversationId, l.lastReadSeq]));
     const cutoff = now.getTime() - CONVERSATION_IDLE_HIDE_DAYS * 86_400_000;
+    const officeView = await this.officeView(who, context);
     let rows = convs
       .filter((c) => Date.parse(c.lastMessageAt) >= cutoff)
       .filter((c) => who.kind === 'staff' || (!!c.studentId && who.studentIds.includes(c.studentId)))
@@ -309,7 +413,7 @@ export class ConversationsService {
     const pageRows = rows.slice(0, CONVERSATION_PAGE);
     const last = pageRows[pageRows.length - 1];
     return {
-      items: pageRows.map((c) => summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party)),
+      items: pageRows.map((c) => summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party, officeView)),
       ...(rows.length > CONVERSATION_PAGE && last ? { cursor: Buffer.from(JSON.stringify({ at: last.lastMessageAt, id: last.conversationId })).toString('base64url') } : {}),
     };
   }
@@ -330,11 +434,13 @@ export class ConversationsService {
     const directKey = dto.kind === 'direct' ? EntityKeyBuilder.conversationDirect(plan.studentId ? `${dto.schoolId}#${plan.studentId}` : dto.schoolId, caller, others[0]) : undefined;
     if (directKey) {
       const existing = await this.ddb.getItem<{ conversationId: string }>(client, tenantId, directKey);
-      if (existing) return this.sendInto(dto.schoolId, existing.conversationId, who, { text: dto.text, clientMessageId: dto.clientMessageId }, context, now);
+      if (existing) return this.sendInto(dto.schoolId, existing.conversationId, who, { text: dto.text, clientMessageId: dto.clientMessageId, draftAttachmentIds: dto.attachmentIds }, context, now);
     }
 
+    const loaded = dto.attachmentIds?.length ? await this.loadDrafts(dto.schoolId, dto.attachmentIds, caller, context) : [];
     const at = now.toISOString();
     const conversationId = randomUUID();
+    const drafts = await this.copyDrafts(loaded, dto.schoolId, conversationId, context);
     const members = [
       { party: caller, label: plan.callerLabel },
       ...others.map((party) => ({ party, label: plan.labels.get(party) })),
@@ -353,8 +459,9 @@ export class ConversationsService {
       ...(plan.studentId ? [{
         Put: { TableName: this.ddb.getTableName(), Item: { ...this.link(tenantId, leadParty(dto.schoolId), dto.schoolId, conversationId, 0, at), readOnly: true } },
       } as TransactItem] : []),
-      { Put: { TableName: this.ddb.getTableName(), Item: this.messageRow(tenantId, dto.schoolId, conversationId, 1, caller, dto.text, at) } },
+      { Put: { TableName: this.ddb.getTableName(), Item: this.messageRow(tenantId, dto.schoolId, conversationId, 1, caller, dto.text, at, undefined, undefined, drafts) } },
       { Put: { TableName: this.ddb.getTableName(), Item: this.marker(tenantId, dto.schoolId, caller, dto.clientMessageId, conversationId, 1, at), ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ...this.bindDrafts(drafts, dto.schoolId, conversationId, at),
       ...(directKey ? [{
         Put: {
           TableName: this.ddb.getTableName(),
@@ -372,12 +479,12 @@ export class ConversationsService {
       if (again) return this.resultOf(tenantId, dto.schoolId, again.conversationId, again.seq, caller);
       if (directKey) {
         const existing = await this.ddb.getItem<{ conversationId: string }>(client, tenantId, directKey, true);
-        if (existing) return this.sendInto(dto.schoolId, existing.conversationId, who, { text: dto.text, clientMessageId: dto.clientMessageId }, context, now);
+        if (existing) return this.sendInto(dto.schoolId, existing.conversationId, who, { text: dto.text, clientMessageId: dto.clientMessageId, draftAttachmentIds: dto.attachmentIds }, context, now);
       }
       throw new ConflictException({ code: 'CONVERSATION_CONFLICT', message: 'Could not start the conversation. Try again.' });
     }
     await this.notify(context, dto.schoolId, conversationId, 1, caller, members.filter((m) => !m.readOnly).map((m) => m.party), plan.callerLabel ?? 'New message');
-    return { conversation: summary(conv, 0, caller), message: toMessage(this.messageRow(tenantId, dto.schoolId, conversationId, 1, caller, dto.text, at)) };
+    return { conversation: summary(conv, 0, caller), message: toMessage(this.messageRow(tenantId, dto.schoolId, conversationId, 1, caller, dto.text, at, undefined, undefined, drafts)) };
   }
 
   /**
@@ -432,8 +539,8 @@ export class ConversationsService {
     if (staffCaller) labels.set(partyKey(other), familyLabel); else labels.set(partyKey(other), teacherLabel);
 
     const watchers = familyParty.kind === 'student'
-      ? [...new Set((student.guardians ?? []).map((g) => g.userId).filter((u): u is string => !!u))]
-          .slice(0, MAX_WATCHERS).map((u) => ({ party: `guardian:${u}`, label: guardianLabel(u) }))
+      ? guardianRecipients(student, dto.schoolId)
+          .slice(0, MAX_WATCHERS).map((party) => ({ party, label: guardianLabel(party.slice('guardian:'.length)) }))
       : [];
     return { labels, callerLabel: staffCaller ? teacherLabel : familyLabel, watchers, studentId };
   }
@@ -466,12 +573,13 @@ export class ConversationsService {
 
   private async sendInto(
     schoolId: string, conversationId: string, who: Caller,
-    dto: { text: string; clientMessageId: string; replyToSeq?: number; attachmentIds?: string[] }, context: RequestContext, now: Date,
+    dto: { text: string; clientMessageId: string; replyToSeq?: number; attachmentIds?: string[]; draftAttachmentIds?: string[] }, context: RequestContext, now: Date,
   ): Promise<StartConversationResultDto> {
     const caller = who.party;
     const { tenantId } = context;
     let checked = false;
     let attached: AttachmentEntity[] | undefined;
+    let drafts: AttachmentEntity[] | undefined;
     const client = this.ddb.getSystemClient();
     const markerKey = EntityKeyBuilder.conversationClient(schoolId, caller, dto.clientMessageId);
     for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
@@ -490,19 +598,27 @@ export class ConversationsService {
       checked = true;
       if (dto.replyToSeq !== undefined && dto.replyToSeq > conv.lastSeq) throw new BadRequestException({ code: 'CONVERSATION_REPLY_INVALID', message: 'That message does not exist' });
       if (dto.attachmentIds?.length && !attached) attached = await this.loadAttachments(schoolId, conversationId, dto.attachmentIds, caller, context);
+      if (dto.draftAttachmentIds?.length && !drafts) drafts = await this.copyDrafts(await this.loadDrafts(schoolId, dto.draftAttachmentIds, caller, context), schoolId, conversationId, context);
       const seq = conv.lastSeq + 1;
       const at = now.toISOString();
-      const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined, attached);
+      // A family writing to the office reopens a closed conversation; the version guard keeps a close that lands meanwhile from hiding the message.
+      const familyToOffice = !viaOffice && who.kind !== 'staff' && isOfficeConversation(conv);
+      const officeVersion = conv.officeVersion ?? 0;
+      const reopen = familyToOffice && conv.officeState === 'closed';
+      const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined, [...(attached ?? []), ...(drafts ?? [])]);
       try {
         await this.ddb.transactWrite(client, [
           {
             Update: {
               TableName: this.ddb.getTableName(),
               Key: { tenantId, entityKey: conv.entityKey },
-              UpdateExpression: 'SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, #ttl = :ttl',
-              ConditionExpression: 'lastSeq = :cur',
+              UpdateExpression: `SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, #ttl = :ttl${reopen ? ', officeState = :open, officeVersion = :ovNext' : ''}`,
+              ConditionExpression: familyToOffice ? `lastSeq = :cur AND ${versionCondition(officeVersion)}` : 'lastSeq = :cur',
               ExpressionAttributeNames: { '#ttl': 'ttl' },
-              ExpressionAttributeValues: { ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(dto.text), ':ttl': expiresAt(at) },
+              ExpressionAttributeValues: {
+                ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(dto.text), ':ttl': expiresAt(at),
+                ...(familyToOffice ? { ':ov': officeVersion } : {}), ...(reopen ? { ':open': 'open', ':ovNext': officeVersion + 1 } : {}),
+              },
             },
           },
           { Put: { TableName: this.ddb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -526,6 +642,7 @@ export class ConversationsService {
               ExpressionAttributeValues: { ':sent': 'sent', ':pending': 'pending' },
             },
           })),
+          ...this.bindDrafts(drafts ?? [], schoolId, conversationId, at),
           ...(conv.supervised ? [{
             Update: {
               TableName: this.ddb.getTableName(),
@@ -543,7 +660,8 @@ export class ConversationsService {
       }
       const sender = conv.members.find((m) => m.party === own.party);
       await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague', caller);
-      return { conversation: summary({ ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text) }, 0, caller), message: toMessage(row, who.kind === 'staff') };
+      const sent: ConversationEntity = { ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text), ...(reopen ? { officeState: 'open' as const, officeVersion: officeVersion + 1 } : {}) };
+      return { conversation: summary(sent, 0, caller, viaOffice && (await this.officeView(who, context))), message: toMessage(row, who.kind === 'staff') };
     }
     throw new ConflictException({ code: 'CONVERSATION_BUSY', message: 'The conversation is busy. Try again.' });
   }
@@ -556,7 +674,102 @@ export class ConversationsService {
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(query.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     this.assertStillTheirs(who, conv);
-    return this.pageOf(conv, query, context, who.kind === 'staff');
+    const page = await this.pageOf(conv, query, context, who.kind === 'staff');
+    return own.party === officeParty(query.schoolId) && isOfficeConversation(conv) && (await this.officeView(who, context)) ? { ...page, office: officeDto(conv) } : page;
+  }
+
+  /** Office staff see who has a family conversation and whether it is closed, with acadOfficeAssign on. Families never do. */
+  private async officeView(who: Caller, context: RequestContext): Promise<boolean> {
+    return who.office && (await academicFlagOn('acadOfficeAssign', context.tenantId));
+  }
+
+  /**
+   * #2371 — an office staff member gives a family conversation to a colleague
+   * in the office, or takes it (no staffId). `version` must be the one they
+   * last read, so two people taking it at once cannot both win. Audited in
+   * the same write.
+   */
+  async assign(conversationId: string, dto: AssignConversationDto, context: RequestContext, now: Date = new Date()): Promise<ConversationSummaryDto> {
+    const { who, conv, link } = await this.officeConversation(conversationId, dto.schoolId, context);
+    const selfId = who.party.slice('staff:'.length);
+    const staffId = dto.staffId ?? selfId;
+    const label = staffId === selfId ? await this.staffLabel(staffId, dto.schoolId, context) : await this.officeStaffLabel(staffId, dto.schoolId, context);
+    if (staffId !== selfId && label === undefined) throw new BadRequestException({ code: 'OFFICE_ASSIGNEE_INVALID', message: 'That person is not office staff at this school' });
+    const at = now.toISOString();
+    const assignee = { party: `staff:${staffId}`, ...(label ? { label } : {}) };
+    const next: ConversationEntity = { ...conv, assignee, assignedBy: who.party, assignedAt: at, officeVersion: (conv.officeVersion ?? 0) + 1 };
+    await this.writeOffice(conv, dto.version, 'SET assignee = :assignee, assignedBy = :by, assignedAt = :at, officeVersion = :ovNext',
+      { ':assignee': assignee, ':by': who.party, ':at': at }, {
+        schoolId: dto.schoolId, action: 'CONVERSATION_ASSIGNED', target: { type: 'conversation', id: conversationId },
+        before: { assigneeStaffId: conv.assignee ? partyOf(conv.assignee.party).id : null, version: conv.officeVersion ?? 0 },
+        after: { assigneeStaffId: staffId, version: next.officeVersion },
+      }, context);
+    return summary(next, Math.max(0, next.lastSeq - link.lastReadSeq), who.party, true);
+  }
+
+  /** #2371 — the office is done with a family conversation. The family's next message reopens it. */
+  async close(conversationId: string, dto: CloseConversationDto, context: RequestContext, now: Date = new Date()): Promise<ConversationSummaryDto> {
+    const { who, conv, link } = await this.officeConversation(conversationId, dto.schoolId, context);
+    if (conv.officeState === 'closed') throw new ConflictException({ code: 'CONVERSATION_ALREADY_CLOSED', message: 'This conversation is already closed', meta: { office: officeDto(conv) } });
+    const at = now.toISOString();
+    const next: ConversationEntity = { ...conv, officeState: 'closed', closedAt: at, closedBy: who.party, officeVersion: (conv.officeVersion ?? 0) + 1 };
+    await this.writeOffice(conv, dto.version, 'SET officeState = :closed, closedAt = :at, closedBy = :by, officeVersion = :ovNext',
+      { ':closed': 'closed', ':by': who.party, ':at': at }, {
+        schoolId: dto.schoolId, action: 'CONVERSATION_CLOSED', target: { type: 'conversation', id: conversationId },
+        before: { state: conv.officeState ?? 'open', version: conv.officeVersion ?? 0 },
+        after: { state: 'closed', version: next.officeVersion },
+      }, context);
+    return summary(next, Math.max(0, next.lastSeq - link.lastReadSeq), who.party, true);
+  }
+
+  /** The family conversation as the office holds it, for an office staff member; 404 for anyone and anything else. */
+  private async officeConversation(conversationId: string, schoolId: string, context: RequestContext): Promise<{ who: Caller; conv: ConversationEntity; link: LinkEntity }> {
+    if (!(await academicFlagOn('acadOfficeAssign', context.tenantId))) {
+      throw new ConflictException({ code: 'OFFICE_ASSIGN_DISABLED', message: 'Assigning office conversations is not turned on for this tenant', meta: { flag: 'acadOfficeAssign' } });
+    }
+    const who = await this.caller(schoolId, context);
+    const client = this.ddb.getSystemClient();
+    const link = who.office ? await this.ddb.getItem<LinkEntity>(client, context.tenantId, EntityKeyBuilder.conversationLink(officeParty(schoolId), schoolId, conversationId)) : null;
+    const conv = link ? await this.ddb.getItem<ConversationEntity>(client, context.tenantId, EntityKeyBuilder.conversation(schoolId, conversationId), true) : null;
+    if (!link || !conv || !isOfficeConversation(conv)) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+    return { who, conv, link };
+  }
+
+  private async writeOffice(
+    conv: ConversationEntity, version: number, expression: string, values: Record<string, unknown>,
+    event: Parameters<AcademicAuditService['commit']>[3][number], context: RequestContext,
+  ): Promise<void> {
+    const current = conv.officeVersion ?? 0;
+    const conflict = async () => {
+      const latest = await this.ddb.getItem<ConversationEntity>(this.ddb.getSystemClient(), context.tenantId, conv.entityKey, true);
+      return new ConflictException({ code: 'CONVERSATION_VERSION_CONFLICT', message: 'Someone else changed this conversation first', meta: { office: officeDto(latest ?? conv) } });
+    };
+    if (version !== current) throw await conflict();
+    try {
+      await this.audit.commit(this.ddb.getSystemClient(), context, [{
+        Update: {
+          TableName: this.ddb.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: conv.entityKey },
+          UpdateExpression: expression,
+          ConditionExpression: versionCondition(current),
+          ExpressionAttributeValues: { ...values, ':ov': current, ':ovNext': current + 1 },
+        },
+      }], [event]);
+    } catch (err) {
+      if (canceled(err)) throw await conflict();
+      throw err;
+    }
+  }
+
+  /** A staff member at the school, still employed, whose role there is an office role. */
+  private async officeStaffLabel(staffId: string, schoolId: string, context: RequestContext): Promise<string | undefined> {
+    const staff = await this.identity.getStaffIfExists(staffId, context);
+    if (!staff) return undefined;
+    const assignment = (staff.schoolAssignments ?? []).find((a) => a.schoolId === schoolId);
+    if (!assignment && staff.primarySchoolId !== schoolId) return undefined;
+    if (GONE_STATUSES.has((staff.employmentStatus ?? '').toLowerCase())) return undefined;
+    if (!OFFICE_STAFF_ROLES.has(assignment?.role ?? staff.role ?? '')) return undefined;
+    return `${staff.firstName} ${staff.lastSurname}`.trim();
   }
 
   /** The school's family and student conversations, for its leaders. Never a person's own inbox. */
@@ -672,6 +885,40 @@ export class ConversationsService {
     }
   }
 
+  /**
+   * #2372 — a draft's bytes are copied under the conversation, where the scanner checks the copy again and tags it to
+   * be kept with the conversation. The draft's own bytes are tagged as a draft and go after 7 days, sent or not.
+   */
+  private async copyDrafts(drafts: AttachmentEntity[], schoolId: string, conversationId: string, context: RequestContext): Promise<AttachmentEntity[]> {
+    return Promise.all(drafts.map(async (d) => {
+      const storageKey = AcademicFileStorageService.documentKey(context.tenantId, 'messages', schoolId, conversationId, d.attachmentId, ...(d.storageKey.endsWith('/original') ? ['original'] : []));
+      await this.storage.copy(context.jwtToken, d.storageKey, storageKey, 'documents');
+      return { ...d, storageKey };
+    }));
+  }
+
+  /** A draft file joins the conversation as a sent file of its own (same id, the copied bytes), and the draft is marked sent so it is used once. */
+  private bindDrafts(drafts: AttachmentEntity[], schoolId: string, conversationId: string, at: string): TransactItem[] {
+    return drafts.flatMap((d): TransactItem[] => [
+      {
+        Put: {
+          TableName: this.ddb.getTableName(),
+          Item: { ...d, entityKey: EntityKeyBuilder.conversationAttachment(schoolId, conversationId, d.attachmentId), entityType: 'CONV_ATT', attState: 'sent', ttl: expiresAt(at) },
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      },
+      {
+        Update: {
+          TableName: this.ddb.getTableName(),
+          Key: { tenantId: d.tenantId, entityKey: d.entityKey },
+          UpdateExpression: 'SET attState = :sent, conversationId = :conv',
+          ConditionExpression: 'attState = :pending',
+          ExpressionAttributeValues: { ':sent': 'sent', ':pending': 'pending', ':conv': conversationId },
+        },
+      },
+    ]);
+  }
+
   private link(tenantId: string, party: string, schoolId: string, conversationId: string, lastReadSeq: number, at: string): LinkEntity {
     return { tenantId, entityKey: EntityKeyBuilder.conversationLink(party, schoolId, conversationId), entityType: 'MY_CONV', party, schoolId, conversationId, lastReadSeq, ttl: expiresAt(at) };
   }
@@ -697,17 +944,45 @@ function parseCursor(cursor: string): { at: string; id: string } {
   throw new BadRequestException({ code: 'CONVERSATION_CURSOR_INVALID', message: 'cursor is not valid' });
 }
 
-function summary(c: ConversationEntity, unread: number, viewer: string): ConversationSummaryDto {
+function isOfficeConversation(c: ConversationEntity): boolean {
+  return c.members.some((m) => m.party === officeParty(c.schoolId));
+}
+
+/** Rows never assigned or closed carry no version: that is version 0. */
+function versionCondition(version: number): string {
+  return version === 0 ? '(attribute_not_exists(officeVersion) OR officeVersion = :ov)' : 'officeVersion = :ov';
+}
+
+function officeDto(c: ConversationEntity): ConversationOfficeDto {
+  const closed = c.officeState === 'closed';
+  return {
+    state: closed ? 'closed' : 'open',
+    ...(c.assignee ? { assignee: { party: partyOf(c.assignee.party), ...(c.assignee.label ? { label: c.assignee.label } : {}) } } : {}),
+    ...(c.assignee && c.assignedBy ? { assignedBy: partyOf(c.assignedBy) } : {}),
+    ...(c.assignee && c.assignedAt ? { assignedAt: c.assignedAt } : {}),
+    ...(closed && c.closedAt ? { closedAt: c.closedAt } : {}),
+    ...(closed && c.closedBy ? { closedBy: partyOf(c.closedBy) } : {}),
+    version: c.officeVersion ?? 0,
+  };
+}
+
+function summary(c: ConversationEntity, unread: number, viewer: string, officeView = false): ConversationSummaryDto {
   const readOnly = c.members.some((m) => m.party === viewer && m.readOnly);
   return {
     conversationId: c.conversationId, schoolId: c.schoolId, kind: c.kind, ...(c.title ? { title: c.title } : {}), ...(c.studentId ? { studentId: c.studentId } : {}), ...(readOnly ? { readOnly } : {}),
     members: c.members.map((m) => ({ party: partyOf(m.party), ...(m.label ? { label: m.label } : {}), ...(m.readOnly ? { readOnly: true } : {}) })),
     lastSeq: c.lastSeq, lastMessageAt: c.lastMessageAt, lastMessagePreview: c.lastMessagePreview, unread, createdAt: c.createdAt,
+    ...(officeView && isOfficeConversation(c) ? { office: officeDto(c) } : {}),
   };
 }
 
 function attachmentDto(a: AttachmentEntity): MessageAttachmentDto {
-  return { attachmentId: a.attachmentId, fileName: a.fileName, fileType: a.fileType, fileSize: a.fileSize };
+  return { attachmentId: a.attachmentId, fileName: a.fileName, fileType: a.fileType, fileSize: a.fileSize, ...(thumbnailOf(a) ? { thumbnail: true } : {}) };
+}
+
+/** Where the scanner writes an image's 96px copy; none for a PDF or a file stored before thumbnails (#2372). */
+function thumbnailOf(a: Pick<AttachmentEntity, 'fileType' | 'storageKey'>): string | undefined {
+  return a.fileType === 'application/pdf' ? undefined : thumbnailKey(a.storageKey);
 }
 
 function toMessage(m: MessageEntity, staffView = false): ConversationMessageDto {

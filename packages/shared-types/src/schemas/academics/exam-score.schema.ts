@@ -88,6 +88,24 @@ export const componentScoresSchema = z.record(
 export type ComponentScoresDto = z.infer<typeof componentScoresSchema>;
 
 // ============================================
+// Score sheets (#2380, behind acadScoreSheets)
+// ============================================
+
+/** #2380 — where a mark came from: typed in, brought in from a file, or an approved change request. */
+export const examScoreSourceSchema = z.enum(['typed', 'imported', 'change_request']);
+export type ExamScoreSource = z.infer<typeof examScoreSourceSchema>;
+
+/**
+ * #2380 — with `acadScoreSheets` on, a write names the score version it read
+ * (absent: the writer saw no mark), so two people on one sheet get a 409
+ * SCORE_VERSION_CONFLICT instead of overwriting each other. Ignored when off.
+ */
+const scoreSheetWriteFields = {
+  expectedVersion: z.number().int().min(1).optional(),
+  source: examScoreSourceSchema.exclude(['change_request']).optional(),
+};
+
+// ============================================
 // Single-score create
 // ============================================
 
@@ -126,6 +144,7 @@ export const createExamScoreSchema = z.object({
   // Optional correlation marker (single writes can opt-in to track origin;
   // bulk writes always carry it).
   correlationId: z.string().uuid().optional(),
+  ...scoreSheetWriteFields,
 }).superRefine(notTakingRefinement);
 
 export type CreateExamScoreDto = z.infer<typeof createExamScoreSchema>;
@@ -147,6 +166,8 @@ export const updateExamScoreSchema = z.object({
   componentScores: componentScoresSchema.optional(),
   // EXM-3 — true marks the paper not taken (marks cleared); false needs rawScore.
   notTaking: z.boolean().optional(),
+  // #2380 — with acadScoreSheets on, the version read is required here.
+  expectedVersion: z.number().int().min(1).optional(),
 }).superRefine((s, ctx) => {
   if (s.notTaking === true && (s.rawScore !== undefined || s.componentScores !== undefined)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rawScore'], message: 'a not-taking score carries no marks' });
@@ -178,6 +199,7 @@ export const bulkExamScoreSchema = z.object({
   correlationId: z.string().uuid({
     message: 'correlationId must be a valid UUID',
   }),
+  source: scoreSheetWriteFields.source,
   scores: z.array(
     z.object({
       examCourseId: z.string().uuid(),
@@ -185,6 +207,7 @@ export const bulkExamScoreSchema = z.object({
       rawScore: z.number().min(0).max(1000).optional(),
       notTaking: z.boolean().optional(),
       componentScores: componentScoresSchema.optional(),
+      expectedVersion: scoreSheetWriteFields.expectedVersion,
     }).superRefine(notTakingRefinement),
   )
     .min(1, { message: 'scores array must contain at least 1 entry' })
@@ -243,6 +266,8 @@ export const examScoreResponseSchema = z.object({
   // EXM-3 — true when the student does not sit the paper (rawScore is 0).
   notTaking: z.boolean().optional(),
   status: examScoreStatusSchema,
+  // #2380 — written while acadScoreSheets is on.
+  source: examScoreSourceSchema.optional(),
 
   correlationId: z.string().uuid().optional(),
 

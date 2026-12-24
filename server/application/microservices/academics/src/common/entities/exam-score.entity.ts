@@ -22,6 +22,7 @@
  */
 
 import { BaseEntity, EntityKeyBuilder } from './base.entity';
+import type { ExamScoreSource } from '@aibrains/shared-types';
 
 export type ExamScoreStatus = 'entered' | 'locked';
 
@@ -65,6 +66,9 @@ export interface ExamScore extends BaseEntity {
   status: ExamScoreStatus;            // 'entered' allows update; 'locked' rejects
   enteredBy: string;                  // userId
   enteredAt: string;                  // ISO timestamp
+
+  // #2380 — where the mark came from; written while acadScoreSheets is on
+  source?: ExamScoreSource;
 
   // Bulk-write idempotency marker (A.3.9)
   correlationId?: string;

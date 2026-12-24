@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { createHash } from 'crypto';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
@@ -25,6 +25,11 @@ import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { absenceWhatsappItem } from './absence-whatsapp';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
+import { AbsenceRegister } from './absence-register';
+import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from './absence-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -91,7 +96,33 @@ export class AbsenceTextsService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly wallet: SmsWalletService,
+    @Optional() private readonly identityClient?: IdentityClientService,
   ) {}
+
+  /** Replaceable in tests; built on first use from the injected identity client. */
+  register?: Pick<AbsenceRegister, 'finalFor'>;
+
+  private absenceRegister(): Pick<AbsenceRegister, 'finalFor'> {
+    if (this.register) return this.register;
+    const identity = this.identityClient;
+    if (!identity) throw new Error('AbsenceTextsService needs IdentityClientService to read the register');
+    const calendar = new SchoolCalendarService(identity, this.metadataReader() as TenantMetadataReaderService);
+    const policy = new AttendancePolicyResolverService(identity, this.metadataReader() as TenantMetadataReaderService);
+    return (this.register = new AbsenceRegister(this.dynamoDb, {
+      schoolWeek: (schoolId, context) => calendar.schoolWeek(schoolId, context.tenantId, context),
+      mode: async (schoolId, context) => (await policy.resolveEffectivePolicy(schoolId, context)).effectiveMode,
+    }));
+  }
+
+  /** #2373: with acadAbsenceQueueRoles on, the caller's absence-note access at the school (403 when none); undefined when off. */
+  private async access(schoolId: string, context: RequestContext, need: 'send' | 'read'): Promise<AbsenceAccess | undefined> {
+    if (!(await absenceQueueRolesOn(context))) return undefined;
+    const access = await absenceAccess(await this.dataScope.resolveScope(context.userId, schoolId, context), () => officeStaffAt(this.identityClient, schoolId, context));
+    if (!access || (need === 'send' && !access.send)) {
+      throw new ForbiddenException({ code: 'ABSENCE_NOTE_NOT_ALLOWED', message: need === 'send' ? 'Only the school office sends absence notes' : 'You cannot read the school\'s absence notes' });
+    }
+    return access;
+  }
 
   private metadataReader(): Pick<TenantMetadataReaderService, 'getArchetype'> {
     return (this.tenantMetadata ??= new TenantMetadataReaderService());
@@ -102,6 +133,7 @@ export class AbsenceTextsService {
     if (!dryRun) await requireMessaging('acadAbsenceTexts', context.tenantId, 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
     const { schoolId, date } = dto;
     const studentIds = [...new Set(dto.studentIds)];
+    const rolesOn = (await this.access(schoolId, context, 'send')) !== undefined;
     await this.inScope(schoolId, studentIds, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const template = await this.templateRow(client, schoolId, context);
@@ -121,6 +153,7 @@ export class AbsenceTextsService {
     if (missing.length) throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Some students were not found', meta: { studentIds: missing } });
     const absent = new Set((await this.dynamoDb.batchGetItems<SchoolAttendance>(client, studentIds.map((id) => key(EntityKeyBuilder.schoolAttendance(date, id)))))
       .filter((a) => a.schoolId === schoolId && a.status === 'absent').map((a) => a.studentId));
+    const final = rolesOn ? await this.absenceRegister().finalFor(client, schoolId, date, [...absent], context) : undefined;
     const primaries = studentIds.map((id) => [id, students.get(id)!.guardians?.find((g) => g.isPrimary)] as const);
     const consentKeys = primaries.filter(([, g]) => g).map(([id, g]) => key(EntityKeyBuilder.messageConsent(id, g!.guardianId, 'sms')));
     const consents = new Map((await this.dynamoDb.batchGetItems<MessageConsentEntity>(client, consentKeys)).map((c) => [`${c.studentId}#${c.guardianId}`, c]));
@@ -128,6 +161,7 @@ export class AbsenceTextsService {
     const recipients: GuardianMessageRecipientDto[] = primaries.map(([studentId, g]) => {
       const out = (r: Omit<GuardianMessageRecipientDto, 'studentId' | 'channel'>): GuardianMessageRecipientDto => ({ studentId, ...(g && { guardianId: g.guardianId }), channel: 'sms', ...r });
       if (!absent.has(studentId)) return out({ status: 'suppressed', reason: 'not_absent' });
+      if (final && !final.has(studentId)) return out({ status: 'suppressed', reason: 'register_not_final' });
       if (!g) return out({ status: 'suppressed', reason: 'no_primary_guardian' });
       if (g.contactRestricted) return out({ status: 'suppressed', reason: 'contact_restricted' });
       const digest = phoneDigest(context.tenantId, g.phone);
@@ -164,7 +198,7 @@ export class AbsenceTextsService {
 
     // #1798 — an opted-in send also queues each absent student's family on the WhatsApp tap queue, from the outbox, in the same transaction. The item holds ids only; the handler renders each child's text, so no child name sits in an outbox row.
     const families = dto.whatsapp && (await academicFlagOn('acadWhatsappQueue', context.tenantId))
-      ? [...absent].filter((id) => students.get(id)?.guardians?.length)
+      ? [...absent].filter((id) => students.get(id)?.guardians?.length && (!final || final.has(id)))
       : [];
     const whatsapp: TransactItem[] = families.length
       ? [new AcademicsOutbox(this.dynamoDb).transactPut(absenceWhatsappItem(context.tenantId, {
@@ -197,15 +231,21 @@ export class AbsenceTextsService {
   }
 
   async get(schoolId: string, sendId: string, context: RequestContext): Promise<AbsenceTextSendDto> {
-    await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const access = await this.access(schoolId, context, 'read');
+    if (!access) await this.dataScope.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const row = await this.load(client, schoolId, sendId, context);
     if (!row) throw new NotFoundException({ code: 'MESSAGE_SEND_NOT_FOUND', message: 'No such message at the school', meta: { sendId } });
-    return sendDto(row);
+    const own = access?.students;
+    if (!own) return sendDto(row);
+    const recipients = row.recipients.filter((r) => own.has(r.studentId));
+    return sendDto({ ...row, recipients, counts: countOutcomes(recipients) });
   }
 
   async template(schoolId: string, context: RequestContext): Promise<AbsenceTemplateDto> {
-    await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const access = await this.access(schoolId, context, 'read');
+    if (access?.students) throw new ForbiddenException({ code: 'ABSENCE_NOTE_NOT_ALLOWED', message: 'You cannot read the school\'s absence text' });
+    if (!access) await this.dataScope.resolveScope(context.userId, schoolId, context);
     const row = await this.templateRow(await this.dynamoDb.getClient(context.tenantId, context.jwtToken), schoolId, context);
     if (!row) throw new NotFoundException({ code: 'ABSENCE_TEMPLATE_NOT_FOUND', message: 'The school has no absence text yet', meta: { schoolId } });
     return templateDto(row);
@@ -251,6 +291,10 @@ export class AbsenceTextsService {
   async recordConsent(dto: RecordMessageConsentDto, context: RequestContext): Promise<MessageConsentDto> {
     await requireMessaging('acadAbsenceTexts', context.tenantId, 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
     const student = await this.studentInScope(dto.schoolId, dto.studentId, context);
+    // Consent counts at every school, so only the student's current school records it.
+    if (context.role !== 'TenantAdmin' && student.primarySchoolId && student.primarySchoolId !== dto.schoolId) {
+      throw new NotFoundException({ code: 'STUDENT_NOT_AT_SCHOOL', message: 'The student no longer attends this school', meta: { studentId: dto.studentId } });
+    }
     const guardian = student.guardians?.find((g) => g.guardianId === dto.guardianId);
     if (!guardian) throw new NotFoundException({ code: 'GUARDIAN_NOT_FOUND', message: 'No such guardian on this student', meta: { guardianId: dto.guardianId } });
     const digest = phoneDigest(context.tenantId, guardian.phone);
