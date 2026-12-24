@@ -127,6 +127,18 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     await books();
   });
 
+  it('FIN-2.9: a fee retired and re-created at a corrected amount is the same fee for the period guard', async () => {
+    const old = await createFee('Library', 500);
+    await bill(old.id, 'Poush 2083');
+    await expect(fees.delete(SCHOOL, old.id, ctx)).rejects.toMatchObject({ response: { code: 'FEE_STRUCTURE_BILLED' } });
+    await fees.update(SCHOOL, old.id, { isActive: false } as any, ctx);
+    const replacement = await createFee('Library', 600);
+
+    await expect(bill(replacement.id, 'Poush 2083')).rejects.toMatchObject({ response: { code: 'DUPLICATE_PERIOD' } });
+    await expect(bill(replacement.id, 'Magh 2083')).resolves.toBeDefined();
+    await books();
+  });
+
   it('review #4: six concurrent creates for one period bill once; a cancel releases the period for a corrected re-bill', async () => {
     const lab = await createFee('Music', 300);
     const results = await Promise.allSettled(Array.from({ length: 6 }, () => bill(lab.id, 'Kartik 2083')));

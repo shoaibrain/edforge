@@ -33,10 +33,10 @@ describe('buildFeeFamilies', () => {
     expect(ids(buildFeeFamilies(rows, ['b']).get('b'))).toEqual(['a', 'b']);
   });
 
-  it('an inactive row with the same key is not a copy by key alone', () => {
+  it('a retired fee and an identical live one are one family', () => {
     const rows = [fee('a'), fee('b', { isActive: false })];
 
-    expect(ids(buildFeeFamilies(rows, ['a']).get('a'))).toEqual(['a']);
+    expect(ids(buildFeeFamilies(rows, ['a']).get('a'))).toEqual(['a', 'b']);
   });
 
   it('a deleted fee and an identical one created after it are one family (F-10.3)', () => {
@@ -124,9 +124,9 @@ describe('feeFamilyOf', () => {
       expect(fam.get('a')!.has('b')).toBe(false);
     });
 
-    it('a deactivated (not deleted) fee is still not joined by name', () => {
+    it('a retired (not deleted) fee re-created with a corrected amount', () => {
       const fam = buildFeeFamilies([row('off', 500, { isActive: false }), row('new', 600)], ['new']);
-      expect(fam.get('new')!.has('off')).toBe(false);
+      expect(fam.get('new')!.has('off')).toBe(true);
     });
   });
 });
