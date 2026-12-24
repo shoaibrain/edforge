@@ -218,7 +218,7 @@ describe('academic flags: the test-tenant all-on list (#2394)', () => {
   });
 
   it('the never-on set holds every switch that sends outside the app, cannot be undone, or waits for a ruling', () => {
-    expect([...NEVER_ALL_ON].sort()).toEqual(['acadAbsenceTexts', 'acadIncidents', 'acadInquiryPublicLink', 'acadInquiryReminders', 'acadResidenceRoomRules', 'acadRolloverSections', 'acadSmsWallet', 'acadStaffMessages', 'acadStudentMerge', 'acadTransportPlanChanges', 'acadTransportTripEvents', 'acadWhatsappQueue', 'acadYearRollover']);
+    expect([...NEVER_ALL_ON].sort()).toEqual(['acadAbsenceTexts', 'acadHealthRoom', 'acadIncidents', 'acadInquiryPublicLink', 'acadInquiryReminders', 'acadResidenceRoomRules', 'acadRolloverSections', 'acadSmsWallet', 'acadStaffMessages', 'acadStudentMerge', 'acadTransportPlanChanges', 'acadTransportTripEvents', 'acadWhatsappQueue', 'acadYearRollover']);
   });
 
   it.each([...NEVER_ALL_ON])('never turns on %s from the list; a tenant key still can', async (key) => {

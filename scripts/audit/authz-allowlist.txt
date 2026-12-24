@@ -244,6 +244,16 @@ POST /messages/fee-reminders
 GET /academics/incidents/family
 POST /academics/incidents/:incidentId/acknowledge
 
+# ── Health room: a teacher's presence list and a family's own notices (#2384) ──
+# Neither role holds a `health-records` permission. HealthRoomService.presence()
+# resolves scope at the named school and admits a teacher only for a section
+# they teach; it answers student ids and times, never why. family() admits only
+# a guardian row on the child with the caller's userId, no contact restriction
+# and a live GUARDIAN_LINK; anything else is 404. Flag acadHealthRoom hides all.
+GET /academics/health-room/presence
+GET /academics/health-room/family
+POST /academics/health-room/visits/:visitId/acknowledge
+
 # ── The caller's own message settings and push devices (#1798) ─────────────────
 # The party is resolved from the verified token and the role the request acts
 # in at the school (SystemInboxService.party: 403 without a role there, 404

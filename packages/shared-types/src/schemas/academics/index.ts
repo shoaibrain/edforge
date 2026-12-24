@@ -87,3 +87,4 @@ export * from './library.schema';
 export * from './lesson-log.schema';
 export * from './cover-offer.schema';
 export * from './incident.schema';
+export * from './health-room.schema';
