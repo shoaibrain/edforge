@@ -271,6 +271,20 @@ describe('deciding', () => {
     expect(payments.setChequeClearance).toHaveBeenCalledWith(S, PAY, { outcome: 'bounced', reason: 'Returned by the bank' }, expect.objectContaining({ userId: 'p-1' }));
   });
 
+  it('a retried approval of an invoice void already made ends approved', async () => {
+    const invoice = { entityKey: `INVOICE#${S}#${INV}`, invoiceId: INV, studentId: STU, status: 'overdue', amountPaid: 0, amountDue: 900, currency: 'USD' };
+    const { service, invoices, ddb, store } = build(roles, { [invoice.entityKey]: invoice });
+    const r = await service.create(S, { kind: 'invoice_void', reason: 'Billed twice', invoiceId: INV } as any, ctx('acct-1'));
+    ddb.updateItemWithAudit.mockRejectedValueOnce(new Error('function stopped'));
+    await expect(service.approve(S, r.id, undefined, ctx('p-1'))).rejects.toThrow('function stopped');
+    const key = moneyRequestKey(S, r.id);
+    store.set(invoice.entityKey, { ...invoice, status: 'cancelled' });
+    store.set(key, { ...store.get(key), updatedAt: new Date(Date.now() - 11 * 60_000).toISOString() });
+    await expect(service.approve(S, r.id, undefined, ctx('p-1'))).resolves.toMatchObject({ status: 'approved', resultId: INV });
+    expect(invoices.update).toHaveBeenCalledTimes(1);
+    expect(store.get(key)).toMatchObject({ status: 'approved' });
+  });
+
   it('a principal who is also an accountant, approving, is the second person', async () => {
     const { service, creditNotes, id } = await asked();
     await service.approve(S, id, undefined, ctx('both-1'));

@@ -358,6 +358,13 @@ describe('one person who is both accountant and principal', () => {
     expect(alone.audit.emit.mock.calls[0][1].metadata.noSecondPerson).toBeUndefined();
   });
 
+  it("carrying out someone else's approved request leaves no mark, even for one person in both roles", async () => {
+    const { service, ddb } = creditNotes(['Accountant', 'Principal']);
+    await service.create(S, note, { ...ctx('both-1'), moneyRequestId: '55555555-5555-4555-8555-555555555555' }, { creditNoteId: '55555555-5555-4555-8555-555555555555' });
+    expect(ddb.putItemWithAudit.mock.calls[0][2].Put.Item).toMatchObject({ action: 'credit_note.created' });
+    expect(ddb.putItemWithAudit.mock.calls[0][2].Put.Item.noSecondPerson).toBeUndefined();
+  });
+
   it('a tenant admin who also holds Principal is marked the same way', async () => {
     const { service, ddb } = creditNotes(['Principal']);
     await service.create(S, note, ctx('admin-1', 'TenantAdmin'));
@@ -367,11 +374,11 @@ describe('one person who is both accountant and principal', () => {
 
 // ---------------------------------------------------------------- discount rules
 
-function discountRules(roles: string[]) {
+function discountRules(roles: string[], stored: Record<string, unknown> = {}) {
   const rule = {
     tenantId: T, entityKey: EntityKeyBuilder.discountRule(S, 'rule-1'), discountRuleId: 'rule-1', schoolId: S, name: 'Siblings',
     type: 'percentage', value: 10, applicableFeeTypes: ['tuition'], condition: { type: 'sibling', minSiblings: 2 },
-    priority: 0, isActive: true, maxDiscountAmount: 500, version: 3,
+    priority: 0, isActive: true, maxDiscountAmount: 500, version: 3, ...stored,
   };
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
@@ -428,6 +435,17 @@ describe('discount rules', () => {
     const { service, ddb } = discountRules(['Accountant']);
     await service.update(S, 'rule-1', change as any, ctx('acct-1'));
     expect(ddb.updateItemWithAudit).toHaveBeenCalled();
+  });
+
+  it('switching a rule back on needs the principal; the accountant is told to ask', async () => {
+    const acct = discountRules(['Accountant'], { isActive: false });
+    const err = await failing(acct.service.update(S, 'rule-1', { isActive: true } as any, ctx('acct-1')));
+    expect(code(err)).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
+    expect((err as any).response.params).toMatchObject({ kind: 'discount_rule', ask: 'money-requests' });
+    expect(acct.ddb.updateItemWithAudit).not.toHaveBeenCalled();
+    const principal = discountRules(['Principal'], { isActive: false });
+    await principal.service.update(S, 'rule-1', { isActive: true } as any, ctx('p-1'));
+    expect(principal.ddb.updateItemWithAudit).toHaveBeenCalled();
   });
 
   it('while the switch is off, today\'s rule stands', async () => {
