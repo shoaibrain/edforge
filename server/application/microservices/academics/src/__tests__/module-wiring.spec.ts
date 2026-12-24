@@ -36,6 +36,9 @@ import { FeeRemindersController } from '../messaging/fee-reminders/fee-reminders
 import { FinanceFeeReminderReader } from '../messaging/fee-reminders/finance-fee-reminder-reader';
 import { DiaryModule } from '../diary/diary.module';
 import { NoticesModule } from '../notices/notices.module';
+import { NoticeReadersService } from '../notices/notice-readers.service';
+import { NoticeAnnouncerService } from '../notices/notice-announcer.service';
+import { NoticesController } from '../notices/notices.controller';
 import { PtmModule } from '../ptm/ptm.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
@@ -57,6 +60,8 @@ import { TransportController } from '../transport/transport.controller';
 import { FinanceFeeReader } from '../transport/finance-fee-reader';
 import { BusTrackingService } from '../transport/bus-tracking.service';
 import { BusTrackingController } from '../transport/bus-tracking.controller';
+import { PlanChangesService } from '../transport/plan-changes.service';
+import { PlanChangesController } from '../transport/plan-changes.controller';
 import { LibraryModule } from '../library/library.module';
 import { ExamSetupPreviewModule } from '../exams/setup-preview/exam-setup-preview.module';
 import { ExamSetupPreviewService } from '../exams/setup-preview/exam-setup-preview.service';
@@ -836,7 +841,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       // #1933: the absence send is charged through the SMS wallet, which it injects.
       expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
-      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
+      // #2373: the identity client reads the school week and attendance mode for the register-final check.
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService, IdentityClientService]);
+      expect(getModuleProviders(MessagingModule)).toContain(IdentityClientService);
     });
 
     it('MessagingModule provides and exports the system messages service, which needs only the table (#1798)', () => {
@@ -880,6 +887,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService]);
     });
 
+    it('TransportModule provides families\' bus plan changes with scope, audit and identity readers (#2432)', () => {
+      expect(getModuleProviders(TransportModule)).toContain(PlanChangesService);
+      expect(Reflect.getMetadata('controllers', TransportModule)).toContain(PlanChangesController);
+      expect(Reflect.getMetadata('design:paramtypes', PlanChangesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+    });
+
     it('TransportModule sends bus alerts through the messaging module\'s system messages (#1935 C4.5)', () => {
       expect(getModuleProviders(TransportModule)).toContain(BusAlertsService);
       expect(Reflect.getMetadata('imports', TransportModule)).toContain(MessagingModule);
@@ -891,6 +904,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [LibraryService, FinanceInvoiceReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', LibraryModule)).toContain(LibraryController);
       expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceInvoiceReader]);
+    });
+
+    it('NoticesModule provides the readers report and reminder with what they inject (#2369)', () => {
+      const providers = getModuleProviders(NoticesModule);
+      for (const dep of [NoticeReadersService, NoticeAnnouncerService, SystemMessagesService, DynamoDBClientService, DataScopeService, IdentityClientService, AcademicAuditService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', NoticesModule)).toContain(NoticesController);
+      expect(Reflect.getMetadata('design:paramtypes', NoticeReadersService)).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, AcademicAuditService, NoticeAnnouncerService, SystemMessagesService]);
     });
 
     it('ExamSetupPreviewModule provides the read-only preview with its table and identity readers (#1865)', () => {

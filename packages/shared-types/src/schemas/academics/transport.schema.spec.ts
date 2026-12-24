@@ -29,4 +29,13 @@ describe('transport schemas (#1935)', () => {
     expect(boardingScansSchema.safeParse({ schoolId, scans: Array(51).fill(scan) }).success).toBe(false);
     expect(boardingScansSchema.safeParse({ schoolId, scans: [{ ...scan, event: 'present' }] }).success).toBe(false);
   });
+
+  it('a scan carries the card code or a tapped studentId, exactly one', () => {
+    const base = { event: 'boarded', at: '2027-01-05T07:00:00.000Z', mutationId: '22222222-2222-4222-8222-222222222222' };
+    const studentId = '33333333-3333-4333-8333-333333333333';
+    expect(boardingScansSchema.safeParse({ schoolId, scans: [{ ...base, studentId }] }).success).toBe(true);
+    expect(boardingScansSchema.safeParse({ schoolId, scans: [{ ...base, studentId, code: 'edforge:student:x' }] }).success).toBe(false);
+    expect(boardingScansSchema.safeParse({ schoolId, scans: [base] }).success).toBe(false);
+    expect(boardingScansSchema.safeParse({ schoolId, scans: [{ ...base, studentId: 'not-a-uuid' }] }).success).toBe(false);
+  });
 });

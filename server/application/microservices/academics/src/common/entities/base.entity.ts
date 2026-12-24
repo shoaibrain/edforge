@@ -107,8 +107,12 @@ export type EntityType =
   | 'FORM_RESPONSE'
   // #1779 — one student a tag or group notice reached, per audience generation
   | 'NOTICE_AUDIENCE'
+  // #2369 — a notice's reminder to non-readers, one per school day
+  | 'NOTICE_REMIND'
   // #1779 — a lesson planned for a classroom, marked covered when taught
   | 'LESSON'
+  // #2389 — the explicit topic order of a classroom's lesson plan
+  | 'LESSON_ORDER'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -625,6 +629,11 @@ export const EntityKeyBuilder = {
     warnIfMissing('conversationAttachment', { schoolId, conversationId, attachmentId });
     return `CONV_ATT#${schoolId}#${conversationId}#${attachmentId}`;
   },
+  /** #2372 — a file announced by a party before the conversation exists; bound to it by the start that names it. */
+  conversationDraftAttachment: (schoolId: string, party: string, attachmentId: string): string => {
+    warnIfMissing('conversationDraftAttachment', { schoolId, party, attachmentId });
+    return `CONV_DRAFT_ATT#${schoolId}#${party}#${attachmentId}`;
+  },
   /** #1798 — a staff member who reads the school office inbox: they are pushed when a family writes. ttl 30 days from their last visit. */
   officeWatch: (schoolId: string, staffId: string): string => {
     warnIfMissing('officeWatch', { schoolId, staffId });
@@ -732,9 +741,18 @@ export const EntityKeyBuilder = {
     warnIfMissing('noticeAudiencePrefix', { schoolId, noticeId });
     return `NOTICE_AUDIENCE#${schoolId}#${noticeId}#`;
   },
+  // #2369 — the day's "remind who hasn't read" send for a notice
+  noticeRemind: (schoolId: string, noticeId: string, date: string): string => {
+    warnIfMissing('noticeRemind', { schoolId, noticeId, date });
+    return `NOTICE_REMIND#${schoolId}#${noticeId}#${date}`;
+  },
   lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
     warnIfMissing('lesson', { schoolId, sectionId, lessonId });
     return `LESSON#${schoolId}#${sectionId}#${lessonId}`;
+  },
+  lessonOrder: (schoolId: string, sectionId: string): string => {
+    warnIfMissing('lessonOrder', { schoolId, sectionId });
+    return `LESSON_ORDER#${schoolId}#${sectionId}`;
   },
 };
 

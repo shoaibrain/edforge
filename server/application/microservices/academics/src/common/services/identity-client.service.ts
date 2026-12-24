@@ -83,6 +83,8 @@ export const ENDED_EMPLOYMENT: ReadonlySet<string> = new Set(['terminated', 'res
 export interface StaffResponse {
   staffId: string;
   staffUniqueId?: string;
+  /** The staff member's login, when they have one. */
+  userId?: string;
   firstName: string;
   lastSurname: string;
   email: string;
@@ -97,6 +99,7 @@ export interface StaffResponse {
     schoolId: string;
     isPrimary: boolean;
     role?: string;
+    endDate?: string;
   }>;
 }
 
