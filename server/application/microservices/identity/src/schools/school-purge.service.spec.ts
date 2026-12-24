@@ -76,6 +76,9 @@ describe('SchoolPurgeService (R4B-8)', () => {
     row(`SCHOOL#${SID}#YEAR#y1`),
     row(`SCHOOL#${SID}#AUDIT#2026-01-01#a1`),
     row(`SCHOOL#${otherSchool}`),
+    row(`CALEVENT#${SID}#2027-02-10#DETAIL#school_program.abc.0`),
+    row(`CALEVENT#${SID}#2027-02-10#SEEN#school_program.abc.0#u1`),
+    row(`CALEVENT#${otherSchool}#2027-02-10#DETAIL#school_program.abc.0`),
   ];
   const academicsRows = [
     ...ACADEMICS_SCHOOL_PREFIXES.map((p) => row(`${p}#${SID}#x`)),
@@ -111,7 +114,7 @@ describe('SchoolPurgeService (R4B-8)', () => {
   }
 
   const expectedCounts = {
-    identity: 4,
+    identity: 6,
     roleAssignments: 2,
     academics: ACADEMICS_SCHOOL_PREFIXES.length,
     finance: FINANCE_SCHOOL_PREFIXES.length,
@@ -137,8 +140,9 @@ describe('SchoolPurgeService (R4B-8)', () => {
     const identityDeleted = ddb.deleted['edforge-identity-basic'];
     expect(identityDeleted).toEqual(expect.arrayContaining([
       `USER#u1#ROLE#${SID}`, `USER#u2#ROLE#${SID}`, 'STAFF#st1#ASSIGN#as1', `SCHOOL#${SID}#CONFIG`, `SCHOOL#${SID}#YEAR#y1`, `SCHOOL#${SID}`,
+      `CALEVENT#${SID}#2027-02-10#DETAIL#school_program.abc.0`, `CALEVENT#${SID}#2027-02-10#SEEN#school_program.abc.0#u1`,
     ]));
-    expect(identityDeleted).toHaveLength(6);
+    expect(identityDeleted).toHaveLength(8);
     expect(identityDeleted[identityDeleted.length - 1]).toBe(`SCHOOL#${SID}`);
     expect(s3.deleted.sort()).toEqual(objects.slice(0, 3).sort());
 

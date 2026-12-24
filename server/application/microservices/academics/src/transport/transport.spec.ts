@@ -13,6 +13,7 @@ const VEHICLE = 'cccccccc-0000-4000-8000-000000000001';
 const STUDENT = 'dddddddd-0000-4000-8000-000000000001';
 const STAFF = 'eeeeeeee-0000-4000-8000-000000000001';
 const FEE = 'ffffffff-0000-4000-8000-000000000001';
+const OTHER_SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000002';
 const ctx = { tenantId: 't', userId: 'office-1', jwtToken: 'j', role: 'User', email: '' } as any;
 const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code ?? e.message);
 const flags = (f: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: f }); };
@@ -43,7 +44,7 @@ describe('rules and bodies', () => {
 });
 
 describe('TransportService', () => {
-  function build(rows: Record<string, any>, opts: { commitError?: Error; inScope?: boolean; scope?: any; queryItems?: unknown[]; staff?: boolean; fee?: any; timeZone?: string | null; sendOk?: boolean; checkError?: Error } = {}) {
+  function build(rows: Record<string, any>, opts: { commitError?: Error; inScope?: boolean; scope?: any; queryItems?: unknown[]; staff?: boolean | 'elsewhere' | 'assigned' | 'down'; fee?: any; timeZone?: string | null; sendOk?: boolean; checkError?: Error } = {}) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
@@ -55,13 +56,33 @@ describe('TransportService', () => {
     const audit: any = { commit: jest.fn(async () => { if (opts.commitError) throw opts.commitError; return 'committed'; }) };
     const identity: any = {
       getTenantTimezone: jest.fn().mockResolvedValue(opts.timeZone === undefined ? 'Asia/Kathmandu' : opts.timeZone),
-      getStaffIfExists: jest.fn().mockResolvedValue(opts.staff === false ? null : { staffId: STAFF }),
+      getStaffIfExists: jest.fn(async () => {
+        if (opts.staff === 'down') throw new Error('identity down');
+        if (opts.staff === false) return null;
+        if (opts.staff === 'elsewhere') return { staffId: STAFF, primarySchoolId: OTHER_SCHOOL };
+        if (opts.staff === 'assigned') return { staffId: STAFF, primarySchoolId: OTHER_SCHOOL, schoolAssignments: [{ schoolId: SCHOOL }] };
+        return { staffId: STAFF, primarySchoolId: SCHOOL };
+      }),
     };
     const fees: any = { feeStructure: jest.fn().mockResolvedValue(opts.fee ?? null) };
     const feeSync: any = { check: jest.fn(async () => { if (opts.checkError) throw opts.checkError; }), send: jest.fn().mockResolvedValue(opts.sendOk ?? true) };
     return { service: new TransportService(ddb, scope, audit, identity, fees, feeSync), ddb, scope, audit, fees, feeSync };
   }
   const at = (iso: string) => { jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); };
+
+  it('a driver or aide must work at the school: another school is 400, an assignment there counts, identity down is 503', async () => {
+    flags({ acadTransport: 'on', acadBusAides: 'on' });
+    const rows = { [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow(), [TransportKeys.route(SCHOOL, ROUTE)]: routeRow() };
+    const driverBody = { schoolId: SCHOOL, registrationNumber: 'BA 9', label: 'Bus 9', seats: 30, driverStaffId: STAFF };
+    expect(await code(build({}, { staff: 'elsewhere' }).service.createVehicle(driverBody, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build({}, { staff: 'assigned' }).service.createVehicle(driverBody, ctx))).toBe('ok');
+    expect(await code(build({}, { staff: 'down' }).service.createVehicle(driverBody, ctx))).toBe('STAFF_LOOKUP_UNAVAILABLE');
+    expect(await code(build(rows, { staff: 'elsewhere' }).service.updateRoute(SCHOOL, ROUTE, { driverStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build(rows, { staff: 'elsewhere' }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build(rows, { staff: 'elsewhere' }).service.updateVehicle(SCHOOL, VEHICLE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build(rows, { staff: 'assigned' }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('ok');
+    expect(await code(build(rows, { staff: 'down' }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('STAFF_LOOKUP_UNAVAILABLE');
+  });
 
   it('everything is refused while acadTransport is off', async () => {
     flags({});
@@ -190,6 +211,146 @@ describe('TransportService', () => {
     expect((await build(rows, { queryItems: riders }).service.riders(SCHOOL, ROUTE, ctx)).items.map((r) => r.studentId)).toEqual(['aaa', 'other', STUDENT]);
     const teacher = { type: 'section', schoolId: SCHOOL, role: 'Teacher', studentIds: [STUDENT] };
     expect((await build(rows, { queryItems: riders, scope: teacher }).service.riders(SCHOOL, ROUTE, ctx)).items.map((r) => r.studentId)).toEqual([STUDENT]);
+  });
+
+  describe("a rider's directions and days (acadTransportRiderDays)", () => {
+    const routeKey = TransportKeys.route(SCHOOL, ROUTE);
+    const base = { [routeKey]: routeRow({ riderCount: 4 }), [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow({ seats: 5 }) };
+    const body = { schoolId: SCHOOL, routeId: ROUTE, pickupStopId: 'gate' };
+    const week = (n: number, over: Record<number, number> = {}) => [0, 1, 2, 3, 4, 5, 6].map((d) => over[d] ?? n);
+    const counted = (to: number[], from: number[], riderCount = Math.max(...to, ...from)) => routeRow({
+      riderCount, ridersByDirection: { to_school: Math.max(...to), from_school: Math.max(...from) }, ridersByDay: { to_school: to, from_school: from },
+    });
+
+    it('with the switch off, directions, days and the riders filters are refused, and routes carry no counts', async () => {
+      flags({ acadTransport: 'on' });
+      expect(await code(build(base).service.assign(STUDENT, { ...body, directions: ['to_school'] }, ctx))).toBe('TRANSPORT_RIDER_DAYS_DISABLED');
+      expect(await code(build(base).service.assign(STUDENT, { ...body, days: [1] }, ctx))).toBe('TRANSPORT_RIDER_DAYS_DISABLED');
+      expect(await code(build(base).service.riders(SCHOOL, ROUTE, ctx, { direction: 'to_school' }))).toBe('TRANSPORT_RIDER_DAYS_DISABLED');
+      const route = await build({ ...base, [routeKey]: counted(week(4), week(4)) }).service.route(SCHOOL, ROUTE, ctx);
+      expect(route).not.toHaveProperty('ridersByDirection');
+      expect(route).not.toHaveProperty('ridersByDay');
+      expect(route.riderCount).toBe(4);
+    });
+
+    it('a morning rider on some days is stored with them and takes a seat only on those direction and weekday slots', async () => {
+      flags({ acadTransport: 'on', acadTransportRiderDays: 'on' });
+      const { service, audit } = build({ ...base, [routeKey]: counted(week(4), week(2)) });
+      const a = await service.assign(STUDENT, { ...body, directions: ['to_school'], days: [5, 1] }, ctx);
+      expect(a).toMatchObject({ directions: ['to_school'], days: [1, 5] });
+      const items = audit.commit.mock.calls[0][2];
+      expect(items[1].Put.Item).toMatchObject({ directions: ['to_school'], days: [1, 5] });
+      expect(items[2].Update).toMatchObject({
+        UpdateExpression: 'SET ridersByDirection.to_school = ridersByDirection.to_school + :up, ridersByDay.to_school[1] = ridersByDay.to_school[1] + :up, ridersByDay.to_school[5] = ridersByDay.to_school[5] + :up ADD riderCount :total',
+        ConditionExpression: 'isActive = :yes AND ridersByDay.to_school[1] < :seats AND ridersByDay.to_school[5] < :seats',
+        ExpressionAttributeValues: { ':yes': true, ':up': 1, ':total': 1, ':seats': 5 },
+      });
+    });
+
+    it('both directions and every day are stored as nothing, the same as a rider from before', async () => {
+      flags({ acadTransport: 'on', acadTransportRiderDays: 'on' });
+      const { service } = build({ ...base, [routeKey]: counted(week(1), week(1)) });
+      const a = await service.assign(STUDENT, { ...body, directions: ['from_school', 'to_school'], days: [0, 1, 2, 3, 4, 5, 6] }, ctx);
+      expect(a).not.toHaveProperty('directions');
+      expect(a).not.toHaveProperty('days');
+    });
+
+    it('riders on different days share a seat: a full Monday refuses a Monday rider but takes a Tuesday one', async () => {
+      flags({ acadTransport: 'on', acadTransportRiderDays: 'on' });
+      const rows = { ...base, [routeKey]: counted(week(2, { 1: 5 }), week(2, { 1: 5 }), 7) };
+      const monday = build(rows, { commitError: cancelled(2) });
+      expect(await code(monday.service.assign(STUDENT, { ...body, days: [1] }, ctx))).toBe('TRANSPORT_ROUTE_FULL');
+      expect(monday.audit.commit.mock.calls[0][2][2].Update.ConditionExpression)
+        .toBe('isActive = :yes AND ridersByDay.to_school[1] < :seats AND ridersByDay.from_school[1] < :seats');
+      const tuesday = build(rows);
+      await tuesday.service.assign(STUDENT, { ...body, days: [2] }, ctx);
+      expect(tuesday.audit.commit.mock.calls[0][2][2].Update.ConditionExpression)
+        .toBe('isActive = :yes AND ridersByDay.to_school[2] < :seats AND ridersByDay.from_school[2] < :seats');
+    });
+
+    it('a route without counts reads as every rider on both directions every day and starts them from the total it was read with', async () => {
+      flags({ acadTransport: 'on', acadTransportRiderDays: 'on' });
+      const { service, audit } = build(base);
+      expect(await service.route(SCHOOL, ROUTE, ctx)).toMatchObject({ riderCount: 4, ridersByDirection: { to_school: 4, from_school: 4 }, ridersByDay: { to_school: week(4), from_school: week(4) } });
+      await service.assign(STUDENT, { ...body, directions: ['from_school'], days: [3] }, ctx);
+      expect(audit.commit.mock.calls[0][2][2].Update).toMatchObject({
+        UpdateExpression: 'SET ridersByDirection = :byDir, ridersByDay = :byDay ADD riderCount :total',
+        ConditionExpression: 'isActive = :yes AND attribute_not_exists(ridersByDirection) AND riderCount = :read AND riderCount < :seats',
+        ExpressionAttributeValues: { ':byDir': { to_school: 4, from_school: 5 }, ':byDay': { to_school: week(4), from_school: week(4, { 3: 5 }) }, ':read': 4, ':total': 1 },
+      });
+    });
+
+    it('changing directions or days on the same route moves the rider between slots; leaving frees the slots it held', async () => {
+      flags({ acadTransport: 'on', acadTransportRiderDays: 'on' });
+      const current = { tenantId: 't', entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-11-01', directions: ['to_school'], days: [1], version: 2, createdAt: 'c', createdBy: 'u' };
+      const rows = { ...base, [routeKey]: counted(week(4), week(2)), [TransportKeys.assignment(SCHOOL, STUDENT)]: current };
+      const same = build(rows);
+      await same.service.assign(STUDENT, { ...body, directions: ['to_school'], days: [2] }, ctx);
+      expect(same.audit.commit.mock.calls[0][2][2].Update).toMatchObject({
+        UpdateExpression: 'SET ridersByDay.to_school[1] = ridersByDay.to_school[1] + :down, ridersByDay.to_school[2] = ridersByDay.to_school[2] + :up',
+        ConditionExpression: 'isActive = :yes AND ridersByDay.to_school[2] < :seats',
+        ExpressionAttributeValues: { ':up': 1, ':down': -1 },
+      });
+      const unchanged = build(rows);
+      await unchanged.service.assign(STUDENT, { ...body, directions: ['to_school'], days: [1] }, ctx);
+      expect(unchanged.audit.commit.mock.calls[0][2]).toHaveLength(3);
+      const off = build(rows);
+      await off.service.unassign(SCHOOL, STUDENT, ctx);
+      expect(off.audit.commit.mock.calls[0][2][2].Update).toMatchObject({
+        UpdateExpression: 'SET ridersByDirection.to_school = ridersByDirection.to_school + :down, ridersByDay.to_school[1] = ridersByDay.to_school[1] + :down ADD riderCount :total',
+        ConditionExpression: 'riderCount > :zero',
+        ExpressionAttributeValues: { ':total': -1, ':down': -1 },
+      });
+    });
+
+    it('the riders read filters by direction and by the weekday of a date, and returns each rider\'s plan', async () => {
+      flags({ acadTransport: 'on', acadTransportRiderDays: 'on' });
+      const riders = [
+        { studentId: 'legacy', routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate' },
+        { studentId: 'am-mon', routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', directions: ['to_school'], days: [1] },
+        { studentId: 'pm-wed', routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', directions: ['from_school'], days: [3] },
+      ];
+      const read = (q: object) => build(base, { queryItems: riders }).service.riders(SCHOOL, ROUTE, ctx, q);
+      const ids = async (q: object) => (await read(q)).items.map((r) => r.studentId);
+      expect(await ids({ direction: 'to_school' })).toEqual(['am-mon', 'legacy']);
+      // 21 Dec 2026 is a Monday, weekday 1; the 23rd a Wednesday, 3.
+      expect(await ids({ date: '2026-12-21' })).toEqual(['am-mon', 'legacy']);
+      expect(await ids({ direction: 'from_school', date: '2026-12-23' })).toEqual(['legacy', 'pm-wed']);
+      expect((await read({})).items.find((r) => r.studentId === 'am-mon')).toMatchObject({ directions: ['to_school'], days: [1] });
+    });
+
+    it('a vehicle shrinks only to its route\'s fullest direction and weekday', async () => {
+      flags({ acadTransport: 'on' });
+      const rows = { [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow() };
+      const routes = [counted(week(10, { 2: 15 }), week(12), 25)];
+      expect((await build(rows, { queryItems: routes }).service.updateVehicle(SCHOOL, VEHICLE, { seats: 15, version: 1 }, ctx)).seats).toBe(15);
+      expect(await code(build(rows, { queryItems: routes }).service.updateVehicle(SCHOOL, VEHICLE, { seats: 14, version: 1 }, ctx))).toBe('TRANSPORT_SEATS_BELOW_RIDERS');
+    });
+
+    it('bodies: directions are the trip directions given once, days are 0 (Sunday) to 6 given once', () => {
+      expect(assignTransportSchema.safeParse({ ...body, directions: ['am'] }).success).toBe(false);
+      expect(assignTransportSchema.safeParse({ ...body, directions: ['to_school', 'to_school'] }).success).toBe(false);
+      expect(assignTransportSchema.safeParse({ ...body, days: [7] }).success).toBe(false);
+      expect(assignTransportSchema.safeParse({ ...body, days: [1, 1] }).success).toBe(false);
+      expect(assignTransportSchema.safeParse({ ...body, directions: ['from_school'], days: [0, 5] }).success).toBe(true);
+    });
+  });
+
+  it('an aide on a vehicle or route needs acadBusAides and a real staff member; null clears it', async () => {
+    flags({ acadTransport: 'on' });
+    const vBody = { schoolId: SCHOOL, registrationNumber: 'BA 1', label: 'Bus', seats: 30, aideStaffId: STAFF };
+    expect(await code(build({}).service.createVehicle(vBody, ctx))).toBe('TRANSPORT_AIDES_DISABLED');
+    const rows = { [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow({ aideStaffId: STAFF }), [TransportKeys.route(SCHOOL, ROUTE)]: routeRow({ aideStaffId: STAFF }) };
+    expect(await code(build(rows).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_AIDES_DISABLED');
+    expect((await build(rows).service.updateVehicle(SCHOOL, VEHICLE, { aideStaffId: null, version: 1 }, ctx)).aideStaffId).toBeUndefined();
+    expect((await build(rows).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: null, version: 1 }, ctx)).aideStaffId).toBeUndefined();
+
+    flags({ acadTransport: 'on', acadBusAides: 'on' });
+    expect(await build({}).service.createVehicle(vBody, ctx)).toMatchObject({ aideStaffId: STAFF });
+    expect(await build(rows).service.createRoute({ schoolId: SCHOOL, name: 'Route A', stops, vehicleId: VEHICLE, aideStaffId: STAFF }, ctx)).toMatchObject({ aideStaffId: STAFF });
+    expect(await build(rows).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx)).toMatchObject({ aideStaffId: STAFF, version: 2 });
+    expect(await code(build({}, { staff: false }).service.createVehicle(vBody, ctx))).toBe('TRANSPORT_STAFF_NOT_FOUND');
+    expect(await code(build(rows, { staff: false }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_FOUND');
   });
 
   describe('transport fee periods (acadTransportFees)', () => {

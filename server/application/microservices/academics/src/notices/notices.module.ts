@@ -10,12 +10,13 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { NoticeAnnouncerService } from './notice-announcer.service';
+import { NoticeReadersService } from './notice-readers.service';
 import { PeopleTagsModule } from '../people-tags/people-tags.module';
 
 /** #1779 — the school notice board; tag and group audiences come from PeopleTagsModule. See __tests__/module-wiring.spec.ts. */
 @Module({
   imports: [AuthModule, HttpClientModule, PeopleTagsModule],
   controllers: [NoticesController],
-  providers: [NoticesService, NoticeAnnouncerService, SystemMessagesService, DynamoDBClientService, IdentityClientService, PermissionGuard, DataScopeService, AcademicAuditService],
+  providers: [NoticesService, NoticeAnnouncerService, NoticeReadersService, SystemMessagesService, DynamoDBClientService, IdentityClientService, PermissionGuard, DataScopeService, AcademicAuditService],
 })
 export class NoticesModule {}

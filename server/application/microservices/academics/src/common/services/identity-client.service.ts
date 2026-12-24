@@ -83,6 +83,8 @@ export const ENDED_EMPLOYMENT: ReadonlySet<string> = new Set(['terminated', 'res
 export interface StaffResponse {
   staffId: string;
   staffUniqueId?: string;
+  /** The staff member's login, when they have one. */
+  userId?: string;
   firstName: string;
   lastSurname: string;
   email: string;
@@ -97,6 +99,7 @@ export interface StaffResponse {
     schoolId: string;
     isPrimary: boolean;
     role?: string;
+    endDate?: string;
   }>;
 }
 
@@ -787,6 +790,21 @@ export class IdentityClientService {
       return response.data;
     } catch (error: any) {
       this.handleError(error, 'getStaff', staffId);
+    }
+  }
+
+  /** #2379 — a user's display name, to sign a comment with; undefined when it cannot be read. */
+  async displayNameOf(userId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName ?? undefined;
+    } catch (error) {
+      this.logger.warn(`displayNameOf: lookup failed for ${userId}: ${(error as Error).message}`);
+      return undefined;
     }
   }
 
