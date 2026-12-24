@@ -60,7 +60,7 @@ export class PushAdapter implements ChannelAdapter {
     const subs = await this.ddb.query<PushSubscriptionEntity>(client, target.tenantId, EntityKeyBuilder.pushSubscriptionPrefix(target.party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 5);
     if (await testSinkActive('acadTestSinkPush', target.tenantId, () => this.tenantTag(target.tenantId))) {
       await this.ddb.putItem(client, testSinkRow(target.tenantId, {
-        channel: 'push', to: target.party, template: message.category, ref: message.sendId, subject: message.title, devices: subs.items.length,
+        channel: 'push', to: target.party, template: item.category, ref: item.sendId, subject: item.title, devices: subs.items.length,
       }, this.now()));
       return { status: 'sent' };
     }
