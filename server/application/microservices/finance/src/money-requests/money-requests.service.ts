@@ -144,6 +144,7 @@ export class MoneyRequestsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const request = await this.existing(client, context, schoolId, requestId);
     assertMayDecide(await moneyStanding(this.identityClient, schoolId, context), request.kind, request.requestedBy, context, 'approve');
+    if (request.requestedBy === context.userId) context.noSecondPerson = true;
     const stale = request.status === 'approving' && Date.now() - Date.parse(request.updatedAt) > STALE_APPROVING_MS;
     if (request.status !== 'pending' && !stale) throw this.notPending(request);
 

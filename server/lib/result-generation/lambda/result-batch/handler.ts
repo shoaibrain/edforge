@@ -23,9 +23,10 @@
  * `getArchetypeDefaults(archetype).examPattern.slice(-1)[0] === examType`.
  * Documented in §17.9 L9 forward signal.
  *
- * **Idempotency:** TransactWriteItems with `attribute_not_exists` →
- * ConditionalCheckFailedException on duplicate is logged as a skip,
- * NOT an error. Safe re-invocation on the same exam.
+ * **Idempotency:** one card per exam and enrollment. The card id is derived
+ * from them, so `attribute_not_exists` refuses a second write, and enrollments
+ * that already have a card (including one written under a random id) are left
+ * out. Safe re-invocation on the same exam.
  *
  * @see docs/pilot-greenlight/a4-phase-3-plan.md
  */
@@ -42,7 +43,7 @@ import {
   type TransactWriteItem,
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { v4 as uuid } from 'uuid';
+import { v5 as uuidv5 } from 'uuid';
 
 import { deriveCourseRequirement } from '@aibrains/shared-types';
 
@@ -331,13 +332,15 @@ function resultCardGsi3sk(enrollmentId: string): string {
 // Build ResultCard DDB item from an aggregation row
 // ============================================================================
 
+const RESULT_CARD_ID_NAMESPACE = '6f1c2b9e-4d3a-4f7b-9a51-2c8e7d0b5a14';
+
 function buildResultCardItem(
   tenantId: string,
   row: AggregatedEnrollmentRow,
   now: string,
   rule: { policyId: string; policyName?: string; minimumPassingGrade?: number },
 ): Record<string, AttributeValue> {
-  const cardId = uuid();
+  const cardId = uuidv5(`${tenantId}/${row.examId}/${row.enrollmentId}`, RESULT_CARD_ID_NAMESPACE);
   return marshall(
     {
       tenantId,
@@ -385,6 +388,38 @@ function buildResultCardItem(
     },
     { removeUndefinedValues: true },
   );
+}
+
+/** A condition failed, so at least one card in the write already exists. */
+function alreadyWritten(err: unknown): boolean {
+  if (err instanceof ConditionalCheckFailedException) return true;
+  const { name, CancellationReasons } = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+  return name === 'TransactionCanceledException'
+    && !!CancellationReasons?.some((r) => r.Code === 'ConditionalCheckFailed');
+}
+
+/**
+ * Writes a chunk in one transaction. When some of it already exists the
+ * transaction writes nothing, so the rest goes one card at a time. Any other
+ * failure throws, and the event is retried.
+ */
+async function writeMissingCards(chunk: TransactWriteItem[]): Promise<number> {
+  try {
+    await ddb.send(new TransactWriteItemsCommand({ TransactItems: chunk }));
+    return chunk.length;
+  } catch (err) {
+    if (!alreadyWritten(err)) throw err;
+  }
+  let written = 0;
+  for (const item of chunk) {
+    try {
+      await ddb.send(new TransactWriteItemsCommand({ TransactItems: [item] }));
+      written++;
+    } catch (err) {
+      if (!alreadyWritten(err)) throw err;
+    }
+  }
+  return written;
 }
 
 // ============================================================================
@@ -616,6 +651,7 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
       enrollments.set(e.enrollmentId, {
         enrollmentId: e.enrollmentId,
         studentId: e.studentId,
+        gradeLevel: e.gradeLevel,
         studentIdentity: s
           ? {
               legalName: `${s.firstName} ${s.lastName}`.trim(),
@@ -675,49 +711,47 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
     });
 
     // 7. Write ResultCard rows chunked at 100 (DDB TransactWriteItems limit)
+    const carded = new Set(
+      (await queryAllPages<{ enrollmentId: string }>({
+        indexName: 'GSI3',
+        pkName: 'gsi3pk',
+        pkValue: resultCardGsi3pk(examId),
+        skName: 'gsi3sk',
+        skBeginsWith: 'result-card#',
+        filterExpression: 'tenantId = :tenantId',
+        filterValues: { ':tenantId': { S: tenantId } },
+      })).map((card) => card.enrollmentId),
+    );
     const now = new Date().toISOString();
-    const allWrites: TransactWriteItem[] = aggregated.perEnrollment.map((row) => ({
-      Put: {
-        TableName: ACADEMICS_TABLE,
-        Item: buildResultCardItem(tenantId, row, now, defaultPolicy),
-        ConditionExpression:
-          'attribute_not_exists(tenantId) AND attribute_not_exists(entityKey)',
-      },
-    }));
+    const allWrites: TransactWriteItem[] = aggregated.perEnrollment
+      .filter((row) => !carded.has(row.enrollmentId))
+      .map((row) => ({
+        Put: {
+          TableName: ACADEMICS_TABLE,
+          Item: buildResultCardItem(tenantId, row, now, defaultPolicy),
+          ConditionExpression:
+            'attribute_not_exists(tenantId) AND attribute_not_exists(entityKey)',
+        },
+      }));
 
     let cardsCreated = 0;
-    let cardsSkippedIdempotent = 0;
+    let cardsSkippedIdempotent = aggregated.perEnrollment.length - allWrites.length;
     let chunksWritten = 0;
 
     for (let i = 0; i < allWrites.length; i += 100) {
       const chunk = allWrites.slice(i, i + 100);
       try {
-        await ddb.send(new TransactWriteItemsCommand({ TransactItems: chunk }));
-        cardsCreated += chunk.length;
-        chunksWritten++;
+        const written = await writeMissingCards(chunk);
+        cardsCreated += written;
+        cardsSkippedIdempotent += chunk.length - written;
+        if (written > 0) chunksWritten++;
       } catch (err) {
-        if (
-          err instanceof ConditionalCheckFailedException ||
-          (err as { name?: string }).name === 'TransactionCanceledException'
-        ) {
-          // Idempotent re-invocation: at least one item already existed.
-          // The TransactionCanceledException carries per-item reasons but
-          // since this is a re-fire of the same exam.closed event, treat
-          // the whole chunk as idempotent skip.
-          cardsSkippedIdempotent += chunk.length;
-          log('info', 'result-batch-lambda: chunk idempotent skip (re-fire)', {
-            ...logCtx,
-            chunkIndex: Math.floor(i / 100),
-            chunkSize: chunk.length,
-          });
-        } else {
-          log('error', 'result-batch-lambda: chunk write failed', {
-            ...logCtx,
-            chunkIndex: Math.floor(i / 100),
-            error: (err as Error).message,
-          });
-          throw err;
-        }
+        log('error', 'result-batch-lambda: chunk write failed', {
+          ...logCtx,
+          chunkIndex: Math.floor(i / 100),
+          error: (err as Error).message,
+        });
+        throw err;
       }
     }
 
