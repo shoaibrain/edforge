@@ -3,11 +3,11 @@
  * `self` read, the expiry index and the expiring list.
  */
 import 'reflect-metadata';
-import { addSchoolDocumentSchema, addStaffDocumentSchema, expiringDocumentsQuerySchema } from '@aibrains/shared-types';
+import { addSchoolDocumentSchema, addStaffDocumentSchema, addVehicleDocumentSchema, expiringDocumentsQuerySchema } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
 import { RecordDocumentsService, recordDocumentKey } from './record-documents.service';
-import { SchoolDocumentsController, StaffDocumentsController } from './record-documents.controller';
+import { SchoolDocumentsController, StaffDocumentsController, VehicleDocumentsController } from './record-documents.controller';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const STAFF = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -40,6 +40,91 @@ describe('routes', () => {
     expect(perm(SchoolDocumentsController, 'list')).toBeUndefined();
     expect(perm(SchoolDocumentsController, 'expiring')).toBeUndefined();
     for (const m of ['add', 'complete', 'remove']) expect(perm(SchoolDocumentsController, m)).toEqual({ resource: 'education-organizations', action: 'edit' });
+  });
+});
+
+describe('vehicle papers (#2387)', () => {
+  const VEHICLE = 'cccccccc-0000-4000-8000-000000000001';
+  const vehicle = { ownerType: 'vehicle' as const, ownerId: VEHICLE };
+  const insurance = { documentType: 'vehicle_insurance' as const, fileName: 'i.pdf', fileType: 'application/pdf' as const, fileSize: 1000, issuerDocumentIdentificationCode: 'P-1', expiresOn: '2027-01-10' };
+  const paper = (patch: Record<string, unknown> = {}) => ({
+    entityType: 'RECORD_DOCUMENT', documentId: 'dddddddd-0000-4000-8000-000000000009', ownerType: 'vehicle', ownerId: VEHICLE, schoolId: SCHOOL,
+    documentType: 'vehicle_insurance', fileName: 'i.pdf', fileType: 'application/pdf', fileSize: 1000, status: 'ready', storageKey: 'k', isActive: true,
+    expiresOn: '2000-01-01', version: 1, entityKey: 'RECORD_DOCUMENT#vehicle#x', createdAt: '2026-12-01T00:00:00.000Z', createdBy: 'u-1', ...patch,
+  });
+  function build(opts: { role?: string; vehicleSchool?: string | null; rows?: any[] } = {}) {
+    const rows = opts.rows ?? [];
+    const ddb: any = {
+      getClient: jest.fn().mockResolvedValue({}),
+      putItem: jest.fn().mockResolvedValue(undefined),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.startsWith('RECORD_DOCUMENT#')
+        ? rows[0] ?? null
+        : opts.vehicleSchool === null ? null : { vehicleId: VEHICLE, schoolId: opts.vehicleSchool ?? SCHOOL })),
+      updateItem: jest.fn(async () => rows[0]),
+      query: jest.fn().mockResolvedValue({ items: rows, hasMore: false }),
+      queryGSI: jest.fn().mockResolvedValue({ items: rows, hasMore: false }),
+    };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: opts.role ?? 'Principal' }) };
+    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('UTC') };
+    const storage: any = { uploadUrl: jest.fn().mockResolvedValue('https://upload.example.test/put'), downloadUrl: jest.fn().mockResolvedValue('https://upload.example.test/get') };
+    const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
+    return { svc: new RecordDocumentsService(ddb, scope, identity, storage, audit), ddb, audit };
+  }
+
+  it('takes only vehicle kinds, and no expiry or number on the other kind', () => {
+    const pdf = { fileName: 'x.pdf', fileType: 'application/pdf', fileSize: 1000 };
+    expect(addVehicleDocumentSchema.safeParse({ ...pdf, documentType: 'vehicle_permit', expiresOn: '2027-03-01' }).success).toBe(true);
+    expect(addVehicleDocumentSchema.safeParse({ ...pdf, documentType: 'licence' }).success).toBe(false);
+    expect(addVehicleDocumentSchema.safeParse({ ...pdf, documentType: 'vehicle_other', expiresOn: '2027-03-01' }).success).toBe(false);
+    expect(addSchoolDocumentSchema.safeParse({ ...pdf, documentType: 'vehicle_permit' }).success).toBe(false);
+    expect(addSchoolDocumentSchema.safeParse({ ...pdf, documentType: 'fire_safety', expiresOn: '2027-03-01' }).success).toBe(true);
+  });
+
+  it('every route asks for transport:manage', () => {
+    for (const m of ['list', 'add', 'complete', 'remove']) {
+      expect(Reflect.getMetadata(PERMISSION_KEY, (VehicleDocumentsController.prototype as any)[m])).toEqual({ resource: 'transport', action: 'manage' });
+    }
+  });
+
+  it('is refused while acadVehicleDocuments is off, even with staff and school documents on', async () => {
+    flags({ acadRecordDocuments: 'on' });
+    const { svc, ddb } = build();
+    expect(await code(svc.add(SCHOOL, vehicle, insurance, ctx))).toBe('VEHICLE_DOCUMENTS_DISABLED');
+    expect(await code(svc.list(SCHOOL, vehicle, ctx))).toBe('VEHICLE_DOCUMENTS_DISABLED');
+    expect(await code(svc.remove(SCHOOL, vehicle, 'd', ctx))).toBe('VEHICLE_DOCUMENTS_DISABLED');
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('adds under the vehicle prefix and indexes the expiry', async () => {
+    flags({ acadVehicleDocuments: 'on' });
+    const { svc, ddb, audit } = build();
+    await svc.add(SCHOOL, vehicle, insurance, ctx);
+    const entity = ddb.putItem.mock.calls[0][1];
+    expect(entity.entityKey).toBe(recordDocumentKey('vehicle', VEHICLE, entity.documentId));
+    expect(entity.gsi1sk).toBe(`DOC_EXPIRY#2027-01-10#${entity.documentId}`);
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'vehicle_document.added' });
+  });
+
+  it('refuses other roles and a vehicle that is not at the school', async () => {
+    flags({ acadVehicleDocuments: 'on' });
+    for (const role of ['Teacher', 'Staff', 'Accountant']) {
+      expect(await code(build({ role }).svc.add(SCHOOL, vehicle, insurance, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+      expect((await build({ role, rows: [paper()] }).svc.list(SCHOOL, vehicle, ctx)).items).toEqual([]);
+    }
+    expect(await code(build({ vehicleSchool: null }).svc.add(SCHOOL, vehicle, insurance, ctx))).toBe('TRANSPORT_VEHICLE_NOT_FOUND');
+    expect(await code(build({ vehicleSchool: 'other-school' }).svc.list(SCHOOL, vehicle, ctx))).toBe('TRANSPORT_VEHICLE_NOT_FOUND');
+    expect(await code(build({ rows: [paper({ schoolId: 'other-school' })] }).svc.remove(SCHOOL, vehicle, 'dddddddd-0000-4000-8000-000000000009', ctx))).toBe('DOCUMENT_NOT_FOUND');
+  });
+
+  it('the expiring list carries vehicle and school papers each only while its flag is on', async () => {
+    const rows = [paper(), paper({ ownerType: 'school', ownerId: SCHOOL, documentType: 'fire_safety', documentId: 'dddddddd-0000-4000-8000-00000000000a' })];
+    const owners = async () => (await build({ rows }).svc.expiring(SCHOOL, 10, ctx)).items.map((d) => d.ownerType);
+    flags({ acadRecordDocuments: 'on' });
+    expect(await owners()).toEqual(['school']);
+    flags({ acadVehicleDocuments: 'on' });
+    expect(await owners()).toEqual(['vehicle']);
+    flags({ acadRecordDocuments: 'on', acadVehicleDocuments: 'on' });
+    expect(await owners()).toEqual(['vehicle', 'school']);
   });
 });
 

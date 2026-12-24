@@ -78,16 +78,17 @@ import { AcademicAuditReaderService } from '../audit/academic-audit-reader.servi
 import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
 import { RecordDocumentsModule } from '../record-documents/record-documents.module';
 import { RecordDocumentsService } from '../record-documents/record-documents.service';
-import { SchoolDocumentsController, StaffDocumentsController } from '../record-documents/record-documents.controller';
+import { SchoolDocumentsController, StaffDocumentsController, VehicleDocumentsController } from '../record-documents/record-documents.controller';
 import { IssuedDocumentsModule } from '../issued-documents/issued-documents.module';
 import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
+import { ExamRoutineService } from '../issued-documents/exam-routine.service';
 import { DocVerifyIndexService } from '../issued-documents/doc-verify-index.service';
 import { ResultPapersService } from '../issued-documents/result-papers.service';
 import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
 import { IdCardsService } from '../issued-documents/id-cards.service';
 import { GradeSheetBatchService } from '../issued-documents/grade-sheet-batch.service';
 import { GradeSheetMergeService } from '../issued-documents/grade-sheet-merge.service';
-import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
+import { AdmitCardsController, IdCardsController, InvigilationRosterController, ExamRoutineController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
 import { InvigilationRosterService } from '../issued-documents/invigilation-roster.service';
 import { SeatPlanService } from '../issued-documents/seat-plan.service';
 import { AdmitCardsService } from '../issued-documents/admit-cards.service';
@@ -158,6 +159,9 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { AcademicsSearchModule } from '../search/search.module';
+import { AcademicsSearchService } from '../search/search.service';
+import { SectionsService } from '../sections/sections.service';
 import { PeopleTagsModule } from '../people-tags/people-tags.module';
 import { ResidentialModule } from '../residential/residential.module';
 import { FamiliesService } from '../families/families.service';
@@ -923,7 +927,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         else expect(providers).toContain(dep);
       }
       expect(providers).toContain(PermissionGuard);
-      expect(Reflect.getMetadata('controllers', RecordDocumentsModule)).toEqual([StaffDocumentsController, SchoolDocumentsController]);
+      expect(Reflect.getMetadata('controllers', RecordDocumentsModule)).toEqual([StaffDocumentsController, SchoolDocumentsController, VehicleDocumentsController]);
     });
 
     it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
@@ -935,7 +939,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         else expect(providers).toContain(dep);
       }
       expect(providers).toContain(PermissionGuard);
-      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController, InvigilationRosterController]);
+      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController, InvigilationRosterController, ExamRoutineController]);
     });
 
     it('IssuedDocumentsModule provides every dependency of the classroom grade-sheet batch (#1932)', () => {
@@ -981,6 +985,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', SeatPlanService);
       expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService, ExamProgressService]);
       for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the exam routine service (#2387)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', ExamRoutineService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IssuedDocumentsService, ExamProgressService]);
+      for (const dep of [...deps, ExamRoutineService]) expect(providers).toContain(dep);
     });
 
     it('IssuedDocumentsModule provides every dependency of the invigilation roster service (#1782)', () => {
@@ -1037,5 +1048,18 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(ExamsModule)).toEqual(expect.arrayContaining([DataScopeService, IdentityClientService, DynamoDBClientService]));
       expect(Reflect.getMetadata('design:paramtypes', ExamScoresService)).toEqual([DynamoDBClientService, AcademicsEventsService, DataScopeService]);
     });
+  });
+});
+
+// #2401 — the school search checks permission per group, so it declares no PermissionGuard.
+describe('AcademicsSearchModule wiring (#2401)', () => {
+  it('provides every dependency of AcademicsSearchService and imports the modules that export the rest', () => {
+    const providers = getModuleProviders(AcademicsSearchModule);
+    expect(providers).toEqual(expect.arrayContaining([AcademicsSearchService, GuardianDirectoryService, DataScopeService, DynamoDBClientService, IdentityClientService]));
+    expect(Reflect.getMetadata('imports', AcademicsSearchModule)).toEqual(expect.arrayContaining([StudentsModule, SectionsModule]));
+    expect(Reflect.getMetadata('exports', StudentsModule)).toContain(StudentsService);
+    expect(Reflect.getMetadata('exports', SectionsModule)).toContain(SectionsService);
+    expect(Reflect.getMetadata('design:paramtypes', AcademicsSearchService))
+      .toEqual([DataScopeService, IdentityClientService, StudentsService, SectionsService, GuardianDirectoryService]);
   });
 });

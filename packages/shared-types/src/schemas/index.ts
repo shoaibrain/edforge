@@ -11,4 +11,5 @@ export * from './academics';
 export * from './enrollment';
 export * from './finance';
 export * from './analytics';
+export * from './search';
 

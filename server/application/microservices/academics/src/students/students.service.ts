@@ -30,7 +30,7 @@ import { guardianGrantItem } from './portal-access-lifecycle';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
-import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentDocumentType, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, DuplicateCandidateGroupWithSectionDto, DuplicateDismissDto, DuplicateDismissResponseDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentDocumentType, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -81,11 +81,11 @@ import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { rosterMatchesSearch } from './student-search';
-import { seesFullContact } from './guardian-directory';
+import { primaryGuardianPhone, seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
-import { duplicateGroups } from './duplicate-candidates';
+import { duplicateDismissalPrefix, duplicateGroups, duplicatePairKey } from './duplicate-candidates';
 import { documentTypesByStudent, type DocumentPresenceRow } from './student-document-types';
 import { classifyGenericRows, classroomIndex, genericImportResult, genericJobCounts, returningMatch, type ClassifiedRow } from './generic-import';
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
@@ -134,6 +134,9 @@ function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListI
   });
   return { ...item, guardians };
 }
+
+const DUPLICATE_DISMISS_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+type GuardianPhoneView = 'full' | 'masked' | undefined;
 
 /** Statuses of a student who has left the school. */
 const LEFT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'inactive']);
@@ -884,6 +887,11 @@ export class StudentsService {
       }
     }
     const pageLimit = clampLimit(limit);
+    const fullContact = seesFullContact(scope.role, context.role);
+    const phoneView: GuardianPhoneView = scope.type !== 'student' && (await academicFlagOn('acadStudentListPhone', context.tenantId))
+      ? (fullContact ? 'full' : 'masked')
+      : undefined;
+    const toItem = (s: Student) => this.toStudentListItem(s, scope.role, phoneView);
 
     let pageResult: PaginatedResult<StudentListItemDto>;
 
@@ -904,7 +912,7 @@ export class StudentsService {
       const next = offset + items.length;
       const hasMore = next < linked.length;
       pageResult = {
-        items: items.map(s => withoutRestrictedPhoneFlags(this.toStudentListItem(s, scope.role), s, context.userId)),
+        items: items.map(s => withoutRestrictedPhoneFlags(toItem(s), s, context.userId)),
         lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
         hasMore,
         ...((filters?.sort || options.withTotal) && { total: linked.length }),
@@ -934,7 +942,7 @@ export class StudentsService {
       }
 
       const searchTerm = toSearchTerm(filters?.search);
-      const phones = seesFullContact(scope.role, context.role);
+      const phones = fullContact;
 
       if (filters?.sort || options.withTotal) {
         pageResult = await this.listWholeRoster(client, context, schoolId, gsi1pk, filterExpression, expressionValues, {
@@ -942,7 +950,7 @@ export class StudentsService {
           limit: pageLimit,
           filters: filters ?? {},
           match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
-          role: scope.role,
+          toItem,
         });
       } else {
         const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
@@ -964,7 +972,7 @@ export class StudentsService {
             exclusiveStartKey
           );
           pageResult = {
-            items: result.items.map(s => this.toStudentListItem(s, scope.role)),
+            items: result.items.map(toItem),
             lastEvaluatedKey: result.lastEvaluatedKey,
             hasMore: result.hasMore,
           };
@@ -1001,7 +1009,7 @@ export class StudentsService {
           );
 
           pageResult = {
-            items: page.items.map(s => this.toStudentListItem(s, scope.role)),
+            items: page.items.map(toItem),
             lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
             hasMore: page.hasMore,
             partial: page.partial,
@@ -1311,7 +1319,7 @@ export class StudentsService {
       });
       return years?.find((y) => y.isCurrent)?.yearId;
     } catch (err) {
-      this.logger.warn(`classSection: current year unavailable, left out: ${(err as Error).message}`);
+      this.logger.warn(`current year unavailable, class sections left out: ${(err as Error).message}`);
       return undefined;
     }
   }
@@ -1411,7 +1419,7 @@ export class StudentsService {
       limit: number;
       filters: { gradeLevel?: string; status?: string; search?: string; sort?: StudentListSort; sectionId?: string; absentToday?: boolean; backToday?: boolean };
       match: (s: Student) => boolean;
-      role: string | undefined;
+      toItem: (s: Student) => StudentListItemDto;
     },
   ): Promise<PaginatedResult<StudentListItemDto>> {
     const { gradeLevel, status, search, sort } = opts.filters;
@@ -1439,7 +1447,7 @@ export class StudentsService {
     const next = offset + items.length;
     const hasMore = next < matched.length;
     return {
-      items: items.map(s => this.toStudentListItem(s, opts.role)),
+      items: items.map(opts.toItem),
       lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
       hasMore,
       total: matched.length,
@@ -2326,7 +2334,7 @@ export class StudentsService {
     context: RequestContext,
     limit = 50,
     cursor?: string,
-  ): Promise<PaginatedResult<DuplicateCandidateGroupDto>> {
+  ): Promise<PaginatedResult<DuplicateCandidateGroupWithSectionDto>> {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (scope.type !== 'school') {
       throw new ForbiddenException({ code: 'DUPLICATE_CANDIDATES_SCHOOL_ONLY', message: 'Duplicate candidates are read school-wide', meta: { schoolId } });
@@ -2336,11 +2344,113 @@ export class StudentsService {
     if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const groups = duplicateGroups((await this.schoolRoster(client, context.tenantId, schoolId)).filter((s) => !s.mergedIntoStudentId));
-    const items = groups.slice(offset, offset + clampLimit(limit));
+    const dismissOn = await academicFlagOn('acadDuplicateDismiss', context.tenantId);
+    const [roster, dismissed] = await Promise.all([
+      this.schoolRoster(client, context.tenantId, schoolId),
+      dismissOn ? this.dismissedPairs(client, context.tenantId, schoolId) : undefined,
+    ]);
+    const groups = duplicateGroups(roster.filter((s) => !s.mergedIntoStudentId), dismissed);
+    const page = groups.slice(offset, offset + clampLimit(limit));
+    const items = dismissOn ? await this.withCurrentSection(client, schoolId, context, scope, page) : page;
     const next = offset + items.length;
     const hasMore = next < groups.length;
     return { items, hasMore, total: groups.length, ...(hasMore && { lastEvaluatedKey: encodeKey({ o: next, q }) }) };
+  }
+
+  /**
+   * "Not the same student": the pair stays out of the school's duplicate
+   * candidates from now on. Idempotent; the first dismissal's time is kept.
+   * Tenant admin, principal and vice principal, by the role being acted in.
+   */
+  async dismissDuplicate(dto: DuplicateDismissDto, context: RequestContext): Promise<DuplicateDismissResponseDto> {
+    if (!(await academicFlagOn('acadDuplicateDismiss', context.tenantId))) {
+      throw new NotFoundException({ code: 'DUPLICATE_DISMISS_DISABLED', message: 'Dismissing duplicate candidates is not turned on for this tenant', meta: { flag: 'acadDuplicateDismiss' } });
+    }
+    const { schoolId } = dto;
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    const role = context.role === 'TenantAdmin' ? 'TenantAdmin' : scope.role;
+    if (scope.type !== 'school' || !role || !DUPLICATE_DISMISS_ROLES.has(role)) {
+      throw new ForbiddenException({ code: 'DUPLICATE_DISMISS_LEADERS_ONLY', message: 'Only an administrator, principal or vice principal can dismiss a duplicate', meta: { schoolId } });
+    }
+    const studentIds = [...dto.studentIds].sort((a, b) => a.localeCompare(b)) as [string, string];
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const students = await Promise.all(studentIds.map((id) =>
+      this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(id))));
+    students.forEach((s, i) => {
+      if (!s) throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found', meta: { studentId: studentIds[i] } });
+      if (s.primarySchoolId !== schoolId) {
+        throw new ForbiddenException({ code: 'STUDENT_OTHER_SCHOOL', message: 'Both records must belong to this school', meta: { studentId: studentIds[i] } });
+      }
+    });
+
+    const entityKey = `${duplicateDismissalPrefix(schoolId)}${duplicatePairKey(...studentIds)}`;
+    const read = () => this.dynamoDBClient.getItem<{ createdAt: string }>(client, context.tenantId, entityKey, true);
+    const existing = await read();
+    if (existing) return { schoolId, studentIds, dismissedAt: existing.createdAt };
+
+    const now = new Date().toISOString();
+    const row = {
+      tenantId: context.tenantId, entityKey, entityType: 'STUDENT_DUPLICATE_DISMISSAL',
+      schoolId, studentIds, createdAt: now, createdBy: context.userId,
+    };
+    try {
+      await this.academicAudit().commit(client, context,
+        [{ Put: { TableName: this.dynamoDBClient.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }],
+        [{ schoolId, action: 'STUDENT_DUPLICATE_DISMISSED', target: { type: 'Student', id: studentIds[0] }, after: { otherStudentId: studentIds[1] } }]);
+    } catch (error) {
+      // Someone else dismissed the same pair between the read and the write.
+      const raced = (error as { name?: string }).name === 'TransactionCanceledException' ? await read() : undefined;
+      if (!raced) throw error;
+      return { schoolId, studentIds, dismissedAt: raced.createdAt };
+    }
+    return { schoolId, studentIds, dismissedAt: now };
+  }
+
+  private async dismissedPairs(client: DynamoDBDocumentClient, tenantId: string, schoolId: string): Promise<Set<string>> {
+    const rows = await queryEveryPage<{ studentIds: [string, string] }>(async (startKey, limit) => {
+      const r = await this.dynamoDBClient.query<{ studentIds: [string, string] }>(
+        client, tenantId, duplicateDismissalPrefix(schoolId), undefined, undefined, undefined, limit, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    return new Set(rows.map((r) => duplicatePairKey(...r.studentIds)));
+  }
+
+  /**
+   * Each candidate's section letter and grade level for the current year, from
+   * one read of the year's enrollments and the cached school-wide classroom
+   * reads. Without a current year nothing is attached.
+   */
+  private async withCurrentSection(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+    scope: DataScope,
+    groups: DuplicateCandidateGroupDto[],
+  ): Promise<DuplicateCandidateGroupWithSectionDto[]> {
+    if (groups.length === 0) return groups;
+    const yearId = await this.currentYearId(schoolId, context);
+    if (!yearId) return groups;
+    const ids = new Set(groups.flatMap((g) => g.students.map((s) => s.studentId)));
+    const [sections, enrollments] = await Promise.all([
+      this.loadClassSections(client, schoolId, ids, scope, context, yearId),
+      queryEveryPage<Enrollment>(async (startKey, limit) => {
+        const r = await this.dynamoDBClient.queryGSI<Enrollment>(
+          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${yearId}#`, 'begins_with',
+          'entityType = :entityType', { ':entityType': 'ENROLLMENT' }, undefined, limit, true, startKey,
+        );
+        return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      }, 1000),
+    ]);
+    const grades = new Map(enrollments.map((e) => [e.studentId, e.gradeLevel]));
+    return groups.map((g) => ({
+      ...g,
+      students: g.students.map((s) => {
+        const sectionName = sections.get(s.studentId);
+        const gradeLevel = grades.get(s.studentId);
+        return { ...s, ...(sectionName && { sectionName }), ...(gradeLevel && { gradeLevel }) };
+      }),
+    }));
   }
 
   /** Every student row on the school's roster (GSI1), every status, every page. */
@@ -3469,8 +3579,9 @@ export class StudentsService {
   /**
    * Convert to the slim list-item DTO (no guardian PII) for the LIST endpoint.
    */
-  private toStudentListItem(student: Student, scopeRole: string | undefined): StudentListItemDto {
-    return studentListItemForRole(student, scopeRole);
+  private toStudentListItem(student: Student, scopeRole: string | undefined, phoneView?: GuardianPhoneView): StudentListItemDto {
+    const item = studentListItemForRole(student, scopeRole);
+    return phoneView ? { ...item, ...primaryGuardianPhone(student, phoneView === 'full') } : item;
   }
 }
 

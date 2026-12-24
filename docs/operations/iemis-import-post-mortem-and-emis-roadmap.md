@@ -48,7 +48,7 @@ The Student dashboard rendering "Total Enrolled: 0" despite 779 Student rows bei
 | 14:22:30.698 | Dry-run starts (`a3518189-…`) | 779 rows received |
 | 14:22:35.487 | Dry-run completes | `transformed=779 valid=779 failed=0 findings=42 durationMs=4789` |
 | 14:22:56.843 | Commit starts (`5e7dbf66-…`) | dryRun=false |
-| 14:23:01.567 | First createStudent succeeds | `Aachal Kumari Mandal` — first of 779 |
+| 14:23:01.567 | First createStudent succeeds | the first student — first of 779 |
 | … | 778 more creates in parallel batches of 10 | |
 | 14:24:08.766 | Commit completes | `succeeded=779 failed=0 skipped=0 durationMs=71923` |
 | 14:25:07.877 | User re-uploads (`e4aa5066-…`) | Thinking the import failed |
