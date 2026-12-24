@@ -28,6 +28,7 @@
  */
 
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { ScoreSheetsService } from '../exams/score-sheets/score-sheets.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { FeeReminderDeliveryService } from '../messaging/fee-reminders/fee-reminders.service';
@@ -1089,7 +1090,10 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
     it('ExamsModule provides DataScopeService and its deps for teacher-scoped score entry (B1)', () => {
       expect(getModuleProviders(ExamsModule)).toEqual(expect.arrayContaining([DataScopeService, IdentityClientService, DynamoDBClientService]));
-      expect(Reflect.getMetadata('design:paramtypes', ExamScoresService)).toEqual([DynamoDBClientService, AcademicsEventsService, DataScopeService]);
+      expect(Reflect.getMetadata('design:paramtypes', ExamScoresService)).toEqual([DynamoDBClientService, AcademicsEventsService, DataScopeService, ScoreSheetsService]);
+      // #2380 — the score sheet gate and its audit writer are provided where the score service is.
+      expect(getModuleProviders(ExamsModule)).toEqual(expect.arrayContaining([ScoreSheetsService, AcademicAuditService]));
+      expect(Reflect.getMetadata('design:paramtypes', ScoreSheetsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
     });
   });
 });
