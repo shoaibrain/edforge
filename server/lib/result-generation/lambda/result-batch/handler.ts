@@ -616,6 +616,7 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
       enrollments.set(e.enrollmentId, {
         enrollmentId: e.enrollmentId,
         studentId: e.studentId,
+        gradeLevel: e.gradeLevel,
         studentIdentity: s
           ? {
               legalName: `${s.firstName} ${s.lastName}`.trim(),

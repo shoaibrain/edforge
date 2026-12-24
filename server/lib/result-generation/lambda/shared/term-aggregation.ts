@@ -91,6 +91,7 @@ export interface StudentIdentity {
 export interface AggEnrollment {
   enrollmentId: string;
   studentId: string;
+  gradeLevel?: string;
   studentIdentity?: StudentIdentity;
 }
 
@@ -379,6 +380,21 @@ function buildCourseScore(
   };
 }
 
+/** A student is compared with their own grade only, never with every grade that sat the exam. */
+function applyCohortStatsByGrade(
+  rows: AggregatedEnrollmentRow[],
+  enrollments: Map<string, { gradeLevel?: string }>,
+): void {
+  const grades = new Map<string | undefined, AggregatedEnrollmentRow[]>();
+  for (const row of rows) {
+    const grade = enrollments.get(row.enrollmentId)?.gradeLevel;
+    const cohort = grades.get(grade);
+    if (cohort) cohort.push(row);
+    else grades.set(grade, [row]);
+  }
+  grades.forEach(applyCohortStats);
+}
+
 /**
  * P1.5d — cohort post-aggregation pass (mirrors the academics service copy; keep
  * in sync). Mutates rows in place: `courseScores[].highestInClass` (H.M., top
@@ -504,7 +520,7 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
     });
   }
 
-  applyCohortStats(perEnrollment);
+  applyCohortStatsByGrade(perEnrollment, enrollments);
 
   return { perEnrollment };
 }
