@@ -64,6 +64,8 @@ export interface ScoreChangeRequestEntity extends Row<'EXAM_SCORE_CHANGE'> {
   decidedBy?: string;
   decidedAt?: string;
   decisionNote?: string;
+  /** Set when a TenantAdmin decided their own request: nobody else saw it. */
+  noSecondPerson?: true;
 }
 
 export interface ExamScoreHistoryEntity extends Row<'EXAM_SCORE_HISTORY'> {

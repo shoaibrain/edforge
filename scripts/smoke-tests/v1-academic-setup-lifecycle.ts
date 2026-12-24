@@ -44,6 +44,7 @@ import axios from 'axios';
 import type { AxiosError } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================================================
 // CONFIG
@@ -242,6 +243,7 @@ async function api(
   // ==========================================================================
   startScenario('PRE', 'Pre-flight + initial state capture');
 
+  await requireDevTenant(BASE_URL, RAW_JWT);
   const me = await api('GET', '/users/me');
   if (me.status !== 200) {
     recordFinding({

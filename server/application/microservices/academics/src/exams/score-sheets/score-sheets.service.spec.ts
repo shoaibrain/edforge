@@ -325,6 +325,14 @@ describe('#2380 change requests after checking', () => {
     await expect(svc.sheets.decideChangeRequest(EXAM, S, req.requestId, 'approve', { expectedVersion: 1 }, ctx('principal'))).resolves.toMatchObject({ status: 'approved' });
   });
 
+  it('the tenant admin decides their own request, recorded as done without a second person', async () => {
+    await checked();
+    const req = await ask('admin', 'stu-2', 50, 1);
+    await expect(svc.sheets.decideChangeRequest(EXAM, S, req.requestId, 'approve', { expectedVersion: 1 }, ctx('admin'))).resolves.toMatchObject({ status: 'approved', decidedBy: users.admin });
+    expect(table.get(ScoreSheetKeys.change(EXAM, req.requestId))).toMatchObject({ noSecondPerson: true });
+    expect(table.all('AUDIT#ACAD#').find((r) => r.action === 'SCORE_CHANGE_APPROVED')).toMatchObject({ after: { noSecondPerson: true } });
+  });
+
   it('a decided request cannot be decided again', async () => {
     await checked();
     const req = await ask('teacherA', 'stu-2', 50, 1);

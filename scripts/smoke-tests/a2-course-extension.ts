@@ -34,6 +34,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.PROD_ADMIN_TOKEN ?? '';
 const TENANT_ID = process.env.TENANT_ID ?? '';
@@ -94,6 +95,7 @@ async function main() {
     curriculumRef: 'CDC_NCF_2076',
     stateSubjectCode: 'A2-SMOKE',
   };
+  await requireDevTenant(BASE_URL, TOKEN);
   const p1 = await call('POST', '/academics/courses', p1Body);
   const p1Ok =
     p1.status >= 200 &&

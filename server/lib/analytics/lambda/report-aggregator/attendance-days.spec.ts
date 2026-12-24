@@ -5,6 +5,8 @@ import {
   resolveAttendanceMembership,
   studentAttendanceMetrics,
 } from '@aibrains/shared-types';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import { readStudentAttendanceRecords } from './reader';
 import { flashIIAttendance, instructionalDates, rulesFor, schoolMonthOf, schoolToday, type AttendanceRules } from './attendance-days';
 
 const PABSON = rulesFor('PABSON', undefined);
@@ -30,6 +32,12 @@ describe('#1791 Flash II attendance days', () => {
     const a = flashIIAttendance(enrolled(), ['2026-04-15'], [{ date: '2026-04-15', status: 'half_day' }], PABSON);
     expect(a.totalInstructionalDays).toBe(1);
     expect(a.presentDays + a.absentDays).toBeLessThanOrEqual(a.totalInstructionalDays);
+  });
+
+  it('a row flagged as a half day still counts whole, as on the monthly IEMIS return', async () => {
+    const items = ['2026-05-04', '2026-05-05'].map((date) => marshall({ entityType: 'SCHOOL_ATTENDANCE', date, status: 'present', halfDay: true }));
+    const records = await readStudentAttendanceRecords({ send: async () => ({ Items: items }) } as never, 'tbl', 't', 's1', '2026-05-04', '2026-05-05');
+    expect(flashIIAttendance(enrolled(), ['2026-05-04', '2026-05-05'], records, PABSON).presentDays).toBe(2);
   });
 
   it('holiday and out-of-span records do not count; an unmarked day is not absent', () => {

@@ -6,6 +6,7 @@
 
 import { Module } from '@nestjs/common';
 import { LeaveService } from './leave.service';
+import { VisitingStaffLeave } from './visiting-staff-leave';
 import { LeaveController, SchoolLeaveController } from './leave.controller';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -17,7 +18,7 @@ import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard
 
 @Module({
   controllers: [LeaveController, SchoolLeaveController],
-  providers: [LeaveService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard, StaffWriteScopeGuard],
+  providers: [LeaveService, VisitingStaffLeave, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard, StaffWriteScopeGuard],
   exports: [LeaveService],
 })
 export class LeaveModule {}

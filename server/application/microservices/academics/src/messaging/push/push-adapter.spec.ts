@@ -3,7 +3,7 @@
  * devices removed, nothing followed or retried.
  */
 import { createECDH } from 'crypto';
-import { PushAdapter } from './push-adapter';
+import { PUSH_HELD, PushAdapter, PushHeldHandler, pushHeldItem } from './push-adapter';
 import { generateVapidKeyPair } from './web-push';
 import { endpointHash } from '../prefs/message-prefs.service';
 
@@ -116,5 +116,152 @@ describe('PushAdapter sending', () => {
     expect(await adapter.deliver(target)).toEqual({ status: 'failed', reason: 'push_timeout' });
     fetchFn.mockRejectedValueOnce(new Error('reset'));
     expect(await adapter.deliver(target)).toEqual({ status: 'failed', reason: 'push_error' });
+  });
+});
+
+describe('quiet hours hold the push instead of dropping it (#2370, acadPushQuietHold)', () => {
+  const quiet = { push: true, quietHours: { start: '21:00', end: '06:30' }, timeZone: 'Asia/Kathmandu' };
+  // 16:00Z is 21:45 in Kathmandu; the window ends at 06:30 there, 00:45Z the next day.
+  const LATE = new Date('2026-12-17T16:00:00Z');
+  const args = (cmd: { input?: Record<string, unknown>; params?: Record<string, unknown> }) => (cmd.input ?? cmd.params) as Record<string, unknown>;
+
+  function held(opts: { prefs?: Record<string, unknown>; now?: Date; putError?: Error; message?: Record<string, unknown> } = {}) {
+    const send = jest.fn(async (cmd: { input?: Record<string, unknown>; params?: Record<string, unknown> }) => {
+      if (opts.putError && 'Item' in args(cmd)) throw opts.putError;
+      return {};
+    });
+    const message = { category: 'notice', title: 'Winter break', body: 'School closes on Friday.', sendId: SEND, quietHold: true, ...opts.message };
+    let prefs: Record<string, unknown> = opts.prefs ?? quiet;
+    let now = opts.now ?? LATE;
+    const ddb = {
+      getSystemClient: () => ({ send }),
+      getTableName: () => 'academics',
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.startsWith('MSG_PREFS#') ? prefs : key.startsWith('SYS_MSG#') ? message : null)),
+      query: jest.fn(async () => ({ items: [sub(fcm(1))] })),
+      deleteItem: jest.fn(async () => undefined),
+    };
+    const fetchFn = jest.fn(async () => ({ status: 201 }));
+    const adapter = new PushAdapter(ddb as never, { get: async () => keys } as never, fetchFn as never, () => now);
+    return { adapter, ddb, send, fetchFn, setPrefs: (p: Record<string, unknown>) => { prefs = p; }, setNow: (d: Date) => { now = d; } };
+  }
+
+  it('drops it as before when the switch was off at send time (no quietHold on the message)', async () => {
+    const { adapter, send, fetchFn } = held({ message: { quietHold: undefined } });
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'quiet_hours' });
+    expect(send).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('writes one held-push row due when the window ends, and sends nothing now', async () => {
+    const { adapter, send, fetchFn } = held();
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'quiet_hours_held' });
+    expect(fetchFn).not.toHaveBeenCalled();
+    const put = args(send.mock.calls[0][0]) as { Item: Record<string, unknown>; ConditionExpression: string };
+    expect(put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
+    expect(put.Item).toMatchObject({ kind: PUSH_HELD, tenantId: TENANT, nextAttemptAt: '2026-12-18T00:45:00.000Z', gsi15sk: '2026-12-18T00:45:00.000Z', payload: { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 } });
+    expect(put.Item.entityKey).toBe(pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, new Date(), LATE).entityKey);
+  });
+
+  it('a repeat of the same hold writes nothing new and is not an error', async () => {
+    const { adapter } = held({ putError: Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' }) });
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'quiet_hours_held' });
+  });
+
+  it('still honours the push switch and muted kinds before holding', async () => {
+    expect(await held({ prefs: { ...quiet, push: false } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
+    expect(await held({ prefs: { ...quiet, mutedCategories: ['notice'] } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'category_muted' });
+  });
+
+  it('the held job sends it when the window has ended and records the outcome on the delivery record', async () => {
+    const h = held({ now: new Date('2026-12-18T00:45:00Z') });
+    const job = new PushHeldHandler(h.ddb as never, h.adapter, () => new Date('2026-12-18T00:45:00Z'));
+    const item = pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, new Date('2026-12-18T00:45:00Z'), LATE);
+    expect(await job.handle(item)).toEqual({ status: 'sent' });
+    expect(h.fetchFn).toHaveBeenCalledTimes(1);
+    const update = args(h.send.mock.calls.at(-1)![0]) as { Key: Record<string, string>; UpdateExpression: string; ExpressionAttributeValues: Record<string, unknown> };
+    expect(update.Key.entityKey).toContain(`send:${SEND}`);
+    expect(update.UpdateExpression).toBe('SET outcomes.#push = :o');
+    expect(update.ExpressionAttributeValues[':o']).toMatchObject({ status: 'sent' });
+  });
+
+  it('the held job re-checks: push turned off meanwhile is skipped; a moved window holds once more, then drops', async () => {
+    const h = held({ now: new Date('2026-12-18T00:45:00Z'), prefs: { push: false } });
+    const job = new PushHeldHandler(h.ddb as never, h.adapter);
+    const item = (holds: number) => pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds }, LATE, LATE);
+    expect(await job.handle(item(1))).toEqual({ status: 'skipped', reason: 'push_off' });
+    h.setPrefs(quiet);
+    h.setNow(LATE);
+    expect(await job.handle(item(1))).toEqual({ status: 'skipped', reason: 'quiet_hours_held' });
+    expect(await job.handle(item(2))).toEqual({ status: 'skipped', reason: 'quiet_hours' });
+    expect(h.fetchFn).not.toHaveBeenCalled();
+  });
+
+  describe('a time-critical push (bus or same-day attendance alert) is never held', () => {
+    it.each(['transport', 'attendance'])('a %s alert in quiet hours goes out at once and writes no held-push row', async (category) => {
+      const { adapter, send, fetchFn } = held({ message: { category } });
+      expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('a sender can mark another kind time-critical, or a bus note not time-critical', async () => {
+      const urgent = held({ message: { category: 'general', timeCritical: true } });
+      expect(await urgent.adapter.deliver(target)).toEqual({ status: 'sent' });
+      expect(urgent.send).not.toHaveBeenCalled();
+      const calm = held({ message: { category: 'transport', timeCritical: false } });
+      expect(await calm.adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'quiet_hours_held' });
+    });
+
+    it('with the switch off at send time it is dropped in quiet hours, as today', async () => {
+      const { adapter, send, fetchFn } = held({ message: { category: 'transport', quietHold: undefined } });
+      expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'quiet_hours' });
+      expect(send).not.toHaveBeenCalled();
+      expect(fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('still honours the push switch and muted kinds', async () => {
+      expect(await held({ message: { category: 'transport' }, prefs: { ...quiet, push: false } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
+      expect(await held({ message: { category: 'transport' }, prefs: { ...quiet, mutedCategories: ['transport'] } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'category_muted' });
+    });
+
+    it('a held-push row for a time-critical message (none is ever written) sends at once rather than holding again', async () => {
+      const h = held({ message: { category: 'transport' } });
+      const job = new PushHeldHandler(h.ddb as never, h.adapter, () => LATE);
+      expect(await job.handle(pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, LATE, LATE))).toEqual({ status: 'sent' });
+      expect(h.send.mock.calls.filter((c) => 'Item' in args(c[0]))).toEqual([]);
+    });
+  });
+
+  describe('a push past its staleAfter is dropped, not sent late', () => {
+    it('outside quiet hours', async () => {
+      const { adapter, fetchFn } = build({ subs: [sub(fcm(1))], message: { staleAfter: '2026-12-17T07:59:59.000Z' } });
+      expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'stale' });
+      expect(fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('a time-critical alert already out of date in quiet hours is neither sent nor held', async () => {
+      const { adapter, send, fetchFn } = held({ message: { category: 'transport', staleAfter: '2026-12-17T15:30:00.000Z' } });
+      expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'stale' });
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('a held push that went out of date while held is dropped when the window ends', async () => {
+      const h = held({ now: new Date('2026-12-18T00:45:00Z'), message: { staleAfter: '2026-12-17T23:00:00.000Z' } });
+      const job = new PushHeldHandler(h.ddb as never, h.adapter, () => new Date('2026-12-18T00:45:00Z'));
+      expect(await job.handle(pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, LATE, LATE))).toEqual({ status: 'skipped', reason: 'stale' });
+      expect(h.fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('still in date, it is sent', async () => {
+      const { adapter } = build({ subs: [sub(fcm(1))], message: { staleAfter: '2026-12-17T08:30:00.000Z' } });
+      expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+    });
+  });
+
+  it('a malformed held-push row is skipped, not retried', async () => {
+    const h = held();
+    const job = new PushHeldHandler(h.ddb as never, h.adapter);
+    expect(await job.handle({ ...pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, LATE, LATE), payload: {} })).toEqual({ status: 'skipped', reason: 'malformed' });
   });
 });
