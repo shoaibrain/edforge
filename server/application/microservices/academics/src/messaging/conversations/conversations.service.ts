@@ -19,6 +19,7 @@ import type { Student } from '../../common/entities/student.entity';
 import { ChildTeachersService } from './child-teachers.service';
 import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
+import { guardianRecipients } from '../family-recipients';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -526,8 +527,8 @@ export class ConversationsService {
     if (staffCaller) labels.set(partyKey(other), familyLabel); else labels.set(partyKey(other), teacherLabel);
 
     const watchers = familyParty.kind === 'student'
-      ? [...new Set((student.guardians ?? []).map((g) => g.userId).filter((u): u is string => !!u))]
-          .slice(0, MAX_WATCHERS).map((u) => ({ party: `guardian:${u}`, label: guardianLabel(u) }))
+      ? guardianRecipients(student, dto.schoolId)
+          .slice(0, MAX_WATCHERS).map((party) => ({ party, label: guardianLabel(party.slice('guardian:'.length)) }))
       : [];
     return { labels, callerLabel: staffCaller ? teacherLabel : familyLabel, watchers, studentId };
   }

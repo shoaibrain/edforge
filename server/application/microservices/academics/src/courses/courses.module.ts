@@ -15,6 +15,7 @@ import { CourseRulesService } from './course-rules.service';
 import { GradeLevelRulesController } from './grade-level-rules.controller';
 import { GradeLevelRulesService } from './grade-level-rules.service';
 import { CourseOfferingService } from './course-offering.service';
+import { CourseOfferingCopyService } from './course-offering-copy.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -32,6 +33,7 @@ import { AuthModule } from '@app/auth';
     CourseRulesService,
     GradeLevelRulesService,
     CourseOfferingService,
+    CourseOfferingCopyService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,
