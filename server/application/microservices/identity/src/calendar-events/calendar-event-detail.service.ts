@@ -36,6 +36,9 @@ import {
 } from './calendar-event-detail';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** A real calendar day: Date.parse rolls 2026-02-30 over to March, so round-trip it. */
+const isIsoDay = (d: unknown): d is string =>
+  typeof d === 'string' && ISO_DATE_RE.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
 /** The longest range one read answers: six weeks, a month view with its edges. */
 export const MAX_RANGE_DAYS = 42;
 
@@ -205,7 +208,7 @@ export class CalendarEventDetailService {
     if (!(await academicFlagOn('acadCalendarEventDetail', context.tenantId))) {
       throw new NotFoundException({ code: 'CALENDAR_EVENT_DETAIL_OFF', errorCode: 'CALENDAR_EVENT_DETAIL_OFF', message: 'Not found' });
     }
-    if (!ISO_DATE_RE.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
+    if (!isIsoDay(date)) {
       throw new BadRequestException({ code: 'INVALID_DATE', errorCode: 'INVALID_DATE', message: 'date must be YYYY-MM-DD' });
     }
     return this.ddb.getClient(context.tenantId, context.jwtToken);
@@ -338,7 +341,7 @@ function splitRows(rows: ReadonlyArray<CalendarEventDetail | CalendarEventSeen>)
 
 /** `to` is a real date on or after `from`, at most MAX_RANGE_DAYS days in all. */
 export function assertRange(from: string, to: string): void {
-  const valid = typeof to === 'string' && ISO_DATE_RE.test(to) && !Number.isNaN(Date.parse(`${to}T00:00:00Z`));
+  const valid = isIsoDay(to);
   const days = valid ? Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1 : 0;
   if (!valid || days < 1 || days > MAX_RANGE_DAYS) {
     throw new BadRequestException({

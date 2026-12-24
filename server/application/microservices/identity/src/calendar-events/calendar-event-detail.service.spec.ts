@@ -349,10 +349,12 @@ describe('range read', () => {
   it('takes up to 42 days and refuses longer, reversed or bad ranges with 400 CALENDAR_RANGE_INVALID', async () => {
     const { service } = setup({ rows: rows() });
     await expect(service.listRange(SCHOOL, '2026-12-01', '2027-01-11', ctx('vp-u'))).resolves.toBeDefined();
-    for (const [from, to] of [['2026-12-01', '2027-01-12'], [NEXT, DATE], [DATE, ''], [DATE, '2026-13-01']]) {
+    for (const [from, to] of [['2026-12-01', '2027-01-12'], [NEXT, DATE], [DATE, ''], [DATE, '2026-13-01'], ['2026-02-01', '2026-02-30']]) {
       await expect(service.listRange(SCHOOL, from, to, ctx('vp-u'))).rejects.toMatchObject({ response: { code: 'CALENDAR_RANGE_INVALID' } });
     }
     await expect(service.listRange(SCHOOL, 'x', DATE, ctx('vp-u'))).rejects.toThrow(BadRequestException);
+    await expect(service.listRange(SCHOOL, '2026-04-31', '2026-05-02', ctx('vp-u'))).rejects.toMatchObject({ response: { code: 'INVALID_DATE' } });
+    await expect(service.listDay(SCHOOL, '2026-02-30', ctx('vp-u'))).rejects.toMatchObject({ response: { code: 'INVALID_DATE' } });
   });
 
   it('gives a family only the places, across the range', async () => {
