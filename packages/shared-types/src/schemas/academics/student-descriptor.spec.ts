@@ -73,8 +73,8 @@ describe('studentDescriptorPatchSchema', () => {
 
 describe('createStudentSchema — Sprint 3 descriptor fields', () => {
   const baseStudent = {
-    firstName: 'Roshani',
-    lastName: 'Khatun',
+    firstName: 'Mira',
+    lastName: 'Lamsal',
     dateOfBirth: '2015-03-13',
     gender: 'female' as const,
     schoolId: '00000000-0000-0000-0000-000000000001',

@@ -52,8 +52,8 @@ export function createDiscountRuleEntity(
     maxDiscountAmount?: number;
   },
   userId: string,
+  discountRuleId: string = uuid(),
 ): DiscountRuleEntity {
-  const discountRuleId = uuid();
   const now = new Date().toISOString();
 
   return {

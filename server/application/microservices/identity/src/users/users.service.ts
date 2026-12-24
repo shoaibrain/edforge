@@ -33,10 +33,13 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
 import { accountStatusOf, recordPresence, setPresenceHidden, type CognitoAccountState } from './account-status';
-import { presenceBand, visibleUsers, type PresenceItem, type SchoolMember } from './presence';
+import { activityBand, presenceBand, visibleUsers, type PresenceItem, type SchoolMember } from './presence';
+import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
+import { deliverInvite } from './invite-delivery';
+import { TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
@@ -58,7 +61,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
+  academicFlagOn, clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
@@ -231,13 +234,9 @@ export class UsersService {
       }
 
       // 6. Send the invitation now that the account exists; a failure leaves it for a resend (8.B04).
-      await this.cognitoClient.send(new AdminCreateUserCommand({
-        UserPoolId: this.userPoolId,
-        Username: email,
-        MessageAction: 'RESEND',
-        DesiredDeliveryMediums: ['EMAIL'],
-        TemporaryPassword: createUserDto.temporaryPassword,
-      })).catch((inviteError: unknown) => {
+      await deliverInvite(this.inviteDeps(), client, tenantId, {
+        username: email, template: 'invite', ref: userId, temporaryPassword: createUserDto.temporaryPassword,
+      }).catch((inviteError: unknown) => {
         recordCoreMetric('InvitationSendFailed', { service: 'identity' });
         this.logger.error(`Invitation not sent for ${maskEmail(email)}: ${(inviteError as Error).message}`);
       });
@@ -356,6 +355,26 @@ export class UsersService {
     return this.toUserResponse(user, await this.cognitoState(user));
   }
 
+  /** #2398 — the test sink's emails; a tenant that does not sink gets 404, so the route says nothing about real tenants. */
+  async testSink(context: RequestContext, opts: { since?: string; to?: string }): Promise<{ items: TestSinkMessage[] }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const readTag = async () => (await this.dynamoDBClient.getItem<{ tenantTag?: string }>(client, context.tenantId, EntityKeyBuilder.tenantMetadata()))?.tenantTag;
+    if (!(await testSinkActive('acadTestSinkEmail', context.tenantId, readTag))) throw new NotFoundException();
+    if (opts.since !== undefined && Number.isNaN(Date.parse(opts.since))) throw new BadRequestException({ code: 'INVALID_SINCE', message: 'since must be an ISO date-time' });
+    const rows: TestSinkRow[] = [];
+    let start: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<TestSinkRow>(client, context.tenantId, TEST_SINK_PREFIX, undefined, undefined, undefined, 500, start);
+      rows.push(...page.items);
+      start = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
+    } while (start && rows.length < 2000);
+    return { items: testSinkMessages(rows, { since: opts.since && new Date(opts.since).toISOString(), to: opts.to }) };
+  }
+
+  private inviteDeps() {
+    return { ddb: this.dynamoDBClient, cognito: this.cognitoClient, userPoolId: this.userPoolId };
+  }
+
   /**
    * CORE-8.B04 (LC-09; POL-10) — send a user's invitation again. Cognito's
    * `MessageAction: 'RESEND'` mails a new generated temporary password and
@@ -373,12 +392,7 @@ export class UsersService {
     if (status === 'disabled') throw new ConflictException({ code: 'ACCOUNT_DISABLED', message: 'Re-enable the account before sending an invitation' });
     assertNoPlaceholderLogin(user.cognitoUsername, user.email);
 
-    await this.cognitoClient.send(new AdminCreateUserCommand({
-      UserPoolId: this.userPoolId,
-      Username: user.cognitoUsername,
-      MessageAction: 'RESEND',
-      DesiredDeliveryMediums: ['EMAIL'],
-    }));
+    await deliverInvite(this.inviteDeps(), client, context.tenantId, { username: user.cognitoUsername, template: 'invite-resend', ref: userId });
     const kind = status === 'expired' ? 'reissued' : 'resent';
     const invitation = await this.invitations.record(client, context, userId, kind);
     await this.peopleAudit.record(context, {
@@ -1189,18 +1203,25 @@ export class UsersService {
    * `GET /users/summary?view=presence`: when each person the caller may see was last seen.
    * TenantAdmin sees every user. Everyone else sees only what visibleUsers allows
    * (a leader: the whole school; other staff: colleagues; parents and students: no one).
+   * While acadCoarseActivity is on, every item also carries `activityBand`, and
+   * a caller who asks for their own id gets their own row with its exact time.
    */
   async presence(context: RequestContext, isAdmin: boolean, userIds?: readonly string[]): Promise<{ items: PresenceItem[] }> {
     const requested = userIds ? new Set(userIds) : undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const coarseActivity = await academicFlagOn('acadCoarseActivity', context.tenantId);
+    const timeZone = coarseActivity ? await this.tenantTimeZone(client, context.tenantId) : undefined;
+    const selfAsked = coarseActivity && !!requested?.has(context.userId);
     const mineBySchool = new Map<string, string[]>();
+    let portalOnly = false;
     if (!isAdmin) {
       const mine = (await this.schoolRolesOf(client, context.tenantId, [context.userId])).get(context.userId) ?? [];
       for (const m of mine) mineBySchool.set(m.schoolId, m.roles);
-      if (![...mineBySchool.values()].some((roles) => roles.some((r) => r !== 'Parent' && r !== 'Student'))) return { items: [] };
+      portalOnly = ![...mineBySchool.values()].some((roles) => roles.some((r) => r !== 'Parent' && r !== 'Student'));
+      if (portalOnly && !selfAsked) return { items: [] };
     }
     const members: SchoolMember[] = [];
-    if (!isAdmin) {
+    if (!isAdmin && !portalOnly) {
       for (const schoolId of mineBySchool.keys()) {
         let startKey: Record<string, unknown> | undefined;
         do {
@@ -1226,17 +1247,29 @@ export class UsersService {
     const now = Date.now();
     return {
       items: users
-        .filter((u) => (visible ? visible.has(u.userId) : u.userId !== context.userId && (!requested || requested.has(u.userId))))
+        .filter((u) => (selfAsked && u.userId === context.userId)
+          || (visible ? visible.has(u.userId) : u.userId !== context.userId && (!requested || requested.has(u.userId))))
         .map((u) => {
-          const coarse = visible?.get(u.userId) === 'coarse';
+          const coarse = u.userId !== context.userId && visible?.get(u.userId) === 'coarse';
           return {
             userId: u.userId,
             ...(!coarse && u.lastSeenAt && { lastSeenAt: u.lastSeenAt }),
             band: presenceBand(u.lastSeenAt, now),
             ...(coarse && { coarse: true }),
+            ...(coarseActivity && { activityBand: activityBand(u.lastSeenAt, now, timeZone) }),
           };
         }),
     };
+  }
+
+  /** The tenant's timezone from the workspace regional settings; undefined (UTC) when it cannot be read. */
+  private async tenantTimeZone(client: DynamoDBDocumentClient, tenantId: string): Promise<string | undefined> {
+    try {
+      const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings());
+      return settings?.regional?.defaultTimezone;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

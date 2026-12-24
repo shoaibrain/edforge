@@ -20,6 +20,7 @@ import {
 } from '@nestjs/common';
 import { decodeKey, flaggedRefusal, matchesSearch, queryEveryPage, searchTerm, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
 import { associationCoversDate } from './roster-as-of';
+import { assertBeginDate, recordsBefore } from './section-begin-date';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -182,6 +183,7 @@ export class SectionEnrollmentService {
     schoolId: string,
     studentId: string,
     context: RequestContext,
+    beginDate?: string,
   ): Promise<StudentSectionResponseDto> {
     this.logger.debug(`enrollStudent: entry, sectionId=${sectionId}, schoolId=${schoolId}, studentId=${studentId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -275,6 +277,19 @@ export class SectionEnrollmentService {
 
     this.logger.debug(`enrollStudent: validation passed, sectionId=${sectionId}, studentId=${studentId}, currentEnrollment=${section.currentEnrollment}, maxEnrollment=${section.maxEnrollment}`);
 
+    if (beginDate) {
+      await assertBeginDate(this.identityClient, context, schoolId, section, annualEnrollment, beginDate);
+      const ended = await this.dynamoDBClient.getItem<SectionEnrollment>(client, context.tenantId, sectionEnrollmentKey(schoolId, sectionId, studentId));
+      const lastDay = ended?.isActive ? undefined : (ended?.endDate ?? ended?.droppedAt)?.slice(0, 10);
+      if (lastDay && beginDate <= lastDay) {
+        throw new BadRequestException({
+          code: 'SECTION_BEGIN_DATE_INVALID',
+          message: `The student was already in this classroom until ${lastDay}.`,
+          meta: { beginDate, endDate: lastDay },
+        });
+      }
+    }
+
     // Build student display name for denormalization
     const studentName = student.firstName && student.lastName
       ? `${student.firstName} ${student.lastName}`
@@ -298,6 +313,8 @@ export class SectionEnrollmentService {
         enrolledBy: context.userId,
       },
     );
+
+    if (beginDate) enrollment.beginDate = beginDate;
 
     // Atomic transaction: insert enrollment + increment counter + capacity guard
     // (+ the classroom still open, under the ACAD-3.B10 lock).
@@ -346,7 +363,7 @@ export class SectionEnrollmentService {
         schoolId,
         action: 'SECTION_STUDENT_ENROLLED',
         target: { type: 'StudentSectionAssociation', id: enrollment.entityKey },
-        after: { isActive: true, beginDate: enrollment.enrolledAt.slice(0, 10), sectionId, courseId: section.courseId },
+        after: { isActive: true, beginDate: beginDate ?? enrollment.enrolledAt.slice(0, 10), sectionId, courseId: section.courseId },
       }]);
     } catch (error: any) {
       if (error.name === 'TransactionCanceledException') {
@@ -415,6 +432,7 @@ export class SectionEnrollmentService {
     schoolId: string,
     studentIds: string[],
     context: RequestContext,
+    beginDate?: string,
   ): Promise<SectionBatchEnrollResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
@@ -429,7 +447,7 @@ export class SectionEnrollmentService {
     const results: SectionBatchEnrollResponseDto['results'] = [];
     for (const studentId of [...new Set(studentIds)]) {
       try {
-        await this.enrollStudent(sectionId, schoolId, studentId, context);
+        await this.enrollStudent(sectionId, schoolId, studentId, context, beginDate);
         results.push({ studentId, status: 'enrolled' });
       } catch (error) {
         if (!(error instanceof HttpException)) {
@@ -476,6 +494,68 @@ export class SectionEnrollmentService {
       });
     }
     return date;
+  }
+
+  /**
+   * Correct the day a student's place in a classroom began. Refused when
+   * attendance or marks are already recorded before the new day.
+   */
+  async correctBeginDate(
+    sectionId: string,
+    schoolId: string,
+    studentId: string,
+    beginDate: string,
+    context: RequestContext,
+  ): Promise<{ sectionId: string; studentId: string; beginDate: string }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const key = sectionEnrollmentKey(schoolId, sectionId, studentId);
+    const [section, enrollment] = await Promise.all([
+      this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId)),
+      this.dynamoDBClient.getItem<SectionEnrollment>(client, context.tenantId, key),
+    ]);
+    if (!section) throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${sectionId} not found` });
+    if (!enrollment || !enrollment.isActive) {
+      throw new NotFoundException({ code: 'SECTION_STUDENT_NOT_ENROLLED', message: `Student ${studentId} is not enrolled in section ${sectionId}` });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this section' });
+    }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.beginDate', section);
+    const schoolEnrollment = await this.dynamoDBClient.getItem<{ entryDate?: string; enrollmentDate?: string }>(
+      client, context.tenantId, EntityKeyBuilder.enrollment(schoolId, section.academicYearId, studentId),
+    );
+    if (!schoolEnrollment) {
+      throw new BadRequestException({ code: 'STUDENT_NOT_ENROLLED_FOR_YEAR', message: `Student ${studentId} has no school enrollment for this year` });
+    }
+    await assertBeginDate(this.identityClient, context, schoolId, section, schoolEnrollment, beginDate);
+    const found = await recordsBefore(this.dynamoDBClient, client, context.tenantId, section, studentId, beginDate);
+    if (found) {
+      throw new ConflictException({
+        code: 'SECTION_BEGIN_DATE_HAS_RECORDS',
+        message: `The student already has ${found} recorded before ${beginDate}.`,
+        meta: { beginDate, records: found },
+      });
+    }
+    const was = (enrollment.beginDate ?? enrollment.enrolledAt).slice(0, 10);
+    if (was !== beginDate) {
+      await this.audit.transact(client, context, [{
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: key },
+          UpdateExpression: 'SET beginDate = :begin, updatedAt = :now, updatedBy = :by',
+          ConditionExpression: 'isActive = :true',
+          ExpressionAttributeValues: { ':begin': beginDate, ':now': new Date().toISOString(), ':by': context.userId, ':true': true },
+        },
+      }], [{
+        schoolId,
+        action: 'SECTION_STUDENT_BEGIN_DATE_CORRECTED',
+        target: { type: 'StudentSectionAssociation', id: key },
+        before: { beginDate: was },
+        after: { beginDate, sectionId, courseId: section.courseId },
+      }]);
+    }
+    return { sectionId, studentId, beginDate };
   }
 
   /**

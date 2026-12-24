@@ -18,6 +18,7 @@ export const ledgerAuditSubjectTypeEnum = z.enum([
   'FEE_STRUCTURE',
   'DISCOUNT_RULE',
   'FEE_ASSIGNMENT',
+  'MONEY_REQUEST',
 ]);
 export type LedgerAuditSubjectType = z.infer<typeof ledgerAuditSubjectTypeEnum>;
 
@@ -40,6 +41,11 @@ export const ledgerAuditActionEnum = z.enum([
   'refund_request.rejected',
   'refund_request.processing',
   'refund_request.completed',
+  'refund_request.withdrawn',
+  'money_request.created',
+  'money_request.approved',
+  'money_request.declined',
+  'money_request.withdrawn',
   'credit_note.created',
   'credit_note.applied',
   'credit_note.cancelled',
