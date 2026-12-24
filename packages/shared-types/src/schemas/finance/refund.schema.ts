@@ -14,6 +14,17 @@ export const refundStatusEnum = z.enum([
 ]);
 export type RefundStatus = z.infer<typeof refundStatusEnum>;
 
+/** #2363 — one bill a refund request returns money from, and how much of it. */
+export const refundBillSchema = z.object({
+  invoiceId: uuidSchema,
+  amount: moneyAmount(),
+});
+export type RefundBill = z.infer<typeof refundBillSchema>;
+
+/** #2363 — how the money goes back to the family. */
+export const refundReturnMethodEnum = z.enum(['cash', 'bank_transfer', 'original_method']);
+export type RefundReturnMethod = z.infer<typeof refundReturnMethodEnum>;
+
 export const refundRequestResponseSchema = z.object({
   id: uuidSchema,
   paymentId: uuidSchema,
@@ -26,6 +37,9 @@ export const refundRequestResponseSchema = z.object({
   requestedBy: z.string(),
   requestedAt: z.string(),
   status: refundStatusEnum,
+  /** #2363 — the bills this request returns money from; absent on one-bill requests made before it. */
+  bills: z.array(refundBillSchema).optional(),
+  returnMethod: refundReturnMethodEnum.optional(),
   approvedBy: z.string().optional().nullable(),
   approvedAt: z.string().optional().nullable(),
   rejectedReason: z.string().optional().nullable(),
@@ -38,11 +52,21 @@ export const refundRequestResponseSchema = z.object({
 
 export type RefundRequest = z.infer<typeof refundRequestResponseSchema>;
 
+/**
+ * Either one bill (`invoiceId` + `amount`) or several (`bills`, #2363). With
+ * `bills`, `returnMethod` is required, each bill appears once, and `amount`,
+ * when sent, must equal the bills' sum; the finance service refuses any other
+ * mix with 400. `bills` and `returnMethod` need the school's finMoneyApprovals
+ * switch. A resend with the same `idempotencyKey` returns the first request.
+ */
 export const createRefundRequestSchema = z.object({
   paymentId: uuidSchema,
-  invoiceId: uuidSchema,
-  amount: moneyAmount(),
+  invoiceId: uuidSchema.optional(),
+  amount: moneyAmount().optional(),
+  bills: z.array(refundBillSchema).min(1).max(20).optional(),
+  returnMethod: refundReturnMethodEnum.optional(),
   reason: z.string().min(1).max(500),
+  idempotencyKey: uuidSchema.optional(),
 });
 
 export type CreateRefundRequestDto = z.infer<typeof createRefundRequestSchema>;
