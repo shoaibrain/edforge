@@ -41,7 +41,13 @@ export interface FeeReminderBill {
   dueDate?: string;
 }
 
-export type FeeReminderDeliveryState = 'pending' | 'queued' | 'not_delivered';
+/** `waiting`: on the school's WhatsApp list, not yet opened. `queued`: it reached the family. */
+export type FeeReminderDeliveryState = 'pending' | 'waiting' | 'queued' | 'not_delivered';
+
+/** Why the school's WhatsApp list cannot reach a family. */
+export type FeeReminderUnreachable =
+  | 'no_consent' | 'consent_withdrawn' | 'consent_phone_changed' | 'no_phone' | 'phone_needs_country_code'
+  | 'contact_restricted' | 'whatsapp_off' | 'skipped';
 
 export interface FeeReminderRecord {
   idempotencyKey: string;
@@ -50,12 +56,12 @@ export interface FeeReminderRecord {
   bills: FeeReminderBill[];
   /** Written `pending` before messaging is asked; messaging reads the figures from this record. */
   delivery: FeeReminderDeliveryState;
-  reason?: 'messaging_off' | 'no_family' | 'messaging_unavailable';
+  reason?: 'messaging_off' | 'no_family' | 'messaging_unavailable' | FeeReminderUnreachable;
   reach?: { inApp: number; push: number; whatsapp: number };
 }
 
-/** A reminder that messaging never queued is kept for the record but is not a notice on the account. */
-export const isLiveNote = (n: Pick<CollectionNoteEntity, 'reminder'>): boolean => n.reminder?.delivery !== 'not_delivered';
+/** A reminder that has not reached the family (yet, or at all) is kept for the record but is not a notice on the account. */
+export const isLiveNote = (n: Pick<CollectionNoteEntity, 'reminder'>): boolean => n.reminder?.delivery !== 'not_delivered' && n.reminder?.delivery !== 'waiting';
 
 export const COLLECTION_NOTE_PREFIX = 'COLLECTION#';
 

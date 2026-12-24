@@ -1,10 +1,12 @@
+import { createHash } from 'crypto';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
   FEE_REMINDER_PUSH_BODY, FeeReminderDeliveryService, feeReminderDeliverySchema, feeReminderText, type FeeReminderDeliveryDto,
 } from './fee-reminders.service';
 import { FeeRemindersController } from './fee-reminders.controller';
 import { FinanceFeeReminderReader, type FinanceFeeReminder } from './finance-fee-reminder-reader';
-import { SystemMessageError, type SystemMessagesService } from '../system/system-messages.service';
+import { SystemMessageError, systemSendId, type SystemMessagesService } from '../system/system-messages.service';
+import { EntityKeyBuilder } from '../../common/entities/base.entity';
 
 const T = 'tenant-a';
 const SCHOOL = '22222222-2222-4222-8222-222222222222';
@@ -26,14 +28,31 @@ function student(guardians: unknown[], over: Record<string, unknown> = {}) {
   return { studentId: STU, firstName: 'Maya', lastName: 'Ortiz', primarySchoolId: SCHOOL, guardians, ...over };
 }
 
-function build(opts: { role?: string; student?: unknown; sendStatus?: 'queued' | 'duplicate' | 'disabled'; reminder?: FinanceFeeReminder | null } = {}) {
-  const ddb = { getClient: jest.fn().mockResolvedValue({}), getItem: jest.fn().mockResolvedValue(opts.student === undefined ? student([{ userId: G1 }, { userId: G2 }]) : opts.student) };
+const PHONE = '+977 9800000000';
+const tapGuardian = { guardianId: 'g-1', firstName: 'Primary', lastName: 'Parent', isPrimary: true, phone: PHONE };
+const CONSENT = EntityKeyBuilder.messageConsent(STU, 'g-1', 'whatsapp');
+const consented = { status: 'granted', phoneDigest: createHash('sha256').update(`${T}\u00009779800000000`).digest('hex') };
+const SEND_ID = systemSendId(T, SCHOOL, 'finance.fee_reminder', `${NOTE}:whatsapp`);
+const listed = { [EntityKeyBuilder.systemMessage(SCHOOL, SEND_ID)]: { sendId: SEND_ID } };
+const done = (status: 'opened' | 'skipped') => ({ [EntityKeyBuilder.waDone(SCHOOL, SEND_ID, `family:${STU}`)]: { status, at: '2083-03-14T08:00:00.000Z' } });
+
+function build(opts: { role?: string; student?: unknown; sendStatus?: 'queued' | 'duplicate' | 'disabled'; reminder?: FinanceFeeReminder | null; rows?: Record<string, unknown> } = {}) {
+  const who = opts.student === undefined ? student([{ userId: G1 }, { userId: G2 }]) : opts.student;
+  const ddb = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === EntityKeyBuilder.student(STU) ? who : opts.rows?.[key] ?? null)),
+  };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: opts.role ?? 'Accountant' }) };
   const send = jest.fn().mockResolvedValue({ status: opts.sendStatus ?? 'queued', sendId: 'x', recipients: 1 });
   const finance = { reminder: jest.fn().mockResolvedValue(opts.reminder === undefined ? recorded() : opts.reminder) };
   const svc = new FeeReminderDeliveryService(ddb as never, dataScope as never, { send } as unknown as SystemMessagesService, finance as unknown as FinanceFeeReminderReader);
   return { svc, send, ddb, finance };
 }
+
+const flags = (whatsapp: boolean) => JSON.stringify({ academics: { [`acadWhatsappQueue@tenant:${T}`]: whatsapp ? 'on' : 'off' } });
+const savedFlags = process.env.CORE_FLAGS_JSON;
+beforeEach(() => { process.env.CORE_FLAGS_JSON = flags(true); });
+afterAll(() => { if (savedFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFlags; });
 
 describe('feeReminderDeliverySchema', () => {
   it('takes ids only: no figures, no text', () => {
@@ -135,11 +154,40 @@ describe('FeeReminderDeliveryService.deliver', () => {
   });
 
   it('puts a family with no guardian login on the WhatsApp tap queue', async () => {
-    const { svc, send } = build({ student: student([{ firstName: 'Primary', isPrimary: true }]) });
+    const { svc, send } = build({ student: student([tapGuardian]), rows: { [CONSENT]: consented } });
     const r = await svc.deliver(dto(), ctx);
     expect(r).toEqual({ status: 'queued', reach: { inApp: 0, push: 0, whatsapp: 1 } });
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][1]).toMatchObject({ recipients: [`family:${STU}`], channels: ['whatsapp'], dedupeKey: `${NOTE}:whatsapp` });
+  });
+
+  it.each([
+    ['no consent', tapGuardian, {}, 'no_consent'],
+    ['withdrawn consent', tapGuardian, { [CONSENT]: { ...consented, status: 'withdrawn' } }, 'consent_withdrawn'],
+    ['no phone', { ...tapGuardian, phone: undefined }, {}, 'no_phone'],
+    ['a contact restriction', { ...tapGuardian, contactRestricted: true }, { [CONSENT]: consented }, 'contact_restricted'],
+  ])('with %s lists nothing and says the family is not reachable', async (_name, guardian, rows, reason) => {
+    const { svc, send } = build({ student: student([guardian]), rows });
+    await expect(svc.deliver(dto(), ctx)).resolves.toEqual({ status: 'not_reachable', reason });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('says not reachable while the school has the WhatsApp list off', async () => {
+    process.env.CORE_FLAGS_JSON = flags(false);
+    const { svc, send } = build({ student: student([tapGuardian]), rows: { [CONSENT]: consented } });
+    await expect(svc.deliver(dto(), ctx)).resolves.toEqual({ status: 'not_reachable', reason: 'whatsapp_off' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['still waiting', {}, { status: 'waiting' }],
+    ['opened by the office', done('opened'), { status: 'reached', at: '2083-03-14T08:00:00.000Z' }],
+    ['skipped by the office', done('skipped'), { status: 'not_reachable', reason: 'skipped' }],
+  ])('tells finance where a listed reminder stands (%s), without reading finance or sending again', async (_name, more, answer) => {
+    const { svc, send, finance } = build({ student: student([tapGuardian]), rows: { [CONSENT]: consented, ...listed, ...more } });
+    await expect(svc.deliver(dto(), ctx)).resolves.toEqual(answer);
+    expect(finance.reminder).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('answers no_family for a student with no guardian on record', async () => {
