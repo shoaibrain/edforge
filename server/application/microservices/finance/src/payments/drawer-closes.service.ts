@@ -13,6 +13,7 @@ interface DrawerCloseEntity extends BaseEntity, DrawerClose {
 }
 
 const prefix = (schoolId: string, day: string) => `DRAWER_CLOSE#${schoolId}#${day}#`;
+export const drawerCloseKey = (schoolId: string, day: string, cashierId: string) => `${prefix(schoolId, day)}${cashierId}`;
 const shiftDay = (day: string, by: number): string => {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + by);
@@ -78,7 +79,7 @@ export class DrawerClosesService {
     const now = new Date().toISOString();
     const entity: DrawerCloseEntity = {
       tenantId: context.tenantId,
-      entityKey: `${prefix(schoolId, dto.day)}${context.userId}`,
+      entityKey: drawerCloseKey(schoolId, dto.day, context.userId),
       entityType: 'DRAWER_CLOSE',
       schoolId,
       day: dto.day,

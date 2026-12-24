@@ -5,14 +5,20 @@ import { byConfidence, guardianPhonesOf, matchStudent } from './student-matching
 
 type Pair = DuplicateCandidateGroupDto['pairs'][number];
 
+export const duplicateDismissalPrefix = (schoolId: string) => `STUDENT_DUPLICATE_DISMISSAL#${schoolId}#`;
+
+/** The pair as `duplicateGroups` keys it, whatever order it was named in. */
+export const duplicatePairKey = (a: string, b: string) => [a, b].sort((x, y) => x.localeCompare(y)).join('|');
+
 /**
  * ACAD-5.B05 (#1258.3) — the roster's duplicate candidates. Pairs are only
  * compared where the matching rule could match: the same date of birth, or
  * the same normalised name (the name-and-phone rule). Records linked by a
  * high or medium pair form one group; a low match (surname and date of birth
- * only, as with twins) links nothing.
+ * only, as with twins) links nothing. A dismissed pair links nothing either,
+ * though its two records may still share a group through a third.
  */
-export function duplicateGroups(roster: Student[]): DuplicateCandidateGroupDto[] {
+export function duplicateGroups(roster: Student[], dismissed: ReadonlySet<string> = new Set()): DuplicateCandidateGroupDto[] {
   const buckets = new Map<string, Student[]>();
   const add = (key: string, s: Student) => buckets.set(key, [...(buckets.get(key) ?? []), s]);
   for (const s of roster) {
@@ -26,7 +32,7 @@ export function duplicateGroups(roster: Student[]): DuplicateCandidateGroupDto[]
       for (let j = i + 1; j < members.length; j++) {
         const [a, b] = [members[i], members[j]].sort((x, y) => x.studentId.localeCompare(y.studentId));
         const key = `${a.studentId}|${b.studentId}`;
-        if (pairs.has(key)) continue;
+        if (pairs.has(key) || dismissed.has(key)) continue;
         const m = matchStudent({ firstName: a.firstName, lastName: a.lastName, dateOfBirth: a.dateOfBirth, guardianPhones: guardianPhonesOf(a) }, b);
         if (m && m.confidence !== 'low') {
           pairs.set(key, { studentIds: [a.studentId, b.studentId], confidence: m.confidence, reasonCodes: m.reasons });

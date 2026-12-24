@@ -12,7 +12,7 @@
 import { v4 as uuid } from 'uuid';
 import { BaseEntity, GSIKeyBuilder } from './base.entity';
 
-export type RefundStatus = 'requested' | 'pending_approval' | 'approved' | 'processing' | 'completed' | 'rejected';
+export type RefundStatus = 'requested' | 'pending_approval' | 'approved' | 'processing' | 'completed' | 'rejected' | 'withdrawn';
 
 export interface RefundRequestEntity extends BaseEntity {
   entityType: 'REFUND_REQUEST';
@@ -24,12 +24,17 @@ export interface RefundRequestEntity extends BaseEntity {
   amount: number;
   currency: string;
   reason: string;
+  bills?: Array<{ invoiceId: string; amount: number }>;
+  returnMethod?: 'cash' | 'bank_transfer' | 'original_method';
+  /** #2363 — hash of the body sent with an idempotency key, so a resend replays and a different body is refused. */
+  bodyHash?: string;
   requestedBy: string;
   requestedAt: string;
   status: RefundStatus;
   approvedBy?: string;
   approvedAt?: string;
   rejectedReason?: string;
+  withdrawnAt?: string;
   processedAt?: string;
   gatewayRefundId?: string;
   gsi1pk: string;
@@ -46,10 +51,13 @@ export function createRefundRequestEntity(
     amount: number;
     currency: string;
     reason: string;
+    bills?: Array<{ invoiceId: string; amount: number }>;
+    returnMethod?: 'cash' | 'bank_transfer' | 'original_method';
+    bodyHash?: string;
   },
   userId: string,
+  refundId: string = uuid(),
 ): RefundRequestEntity {
-  const refundId = uuid();
   const now = new Date().toISOString();
 
   return {
@@ -64,6 +72,9 @@ export function createRefundRequestEntity(
     amount: data.amount,
     currency: data.currency,
     reason: data.reason,
+    ...(data.bills ? { bills: data.bills } : {}),
+    ...(data.returnMethod ? { returnMethod: data.returnMethod } : {}),
+    ...(data.bodyHash ? { bodyHash: data.bodyHash } : {}),
     requestedBy: userId,
     requestedAt: now,
     status: 'pending_approval',
