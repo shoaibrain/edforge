@@ -42,6 +42,7 @@ interface ResolvedPolicy {
   policy: AttendancePolicy;
   counting: AttendanceCountingPolicy;
 }
+import { countedStatus, isHalfDay } from '../../attendance/counted-day';
 
 @Injectable()
 export class SchoolAttendancDerivationService {
@@ -191,6 +192,7 @@ export class SchoolAttendancDerivationService {
     if (!resolved) return null;
     const { policy, counting } = resolved;
     const derivedStatus = this.deriveStatus(records, policy, counting);
+    const halfDay = derivedStatus === 'present' && isHalfDay(records.map((r) => r.status));
 
     // 3. Check if school attendance already exists
     const existingKey = EntityKeyBuilder.schoolAttendance(date, studentId);
@@ -211,11 +213,11 @@ export class SchoolAttendancDerivationService {
       }
 
       // Update existing — only if status changed
-      if (existing.status === derivedStatus) {
+      if (existing.status === derivedStatus && (countedStatus(existing) === 'half_day') === halfDay) {
         return existing; // No change needed
       }
 
-      const updateExpr = 'SET #status = :status, derivedFrom = :derivedFrom, derivedAt = :derivedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc';
+      const updateExpr = 'SET #status = :status, halfDay = :halfDay, derivedFrom = :derivedFrom, derivedAt = :derivedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc';
       const conditionExpr = '#version = :expectedVersion';
       try {
         const updatedRecord = await this.dynamoDBClient.updateItem<SchoolAttendance>(
@@ -225,6 +227,7 @@ export class SchoolAttendancDerivationService {
           updateExpr,
           {
             ':status': derivedStatus,
+            ':halfDay': halfDay,
             ':derivedFrom': 'section_attendance',
             ':derivedAt': now,
             ':updatedAt': now,
@@ -250,7 +253,7 @@ export class SchoolAttendancDerivationService {
           if (refreshed && refreshed.derivedFrom !== 'section_attendance') {
             return refreshed;
           }
-          if (refreshed && refreshed.status === derivedStatus) {
+          if (refreshed && refreshed.status === derivedStatus && (countedStatus(refreshed) === 'half_day') === halfDay) {
             return refreshed; // Another derivation already set the correct status
           }
           if (refreshed) {
@@ -259,6 +262,7 @@ export class SchoolAttendancDerivationService {
                 client, tenantId, existingKey, updateExpr,
                 {
                   ':status': derivedStatus,
+                  ':halfDay': halfDay,
                   ':derivedFrom': 'section_attendance',
                   ':derivedAt': now,
                   ':updatedAt': now,
@@ -296,6 +300,7 @@ export class SchoolAttendancDerivationService {
       {
         academicYearId: records[0].academicYearId || '',
         status: derivedStatus,
+        halfDay,
         studentName: records[0].studentName,
         derivedFrom: 'section_attendance',
         derivedAt: now,
@@ -387,7 +392,8 @@ export class SchoolAttendancDerivationService {
       return null;
     }
 
-    if (existing && existing.status === projected.status && existing.ownerSectionId === day!.ownerSectionId && existing.dayWeight === projected.weight) {
+    if (existing && existing.status === projected.status && existing.ownerSectionId === day!.ownerSectionId && existing.dayWeight === projected.weight
+      && (countedStatus(existing) === 'half_day') === (projected.halfDay ?? false)) {
       return existing;
     }
     let studentName = existing?.studentName;
@@ -405,6 +411,7 @@ export class SchoolAttendancDerivationService {
       ...(studentName && { studentName }),
       ...(day!.ownerSectionId && { ownerSectionId: day!.ownerSectionId }),
       dayWeight: projected.weight,
+      halfDay: projected.halfDay ?? false,
       derivedFrom: 'section_attendance',
       derivedAt: now,
       recordedBy: existing?.recordedBy ?? userId,

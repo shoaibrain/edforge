@@ -419,6 +419,8 @@ export const studentResponseSchema = z.object({
 
   // Enrollment
   enrollmentDate: dateSchema.optional(),
+  /** Flag `acadStudentEntrySource`, staff readers: how this year's enrollment began. */
+  entrySource: z.enum(['admission', 'transfer', 'import']).optional(),
   previousSchool: z.string().optional(),
 
   // ACAD-5.B10

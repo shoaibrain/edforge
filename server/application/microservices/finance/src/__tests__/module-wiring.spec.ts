@@ -64,6 +64,7 @@ import { FeeReminderMessagingClient } from '../collection-notes/fee-reminder-mes
 import { FeeRemindersController } from '../collection-notes/fee-reminders.controller';
 import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
+import { FinanceSwitchesModule } from '../flags/finance-switches.module';
 import { BilledTwiceModule } from '../billed-twice/billed-twice.module';
 import { MoneyRequestsModule } from '../money-requests/money-requests.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
@@ -201,6 +202,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       // mandatory because Nest can't resolve controller deps from
       // root-module exports.
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      // FinanceSwitchesService reads the caller's school roles to refuse families.
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(consumerModules)(
@@ -695,6 +698,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(expectedFeatureModules)(

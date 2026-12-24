@@ -32,6 +32,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const STAFF_ID = process.env.STAFF_ID ?? '';
@@ -106,6 +107,7 @@ async function main() {
   const t0 = Date.now();
   const ok2xx = (s: number) => s >= 200 && s < 300;
 
+  await requireDevTenant(BASE, TOKEN);
   // ── Provision a temp staff if caller didn't pin one ──
   // Self-contained smoke: no risk of 409 from existing assignments,
   // and a guaranteed-clean cleanup. Mirrors PR #24's S4.1 smoke pattern.

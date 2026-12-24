@@ -60,6 +60,7 @@
 import { requireApiBase } from './lib/api-base';
 import axios, { AxiosInstance } from 'axios';
 import { randomUUID } from 'crypto';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.PROD_ADMIN_TOKEN ?? '';
 const TENANT_ID = process.env.TENANT_ID ?? '';
@@ -140,6 +141,7 @@ async function main() {
 
   console.log('--- Layer 3: 15 cross-domain routing checkpoints ---');
 
+  await requireDevTenant(BASE_URL, TOKEN);
   // 1. academics (dashboard — non-parameterized GET)
   {
     const r = await client.get(`/academics/dashboard/overview?schoolId=${SCHOOL_ID}`);
