@@ -948,7 +948,7 @@ export class CalendarDateService {
 
     for (const old of hiddenDays) {
       const next = calendarDates.find((cd) => cd.date === old.date);
-      if (next) next.calendarEvents = keepFamilyMarks(old.calendarEvents, next.calendarEvents);
+      if (next) next.calendarEvents = keepFamilyMarks(old.calendarEvents, next.calendarEvents, { renames: false });
     }
 
     // 5. Set calendarId on each generated date

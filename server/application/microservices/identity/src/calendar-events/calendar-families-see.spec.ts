@@ -211,6 +211,18 @@ describe('day writes keep the mark', () => {
     expect(hidden(t.stored())).toEqual(['Governors (moved)']);
   });
 
+  it('PATCH that drops the hidden event and adds an unrelated one of another type', async () => {
+    const t = seeded();
+    await save(t, [open, { eventType: 'holiday', description: 'Founders day', isAllDay: true }]);
+    expect(hidden(t.stored())).toEqual([]);
+  });
+
+  it('PATCH that retypes the hidden event, same title', async () => {
+    const t = seeded();
+    await save(t, [{ ...unmarked(secret), eventType: 'other' }, open]);
+    expect(hidden(t.stored())).toEqual(['Governors visit']);
+  });
+
   it('two stored events of one title: the unmarked one is hidden if either was', async () => {
     const t = table([dayRow(DATE, [secret, unmarked(secret)])]);
     await save(t, [unmarked(secret), unmarked(secret)]);
@@ -273,11 +285,42 @@ describe('server writers keep the mark', () => {
     for (const date of [DATE, '2027-02-12']) expect(t.stored(date)[0]).toMatchObject({ description: 'Staff retreat', familiesSee: false });
   });
 
-  it('a block laid over a generated day that carries the mark', async () => {
-    const t = table([dayRow(DATE, [secret], { createdBy: 'SYSTEM', updatedBy: 'SYSTEM' })]);
+  const system = { createdBy: 'SYSTEM', updatedBy: 'SYSTEM' };
+  const layBlock = async (stored: CalendarEvent) => {
+    const t = table([dayRow(DATE, [stored], system)]);
     const service = new CalendarBlockService(t.db as never, audit as never, years as never);
-    await service.createBlock({ schoolId: SCHOOL, academicYearId: YEAR, blockName: 'Retreat', blockDescriptor: 'public_holiday', startDate: DATE, endDate: DATE, childEventType: 'holiday' } as never, admin);
-    expect(t.stored()[0]).toMatchObject({ description: 'Retreat', familiesSee: false });
+    await service.createBlock({ schoolId: SCHOOL, academicYearId: YEAR, blockName: 'Winter break', blockDescriptor: 'public_holiday', startDate: DATE, endDate: DATE, childEventType: 'holiday' } as never, admin);
+    return t.stored();
+  };
+
+  it('a block laid over a generated day with the same hidden title', async () => {
+    expect(await layBlock({ ...secret, description: 'Winter break' })).toEqual([expect.objectContaining({ description: 'Winter break', familiesSee: false })]);
+  });
+
+  it.each([
+    ['of another type', secret],
+    ['of the same type', { ...secret, eventType: 'holiday' } as CalendarEvent],
+  ])('a block laid over an unrelated hidden event %s is shown to families', async (_label, stored) => {
+    const events = await layBlock(stored);
+    expect(events).toEqual([expect.objectContaining({ description: 'Winter break' })]);
+    expect(events[0]).not.toHaveProperty('familiesSee');
+  });
+
+  it.each([
+    ['of another type', secret],
+    ['of the same type', { ...secret, eventType: 'holiday' } as CalendarEvent],
+  ])('generate (replace): a holiday over an unrelated hidden event %s is shown to families', async (_label, stored) => {
+    const t = table([dayRow(DATE, [stored], system)]);
+    await dates(t.db).generateCalendar(SCHOOL, YEAR, { startDate: DATE, endDate: DATE, mode: 'replace', schoolDays: ['thursday'], holidays: [{ date: DATE, name: 'Founders day', eventType: 'holiday' }] } as never, admin);
+    expect(t.stored()).toEqual([expect.objectContaining({ description: 'Founders day' })]);
+    expect(t.stored()[0]).not.toHaveProperty('familiesSee');
+  });
+
+  it('a replaced block with an unrelated hidden event on its day stays shown', async () => {
+    const t = table([block, dayRow(DATE, [{ eventType: 'holiday', description: 'Retreat', isAllDay: true }, secret], { blockId: 'b1', blockName: 'Retreat' })]);
+    const service = new CalendarBlockService(t.db as never, audit as never, years as never);
+    await service.updateBlock(SCHOOL, 'b1', { endDate: '2027-02-12' } as never, admin);
+    expect(t.stored('2027-02-12')[0]).not.toHaveProperty('familiesSee');
   });
 
   it('exam sync, when the exam dates move', async () => {

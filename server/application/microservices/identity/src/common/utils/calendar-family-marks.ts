@@ -11,25 +11,35 @@ import type { CalendarEvent } from '../entities/calendar-date.entity';
 export const hiddenFromFamilies = (e: { familiesSee?: boolean }): boolean => e.familiesSee === false;
 export const hasHiddenEvent = (events?: ReadonlyArray<{ familiesSee?: boolean }>): boolean => !!events?.some(hiddenFromFamilies);
 
-const markKey = (e: CalendarEvent) => `${e.eventType}\u0000${(e.description ?? '').trim().toLowerCase()}`;
+const titleOf = (e: CalendarEvent) => (e.description ?? '').trim().toLowerCase();
+const markKey = (e: CalendarEvent) => `${e.eventType}\u0000${titleOf(e)}`;
 
-/** A hidden stored event with no same type and title in the new list: renamed, retyped or removed. */
-function lostHidden(before: readonly CalendarEvent[], after: readonly CalendarEvent[]): boolean {
+/**
+ * Which events of `after` are a hidden stored event that no longer matches by
+ * type and title: the same title under another type, or, when the writer can
+ * rename (`renames`), another title under the same type. A server writer laying
+ * its own event over a day cannot rename, so an unrelated one stays shown.
+ */
+function replacesHidden(before: readonly CalendarEvent[], after: readonly CalendarEvent[], renames: boolean) {
+  const known = new Set(before.map(markKey));
   const kept = new Set(after.map(markKey));
-  return before.some((e) => hiddenFromFamilies(e) && !kept.has(markKey(e)));
+  const lost = before.filter((e) => hiddenFromFamilies(e) && !kept.has(markKey(e)));
+  return (event: CalendarEvent): boolean => !known.has(markKey(event)) && event.eventType !== 'instructional_day'
+    && lost.some((old) => (titleOf(old) !== '' && titleOf(old) === titleOf(event)) || (renames && old.eventType === event.eventType));
 }
 
 /** `after` as it should be stored: `familiesSee` present only when `false`. */
-export function keepFamilyMarks(before: readonly CalendarEvent[] | undefined, after: readonly CalendarEvent[]): CalendarEvent[] {
+export function keepFamilyMarks(
+  before: readonly CalendarEvent[] | undefined,
+  after: readonly CalendarEvent[],
+  { renames = true }: { renames?: boolean } = {},
+): CalendarEvent[] {
   const stored = before ?? [];
   const hidden = new Set(stored.filter(hiddenFromFamilies).map(markKey));
-  const known = new Set(stored.map(markKey));
-  const lost = lostHidden(stored, after);
+  const inherits = replacesHidden(stored, after, renames);
   return after.map((event) => {
     const { familiesSee, ...rest } = event;
-    const key = markKey(event);
-    const hide = familiesSee === false
-      || (familiesSee === undefined && (hidden.has(key) || (lost && !known.has(key) && event.eventType !== 'instructional_day')));
+    const hide = familiesSee === false || (familiesSee === undefined && (hidden.has(markKey(event)) || inherits(event)));
     return hide ? { ...rest, familiesSee: false } : rest;
   });
 }
@@ -37,9 +47,8 @@ export function keepFamilyMarks(before: readonly CalendarEvent[] | undefined, af
 /** Whether `after` hides something that is not hidden already. */
 function newlyHides(before: readonly CalendarEvent[], after: readonly CalendarEvent[]): boolean {
   const hidden = new Set(before.filter(hiddenFromFamilies).map(markKey));
-  const known = new Set(before.map(markKey));
-  const lost = lostHidden(before, after);
-  return after.some((e) => hiddenFromFamilies(e) && !hidden.has(markKey(e)) && !(lost && !known.has(markKey(e))));
+  const inherits = replacesHidden(before, after, true);
+  return after.some((e) => hiddenFromFamilies(e) && !hidden.has(markKey(e)) && !inherits(e));
 }
 
 /**
