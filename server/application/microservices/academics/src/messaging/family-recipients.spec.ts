@@ -1,4 +1,4 @@
-import { familyRecipients, guardianRecipients, studentIsCurrent } from './family-recipients';
+import { familyRecipients, guardianRecipients, skippedRecipients, studentIsCurrent } from './family-recipients';
 
 const SCHOOL = 'school-a';
 const kid = (over: Record<string, unknown> = {}) => ({
@@ -28,5 +28,14 @@ describe('familyRecipients', () => {
     expect(studentIsCurrent(kid({ status: 'suspended' }), SCHOOL)).toBe(true);
     expect(studentIsCurrent(kid({ status: 'pending' }), SCHOOL)).toBe(true);
     expect(studentIsCurrent(kid({ primarySchoolId: undefined }), SCHOOL)).toBe(true);
+  });
+
+  it('counts the guardians it left out by reason', () => {
+    expect(skippedRecipients([
+      kid({ guardians: [{ userId: 'u1', contactRestricted: true }, { userId: 'u2' }, {}] }),
+      kid({ status: 'withdrawn' }),
+      kid({ primarySchoolId: 'school-b' }),
+    ], SCHOOL)).toEqual({ restricted: 1, left: 2, otherSchool: 2 });
+    expect(skippedRecipients([kid({ primarySchoolId: 'school-b' })])).toEqual({ restricted: 0, left: 0, otherSchool: 0 });
   });
 });

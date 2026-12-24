@@ -35,7 +35,7 @@ export class AbsenceRegister {
       const [schoolWeek, mode, registerFlagOn] = await Promise.all([
         this.reads.schoolWeek(schoolId, context),
         this.reads.mode(schoolId, context).catch(() => undefined),
-        academicFlagOn('acadRegisterSections', tenantId),
+        academicFlagOn('acadRegisterSections', context.tenantId),
       ]);
       // gsi2pk is the bare student id, shared across tenants: membershipsOn drops other tenants' rows.
       const memberships = await Promise.all(studentIds.map((studentId) => queryEveryPage<SectionEnrollment>(async (startKey, limit) => {

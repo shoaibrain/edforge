@@ -92,7 +92,7 @@ export class AbsenceAutoNoticeHandler {
     const { tenantId } = item;
     const { schoolId, date, displayDate } = p;
     if (Date.parse(p.sendAt) > this.now().getTime()) throw new Error(`scheduled for ${p.sendAt}, not due`);
-    if (!(await absenceAutoNoticeOn(tenantId))) return 'skipped';
+    if (!(await absenceAutoNoticeOn(item.tenantId))) return 'skipped';
     const client = this.ddb.getSystemClient();
     const settings = await this.ddb.getItem<AbsenceAutoNoticeEntity>(client, tenantId, EntityKeyBuilder.absenceAutoNotice(schoolId));
     if (settings?.enabled !== true) return 'skipped';
