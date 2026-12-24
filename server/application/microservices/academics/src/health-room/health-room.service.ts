@@ -23,6 +23,7 @@ const LIMITED_ROLES = new Set(['Principal', 'VicePrincipal']);
 const FULL_DAY_ROLES = new Set(['Nurse']);
 /** An overnight stay is still open the next morning. */
 const OPEN_LOOKBACK_DAYS = 7;
+const MAX_SPAN_DAYS = 31;
 const FUTURE_SKEW_MS = 5 * 60_000;
 const SOURCE = 'health_room.family_told';
 
@@ -60,7 +61,8 @@ interface NoticeRow extends FamilyHealthVisit {
 }
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
-type StudentRow = { tenantId: string; studentId: string; firstName?: string; lastName?: string; preferredName?: string; primarySchoolId?: string; status?: string; guardians?: Guardian[] };
+type StudentRow = { tenantId: string; studentId: string; firstName?: string; lastName?: string; preferredName?: string; currentGradeLevel?: string; primarySchoolId?: string; status?: string; guardians?: Guardian[] };
+export type { Caller, StudentRow };
 type Caller = { scope: DataScope; role: string; client: DynamoDBDocumentClient };
 
 /**
@@ -89,11 +91,16 @@ export class HealthRoomService {
     const caller = await this.caller(q.schoolId, context, (role) => FULL_ROLES.has(role) || LIMITED_ROLES.has(role));
     const today = await this.today(context);
     const date = q.date ?? today;
-    if (!FULL_ROLES.has(caller.role) && date !== today) {
+    const from = q.from ?? date;
+    if (!FULL_ROLES.has(caller.role) && (date !== today || from !== date)) {
       throw new ForbiddenException({ code: 'HEALTH_ROOM_TODAY_ONLY', message: 'This view is for today' });
     }
-    const rows = (await this.visits(caller.client, context, q.schoolId, daysBefore(date, OPEN_LOOKBACK_DAYS), date))
-      .filter((r) => r.date === date || !r.leftAt);
+    if (from > date || from < daysBefore(date, MAX_SPAN_DAYS - 1)) {
+      throw new BadRequestException({ code: 'HEALTH_ROOM_DATES', message: `A span runs from one day up to ${MAX_SPAN_DAYS}` });
+    }
+    const lookback = daysBefore(date, OPEN_LOOKBACK_DAYS);
+    const rows = (await this.visits(caller.client, context, q.schoolId, from < lookback ? from : lookback, date))
+      .filter((r) => r.date >= from || !r.leftAt);
     const students = await this.students(caller.client, context, rows.map((r) => r.studentId));
     const open = rows.filter((r) => !r.leftAt);
     const earlier = rows.filter((r) => r.leftAt);
@@ -333,7 +340,7 @@ export class HealthRoomService {
   }
 
   /** The caller at this school, scope resolved first. */
-  private async caller(schoolId: string, context: RequestContext, allowed: (role: string) => boolean): Promise<Caller> {
+  async caller(schoolId: string, context: RequestContext, allowed: (role: string) => boolean): Promise<Caller> {
     await this.assertOn(context);
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const role = scope.role ?? context.role;
@@ -341,12 +348,12 @@ export class HealthRoomService {
     return { scope, role, client: await this.dynamoDb.getClient(context.tenantId, context.jwtToken) };
   }
 
-  private full(schoolId: string, context: RequestContext): Promise<Caller> {
+  full(schoolId: string, context: RequestContext): Promise<Caller> {
     return this.caller(schoolId, context, (role) => FULL_ROLES.has(role));
   }
 
   /** A live guardian link without a contact restriction, at the child's own school. Anything else is 404. */
-  private async family(studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; schoolId: string }> {
+  async family(studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; schoolId: string }> {
     await this.assertOn(context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const student = await this.dynamoDb.getItem<StudentRow>(client, context.tenantId, EntityKeyBuilder.student(studentId));
@@ -394,14 +401,14 @@ export class HealthRoomService {
     return rows.filter((r) => r.entityType === 'SICK_BAY_STAY' && r.isActive !== false && !r.voided);
   }
 
-  private async students(client: DynamoDBDocumentClient, context: RequestContext, ids: string[]): Promise<Map<string, StudentRow>> {
+  async students(client: DynamoDBDocumentClient, context: RequestContext, ids: string[]): Promise<Map<string, StudentRow>> {
     const wanted = [...new Set(ids)];
     if (!wanted.length) return new Map();
     const rows = await this.dynamoDb.batchGetItems<StudentRow>(client, wanted.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
     return new Map(rows.filter((s) => s.tenantId === context.tenantId).map((s) => [s.studentId, s]));
   }
 
-  private assertHere(student: StudentRow | undefined, schoolId: string): void {
+  assertHere(student: StudentRow | undefined, schoolId: string): void {
     if (!student || student.primarySchoolId !== schoolId || ['inactive', 'graduated', 'transferred', 'withdrawn'].includes(student.status ?? '')) {
       throw new BadRequestException({ code: 'HEALTH_STUDENT_NOT_AT_SCHOOL', message: 'This is not a current student of this school' });
     }
@@ -418,11 +425,11 @@ export class HealthRoomService {
     return new Date(t).toISOString();
   }
 
-  private async today(context: RequestContext): Promise<string> {
+  async today(context: RequestContext): Promise<string> {
     return localIsoDate((await this.identity.getTenantTimezone(context).catch(() => null)) ?? null);
   }
 
-  private async actor(context: RequestContext, scope: DataScope): Promise<HealthActor> {
+  async actor(context: RequestContext, scope: DataScope): Promise<HealthActor> {
     let staffId = scope.staffId ?? null;
     try {
       if (!staffId) staffId = (await this.identity.getOwnStaffId(context.userId, context)).staffId ?? null;
@@ -457,7 +464,7 @@ function status(row: Pick<VisitRow, 'leftAt' | 'then'>): HealthVisitStatus {
 function toSummary(row: VisitRow, students: Map<string, StudentRow>): HealthVisitSummary {
   const s = students.get(row.studentId);
   const name = [s?.preferredName || s?.firstName, s?.lastName].filter(Boolean).join(' ');
-  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row) };
+  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', gradeLevel: s?.currentGradeLevel ?? null, arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row) };
 }
 
 function toVisit(row: VisitRow, students: Map<string, StudentRow>): HealthVisit {
