@@ -54,7 +54,7 @@ describe('billing message input', () => {
 
   it('writes the words for an invoice and a receipt', () => {
     expect(billingMessageText('Ava Lane', doc({ kind: 'invoice', number: 'INV-0042', dueDate: '2026-12-31', paidOn: undefined }))).toEqual({
-      title: 'Invoice INV-0042', body: 'Invoice INV-0042 for Ava Lane.\nAmount due: $ 12,500.00, due 2026-12-31.',
+      title: 'Invoice INV-0042', body: 'Invoice INV-0042 for Ava Lane.\nAmount due: $12,500.00, due 2026-12-31.',
     });
     expect(billingMessageText('Ava Lane', doc()).title).toBe('Receipt R-0042');
     expect(billingMessageText('Ava Lane', doc()).body).toContain('on 2026-12-23');
@@ -147,7 +147,7 @@ describe('POST /messages/billing-documents', () => {
     const { svc, messages, finance } = build('Accountant', student([{ userId: U1, firstName: 'S', lastName: 'L' }]), doc({ amountPaisa: 4200, number: 'R-0777' }));
     await new BillingMessagesController(svc).send(dto(), tenant, req);
     expect(finance.message).toHaveBeenCalledWith(SCHOOL, 'receipt', 'pay-1', MID, expect.objectContaining({ tenantId: TENANT, jwtToken: 'token' }));
-    expect(messages.send.mock.calls[0][1]).toMatchObject({ title: 'Receipt R-0777', body: 'Receipt R-0777 for Ava Lane.\nPaid: $ 42.00 on 2026-12-23.', dedupeKey: `${MID}:inbox` });
+    expect(messages.send.mock.calls[0][1]).toMatchObject({ title: 'Receipt R-0777', body: 'Receipt R-0777 for Ava Lane.\nPaid: $42.00 on 2026-12-23.', dedupeKey: `${MID}:inbox` });
   });
 });
 
