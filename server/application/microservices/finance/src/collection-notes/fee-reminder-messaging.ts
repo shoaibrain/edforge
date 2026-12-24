@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { HttpClientService } from '@app/http-client';
 import type { RequestContext } from '../common/entities/base.entity';
+import type { FeeReminderUnreachable } from '../common/entities/collection-note.entity';
 
 export interface FeeReminderReach {
   inApp: number;
@@ -17,6 +18,10 @@ export interface FeeReminderDeliveryRequest {
 
 export type FeeReminderDelivery =
   | { status: 'queued' | 'duplicate'; reach: FeeReminderReach }
+  /** Asked again about a reminder that is on the WhatsApp list. */
+  | { status: 'waiting' }
+  | { status: 'reached'; at: string }
+  | { status: 'not_reachable'; reason: FeeReminderUnreachable }
   | { status: 'messaging_off' | 'no_family' | 'messaging_unavailable' };
 
 /**
@@ -36,7 +41,7 @@ export class FeeReminderMessagingClient {
   async deliver(request: FeeReminderDeliveryRequest, context: RequestContext): Promise<FeeReminderDelivery> {
     const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
     try {
-      const response = await this.http.post<{ status: string; reach?: FeeReminderReach }>(
+      const response = await this.http.post<{ status: string; reach?: FeeReminderReach; at?: string; reason?: FeeReminderUnreachable }>(
         `${academicsUrl}/messages/fee-reminders`,
         request,
         {},
@@ -44,6 +49,9 @@ export class FeeReminderMessagingClient {
       );
       const body = response.data;
       if ((body?.status === 'queued' || body?.status === 'duplicate') && body.reach) return { status: body.status, reach: body.reach };
+      if (body?.status === 'waiting') return { status: 'waiting' };
+      if (body?.status === 'reached' && body.at) return { status: 'reached', at: body.at };
+      if (body?.status === 'not_reachable' && body.reason) return { status: 'not_reachable', reason: body.reason };
       if (body?.status === 'no_family') return { status: 'no_family' };
       if (body?.status === 'disabled') return { status: 'messaging_off' };
       this.logger.warn({ action: 'fee_reminder.unexpected_answer', status: body?.status });

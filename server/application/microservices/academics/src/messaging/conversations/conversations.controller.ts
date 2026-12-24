@@ -5,12 +5,12 @@ import { TenantContext, TenantCredentials } from '@app/auth';
 import {
   assignConversationSchema, closeConversationSchema, type ConversationSummaryDto,
   createConversationAttachmentSchema, markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
-  type ConversationAttachmentDownloadDto, type ConversationAttachmentThumbnailDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
+  type ConversationAttachmentDownloadDto, type ConversationAttachmentThumbnailDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationRecipientsDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
 import {
   AssignConversationDtoZ, CloseConversationDtoZ,
-  ConversationAttachmentQueryDtoZ, ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, CreateConversationAttachmentDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
+  ConversationAttachmentQueryDtoZ, ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, ConversationRecipientsQueryDtoZ, CreateConversationAttachmentDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
 } from '../../common/dto/zod-dtos';
 import type { RequestContext } from '../../common/entities';
 import { ConversationsFlagGuard } from './conversations-flag.guard';
@@ -31,6 +31,12 @@ export class ConversationsController {
   @Get()
   list(@Query() q: ConversationListQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationListDto> {
     return this.conversations.list(q, contextOf(tenant, req));
+  }
+
+  /** GET /messages/conversations/recipients?schoolId=&q=&cursor=&limit= — who the caller may start a conversation with */
+  @Get('recipients')
+  recipients(@Query() q: ConversationRecipientsQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationRecipientsDto> {
+    return this.conversations.recipients(q, contextOf(tenant, req));
   }
 
   /** GET /messages/conversations/supervised?schoolId=&cursor= — school leaders only */

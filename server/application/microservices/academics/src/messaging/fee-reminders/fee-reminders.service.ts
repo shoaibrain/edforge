@@ -7,7 +7,9 @@ import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { Student } from '../../common/entities/student.entity';
 import type { RequestContext } from '../../common/entities';
 import { isPartyKey } from '../delivery/message-delivery';
-import { SystemMessageError, SystemMessagesService, type SystemSendResult } from '../system/system-messages.service';
+import { academicFlagOn } from '@app/common-utils';
+import { SystemMessageError, SystemMessagesService, systemSendId, type SystemSendResult } from '../system/system-messages.service';
+import { familyGuardian, whatsappReach, type WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
 import { FinanceFeeReminderReader, type FinanceFeeReminder } from './finance-fee-reminder-reader';
 
 /** A reminder is a money job: the vice principal never acts on money (RULES 9). */
@@ -27,7 +29,10 @@ export type FeeReminderDeliveryDto = z.infer<typeof feeReminderDeliverySchema>;
 export interface FeeReminderReach { inApp: number; push: number; whatsapp: number }
 export type FeeReminderDeliveryAnswer =
   | { status: 'queued' | 'duplicate'; reach: FeeReminderReach }
-  | { status: 'disabled' | 'no_family' };
+  | { status: 'disabled' | 'no_family' }
+  | { status: 'waiting' }
+  | { status: 'reached'; at: string }
+  | { status: 'not_reachable'; reason: string };
 
 const money = (paisa: number, currency?: string) => (currency ? formatCurrency(paisa / 100, currency) : (paisa / 100).toFixed(2));
 
@@ -44,7 +49,10 @@ export function feeReminderText(studentName: string, dto: Pick<FinanceFeeReminde
  * Each guardian with a login gets an in-app message naming the bills and a
  * separate web push that says only that a message about fees is waiting (a
  * push shows on a lock screen, so it carries no figures). A family with no
- * guardian login goes on the school's WhatsApp tap queue instead. No SMS.
+ * guardian login goes on the school's WhatsApp tap queue instead, if the
+ * queue can reach it (phone, consent); if not, nothing is queued and the
+ * answer says why. Asked again about a queued reminder, it answers whether
+ * the office has opened it. No SMS.
  *
  * The request names ids only; the bills, amounts and due dates are read from
  * finance's recorded reminder under the caller's token. Every send is keyed
@@ -69,6 +77,8 @@ export class FeeReminderDeliveryService {
     if (!student || student.primarySchoolId !== dto.schoolId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No such student at this school' });
     }
+    const standing = await this.listed(client, dto, context);
+    if (standing) return standing;
     const reminder = await this.finance.reminder(dto.schoolId, dto.noteId, context);
     if (!reminder || reminder.noteId !== dto.noteId || reminder.studentId !== dto.studentId) {
       throw new NotFoundException({ code: 'FEE_REMINDER_NOT_FOUND', message: 'No fee reminder waiting to be sent for this student' });
@@ -89,6 +99,9 @@ export class FeeReminderDeliveryService {
         const push = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.noteId}:push`, recipients: withLogin, title: FEE_REMINDER_PUSH_TITLE, body: FEE_REMINDER_PUSH_BODY, channels: ['push'] });
         return { status: answer(inbox, push), reach: { inApp: withLogin.length, push: withLogin.length, whatsapp: 0 } };
       }
+      if (!(await academicFlagOn('acadWhatsappQueue', context.tenantId))) return { status: 'not_reachable', reason: 'whatsapp_off' };
+      const { blocked } = await whatsappReach(this.ddb, client, context.tenantId, dto.studentId, familyGuardian(student)!);
+      if (blocked) return { status: 'not_reachable', reason: blocked };
       const tap = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.noteId}:whatsapp`, recipients: [`family:${dto.studentId}`], title: 'Fee reminder', body, channels: ['whatsapp'] });
       if (tap.status === 'disabled') return { status: 'disabled' };
       return { status: answer(tap), reach: { inApp: 0, push: 0, whatsapp: 1 } };
@@ -96,6 +109,16 @@ export class FeeReminderDeliveryService {
       if (err instanceof SystemMessageError) throw new BadRequestException({ code: err.code, message: err.message });
       throw err;
     }
+  }
+
+  /** Where the WhatsApp entry of this note stands; undefined when the note was never listed. */
+  private async listed(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, dto: FeeReminderDeliveryDto, context: RequestContext): Promise<FeeReminderDeliveryAnswer | undefined> {
+    const { tenantId } = context;
+    const sendId = systemSendId(tenantId, dto.schoolId, FEE_REMINDER_SOURCE, `${dto.noteId}:whatsapp`);
+    if (!(await this.ddb.getItem(client, tenantId, EntityKeyBuilder.systemMessage(dto.schoolId, sendId)))) return undefined;
+    const done = await this.ddb.getItem<WhatsappDoneEntity>(client, tenantId, EntityKeyBuilder.waDone(dto.schoolId, sendId, `family:${dto.studentId}`));
+    if (!done) return { status: 'waiting' };
+    return done.status === 'opened' ? { status: 'reached', at: done.at } : { status: 'not_reachable', reason: 'skipped' };
   }
 }
 

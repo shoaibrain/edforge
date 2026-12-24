@@ -264,6 +264,8 @@ POST /messages/conversations
 GET /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/read
+# Recipients: who the caller may start a conversation with, from the caller's own staff or family record at that school; flag acadConversationRecipients off = 404.
+GET /messages/conversations/recipients
 # Attachments (#1798 M6): members only (404 otherwise); a send must name files the sender announced; flag acadMessageAttachments off = 409.
 POST /messages/conversations/:conversationId/attachments
 GET /messages/conversations/:conversationId/attachments/:attachmentId

@@ -60,6 +60,7 @@ export const ACADEMIC_FLAGS = {
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
   acadInboxStudent: 'academics',
+  acadConversationRecipients: 'academics',
   acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
   acadFirstMessageFiles: 'academics',

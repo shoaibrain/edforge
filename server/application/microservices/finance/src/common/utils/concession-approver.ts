@@ -7,8 +7,8 @@ import { moneyRulesOn } from './money-approval';
 /**
  * Concessions policy (owner, 2026-11-13): anything that lowers what a family
  * owes without money changing hands needs a Principal at the school or a
- * TenantAdmin, whatever the amount. While `finMoneyApprovals` is on (#2357,
- * owner 17 Dec) a TenantAdmin approves only if they hold Principal at the school.
+ * TenantAdmin, whatever the amount. While `finMoneyApprovals` is on (#2357) a
+ * TenantAdmin acting alone is recorded as `noSecondPerson`.
  */
 export const CONCESSION_APPROVER_ROLES: ReadonlySet<string> = new Set(['Principal']);
 
@@ -29,7 +29,10 @@ export async function assertConcessionApprover(
   context: RequestContext,
   action: ConcessionAction,
 ): Promise<void> {
-  if (context.role === 'TenantAdmin' && !(await moneyRulesOn(context))) return;
+  if (context.role === 'TenantAdmin') {
+    if (!context.moneyRequestId && (await moneyRulesOn(context))) context.noSecondPerson = true;
+    return;
+  }
   const roles = await identity.getSchoolRoles(context.userId, schoolId, context);
   if (roles.some((role) => CONCESSION_APPROVER_ROLES.has(role))) return;
   throw new ForbiddenException({

@@ -91,6 +91,9 @@ export interface Leave extends BaseEntity {
   documentUrl?: string;
   documentFileName?: string;
   
+  /** Set when a TenantAdmin approved their own leave. */
+  noSecondPerson?: true;
+
   // Status
   status: LeaveStatus;
   
