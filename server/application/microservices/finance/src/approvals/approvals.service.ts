@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import type { FinanceApprovalItem, FinanceApprovalKind, FinanceApprovalsResponse } from '@aibrains/shared-types';
 import { MONEY_REQUEST_KINDS } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -14,7 +15,6 @@ import type { MoneyRequestEntity } from '../common/entities/money-request.entity
 /** The most rows of one kind a single read returns; past it `truncated` is set. */
 export const APPROVALS_PER_KIND = 200;
 
-const agreementsOn = () => process.env.BILLING_AGREEMENTS_ENABLED !== 'false';
 
 /**
  * #2200 decision 4 — what waits for a finance approval at one school, in one
@@ -38,7 +38,7 @@ export class ApprovalsService {
     const rulesOn = await moneyRulesOn(context);
     const kinds: FinanceApprovalKind[] = [
       'refund',
-      ...(agreementsOn() ? (['agreement'] as const) : []),
+      ...((await financeSwitchOn('finAgreements', context.tenantId)) ? (['agreement'] as const) : []),
       ...(rulesOn ? MONEY_REQUEST_KINDS : []),
     ];
     const base = `/finance/schools/${encodeURIComponent(schoolId)}`;
