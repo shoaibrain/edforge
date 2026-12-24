@@ -14,12 +14,13 @@ import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRider, TransportRoute, TransportVehicle } from './transport.service';
 import { BusKeys, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
 import { BusAlertsService } from './bus-alerts.service';
-import { notRidingForStudent } from './plan-changes.service';
+import { notRidingForStudent, notRidingOnRoute, otherCollectorsForStudent, otherCollectorsOnRoute } from './plan-changes.service';
+import { CollectorsService } from '../collectors/collectors.service';
 import { TripEventKeys, firstNameOf, standInExpiry } from './trip-events-rules';
 import { tripEventsOn } from './trip-events-gate';
 import {
   BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type ClearStandInDto, type GrantBusConsentDto, type LocationFix, type MyTripDto,
-  type NotRidingEntryDto, type StandInDto, type StartTripDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
+  type NotRidingEntryDto, type OtherCollectorEntryDto, type StandInDto, type StartTripDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
 } from '@aibrains/shared-types';
 
 type Crew = 'driver' | 'aide';
@@ -143,6 +144,7 @@ export interface StudentBusView {
   crew?: { driverFirstName?: string; aideFirstName?: string; plate?: string; busColour?: string } | null;
   /** #2432, with `acadTransportPlanChanges` on: the trips from today on the child is not riding. */
   notRiding?: NotRidingEntryDto[];
+  otherCollector?: OtherCollectorEntryDto[];
 }
 
 /**
@@ -161,6 +163,7 @@ export class BusTrackingService {
     private readonly audit: AcademicAuditService,
     private readonly identityClient: IdentityClientService,
     private readonly alerts: BusAlertsService,
+    private readonly collectors: CollectorsService,
   ) {}
 
   // ── the driver's consent ────────────────────────────────────────────────
@@ -578,7 +581,7 @@ export class BusTrackingService {
     const ride = running
       ? await this.dynamoDb.getItem<Ride>(client, context.tenantId, BusKeys.ride(schoolId, running.tripId, studentId), true)
       : null;
-    const notRiding = await this.notRiding(client, schoolId, studentId, context);
+    const plans = await this.plans(client, schoolId, studentId, context);
     return {
       studentId, routeId: route.routeId, routeName: route.name,
       pickupStopId: assignment.pickupStopId, dropStopId: assignment.dropStopId, stops: route.stops,
@@ -586,7 +589,7 @@ export class BusTrackingService {
       trip: live ? view(live, now, { events, help: scope.type === 'school' }) : null,
       ride: ride ? { ...(ride.boardedAt && { boardedAt: ride.boardedAt }), ...(ride.droppedAt && { droppedAt: ride.droppedAt }) } : null,
       ...(events && { crew: live?.crew ? { ...live.crew } : null }),
-      ...(notRiding && { notRiding }),
+      ...plans,
     };
   }
 
@@ -613,6 +616,7 @@ export class BusTrackingService {
       return crewRole ? [{ route, vehicle, crewRole }] : [];
     }).sort((a, b) => a.route.name.localeCompare(b.route.name));
     const now = new Date();
+    const today = await this.planDay(context);
     const loaded = await Promise.all(mine.map(async ({ route, vehicle, crewRole }) => {
       const [riders, live] = await Promise.all([
         this.every<TransportRider>(client, TransportKeys.riderPrefix(schoolId, route.routeId), context),
@@ -620,12 +624,16 @@ export class BusTrackingService {
       ]);
       const running = live && !tripOver(live.startedAt, now) ? live : null;
       const rides = running ? await this.every<Ride>(client, BusKeys.ridePrefix(schoolId, running.tripId), context) : [];
-      return { route, vehicle, crewRole, riders, running, rides };
+      const [notRiding, otherCollector] = today ? await Promise.all([
+        notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, route.routeId, today),
+        otherCollectorsOnRoute(this.dynamoDb, client, this.collectors, schoolId, route.routeId, today, context),
+      ]) : [undefined, undefined];
+      return { route, vehicle, crewRole, riders, running, rides, notRiding, otherCollector };
     }));
     const riderIds = [...new Set(loaded.flatMap((l) => l.riders.map((r) => r.studentId)))];
     const [students, photos] = await Promise.all([this.students(client, riderIds, context), this.photoVersions(client, schoolId, riderIds, context)]);
     return {
-      items: loaded.map(({ route, vehicle, crewRole, riders, running, rides }) => {
+      items: loaded.map(({ route, vehicle, crewRole, riders, running, rides, notRiding, otherCollector }) => {
         const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
         return {
           routeId: route.routeId, routeName: route.name,
@@ -642,6 +650,8 @@ export class BusTrackingService {
                 ...(student?.currentGradeLevel && { gradeLevel: student.currentGradeLevel }),
                 ...(photoVersion && { photoVersion }),
                 pickupStopId: r.pickupStopId, dropStopId: r.dropStopId,
+                ...(notRiding?.has(r.studentId) && { notRiding: notRiding.get(r.studentId) }),
+                ...(otherCollector?.has(r.studentId) && { otherCollector: otherCollector.get(r.studentId) }),
               };
             }),
           trip: running ? view(running, now) : null,
@@ -657,11 +667,20 @@ export class BusTrackingService {
   // ── helpers ─────────────────────────────────────────────────────────────
 
   /** Left out while the switch is off, or when the school's day cannot be told. */
-  private async notRiding(client: DynamoDBDocumentClient, schoolId: string, studentId: string, context: RequestContext): Promise<NotRidingEntryDto[] | null> {
+  private async plans(client: DynamoDBDocumentClient, schoolId: string, studentId: string, context: RequestContext): Promise<{ notRiding?: NotRidingEntryDto[]; otherCollector?: OtherCollectorEntryDto[] }> {
+    const today = await this.planDay(context);
+    if (!today) return {};
+    const [notRiding, otherCollector] = await Promise.all([
+      notRidingForStudent(this.dynamoDb, client, context.tenantId, schoolId, studentId, today),
+      otherCollectorsForStudent(this.dynamoDb, client, this.collectors, schoolId, studentId, today, context),
+    ]);
+    return { notRiding, ...(otherCollector.length && { otherCollector }) };
+  }
+
+  private async planDay(context: RequestContext): Promise<string | null> {
     if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
     const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
-    if (!timeZone) return null;
-    return notRidingForStudent(this.dynamoDb, client, context.tenantId, schoolId, studentId, localIsoDate(timeZone));
+    return timeZone ? localIsoDate(timeZone) : null;
   }
 
   /** Who the caller is on this trip: the driver who started it, the route's current aide (under `acadBusAides`), or nobody. */

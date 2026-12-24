@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Academics transport: plan change `kind: 'otherCollector'` with `collectorId`; `otherCollector` on the student bus view, route riders and my-trips riders, and `notRiding` on my-trips riders (#2432).
 - Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
 
 ## [0.129.0] — prepared 2026-12-24 (publish is an owner action)

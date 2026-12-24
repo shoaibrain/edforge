@@ -62,7 +62,7 @@ function build(rows: Record<string, any>, opts: { staffId?: string; scope?: any;
     getStaffIfExists: jest.fn(async (id: string) => (id === RELIEF ? { staffId: id } : null)),
   };
   const alerts: any = { rideRecorded: jest.fn(), fixKept: jest.fn() };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts), audit, identity };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any), audit, identity };
 }
 
 const tripRows = (over: object = {}) => ({ [BusKeys.live(SCHOOL, ROUTE)]: live(over) });

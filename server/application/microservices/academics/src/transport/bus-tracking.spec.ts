@@ -55,7 +55,7 @@ function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string,
     checkPermission: jest.fn().mockResolvedValue({ allowed: !!opts.manager }),
   };
   const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts), ddb, audit, send, identity, scope, alerts };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any), ddb, audit, send, identity, scope, alerts };
 }
 
 describe('rules and bodies', () => {
