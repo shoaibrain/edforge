@@ -6,7 +6,9 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { AlsoPermit } from '../common/decorators/also-permit.decorator';
 import type { RequestContext } from '../common/entities';
 import { BusTrackingService } from './bus-tracking.service';
-import { BoardingScansDto, BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, TripLocationsDto } from './bus-tracking.dto';
+import { ZodValidationPipe } from 'nestjs-zod';
+import { tripEventSchema, type TripEventDto } from '@aibrains/shared-types';
+import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusConsentDto, StandInDto, StartTripDto, TransportSettingsDto, TripLocationsDto } from './bus-tracking.dto';
 
 /**
  * #1935 (C4.8) — live bus location from the driver's phone, behind
@@ -58,6 +60,32 @@ export class BusTrackingController {
   @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   recordBoarding(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: BoardingScansDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.recordBoarding(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  @Post('routes/:routeId/trips/:tripId/events')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  recordEvent(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body(new ZodValidationPipe(tripEventSchema)) dto: TripEventDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.recordEvent(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  @Put('routes/:routeId/stand-in')
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  setStandIn(@Param('routeId', ParseUUIDPipe) routeId: string, @Body() dto: StandInDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.setStandIn(routeId, dto, contextOf(t, req));
+  }
+
+  @Delete('routes/:routeId/stand-in')
+  @HttpCode(204)
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  clearStandIn(@Param('routeId', ParseUUIDPipe) routeId: string, @Query() q: ClearStandInQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.clearStandIn(routeId, q, contextOf(t, req));
+  }
+
+  @Put('settings')
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  saveSettings(@Body() dto: TransportSettingsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.saveSettings(dto, contextOf(t, req));
   }
 
   @Delete('routes/:routeId/trips/:tripId')

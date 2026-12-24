@@ -11,6 +11,7 @@ import { FinanceFeeReader } from './finance-fee-reader';
 import { TransportFeesService, type TransportFeePeriod } from './transport-fees.service';
 import { dayBefore } from '../residential/residential-fees.service';
 import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
+import { tripEventsOn } from './trip-events-gate';
 import { BUS_TRIP_DIRECTIONS } from '@aibrains/shared-types';
 import type { AssignTransportDto, BusTripDirection, CreateRouteDto, CreateVehicleDto, NotRidingEntryDto, RouteStop, TransportRidersQueryDto, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
 import { notRidingOnRoute } from './plan-changes.service';
@@ -27,6 +28,7 @@ export interface TransportVehicle extends Row {
   label: string;
   seats: number;
   driverStaffId?: string;
+  busColour?: string;
   aideStaffId?: string;
   isActive: boolean;
 }
@@ -105,13 +107,14 @@ export class TransportService {
     const client = await this.open(context);
     const { schoolId } = body;
     const registrationNumber = this.registrationOf(body.registrationNumber);
+    if (body.busColour !== undefined) await tripEventsOn(context);
     if (body.driverStaffId) await this.staffExists(schoolId, body.driverStaffId, context);
     await this.aideOk(schoolId, body.aideStaffId, context);
     const vehicleId = randomUUID();
     const row: TransportVehicle = {
       tenantId: context.tenantId, entityKey: TransportKeys.vehicle(schoolId, vehicleId), entityType: 'TRANSPORT_VEHICLE', schoolId, vehicleId,
       registrationNumber, label: body.label, seats: body.seats, ...(body.driverStaffId && { driverStaffId: body.driverStaffId }),
-      ...(body.aideStaffId && { aideStaffId: body.aideStaffId }), isActive: true, ...this.stamp(context),
+      ...(body.aideStaffId && { aideStaffId: body.aideStaffId }), ...(body.busColour && { busColour: body.busColour }), isActive: true, ...this.stamp(context),
     };
     try {
       await this.audit.commit(client, context, [
@@ -129,7 +132,8 @@ export class TransportService {
   async updateVehicle(schoolId: string, vehicleId: string, body: UpdateVehicleDto, context: RequestContext): Promise<TransportVehicle> {
     const client = await this.open(context);
     const current = await this.loadVehicle(client, schoolId, vehicleId, context);
-    const { version, driverStaffId, aideStaffId, ...changes } = body;
+    const { version, driverStaffId, aideStaffId, busColour, ...changes } = body;
+    if (busColour !== undefined) await tripEventsOn(context);
     if (driverStaffId) await this.staffExists(schoolId, driverStaffId, context);
     await this.aideOk(schoolId, aideStaffId, context);
     if (changes.seats !== undefined || changes.isActive === false) {
@@ -145,6 +149,8 @@ export class TransportService {
     const next: TransportVehicle = { ...current, ...(changes as Partial<TransportVehicle>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
     if (driverStaffId === null) delete next.driverStaffId;
     else if (driverStaffId) next.driverStaffId = driverStaffId;
+    if (busColour === null) delete next.busColour;
+    else if (busColour) next.busColour = busColour;
     if (aideStaffId === null) delete next.aideStaffId;
     else if (aideStaffId) next.aideStaffId = aideStaffId;
     await this.versionedPut(client, context, next, version, 'TRANSPORT_VEHICLE_CHANGED', { schoolId, action: 'transport.vehicle_updated', target: { type: 'transport_vehicle', id: vehicleId }, before: pick(current, Object.keys(body)), after: { ...body } });
