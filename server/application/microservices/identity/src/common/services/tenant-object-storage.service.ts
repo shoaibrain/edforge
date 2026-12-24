@@ -62,6 +62,7 @@ export class TenantObjectStorageService {
     await client.send(new PutObjectCommand({ Bucket: TenantObjectStorageService.bucket(), Key: key, Body: body, ContentType: contentType }));
   }
 
+  /** The object, or null when there is none; a missing key answers 403 here too (see head). */
   async get(jwtToken: string, key: string): Promise<StoredObject | null> {
     const client = await this.client(jwtToken);
     try {
@@ -69,8 +70,7 @@ export class TenantObjectStorageService {
       const bytes = out.Body ? Buffer.from(await out.Body.transformToByteArray()) : Buffer.alloc(0);
       return { bytes, contentType: out.ContentType };
     } catch (error) {
-      const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
-      if (e.name === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404) return null;
+      if (isMissing(error)) return null;
       throw error;
     }
   }
