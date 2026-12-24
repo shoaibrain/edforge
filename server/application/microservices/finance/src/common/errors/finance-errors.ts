@@ -320,6 +320,10 @@ export const FinanceErrors = {
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
   // A route behind a finance runtime switch that is off for the tenant (404).
   FEATURE_DISABLED: 'FEATURE_DISABLED',
+  // #2362 — the billed-twice decisions need Accountant or TenantAdmin to write, and Principal to read; never VicePrincipal.
+  BILLED_TWICE_ROLE_REQUIRED: 'BILLED_TWICE_ROLE_REQUIRED',
+  // #2362 — the invoices named are not one fee repeated for one student on live invoices.
+  BILLED_TWICE_NOT_A_PAIR: 'BILLED_TWICE_NOT_A_PAIR',
 
   // #2357 (finMoneyApprovals) — money that lowers what a family owes or
   // reverses a payment. `params.kind` names the kind.
