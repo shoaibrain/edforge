@@ -22,8 +22,10 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { Enrollment } from '../common/entities/enrollment.entity';
 import { RequestContext } from '../common/entities/base.entity';
-import { enrollmentEntityToDto } from '../common/mappers/enrollment.mapper';
+import { enrollmentEntityToDto, withoutStaffNotes } from '../common/mappers/enrollment.mapper';
 import { assertStudentAtGuardSchool } from './student-school-binding';
+import { assertFamilyOwnStudent } from './family-own-student';
+import { DataScopeService } from '../common/services/data-scope.service';
 import type { EnrollmentResponseDto } from '@aibrains/shared-types';
 
 export interface StudentTimelineParams {
@@ -55,6 +57,7 @@ export class StudentTimelineService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
+    private readonly dataScope: DataScopeService,
   ) {}
 
   /**
@@ -72,6 +75,7 @@ export class StudentTimelineService {
       `getTimeline: entry studentId=${studentId} fromAyId=${fromAyId ?? '*'} toAyId=${toAyId ?? '*'} limit=${limit}`,
     );
     await assertStudentAtGuardSchool(this.dynamoDBClient, context, studentId, params.schoolId, 'timeline', this.logger);
+    const { family } = await assertFamilyOwnStudent(this.dataScope, context, studentId, params.schoolId, 'timeline', this.logger);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -117,7 +121,7 @@ export class StudentTimelineService {
     const enrollments: StudentTimelineRow[] = items.map((e) => {
       const meta = ayMetadataByYearId.get(e.academicYearId);
       return {
-        enrollment: enrollmentEntityToDto(e),
+        enrollment: family ? withoutStaffNotes(enrollmentEntityToDto(e)) : enrollmentEntityToDto(e),
         academicYearLabel: meta?.name,
         academicYearStartDate: meta?.startDate,
         academicYearEndDate: meta?.endDate,
