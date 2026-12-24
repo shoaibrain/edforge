@@ -123,15 +123,17 @@ export class BilledTwiceDecisionsService {
     const existing = await this.dynamoDBClient.getItem<BilledTwiceDecisionEntity>(client, context.tenantId, entityKey, { consistentRead: true });
     const voidInvoiceId = dto.decision === 'void_requested' ? dto.voidInvoiceId : undefined;
     const toVoid = voidInvoiceId ? invoices[invoiceIds.indexOf(voidInvoiceId)] : undefined;
+    const rulesOn = await moneyRulesOn(context);
+    if (rulesOn) await this.assertNoOtherVoidWaiting(schoolId, invoiceIds, voidInvoiceId, context);
     // A draft is cancelled directly, with no request to the principal.
-    const needsRequest = !!toVoid && toVoid.status !== 'draft' && (await moneyRulesOn(context));
+    const needsRequest = rulesOn && !!toVoid && toVoid.status !== 'draft';
     if (existing && existing.decision === dto.decision && existing.reason === dto.reason && existing.voidInvoiceId === voidInvoiceId) {
       const status = (await this.requestStatuses(client, schoolId, [existing], context)).get(existing.voidRequestId ?? '');
       const refused = !!status && REFUSED_REQUESTS.has(status);
       if (!refused && !(needsRequest && !existing.voidRequestId)) return toDecisionView(existing);
     }
     const voidRequestId = needsRequest
-      ? await this.voidRequestFor(schoolId, voidInvoiceId!, dto.reason, `${pairKey}:${voidInvoiceId}:${existing?.version ?? 0}`, context)
+      ? await this.voidRequestFor(schoolId, voidInvoiceId!, dto.reason, `${pairKey}:${voidInvoiceId}:${existing?.version ?? 0}:${dto.reason}`, context)
       : null;
 
     const now = new Date().toISOString();
@@ -196,12 +198,26 @@ export class BilledTwiceDecisionsService {
     return toDecisionView(entity);
   }
 
+  /** A void still waiting for either bill must be declined or withdrawn before the pair is decided another way. */
+  private async assertNoOtherVoidWaiting(schoolId: string, invoiceIds: string[], voidInvoiceId: string | undefined, context: RequestContext): Promise<void> {
+    const waiting = (await this.moneyRequests.openVoidRequests(schoolId, invoiceIds, context)).find((r) => r.targetId !== voidInvoiceId);
+    if (waiting) {
+      throw new ConflictException({
+        code: FinanceErrors.BILLED_TWICE_REQUEST_WAITING,
+        message: 'A request to void one of these bills is waiting for the principal. Decline or withdraw it first.',
+        params: { requestId: waiting.requestId },
+      });
+    }
+  }
+
   /** #2362 — the request the principal decides; one already waiting for the bill is linked rather than doubled. */
   private async voidRequestFor(schoolId: string, invoiceId: string, reason: string, seed: string, context: RequestContext): Promise<string> {
     const h = createHash('sha256').update(`billed-twice-void:${seed}`).digest('hex');
     const idempotencyKey = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
     try {
       const request = await this.moneyRequests.create(schoolId, { kind: 'invoice_void', invoiceId, reason, idempotencyKey }, context);
+      // A replay can hand back a request the principal has since refused.
+      if (REFUSED_REQUESTS.has(request.status)) return this.voidRequestFor(schoolId, invoiceId, reason, `${seed}:${request.id}`, context);
       return request.id;
     } catch (err) {
       const open = (err as ConflictException).getResponse?.() as { code?: string; params?: { requestId?: string } } | undefined;

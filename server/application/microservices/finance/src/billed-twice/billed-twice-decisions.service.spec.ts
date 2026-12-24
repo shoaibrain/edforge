@@ -43,6 +43,7 @@ function setup(rows: Record<string, any>[] = [invoice('a'), invoice('b')]) {
   };
   const moneyRequests = {
     create: jest.fn(async (..._a: any[]) => ({ id: 'req-1', status: 'pending' })),
+    openVoidRequests: jest.fn(async (..._a: any[]): Promise<{ requestId: string; targetId: string }[]> => []),
   };
   return { service: new BilledTwiceDecisionsService(dynamo as any, audit as any, moneyRequests as any), table, writes, dynamo, audit, moneyRequests };
 }
@@ -202,6 +203,47 @@ describe('a void decision leads to a void request while finMoneyApprovals is on 
     await expect(service.list(S, ctx)).resolves.toMatchObject({ items: [] });
     moneyRequests.create.mockResolvedValueOnce({ id: 'req-2', status: 'pending' });
     await expect(service.decide(S, askVoid, ctx)).resolves.toMatchObject({ voidRequestId: 'req-2', version: 2 });
+  });
+
+  it.each([
+    ['keep both', keep],
+    ['void the other bill', { ...askVoid, voidInvoiceId: 'a' }],
+  ])('while a void is waiting, "%s" is refused so the request cannot outlive the decision', async (_l, next) => {
+    const { service, moneyRequests, writes } = setup();
+    moneyRequests.openVoidRequests.mockResolvedValue([{ requestId: 'req-1', targetId: 'b' }]);
+    await expect(service.decide(S, next, ctx)).rejects.toMatchObject({
+      status: 409,
+      response: { code: FinanceErrors.BILLED_TWICE_REQUEST_WAITING, params: { requestId: 'req-1' } },
+    });
+    expect(moneyRequests.create).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(0);
+  });
+
+  it('a retry with an edited reason asks with its own key and links the request already waiting', async () => {
+    const { service, moneyRequests, dynamo } = setup();
+    dynamo.transactWrite.mockRejectedValueOnce(new Error('function stopped'));
+    await expect(service.decide(S, askVoid, ctx)).rejects.toThrow('function stopped');
+    moneyRequests.openVoidRequests.mockResolvedValue([{ requestId: 'req-1', targetId: 'b' }]);
+    moneyRequests.create.mockRejectedValueOnce(new ConflictException({ code: FinanceErrors.MONEY_REQUEST_ALREADY_OPEN, params: { requestId: 'req-1' } }));
+    await expect(service.decide(S, { ...askVoid, reason: 'Billed twice for December' }, ctx)).resolves.toMatchObject({ voidRequestId: 'req-1' });
+    const [first, second] = moneyRequests.create.mock.calls.map((c) => (c[1] as any).idempotencyKey);
+    expect(second).not.toBe(first);
+  });
+
+  it.each(['declined', 'withdrawn'])('a replayed %s request is not linked; a new one is made', async (status) => {
+    const { service, moneyRequests } = setup();
+    moneyRequests.create.mockResolvedValueOnce({ id: 'req-1', status }).mockResolvedValueOnce({ id: 'req-2', status: 'pending' });
+    await expect(service.decide(S, askVoid, ctx)).resolves.toMatchObject({ voidRequestId: 'req-2' });
+    const [first, second] = moneyRequests.create.mock.calls.map((c) => (c[1] as any).idempotencyKey);
+    expect(second).not.toBe(first);
+  });
+
+  it('the same decision saved before the switch was on gets its request', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} });
+    const { service } = setup();
+    await service.decide(S, askVoid, ctx);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { [`finMoneyApprovals@tenant:${T}`]: 'on' } });
+    await expect(service.decide(S, askVoid, ctx)).resolves.toMatchObject({ voidRequestId: 'req-1', version: 2 });
   });
 });
 
