@@ -382,6 +382,8 @@ export class SectionAttendanceService {
 
     if (!dayState) results.errors.push(...offRoster.map((studentId) => ({ studentId, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' })));
 
+    const written = new Map<string, { result: 'created' | 'updated' | 'unchanged'; version: number }>();
+
     for (const record of dayState ? [] : records) {
       try {
         const resolvedName = studentNameMap.get(record.studentId);
@@ -405,6 +407,7 @@ export class SectionAttendanceService {
             (existing.checkInTime || null) === (record.checkInTime || null) &&
             (existing.reason || null) === (reason || null)
           ) {
+            written.set(record.studentId, { result: 'unchanged', version: existing.version ?? 0 });
             continue;
           }
 
@@ -448,6 +451,7 @@ export class SectionAttendanceService {
             markEvent(bulkDto.schoolId, key, existing, { status: record.status, reason: reason || undefined, note: record.notes }),
           );
           results.updated++;
+          written.set(record.studentId, { result: 'updated', version: (existing.version ?? 0) + 1 });
         } else {
           // Create new record with TOCTOU protection
           const entity = createSectionAttendanceEntity(
@@ -479,6 +483,7 @@ export class SectionAttendanceService {
           try {
             await this.audit.put(client, context, entity, 'attribute_not_exists(entityKey)', markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity));
             results.created++;
+            written.set(record.studentId, { result: 'created', version: 1 });
           } catch (putError: any) {
             if (putError.name === 'ConditionalCheckFailedException') {
               // Concurrent create — fall through to update
@@ -513,6 +518,7 @@ export class SectionAttendanceService {
                 markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity),
               );
               results.updated++;
+              written.set(record.studentId, { result: 'updated', version: 2 });
             } else {
               throw putError;
             }
@@ -522,6 +528,16 @@ export class SectionAttendanceService {
         this.logger.error(`Error recording attendance for student ${record.studentId}: ${error.message}`);
         results.errors.push({ studentId: record.studentId, error: error.message });
       }
+    }
+
+    // With a row left out, every row needs its own answer: the web app reads bare `errors` as
+    // "send it all again", and a student who was not in the classroom never will be.
+    if (!dayState && offRoster.length) {
+      outcomes = [...new Set(bulkDto.records.map((r) => r.studentId))].map((studentId): ReplayableOutcome => {
+        if (offRoster.includes(studentId)) return { studentId, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' };
+        const row = written.get(studentId);
+        return row ? { studentId, ...row } : { studentId, result: 'failed', code: 'ATTENDANCE_WRITE_FAILED' };
+      });
     }
 
     // Publish event (non-blocking)

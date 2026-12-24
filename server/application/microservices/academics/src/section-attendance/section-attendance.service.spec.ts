@@ -298,6 +298,18 @@ describe('SectionAttendanceService — only students on the roster that day (#16
     const res = await service.recordBulkSectionAttendance(dto as any, context);
     expect(res).toMatchObject({ success: false, recordsCreated: 1, errors: [{ studentId: LATER, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' }] });
     expect(db.putItem).toHaveBeenCalledTimes(1);
+    // Without a per-row answer the web app resends the whole roll until it saves.
+    expect((res as any).outcomes).toEqual([
+      { studentId: baseDto.records[0].studentId, result: 'created', version: 1 },
+      { studentId: LATER, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' },
+    ]);
+  });
+
+  it('a row that could not be written is answered as failed, so it alone is sent again', async () => {
+    db.putItem.mockRejectedValueOnce(new Error('throttled'));
+    const dto = { ...baseDto, date: '2026-06-05', records: [...baseDto.records, { studentId: LATER, status: 'absent' }] };
+    const res = await service.recordBulkSectionAttendance(dto as any, context);
+    expect((res as any).outcomes.map((o: any) => o.result)).toEqual(['failed', 'refused']);
   });
 
   it('refuses a save where nobody sent was in the classroom that day, with no write', async () => {
