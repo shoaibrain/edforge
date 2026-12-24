@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
 /**
- * #2384 — `/academics/health-room`: visits, the day view, a teacher's presence
- * list and what a family was told. Behind `acadHealthRoom` (off answers 404
- * HEALTH_ROOM_DISABLED). Mirrors the academics service's health-room.dto.ts.
+ * #2384 — `/academics/health-room`: visits, medicine orders and doses, a
+ * teacher's presence list and what a family sees. Behind `acadHealthRoom` (off
+ * answers 404 HEALTH_ROOM_DISABLED). Mirrors the academics service's
+ * health-room.dto.ts.
  */
 const uuid = z.string().uuid();
 const isoDateTime = z.string().datetime({ offset: true });
@@ -93,4 +94,59 @@ export interface FamilyHealthVisit {
   message: string;
   toldAt: string;
   acknowledgedAt: string | null;
+}
+
+const day = z.string().date();
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const orderFields = {
+  medicine: text(100),
+  dose: text(100),
+  /** Times of day in the school's time zone; or `asNeeded`. */
+  times: z.array(clock).min(1).max(6).optional(),
+  asNeeded: z.boolean().optional(),
+  from: day,
+  to: day,
+  instructions: text(300).optional(),
+};
+export const createMedicineOrderSchema = z.object({ schoolId: uuid, studentId: uuid, ...orderFields }).strict();
+export const createFamilyMedicineOrderSchema = z.object({ studentId: uuid, ...orderFields }).strict();
+export const endMedicineOrderSchema = z.object({ schoolId: uuid, studentId: uuid }).strict();
+export const giveDoseSchema = z.object({ schoolId: uuid, studentId: uuid, dueTime: clock.optional(), note: text(300).optional() }).strict();
+export const voidDoseSchema = z.object({ schoolId: uuid, studentId: uuid, reason: text(300) }).strict();
+
+export type CreateMedicineOrderInput = z.infer<typeof createMedicineOrderSchema>;
+export type CreateFamilyMedicineOrderInput = z.infer<typeof createFamilyMedicineOrderSchema>;
+export type EndMedicineOrderInput = z.infer<typeof endMedicineOrderSchema>;
+export type GiveDoseInput = z.infer<typeof giveDoseSchema>;
+export type VoidDoseInput = z.infer<typeof voidDoseSchema>;
+
+
+export interface MedicineOrder {
+  orderId: string;
+  studentId: string;
+  medicine: string;
+  dose: string;
+  times: string[];
+  asNeeded: boolean;
+  from: string;
+  to: string;
+  instructions: string | null;
+  writtenBy: 'family' | 'school';
+  endedAt: string | null;
+}
+
+export interface GivenDose { doseId: string; dueTime: string | null; at: string; by: string }
+
+export interface MedicineDue {
+  date: string;
+  items: Array<Pick<MedicineOrder, 'orderId' | 'studentId' | 'medicine' | 'dose' | 'instructions' | 'writtenBy'> & {
+    studentName: string;
+    /** `null`: as needed. */
+    dueTime: string | null;
+    given: GivenDose[];
+  }>;
+}
+
+export interface FamilyMedicine {
+  items: Array<MedicineOrder & { given: Array<Pick<GivenDose, 'doseId' | 'at' | 'by'>> }>;
 }

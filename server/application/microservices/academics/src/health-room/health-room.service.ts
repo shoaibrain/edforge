@@ -61,6 +61,7 @@ interface NoticeRow extends FamilyHealthVisit {
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type StudentRow = { tenantId: string; studentId: string; firstName?: string; lastName?: string; preferredName?: string; primarySchoolId?: string; status?: string; guardians?: Guardian[] };
+export type { Caller, StudentRow };
 type Caller = { scope: DataScope; role: string; client: DynamoDBDocumentClient };
 
 /**
@@ -327,7 +328,7 @@ export class HealthRoomService {
   }
 
   /** The caller at this school, scope resolved first. */
-  private async caller(schoolId: string, context: RequestContext, allowed: (role: string) => boolean): Promise<Caller> {
+  async caller(schoolId: string, context: RequestContext, allowed: (role: string) => boolean): Promise<Caller> {
     await this.assertOn(context);
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const role = scope.role ?? context.role;
@@ -335,12 +336,12 @@ export class HealthRoomService {
     return { scope, role, client: await this.dynamoDb.getClient(context.tenantId, context.jwtToken) };
   }
 
-  private full(schoolId: string, context: RequestContext): Promise<Caller> {
+  full(schoolId: string, context: RequestContext): Promise<Caller> {
     return this.caller(schoolId, context, (role) => FULL_ROLES.has(role));
   }
 
   /** A live guardian link without a contact restriction, at the child's own school. Anything else is 404. */
-  private async family(studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; schoolId: string }> {
+  async family(studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; schoolId: string }> {
     await this.assertOn(context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const student = await this.dynamoDb.getItem<StudentRow>(client, context.tenantId, EntityKeyBuilder.student(studentId));
@@ -388,14 +389,14 @@ export class HealthRoomService {
     return rows.filter((r) => r.entityType === 'SICK_BAY_STAY' && r.isActive !== false && !r.voided);
   }
 
-  private async students(client: DynamoDBDocumentClient, context: RequestContext, ids: string[]): Promise<Map<string, StudentRow>> {
+  async students(client: DynamoDBDocumentClient, context: RequestContext, ids: string[]): Promise<Map<string, StudentRow>> {
     const wanted = [...new Set(ids)];
     if (!wanted.length) return new Map();
     const rows = await this.dynamoDb.batchGetItems<StudentRow>(client, wanted.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
     return new Map(rows.filter((s) => s.tenantId === context.tenantId).map((s) => [s.studentId, s]));
   }
 
-  private assertHere(student: StudentRow | undefined, schoolId: string): void {
+  assertHere(student: StudentRow | undefined, schoolId: string): void {
     if (!student || student.primarySchoolId !== schoolId || ['inactive', 'graduated', 'transferred', 'withdrawn'].includes(student.status ?? '')) {
       throw new BadRequestException({ code: 'HEALTH_STUDENT_NOT_AT_SCHOOL', message: 'This is not a current student of this school' });
     }
@@ -412,11 +413,11 @@ export class HealthRoomService {
     return new Date(t).toISOString();
   }
 
-  private async today(context: RequestContext): Promise<string> {
+  async today(context: RequestContext): Promise<string> {
     return localIsoDate((await this.identity.getTenantTimezone(context).catch(() => null)) ?? null);
   }
 
-  private async actor(context: RequestContext, scope: DataScope): Promise<HealthActor> {
+  async actor(context: RequestContext, scope: DataScope): Promise<HealthActor> {
     let staffId = scope.staffId ?? null;
     try {
       if (!staffId) staffId = (await this.identity.getOwnStaffId(context.userId, context)).staffId ?? null;

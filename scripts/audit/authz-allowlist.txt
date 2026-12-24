@@ -253,6 +253,10 @@ POST /academics/incidents/:incidentId/acknowledge
 GET /academics/health-room/presence
 GET /academics/health-room/family
 POST /academics/health-room/visits/:visitId/acknowledge
+# A family's own child's medicine: same family() check as above.
+GET /academics/health-room/family/medicine
+POST /academics/health-room/family/medicine
+POST /academics/health-room/family/medicine/:orderId/end
 
 # ── The caller's own message settings and push devices (#1798) ─────────────────
 # The party is resolved from the verified token and the role the request acts

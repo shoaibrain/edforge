@@ -3,6 +3,7 @@ import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
 import { HealthRoomController } from './health-room.controller';
 import { HealthRoomService } from './health-room.service';
+import { HealthMedicineService } from './health-medicine.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -14,6 +15,6 @@ import { SystemMessagesService } from '../messaging/system/system-messages.servi
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [HealthRoomController],
-  providers: [HealthRoomService, SystemMessagesService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
+  providers: [HealthRoomService, HealthMedicineService, SystemMessagesService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
 })
 export class HealthRoomModule {}
