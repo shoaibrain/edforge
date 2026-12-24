@@ -176,8 +176,9 @@ it('uses the numeric band for zero and reserves NG for an explicit terminal resu
   expect(resolveNotGradedLetter(terminalFirst).letter).toBe('NG');
 });
 
-/** B23 — the paper-eligibility reads (course sections) answer empty unless a test says otherwise. */
+/** The paper-eligibility reads (course sections) and the existing-cards read answer empty unless a test says otherwise. */
 function noRosters(): void {
+  ddbMock.on(QueryCommand, { IndexName: 'GSI3' }).resolves({ Items: [] });
   for (const courseId of ['c-eng', 'c-math', 'c-old', 'c-opmath']) {
     ddbMock.on(QueryCommand, { ExpressionAttributeValues: { ':sk': { S: `SECTION#${courseId}#` } } }).resolves({ Items: [] });
   }
@@ -218,7 +219,7 @@ describe('result-batch-lambda', () => {
     }) });
 
     expect(await run(buildEvent())).toMatchObject({ cardsCreated: 2 });
-    expect(ddbMock.commandCalls(QueryCommand).filter((c) => !String(c.args[0].input.ExpressionAttributeValues?.[':sk']?.S).startsWith('SECTION#'))).toHaveLength(3);
+    expect(ddbMock.commandCalls(QueryCommand).filter((c) => c.args[0].input.IndexName !== 'GSI3' && !String(c.args[0].input.ExpressionAttributeValues?.[':sk']?.S).startsWith('SECTION#'))).toHaveLength(3);
   });
 
   describe('per-exam grading policy (#1928)', () => {
@@ -538,7 +539,7 @@ describe('result-batch-lambda', () => {
     // Override TransactWrite to throw on first call
     ddbMock
       .on(TransactWriteItemsCommand)
-      .rejectsOnce(
+      .rejects(
         new ConditionalCheckFailedException({
           $metadata: {},
           message: 'The conditional request failed',
