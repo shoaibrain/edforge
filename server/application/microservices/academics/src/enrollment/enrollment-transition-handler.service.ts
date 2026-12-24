@@ -29,6 +29,8 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+import { cardFailed, finalCards } from '../promotion/failed-result';
 import { Enrollment, enrollmentPriorGsi10pk } from '../common/entities/enrollment.entity';
 import { EnrollmentFlipService, FlipResult } from './enrollment-flip.service';
 
@@ -81,6 +83,8 @@ export class EnrollmentTransitionHandlerService {
         return null;
       }
 
+      if (await this.holdIfFailed(notification)) return null;
+
       this.logger.log(
         `handleResultPublished: flipping ${provisionals.length} provisional row(s) for priorEnrollmentId=${enrollmentId}; cardId=${cardId}`,
       );
@@ -101,6 +105,34 @@ export class EnrollmentTransitionHandlerService {
       );
       return null;
     }
+  }
+
+  /**
+   * A promotion confirmed before the result was out is checked against it now.
+   * A failed result holds next year's enrollment and records why on the source
+   * enrollment, unless a person already chose to promote over it (or chose
+   * `conditional`). A read that fails throws, so nothing is activated unchecked.
+   */
+  private async holdIfFailed({ tenantId, schoolId, enrollmentId }: ResultPublishedNotification): Promise<boolean> {
+    const client = this.dynamoDBClient.getSystemClient();
+    const cards = await finalCards(this.dynamoDBClient, client, tenantId, enrollmentId);
+    const failed = cards.find((c) => c.status === 'published' && cardFailed(c));
+    if (!failed) return false;
+    const key = EntityKeyBuilder.enrollment(schoolId, failed.academicYearId, failed.studentId);
+    const source = await this.dynamoDBClient.getItem<Enrollment>(client, tenantId, key, true);
+    if (source?.promotionDecision !== 'promoted' || source.promotionOverride) return false;
+    if (!source.promotionHold) {
+      const heldAt = new Date().toISOString();
+      await this.dynamoDBClient.updateItem(
+        client, tenantId, key,
+        'SET promotionHold = :hold, updatedAt = :now, #version = if_not_exists(#version, :zero) + :inc',
+        { ':hold': { reason: 'final_result_failed', cardId: failed.cardId, heldAt }, ':now': heldAt, ':zero': 0, ':inc': 1 },
+        undefined,
+        { '#version': 'version' },
+      );
+      this.logger.warn(`handleResultPublished: promotion held, final result failed, cardId=${failed.cardId}`);
+    }
+    return true;
   }
 
   /**

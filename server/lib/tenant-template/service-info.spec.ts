@@ -1,5 +1,6 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import * as ts from 'typescript';
 import { SERVICE_URL_KEYS, withApiBServiceUrls } from '../utilities/service-urls';
 
 /**
@@ -49,5 +50,21 @@ describe('service-info.txt', () => {
         }
       }
     }
+  });
+
+  // The public check row is written under a grant that names every attribute it
+  // may carry: a field added to the row and not to the grant denies the write.
+  it('academics may write every field of the public check row, and no other attribute', () => {
+    const file = join(__dirname, '../../application/libs/common-utils/src/doc-verify.ts');
+    const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+    const row = source.statements.find((st): st is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(st) && st.name.text === 'DocVerifyRow')!;
+    const fields = row.members.map((m) => (m.name as ts.Identifier).text);
+
+    const statements = (info.Containers.find((c) => c.name === 'academics') as unknown as {
+      policy: { Statement: Array<{ Condition?: Record<string, Record<string, string[]>> }> };
+    }).policy.Statement;
+    const granted = statements.flatMap((st) => st.Condition?.['ForAllValues:StringEquals']?.['dynamodb:Attributes'] ?? []);
+
+    expect([...granted].sort()).toEqual([...fields].sort());
   });
 });

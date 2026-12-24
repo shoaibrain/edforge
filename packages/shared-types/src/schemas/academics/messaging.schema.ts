@@ -326,6 +326,39 @@ export const conversationListQuerySchema = z.object({
 });
 export type ConversationListQueryDto = z.infer<typeof conversationListQuerySchema>;
 
+/** #2200 — who the caller may start a conversation with (acadConversationRecipients). */
+export const CONVERSATION_RECIPIENTS_MAX_LIMIT = 100;
+export const conversationRecipientsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Matches the start of any word of the name, case ignored. */
+  q: z.string().trim().max(60).optional(),
+  cursor: z.string().max(1000).optional(),
+  limit: z.coerce.number().int().min(1).max(CONVERSATION_RECIPIENTS_MAX_LIMIT).optional(),
+});
+export type ConversationRecipientsQueryDto = z.infer<typeof conversationRecipientsQuerySchema>;
+
+export const conversationRecipientSchema = z.object({
+  /** Pass as one of `parties` to POST /messages/conversations. */
+  party: conversationPartySchema,
+  kind: z.enum(CONVERSATION_PARTY_KINDS),
+  name: z.string(),
+  /** The staff member's role, e.g. `teacher`; absent for families and students. */
+  role: z.string().optional(),
+  /** The child the conversation would be about: pass `about.studentId` as `studentId` when starting. Absent between staff. */
+  about: z.object({ studentId: z.string().uuid(), name: z.string() }).optional(),
+  photoUrl: z.string().optional(),
+});
+export type ConversationRecipientDto = z.infer<typeof conversationRecipientSchema>;
+
+export const conversationRecipientsSchema = z.object({
+  items: z.array(conversationRecipientSchema),
+  /** Pass back as `cursor` (with the same `q`) for the next page; absent on the last page. */
+  cursor: z.string().optional(),
+  /** Some people could not be read right now and are missing. */
+  partial: z.literal(true).optional(),
+});
+export type ConversationRecipientsDto = z.infer<typeof conversationRecipientsSchema>;
+
 /** #1798 M6 — files on one message. */
 export const MESSAGE_MAX_ATTACHMENTS = 3;
 

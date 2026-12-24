@@ -111,6 +111,7 @@ import {
   whatsappQueueQuerySchema,
   markWhatsappSchema,
   conversationListQuerySchema,
+  conversationRecipientsQuerySchema,
   startConversationSchema,
   sendConversationMessageSchema,
   markConversationReadSchema,
@@ -384,6 +385,7 @@ export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema)
 export class SystemInboxQueryDtoZ extends createZodDto(systemInboxQuerySchema) {}
 export class MarkSystemMessageReadDtoZ extends createZodDto(markSystemMessageReadSchema) {}
 export class ConversationListQueryDtoZ extends createZodDto(conversationListQuerySchema) {}
+export class ConversationRecipientsQueryDtoZ extends createZodDto(conversationRecipientsQuerySchema) {}
 export class StartConversationDtoZ extends createZodDto(startConversationSchema) {}
 export class SendConversationMessageDtoZ extends createZodDto(sendConversationMessageSchema) {}
 export class CreateConversationAttachmentDtoZ extends createZodDto(createConversationAttachmentSchema) {}
