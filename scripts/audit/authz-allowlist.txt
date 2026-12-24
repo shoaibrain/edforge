@@ -143,6 +143,7 @@ GET /education-organizations/networks/:networkId
 GET /education-organizations/networks/:networkId/members
 GET /education-organizations/hierarchy
 GET /finance/payments/verify/:sessionId
+GET /finance/flags/my                 # on/off of the caller's own tenant's exposed fin* switches only (tenant from the verified token); the handler refuses Parent/Student and no-role callers at ?schoolId (403 SWITCHES_STAFF_ONLY)
 # IEMIS snapshot reads (SEC-08) are not reference data: they expose school
 # rosters to any tenant user. Moved to authz-baseline.txt until CORE-1.B02.
 # The academics dashboard overview (SEC-17) is guard-enforced (CORE-2.B09,
@@ -264,6 +265,8 @@ POST /messages/conversations
 GET /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/read
+# Recipients: who the caller may start a conversation with, from the caller's own staff or family record at that school; flag acadConversationRecipients off = 404.
+GET /messages/conversations/recipients
 # Attachments (#1798 M6): members only (404 otherwise); a send must name files the sender announced; flag acadMessageAttachments off = 409.
 POST /messages/conversations/:conversationId/attachments
 GET /messages/conversations/:conversationId/attachments/:attachmentId

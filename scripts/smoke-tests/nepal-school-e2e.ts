@@ -18,6 +18,7 @@
 
 import axios from 'axios';
 import { emisSchoolCodeFor } from './lib/academics-contracts';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
@@ -76,6 +77,7 @@ async function run() {
 
   // ── Step 1: Create Nepal school ──
   console.log('\n📍 Step 1: Create Nepal School');
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     const res = await api(IDENTITY_URL, 'post', '/schools', {
       schoolCode: `NPL${Date.now().toString().slice(-7)}`,

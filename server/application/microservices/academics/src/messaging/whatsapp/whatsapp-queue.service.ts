@@ -108,6 +108,31 @@ export function whatsappDigits(phone: string | undefined): { digits?: string; re
   return { reason: 'phone_needs_country_code' };
 }
 
+/** The guardian a `family:` entry on the list stands for. */
+export function familyGuardian(student: Student): Guardian | undefined {
+  const all = student.guardians ?? [];
+  const open = all.filter((g) => !g.contactRestricted);
+  return open.find((g) => g.isPrimary) ?? open[0] ?? all.find((g) => g.isPrimary) ?? all[0];
+}
+
+/** Whether the list can open a chat with this guardian: the number to use, or why not. */
+export async function whatsappReach(
+  ddb: Pick<DynamoDBClientService, 'getItem'>,
+  client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+  tenantId: string,
+  studentId: string,
+  guardian: Guardian,
+): Promise<{ digits?: string; blocked?: NonNullable<WhatsappQueueItemDto['blockedReason']> }> {
+  if (guardian.contactRestricted) return { blocked: 'contact_restricted' };
+  const { digits, reason } = whatsappDigits(guardian.phone);
+  if (!digits) return { blocked: reason };
+  const consent = await ddb.getItem<MessageConsentEntity>(client, tenantId, EntityKeyBuilder.messageConsent(studentId, guardian.guardianId, 'whatsapp'));
+  if (!consent) return { blocked: 'no_consent' };
+  if (consent.status !== 'granted') return { blocked: 'consent_withdrawn' };
+  if (consent.phoneDigest !== phoneDigest(tenantId, normalisePhone(guardian.phone))) return { blocked: 'consent_phone_changed' };
+  return { digits };
+}
+
 @Injectable()
 export class WhatsappQueueService {
   private readonly logger = new Logger(WhatsappQueueService.name);
@@ -181,13 +206,8 @@ export class WhatsappQueueService {
     if (!found) return { ...base, blockedReason: 'guardian_not_found' };
     const { student, guardian } = found;
     const named = { ...base, guardianName: `${guardian.firstName} ${guardian.lastName}`.trim(), studentName: `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim() };
-    if (guardian.contactRestricted) return { ...named, blockedReason: 'contact_restricted' };
-    const { digits, reason } = whatsappDigits(guardian.phone);
-    if (!digits) return { ...named, blockedReason: reason };
-    const consent = await this.ddb.getItem<MessageConsentEntity>(client, tenantId, EntityKeyBuilder.messageConsent(student.studentId, guardian.guardianId, 'whatsapp'));
-    if (!consent) return { ...named, blockedReason: 'no_consent' };
-    if (consent.status !== 'granted') return { ...named, blockedReason: 'consent_withdrawn' };
-    if (consent.phoneDigest !== phoneDigest(tenantId, normalisePhone(guardian.phone))) return { ...named, blockedReason: 'consent_phone_changed' };
+    const { digits, blocked } = await whatsappReach(this.ddb, client, tenantId, student.studentId, guardian);
+    if (!digits) return { ...named, blockedReason: blocked };
     return { ...named, link: `https://wa.me/${digits}?text=${encodeURIComponent(`${message.title}\n${message.body}`)}` };
   }
 
@@ -196,9 +216,7 @@ export class WhatsappQueueService {
     if (FAMILY_RE.test(party)) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(party.slice('family:'.length)));
       if (!student || student.primarySchoolId !== schoolId) return null;
-      const all = student.guardians ?? [];
-      const open = all.filter((g) => !g.contactRestricted);
-      const guardian = open.find((g) => g.isPrimary) ?? open[0] ?? all.find((g) => g.isPrimary) ?? all[0];
+      const guardian = familyGuardian(student);
       return guardian ? { student, guardian } : null;
     }
     const userId = party.slice('guardian:'.length);

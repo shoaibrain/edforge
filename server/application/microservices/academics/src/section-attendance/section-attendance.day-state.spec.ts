@@ -39,6 +39,7 @@ function build(dayState = true) {
   jest.spyOn(service as any, 'loadSection').mockResolvedValue({ courseId: 'c', courseName: 'Math', academicYearId: 'y' });
   jest.spyOn(service as any, 'attendanceYear').mockResolvedValue('y');
   jest.spyOn(service as any, 'assertOnRoster').mockResolvedValue(undefined);
+  jest.spyOn(service as any, 'offRoster').mockResolvedValue([]);
   jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map([[S1, 'Asha']]));
   jest.spyOn(service as any, 'refreshTaken').mockResolvedValue(undefined);
   return { service, ddb, derivation, writer, mark };
@@ -75,6 +76,19 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
     expect(h.ddb.putItem).not.toHaveBeenCalled();
     expect(h.derivation.projectDayState).toHaveBeenCalledTimes(1);
     expect(h.derivation.deriveSchoolAttendance).not.toHaveBeenCalled();
+  });
+
+  it('bulk: a student who was not in the classroom that day is still sent to the writer, which refuses that row alone', async () => {
+    const h = build();
+    (h.service as any).offRoster.mockResolvedValue([S2]);
+    h.writer.write.mockResolvedValue([
+      { studentId: S1, result: 'updated', version: 3, ownerSectionId: SECTION },
+      { studentId: S2, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' },
+      { studentId: S3, result: 'created', version: 1, ownerSectionId: SECTION },
+    ]);
+    const res = await h.service.recordBulkSectionAttendance(bulk as any, context);
+    expect(h.writer.write.mock.calls[0][2].rows).toHaveLength(3);
+    expect(res).toMatchObject({ recordsCreated: 1, recordsUpdated: 1, errors: [{ studentId: S2, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' }] });
   });
 
   it('with the flag off the writer is not used and the response has no outcomes', async () => {

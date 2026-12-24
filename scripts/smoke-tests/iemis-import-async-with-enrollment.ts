@@ -35,6 +35,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
@@ -162,6 +163,7 @@ async function main(): Promise<void> {
     makeRow('1', 1, `ASMK${stamp}001`),
     makeRow('2', 2, `ASMK${stamp}002`),
   ];
+  await requireDevTenant(API_BASE, TOKEN);
   const dryRunResp = await axios.post<SyncImportResponse>(
     `${API_BASE}/academics/students/import/iemis`,
     { students: dryRunStudents, schoolId: SCHOOL_ID, dryRun: true },

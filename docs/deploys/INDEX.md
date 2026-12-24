@@ -29,6 +29,13 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-24 — Backend release 2 (`4491d22`) — Live, GREEN
+
+- **Scope:** backend release 2 (`#2563`): fixes and new features behind switches, off by default. Some role permissions added. `@aibrains/shared-types` 0.129.0.
+- **Deploy:** deploy runner; `analytics-stack` (5 changed), then `shared-infra-stack` (1 added, 2 changed, 1 removed) and `tenant-template-stack-basic` (10 changed). All diff gates passed.
+- **Gate:** health ok, smoke 7/7, verdict GREEN. In the hour checked afterwards: 0 function errors, 0 server errors, 0 alarms.
+- **Rollback point:** `001dc53`. Not used.
+
 ### 2026-12-24 — Backend release 1 (`001dc53`) — Live; runner verdict RED, explained, checked by hand
 
 - **Scope:** backend release 1 (`#2536`, `#2550`): access, privacy and money fixes for every school; new features behind switches, off by default. `@aibrains/shared-types` 0.128.0.

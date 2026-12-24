@@ -992,6 +992,20 @@ describe('AgreementsService.activate', () => {
     });
   }
 
+  it('records on the audit row that the admin activated with no second person', async () => {
+    const saved = process.env.CORE_FLAGS_JSON;
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { [`finMoneyApprovals@tenant:${TENANT}`]: 'on' } });
+    try {
+      const { svc, ddb } = makeService({ ddb: activatableDdb() });
+      await svc.activate(SCHOOL, 'ag-1', { version: 1 } as any, { ...ctx });
+      const rows = ddb.transactWrite.mock.calls[0][1].map((i: any) => i.Put?.Item).filter((i: any) => i?.entityType === 'AGREEMENT_AUDIT');
+      expect(rows).toEqual([expect.objectContaining({ action: 'activated', noSecondPerson: true })]);
+    } finally {
+      if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+      else process.env.CORE_FLAGS_JSON = saved;
+    }
+  });
+
   it('only draft can activate (matrix)', async () => {
     for (const status of ['active', 'cancelled', 'expired', 'superseded'] as const) {
       const { svc } = makeService({ ddb: activatableDdb({ status }) });

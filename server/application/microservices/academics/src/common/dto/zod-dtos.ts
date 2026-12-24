@@ -62,6 +62,7 @@ import {
   updateSectionSchema,
   sectionFilterSchema,
   enrollStudentInSectionSchema,
+  correctSectionBeginDateSchema,
 
   // CourseOffering schemas
   createCourseOfferingSchema,
@@ -110,6 +111,7 @@ import {
   whatsappQueueQuerySchema,
   markWhatsappSchema,
   conversationListQuerySchema,
+  conversationRecipientsQuerySchema,
   startConversationSchema,
   sendConversationMessageSchema,
   markConversationReadSchema,
@@ -381,6 +383,7 @@ export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema)
 export class SystemInboxQueryDtoZ extends createZodDto(systemInboxQuerySchema) {}
 export class MarkSystemMessageReadDtoZ extends createZodDto(markSystemMessageReadSchema) {}
 export class ConversationListQueryDtoZ extends createZodDto(conversationListQuerySchema) {}
+export class ConversationRecipientsQueryDtoZ extends createZodDto(conversationRecipientsQuerySchema) {}
 export class StartConversationDtoZ extends createZodDto(startConversationSchema) {}
 export class SendConversationMessageDtoZ extends createZodDto(sendConversationMessageSchema) {}
 export class CreateConversationAttachmentDtoZ extends createZodDto(createConversationAttachmentSchema) {}
@@ -496,6 +499,7 @@ export class CreateSectionDtoZ extends createZodDto(createSectionSchema) {}
 export class UpdateSectionDtoZ extends createZodDto(updateSectionSchema) {}
 export class SectionFilterDtoZ extends createZodDto(sectionFilterSchema) {}
 export class EnrollStudentInSectionDtoZ extends createZodDto(enrollStudentInSectionSchema) {}
+export class CorrectSectionBeginDateDtoZ extends createZodDto(correctSectionBeginDateSchema) {}
 export class SectionEligibleStudentsQueryDtoZ extends createZodDto(sharedTypes.sectionEligibleStudentsQuerySchema) {}
 export class SectionRosterPdfQueryDtoZ extends createZodDto(sharedTypes.sectionRosterPdfQuerySchema) {}
 export class SectionGradeMismatchQueryDtoZ extends createZodDto(sharedTypes.sectionGradeMismatchQuerySchema) {}
