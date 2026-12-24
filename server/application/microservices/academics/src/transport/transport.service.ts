@@ -231,7 +231,7 @@ export class TransportService {
       this.loadRoute(client, schoolId, routeId, context),
       this.roster(client, schoolId, routeId, context),
       this.visibleStudents(schoolId, context),
-      this.notRidingToday(client, schoolId, routeId, context),
+      this.notRidingOn(client, schoolId, routeId, context, query.date),
     ]);
     const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
     const weekday = query.date ? new Date(`${query.date}T00:00:00Z`).getUTCDay() : undefined;
@@ -245,12 +245,19 @@ export class TransportService {
     };
   }
 
-  /** #2432 — today's not-riding trips on the route; left out while the switch is off or the school's day cannot be told. */
-  private async notRidingToday(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<Map<string, NotRidingEntryDto[]> | null> {
+  /**
+   * #2432 — the not-riding trips on the route on `date`, or on the school's today when none is given;
+   * left out while the switch is off, or when today is asked for and the school's day cannot be told.
+   */
+  private async notRidingOn(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext, date?: string): Promise<Map<string, NotRidingEntryDto[]> | null> {
     if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
-    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
-    if (!timeZone) return null;
-    return notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, routeId, localIsoDate(timeZone));
+    let day = date;
+    if (!day) {
+      const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+      if (!timeZone) return null;
+      day = localIsoDate(timeZone);
+    }
+    return notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, routeId, day);
   }
 
   // ── assignments ─────────────────────────────────────────────────────────

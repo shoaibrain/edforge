@@ -52,6 +52,7 @@ const mockIdentityClient = {
   getSchoolConfiguration: jest.fn().mockResolvedValue({ schoolDays: [0, 1, 2, 3, 4, 5] }),
   listBellSchedules: jest.fn().mockResolvedValue([]),
   listClassPeriods: jest.fn().mockResolvedValue([]),
+  getClassPeriod: jest.fn().mockResolvedValue({ classPeriodName: 'Period' }),
 };
 
 const mockDataScopeService = {

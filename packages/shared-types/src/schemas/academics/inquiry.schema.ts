@@ -45,6 +45,9 @@ export const inquiryListQuerySchema = z.object({
   due: z.literal('true').optional(),
   assignedStaffId: z.string().uuid().optional(),
   source: z.enum(INQUIRY_SOURCES).optional(),
+  /** Send `limit` or `cursor` for one page; neither returns every inquiry. */
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  cursor: z.string().max(400).optional(),
 }).strict();
 
 export const createInquirySchema = z.object({
@@ -142,7 +145,12 @@ export const inquiryResponseSchema = z.object({
 });
 export type InquiryResponseDto = z.infer<typeof inquiryResponseSchema>;
 
-export const inquiryListResponseSchema = z.object({ items: z.array(inquiryResponseSchema) });
+/** `hasMore` and `lastEvaluatedKey` (the next `cursor`) come only with a paged read. */
+export const inquiryListResponseSchema = z.object({
+  items: z.array(inquiryResponseSchema),
+  hasMore: z.boolean().optional(),
+  lastEvaluatedKey: z.string().optional(),
+});
 export type InquiryListResponseDto = z.infer<typeof inquiryListResponseSchema>;
 
 export const inquiryActivityResponseSchema = z.object({
