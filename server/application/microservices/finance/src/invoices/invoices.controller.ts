@@ -15,7 +15,8 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { Readable } from 'stream';
-import { InvoicesService, PreviewBillingSource, readsGradeIndex, type InvoiceDateRange } from './invoices.service';
+import { InvoicesService, PreviewBillingSource, readsGradeIndex, type DraftDuplicatesResponse, type InvoiceDateRange } from './invoices.service';
+import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -219,6 +220,9 @@ class BulkCancelDraftsDtoZ extends createZodDto(z.object({
   academicYear: z.string().min(1).max(40).optional(),
   dryRun: z.boolean().optional(),
 })) {}
+
+/** #2361 — the run duplicate check answers 404 while `finDraftDuplicates` is off for the tenant. */
+export const DraftDuplicatesFlagGuard = FinanceFlagGuard('finDraftDuplicates');
 
 @Controller('finance/schools/:schoolId/invoices')
 @UseGuards(JwtAuthGuard)
@@ -880,6 +884,40 @@ export class InvoicesController {
       // source-of-truth exists. F.5 frontend renders verbatim.
       message: 'Large exports run in the background and may take a few minutes.',
     };
+  }
+
+  /**
+   * #2361 — the drafts of one run (grade + billing period) that would charge
+   * a fee twice if issued. Same permission as bulk-issue; behind
+   * `finDraftDuplicates`, off by default.
+   */
+  @Get('draft-duplicates')
+  @UseGuards(DraftDuplicatesFlagGuard, PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
+  async draftDuplicates(
+    @Param('schoolId') schoolId: string,
+    @Query('gradeLevel') gradeLevel: string,
+    @Query('billingPeriod') billingPeriod: string,
+    @Query('academicYear') academicYear: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<DraftDuplicatesResponse> {
+    if (typeof gradeLevel !== 'string' || !gradeLevel.trim()) {
+      throw new BadRequestException({ code: FinanceErrors.GRADE_LEVEL_REQUIRED, message: 'gradeLevel is required' });
+    }
+    if (typeof billingPeriod !== 'string' || !billingPeriod.trim()) {
+      throw new BadRequestException({ code: FinanceErrors.BILLING_PERIOD_REQUIRED, message: 'billingPeriod is required' });
+    }
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.invoicesService.draftDuplicates(
+      schoolId,
+      {
+        gradeLevel: gradeLevel.trim(),
+        billingPeriod: billingPeriod.trim(),
+        ...(typeof academicYear === 'string' && academicYear.trim() ? { academicYear: academicYear.trim() } : {}),
+      },
+      context,
+    );
   }
 
   @Post('bulk-issue')

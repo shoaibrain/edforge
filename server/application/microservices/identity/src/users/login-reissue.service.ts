@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { ChangeLoginEmailDto, LoginEmailChangeRefusal, LoginEmailChangeResultDto } from '@aibrains/shared-types';
+import { deliverInvite } from './invite-delivery';
 import { newOutboxItem, normaliseEmail, recordCoreMetric, type OutboxItem } from '@app/common-utils';
 import { maskEmail } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -239,12 +240,9 @@ export class LoginReissueService {
     }
     const fresh = await this.cognitoAccount(p.newUsername);
     if (fresh?.sub !== p.newSub || fresh.status !== FORCE_CHANGE_PASSWORD) return;
-    await this.cognito.send(new AdminCreateUserCommand({
-      UserPoolId: this.userPoolId,
-      Username: p.newUsername,
-      MessageAction: 'RESEND',
-      DesiredDeliveryMediums: ['EMAIL'],
-    }));
+    await deliverInvite({ ddb: this.ddb, cognito: this.cognito, userPoolId: this.userPoolId }, this.ddb.getSystemClient(), item.tenantId, {
+      username: p.newUsername, template: 'login-reissue', ref: p.newSub,
+    });
   }
 
   /**

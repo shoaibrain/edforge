@@ -6,6 +6,23 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
+
+Contracts for backend release 2. Additive except for the item under Changed. Every new feature is behind a switch that is off unless a school has it on.
+
+### Changed
+- `MESSAGE_OUTCOME_REASONS` widened with `register_not_final` (#2373). Exhaustive switches or label maps on the reason must handle it.
+
+### Added
+- Academics: classroom stream and its comments (`classroom-stream.schema`); exam score sheets, change requests and score history (`exam-score-sheet.schema`, #2380), with optional `expectedVersion` and `source` on score writes; cover offers and free staff (`cover-offer.schema`, #2392); incidents (`incident.schema`).
+- Academics: lesson plan order, topic state and coverage (lesson log).
+- Academics messaging: conversation office state (assign, close), attachment thumbnails and `attachmentIds`, `readOnly` on the WhatsApp queue.
+- Academics notices: `allowComments`, readers list and remind result.
+- Academics residence: room floor, position, who the room suits and out of use; hostel fee preview.
+- Academics transport: bus colour and aide, rider days and directions, plan changes and not-riding entries, trip events, stand-in, settings, crew trips.
+- Finance: billed-twice decisions (`billed-twice.schema`) and draft duplicates (`draft-duplicates.schema`).
+- School search (#2401): optional `student` facts (`gradeLevel`, `classSection`, `studentNumber`) and `invoice` facts (`studentName`, `billingPeriod`, `amountDue`, `currency`, `dueDate`, `status`, `isOverdue`, `daysLate`) on `globalSearchRowSchema` rows, so the page writes the row's second line in the reader's language.
+
 ## [0.128.0] — prepared 2026-12-24 (publish is an owner action)
 
 Contracts for backend release 1. Additive except for the items under Changed. Every new feature is behind a switch that is off unless a school has it on.

@@ -67,6 +67,8 @@ export class DocumentsStorage extends Construct {
         { id: 'expire-noncurrent-90d', enabled: true, noncurrentVersionExpiration: cdk.Duration.days(90) },
         // #1798 M6: the scanner tags conversation attachments lifecycle=conv-attachments (the tenant id sits mid-key, so a prefix cannot select them); they go with the conversation, after 400 days.
         { id: 'expire-conversation-attachments-400d', enabled: true, tagFilters: { lifecycle: 'conv-attachments' }, expiration: cdk.Duration.days(400) },
+        // #2372: a first-message file announced before its conversation exists is tagged lifecycle=conv-drafts; a send copies it under the conversation, so what stays here goes after 7 days, old versions a day later.
+        { id: 'expire-conversation-drafts-7d', enabled: true, tagFilters: { lifecycle: 'conv-drafts' }, expiration: cdk.Duration.days(7), noncurrentVersionExpiration: cdk.Duration.days(1) },
       ],
       cors: [{
         allowedMethods: [s3.HttpMethods.PUT, s3.HttpMethods.GET, s3.HttpMethods.HEAD],

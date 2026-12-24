@@ -34,6 +34,7 @@ export * from './course-offering.schema';
 export * from './course-offering-copy.schema';
 export * from './grading-policy.schema';
 export * from './classwork.schema';
+export * from './classroom-stream.schema';
 export * from './learning-standard.schema';
 export * from './student-document.schema';
 export * from './issued-document.schema';
@@ -48,6 +49,7 @@ export * from './device.schema';
 export * from './exam.schema';
 export * from './exam-course.schema';
 export * from './exam-score.schema';
+export * from './exam-score-sheet.schema';  // #2380
 
 // Sprint A.4 — Result Subsystem (per-student per-term ResultCard)
 export * from './result-card.schema';
@@ -83,3 +85,5 @@ export * from './guardian-form.schema';
 export * from './section-copy-year.schema';
 export * from './library.schema';
 export * from './lesson-log.schema';
+export * from './cover-offer.schema';
+export * from './incident.schema';
