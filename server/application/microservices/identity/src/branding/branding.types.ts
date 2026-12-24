@@ -61,9 +61,21 @@ export interface PresignedUploadResponse {
   expiresInSeconds: number;
 }
 
+const shape = schoolBrandingSchema.shape;
+/** `null` or `""` removes the field from the school's branding. */
+const clearable = <T extends z.ZodTypeAny>(field: T) => z.union([z.literal(''), field]).nullable();
+
 /** Body for `PATCH /schools/:schoolId/branding`. Partial of the full branding shape. */
 export const updateBrandingRequestSchema = schoolBrandingSchema
   .omit({ brandingVersionId: true })
+  .extend({
+    formalNameNe: clearable(shape.formalNameNe),
+    taglineNe: clearable(shape.taglineNe),
+    footerText: clearable(shape.footerText),
+    footerTextNe: clearable(shape.footerTextNe),
+    typeface: clearable(shape.typeface),
+    sealS3Key: clearable(shape.sealS3Key),
+  })
   .partial();
 export type UpdateBrandingRequest = z.infer<typeof updateBrandingRequestSchema>;
 export class UpdateBrandingRequestDtoZ extends createZodDto(updateBrandingRequestSchema) {}

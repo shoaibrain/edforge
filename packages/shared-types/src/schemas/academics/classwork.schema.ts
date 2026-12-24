@@ -174,7 +174,8 @@ export const createClassworkItemSchema = z.object({
   assessmentCategory: classworkAssessmentCategorySchema.optional(),
   possiblePoints: z.number().min(0).max(10000).optional(),
   dueDate: dateSchema.optional(),
-  status: classworkItemStatusSchema.default('draft'),
+  /** Left out means `draft`, or `scheduled` when `scheduledAt` is sent. */
+  status: classworkItemStatusSchema.optional(),
   learningStandardIds: z.array(z.string().uuid()).max(20).optional(),
   /** ACAD-8.B08 — publish at this time (status `scheduled`). */
   scheduledAt: isoDateSchema.optional(),

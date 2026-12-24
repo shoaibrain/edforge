@@ -63,6 +63,10 @@ export const SCHOOL_PAPER_FIELDS = [
   'footerTextNe',
   'typeface',
 ] as const satisfies ReadonlyArray<keyof UpdateBrandingRequest>;
+const isCleared = (patch: UpdateBrandingRequest, key: string): boolean => {
+  const value = (patch as Record<string, unknown>)[key];
+  return value === null || value === '';
+};
 const LOGO_TYPE_BY_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml' };
 
 @Injectable()
@@ -178,11 +182,10 @@ export class BrandingService {
     // Merge before-state + patch + bump brandingVersionId so render
     // endpoints can snapshot it on issued PDFs (R48-style template-version
     // freezing extended to branding).
-    const merged: SchoolBrandingDto = {
-      ...before,
-      ...patch,
-      brandingVersionId: uuid(),
-    };
+    const merged = Object.fromEntries(
+      Object.entries({ ...before, ...patch, brandingVersionId: uuid() })
+        .filter(([key]) => !isCleared(patch, key)),
+    ) as SchoolBrandingDto;
 
     const now = new Date().toISOString();
     const client = await this.dynamoDBClient.getClient(
@@ -360,7 +363,7 @@ export class BrandingService {
       ['logoS3Key', patch.logoS3Key],
       ['principalSignatureS3Key', patch.principalSignatureS3Key],
       ['letterheadBackgroundS3Key', patch.letterheadBackgroundS3Key],
-      ['sealS3Key', patch.sealS3Key],
+      ['sealS3Key', patch.sealS3Key || undefined],
       ...(patch.signatories ?? []).map(
         (s): [string, string | undefined] => [`signatories.${s.id}.signatureS3Key`, s.signatureS3Key],
       ),

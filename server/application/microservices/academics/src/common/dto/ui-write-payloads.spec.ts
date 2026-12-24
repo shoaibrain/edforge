@@ -242,3 +242,10 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
     expect(unknownFields(updateClassworkItemSchema, { type: 'quiz' })).toEqual(['type']);
   });
 });
+
+describe('POST classwork with only a publish time', () => {
+  it('reaches the service with no status, so it can be scheduled', () => {
+    const parsed = createClassworkItemSchema.parse({ sectionId: STAFF, schoolId: SCHOOL, type: 'material', title: 'x', scheduledAt: '2026-12-01T03:15:00.000Z' });
+    expect(parsed.status).toBeUndefined();
+  });
+});

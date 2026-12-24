@@ -262,6 +262,22 @@ describe('BrandingService', () => {
   // ============================================================
   // presignUploadUrl
   // ============================================================
+  describe('removing school paper text', () => {
+    const paper = { footerText: 'Old footer', footerTextNe: 'Old', taglineNe: 'Motto', typeface: 'serif', sealS3Key: `tenants/${TENANT_ID}/schools/${SCHOOL_ID}/branding/seal/a.png`, tagline: 'Keep me' };
+
+    beforeEach(() => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadSchoolPaper: 'on' }, identity: { acadSchoolPaper: 'on' } });
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...mockSchoolWithoutBranding, branding: paper });
+    });
+    afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+    it.each([null, ''])('%j removes the field and leaves the rest', async (empty) => {
+      const patch = updateBrandingRequestSchema.parse({ footerText: empty, footerTextNe: empty, taglineNe: empty, typeface: empty, sealS3Key: empty });
+      const { branding } = await service.updateBranding(SCHOOL_ID, patch, mockContext);
+      expect(Object.keys(branding!).sort()).toEqual(['brandingVersionId', 'tagline']);
+    });
+  });
+
   describe('presignUploadUrl', () => {
     beforeEach(() => {
       mockDynamoDBClient.getItem.mockResolvedValue(mockSchoolWithoutBranding);
