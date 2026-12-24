@@ -76,6 +76,15 @@ describe('MonthlyReportService', () => {
     expect(out).toMatchObject({ calendarMonth: '2083-07', calendarSystem: 'bikram_sambat', startDate: '2026-10-17', endDate: '2026-10-21', rowCount: 1, schoolDays: 3, throughDate: '2026-10-21' });
   });
 
+  it('a day saved before `halfDay` was recorded is a half day when its classroom marks say so', async () => {
+    const { svc } = make({
+      records: { '2026-10-18': [{ studentId: 's1', date: '2026-10-18', status: 'present', derivedFrom: 'section_attendance', academicYearId: 'ay' }] },
+      sectionRecords: { '2026-10-18': [{ studentId: 's1', date: '2026-10-18', status: 'half_day', sectionId: 'home' }] },
+    });
+    const out = await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
+    expect(out.rows[0]).toMatchObject({ halfDays: 1, attendedDays: 0.5 });
+  });
+
   it('ACAD-7.B02: "through today" is today in the tenant timezone, not the UTC day', async () => {
     jest.useFakeTimers({ now: new Date('2026-10-18T20:30:00.000Z'), doNotFake: ['nextTick', 'setImmediate'] }); // 02:15 on 19 October in Kathmandu
     try {

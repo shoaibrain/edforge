@@ -31,6 +31,8 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
+import { countedStatus, markHalfDays } from './counted-day';
+import { drainSectionAttendanceForDate } from '../common/services/section-attendance-granular.util';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
@@ -67,8 +69,7 @@ const DATE_READ_BATCH = 10;
  * ACAD-7.B05 (#1250.5) — each `format=auto` download is logged (who, which
  * month, when) before the file is returned; a log that cannot be written
  * fails the download rather than leave it unrecorded.
- */import { countedStatus, markHalfDays } from './counted-day';
-import { drainSectionAttendanceForDate } from '../common/services/section-attendance-granular.util';
+ */
 
 @Injectable()
 export class MonthlyReportService {
