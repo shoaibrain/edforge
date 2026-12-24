@@ -34,7 +34,7 @@ const consent = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.cons
 const live = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE), schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, direction: 'to_school', driverStaffId: DRIVER, driverUserId: 'driver-user', startedAt: secondsAgo(1800), ttl: 0, ...over });
 const fix = (over: object = {}) => ({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(5), ...over });
 
-function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string, unknown[]>; staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean } = {}) {
+function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string, unknown[]>; staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean; staffNames?: Record<string, string>; timeZone?: string; calendar?: (query: { from: string; to: string }) => Promise<unknown> } = {}) {
   const send = jest.fn(async () => { if (opts.sendError) throw opts.sendError; return {}; });
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({ send }),
@@ -53,9 +53,12 @@ function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string,
     getUserRole: jest.fn().mockResolvedValue(staffId === null ? null : { role: 'Staff', staffId }),
     getOwnStaffId: jest.fn().mockResolvedValue({ failed: false }),
     checkPermission: jest.fn().mockResolvedValue({ allowed: !!opts.manager }),
+    getTenantTimezone: jest.fn().mockResolvedValue(opts.timeZone ?? null),
+    staffNamesAtSchool: jest.fn(async (_school: string, ids: string[]) => new Map(ids.flatMap((id) => (opts.staffNames?.[id] ? [[id, opts.staffNames[id]] as const] : [])))),
   };
+  const calendar: any = { range: jest.fn(async (_school: string, query: { from: string; to: string }) => (opts.calendar ? opts.calendar(query) : Promise.reject(new Error('no calendar')))) };
   const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any), ddb, audit, send, identity, scope, alerts };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, calendar, {} as any), ddb, audit, send, identity, scope, alerts };
 }
 
 describe('rules and bodies', () => {
@@ -491,5 +494,38 @@ describe('bus aides (#2403)', () => {
     });
     expect((await full.service.myTrips(SCHOOL, ctx)).items[0].riders[0].name).toBe('Ashley Greene');
     expect(await code(build({}, { staffId: null }).service.myTrips(SCHOOL, ctx))).toBe('TRANSPORT_NOT_STAFF');
+  });
+
+  it('my-trips names the driver and the aide by first name only, and leaves out a name it cannot read', async () => {
+    aidesOn();
+    const prefixes = { [TransportKeys.routePrefix(SCHOOL)]: [route({ aideStaffId: AIDE })] };
+    const named = build({}, { queryByPrefix: prefixes, staffNames: { [DRIVER]: 'Robert Turner', [AIDE]: 'Walter Dawson' } });
+    expect((await named.service.myTrips(SCHOOL, ctx)).items[0]).toMatchObject({ driverFirstName: 'Robert', aideFirstName: 'Walter' });
+    expect(named.identity.staffNamesAtSchool).toHaveBeenCalledWith(SCHOOL, [DRIVER, AIDE], ctx);
+    const [item] = (await build({}, { queryByPrefix: prefixes }).service.myTrips(SCHOOL, ctx)).items;
+    expect(item).not.toHaveProperty('driverFirstName');
+    expect(item).not.toHaveProperty('aideFirstName');
+  });
+
+  it('my-trips says whether today is a school day, and the next one when it is closed', async () => {
+    aidesOn();
+    const days = (closed: boolean) => async ({ from }: { from: string }) => ({
+      days: [
+        { date: from, isInstructionalDay: !closed, ...(closed && { reason: 'holiday', name: 'Winter break' }) },
+        { date: '2027-01-06', isInstructionalDay: false, reason: 'weekend' },
+        { date: '2027-01-07', isInstructionalDay: true },
+      ],
+    });
+    const open = build({}, { timeZone: 'UTC', calendar: days(false) });
+    expect((await open.service.myTrips(SCHOOL, ctx)).today).toEqual({ date: '2027-01-05', isSchoolDay: true });
+    const shut = build({}, { timeZone: 'UTC', calendar: days(true) });
+    expect((await shut.service.myTrips(SCHOOL, ctx)).today).toEqual({ date: '2027-01-05', isSchoolDay: false, reason: 'holiday', name: 'Winter break', nextSchoolDate: '2027-01-07' });
+  });
+
+  it('my-trips still answers when the calendar or the school clock cannot be read', async () => {
+    aidesOn();
+    expect(await build({}, { timeZone: 'UTC' }).service.myTrips(SCHOOL, ctx)).toEqual({ items: [] });
+    const noClock = build({}, { calendar: async () => ({ days: [] }) });
+    expect(await noClock.service.myTrips(SCHOOL, ctx)).toEqual({ items: [] });
   });
 });

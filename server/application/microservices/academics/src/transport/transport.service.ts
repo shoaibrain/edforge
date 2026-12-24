@@ -233,8 +233,8 @@ export class TransportService {
       this.loadRoute(client, schoolId, routeId, context),
       this.roster(client, schoolId, routeId, context),
       this.visibleStudents(schoolId, context),
-      this.notRidingToday(client, schoolId, routeId, context),
-      this.otherCollectorsToday(client, schoolId, routeId, context),
+      this.notRidingOn(client, schoolId, routeId, context, query.date),
+      this.otherCollectorsOn(client, schoolId, routeId, context, query.date),
     ]);
     const named = otherCollector?.size
       ? await collectorNameReaders(this.dataScope, this.identityClient, this.dynamoDb, client, schoolId, [...otherCollector.keys()], context)
@@ -255,19 +255,31 @@ export class TransportService {
     };
   }
 
-  /** #2432 — today's not-riding trips on the route; left out while the switch is off or the school's day cannot be told. */
-  private async notRidingToday(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<Map<string, NotRidingEntryDto[]> | null> {
+  /**
+   * #2432 — the not-riding trips on the route on `date`, or on the school's today when none is given;
+   * left out while the switch is off, or when today is asked for and the school's day cannot be told.
+   */
+  private async notRidingOn(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext, date?: string): Promise<Map<string, NotRidingEntryDto[]> | null> {
     if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
-    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
-    if (!timeZone) return null;
-    return notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, routeId, localIsoDate(timeZone));
+    let day = date;
+    if (!day) {
+      const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+      if (!timeZone) return null;
+      day = localIsoDate(timeZone);
+    }
+    return notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, routeId, day);
   }
 
-  private async otherCollectorsToday(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<Map<string, OtherCollectorEntryDto[]> | null> {
+  /** #2432 — who else collects a rider on `date`, or today; off and without a day as for not-riding. */
+  private async otherCollectorsOn(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext, date?: string): Promise<Map<string, OtherCollectorEntryDto[]> | null> {
     if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
-    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
-    if (!timeZone) return null;
-    return otherCollectorsOnRoute(this.dynamoDb, client, this.collectors, schoolId, routeId, localIsoDate(timeZone), context);
+    let day = date;
+    if (!day) {
+      const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+      if (!timeZone) return null;
+      day = localIsoDate(timeZone);
+    }
+    return otherCollectorsOnRoute(this.dynamoDb, client, this.collectors, schoolId, routeId, day, context);
   }
 
   // ── assignments ─────────────────────────────────────────────────────────

@@ -86,6 +86,7 @@ import { registersToRemind, type RegisterReminderTarget } from './register-remin
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { listAttendance } from './attendance-list';
+import { withoutStaffNotes } from '../common/mappers/enrollment.mapper';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { attendanceDue } from './attendance-due';
 import { attendanceBacklog } from './attendance-backlog';
@@ -602,16 +603,16 @@ export class AttendanceService {
    * caller's scope at `schoolId`, or at the student's own school when no
    * school was given. An unknown student is not readable.
    */
-  private async studentReadable(studentId: string, schoolId: string | undefined, context: RequestContext): Promise<boolean> {
+  private async studentReadable(studentId: string, schoolId: string | undefined, context: RequestContext): Promise<DataScope | null> {
     let school = schoolId || undefined;
     if (!school) {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
       school = student?.primarySchoolId || undefined;
-      if (!school) return false;
+      if (!school) return null;
     }
     const scope = await this.dataScopeService.resolveScope(context.userId, school, context);
-    return this.dataScopeService.checkStudentInScope(scope, studentId, context);
+    return (await this.dataScopeService.checkStudentInScope(scope, studentId, context)) ? scope : null;
   }
 
   async getStudentAttendance(
@@ -623,9 +624,13 @@ export class AttendanceService {
   ): Promise<AttendanceResponseDto[]> {
     this.logger.debug(`getStudentAttendance: entry, studentId=${studentId}, startDate=${startDate}, endDate=${endDate}, schoolId=${schoolId || 'not provided'}`);
     // Row-level security, always: without a schoolId the student's own school is the scope (#1891).
-    if (!(await this.studentReadable(studentId, schoolId, context))) {
+    const scope = await this.studentReadable(studentId, schoolId, context);
+    if (!scope) {
       return []; // Out of scope — return empty for graceful degradation
     }
+    // A parent or student reads the mark and the reason, not staff's notes.
+    const toRead = (a: SchoolAttendance) =>
+      scope.type === 'student' ? withoutStaffNotes(this.toAttendanceResponse(a)) : this.toAttendanceResponse(a);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -640,7 +645,7 @@ export class AttendanceService {
         );
         return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
       });
-      return rows.filter(a => a.date >= startDate && a.date <= endDate).map(a => this.toAttendanceResponse(a));
+      return rows.filter(a => a.date >= startDate && a.date <= endDate).map(toRead);
     }
 
     // Fallback: no date range — query all attendance records for this student
@@ -655,7 +660,7 @@ export class AttendanceService {
       365,
     );
 
-    return result.items.map(a => this.toAttendanceResponse(a));
+    return result.items.map(toRead);
   }
 
   /**
