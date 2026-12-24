@@ -42,6 +42,21 @@ describe('buildFeeFamilies', () => {
     expect(ids(buildFeeFamilies(rows, ['a']).get('a'))).toEqual(['a', 'b']);
   });
 
+  it('a fee retired before its year was renamed and the one created after are one family', () => {
+    const rows = [
+      fee('old', { isActive: false, academicYearId: 'ay-1', amount: 2000 }),
+      fee('new', { academicYear: '2083-academic-year', academicYearId: 'ay-1' }),
+    ];
+
+    expect(ids(buildFeeFamilies(rows, ['new']).get('new'))).toEqual(['new', 'old']);
+  });
+
+  it('the same fee in two years stays two families', () => {
+    const rows = [fee('a', { academicYearId: 'ay-1' }), fee('b', { academicYear: '2084', academicYearId: 'ay-2' })];
+
+    expect(ids(buildFeeFamilies(rows, ['b']).get('b'))).toEqual(['b']);
+  });
+
   it('a deleted fee and an identical one created after it are one family (F-10.3)', () => {
     const rows = [fee('deleted', { isActive: false, deletedAt: '2026-11-01T00:00:00.000Z' }), fee('recreated')];
 

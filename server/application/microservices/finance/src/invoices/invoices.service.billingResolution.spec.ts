@@ -1260,6 +1260,70 @@ describe('annual fees bill once per academic year', () => {
   });
 });
 
+describe('renaming the academic year never lets a yearly fee be billed twice', () => {
+  const RENAMED = '2083-academic-year';
+  // Billed while the year was still called "2083"; the fees keep that label.
+  const billedBeforeRename = () =>
+    harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-old', status: 'paid', billingPeriod: 'First Term', fees: ['fs-kit', 'fs-uniform'] })] },
+    });
+  const renamed = (h: ReturnType<typeof harness>) => {
+    h.identityClient.getAcademicYears.mockResolvedValue([{ yearId: 'ay-2083', name: RENAMED }]);
+    return h;
+  };
+
+  it.each([
+    ['annual', 'fs-kit', 'DUPLICATE_PERIOD'],
+    ['one-time', 'fs-uniform', 'DUPLICATE_ONE_TIME'],
+  ])('%s fee: preview blocks it and generate writes nothing', async (_kind, feeId, code) => {
+    const h = renamed(billedBeforeRename());
+    const body = dto({ studentId: S2, academicYear: RENAMED, billingPeriod: 'Second Term', feeStructureIds: [feeId] });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([expect.objectContaining({ code, invoiceId: 'inv-old' })]);
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toBeDefined();
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('billable-fees shows both as billed', async () => {
+    const h = renamed(billedBeforeRename());
+    // The catalog lists the year's fees under the label they carry.
+    h.feeStructuresService.listActiveForYear.mockImplementation(async () => [ENROL_KIT, UNIFORM]);
+
+    const res = await h.service.getBillableFees(SCHOOL_ID, S2, { academicYear: RENAMED }, ctx);
+
+    expect(res.fees.map(f => f.billed?.invoiceId)).toEqual(['inv-old', 'inv-old']);
+  });
+
+  it('a bill stamped with a name the year had between two renames still counts', async () => {
+    const h = renamed(harness({ invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-mid', academicYear: '2083-84', fees: ['fs-kit'] })] } }));
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, academicYear: RENAMED, feeStructureIds: ['fs-kit'] }), ctx);
+
+    expect(preview.blockers).toEqual([expect.objectContaining({ invoiceId: 'inv-mid' })]);
+  });
+
+  it("an invoice carrying another year's name does not count", async () => {
+    const h = harness({ invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-prev', academicYear: '2082', fees: ['fs-kit'] })] } });
+    h.identityClient.getAcademicYears.mockResolvedValue([{ yearId: 'ay-2083', name: RENAMED }, { yearId: 'ay-2082', name: '2082' }]);
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, academicYear: RENAMED, feeStructureIds: ['fs-kit'] }), ctx);
+
+    expect(preview.blockers).toEqual([]);
+  });
+
+  it('a bulk run skips the student as a duplicate', async () => {
+    const h = renamed(billedBeforeRename());
+    const selection = { selectionMode: 'students' as const, studentIds: [S2], feeStructureIds: ['fs-kit'], academicYear: RENAMED };
+
+    const run = await h.service.generateBulk(SCHOOL_ID, { ...selection, dueDate: '2026-12-01' }, ctx);
+
+    expect(run.skippedStudents).toEqual([{ studentId: S2, reason: 'duplicate', invoiceId: 'inv-old' }]);
+    expect(h.written()).toHaveLength(0);
+  });
+});
+
 describe('bulkPreview detail rows name the student', () => {
   it('carries the roster name and student number, and omits what the roster lacks', async () => {
     const h = harness();
