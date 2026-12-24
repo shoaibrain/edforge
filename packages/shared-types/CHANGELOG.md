@@ -10,7 +10,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 - `formatCurrency`: sign-style symbols in English sit right next to the amount, minus first: `$143,280.00`, `-$500.00`, `£0.00` (was `$ 143,280.00`, `$ -500.00`). Applies to USD, EUR, GBP, CAD and AUD in the full and `short` modes (`compact` already had no space). Rupees (NPR, INR, Nepali digits included) and currencies shown by code (e.g. `JPY 1,000.00`) are unchanged; a recorded table of 220 rupee outputs pins that. Printed papers use this function, so USD/GBP/EUR papers change the same way and rupee papers do not.
 
 ### Added
-- School search (#2401): optional `student` facts (`gradeLevel`, `classSection`, `studentNumber`) and `invoice` facts (`studentName`, `billingPeriod`, `amountDue`, `currency`, `dueDate`, `status`, `isOverdue`) on `globalSearchRowSchema` rows, so the page writes the row's second line in the reader's language.
+- School search (#2401): optional `student` facts (`gradeLevel`, `classSection`, `studentNumber`) and `invoice` facts (`studentName`, `billingPeriod`, `amountDue`, `currency`, `dueDate`, `status`, `isOverdue`, `daysLate`) on `globalSearchRowSchema` rows, so the page writes the row's second line in the reader's language.
 - Academics: `dashboardOverviewFamilyCountSchema` (type `DashboardOverviewFamilyCount`), the optional `familyCount` on `GET /academics/dashboard/overview?include=families` (#2404).
 - Academics approvals inbox (#2406): optional `notForCaller` and `switchedOff` kind lists on `approvalInboxResponseSchema`. A kind in either list, or in `unavailable`, has no items and its `counts` entry is not a true 0.
 

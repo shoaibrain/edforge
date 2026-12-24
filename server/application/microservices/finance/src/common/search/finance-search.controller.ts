@@ -13,10 +13,22 @@ import { InvoicesService } from '../../invoices/invoices.service';
 import { PaymentsService } from '../../payments/payments.service';
 import { FinanceFlagGuard } from '../flags/finance-flag.guard';
 import { numberSearch } from './finance-search';
+import { isInvoiceOverdue } from '../mappers/invoice.mapper';
 
 const EMPTY: GlobalSearchGroupDto = { items: [], hasMore: false };
 
-export function invoiceRow(i: Invoice, schoolId: string): GlobalSearchRowDto {
+/** Whole days from `dueDate` to `today` (both YYYY-MM-DD). */
+export function daysBetween(dueDate: string, today: string): number {
+  return Math.round((Date.parse(`${today.slice(0, 10)}T00:00:00Z`) - Date.parse(`${dueDate.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
+}
+
+/**
+ * `today` is the school's day in the tenant's time zone. Overdue and
+ * `daysLate` both come from it, so they can never disagree with each other
+ * or depend on the reader's device clock.
+ */
+export function invoiceRow(i: Invoice, schoolId: string, today: string): GlobalSearchRowDto {
+  const overdue = isInvoiceOverdue(i, today);
   return {
     id: i.id,
     kind: 'invoice',
@@ -31,7 +43,8 @@ export function invoiceRow(i: Invoice, schoolId: string): GlobalSearchRowDto {
       currency: i.currency,
       dueDate: i.dueDate,
       status: i.status,
-      ...(i.isOverdue !== undefined && { isOverdue: i.isOverdue }),
+      isOverdue: overdue,
+      ...(overdue && { daysLate: daysBetween(i.dueDate, today) }),
     },
   };
 }
@@ -89,15 +102,17 @@ export class FinanceSearchController {
     const { q, limit } = parsed.data;
     const context = buildRequestContext(tenant, req, schoolId);
     const number = numberSearch(q);
+    const readsInvoices = !number || number.kind === 'invoice';
+    const today = readsInvoices ? await this.invoicesService.schoolToday(context) : '';
 
     const [invoices, receipts] = await Promise.allSettled([
       number?.kind === 'invoice'
         ? this.invoicesService.list(schoolId, context, { invoiceNumber: number.prefix, limit })
-          .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId)), hasMore: page.hasMore }))
+          .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId, today)), hasMore: page.hasMore }))
         : number
           ? Promise.resolve(EMPTY)
           : this.invoicesService.list(schoolId, context, { search: q, status: OPEN_INVOICE_STATUSES, limit })
-            .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId)), hasMore: page.hasMore })),
+            .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId, today)), hasMore: page.hasMore })),
       number?.kind === 'receipt'
         ? this.paymentsService.listBySchool(schoolId, context, { search: number.prefix, limit })
           .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((p) => receiptRow(p, schoolId)), hasMore: page.hasMore }))

@@ -34,7 +34,11 @@ export const globalSearchStudentFactsSchema = z.object({
   studentNumber: z.string().optional(),
 });
 
-/** An invoice row's facts, so the page can write "$4,500 · 11 days late". */
+/**
+ * An invoice row's facts, so the page can write "$4,500 · 11 days late".
+ * `isOverdue` and `daysLate` come from the school's own day (tenant time
+ * zone), so the page never counts days with the device's clock.
+ */
 export const globalSearchInvoiceFactsSchema = z.object({
   studentName: z.string().optional(),
   billingPeriod: z.string().optional(),
@@ -43,6 +47,8 @@ export const globalSearchInvoiceFactsSchema = z.object({
   dueDate: z.string(),
   status: z.string(),
   isOverdue: z.boolean().optional(),
+  /** Whole days past `dueDate`; present only while the invoice is overdue. */
+  daysLate: z.number().int().min(1).optional(),
 });
 
 export const globalSearchRowSchema = z.object({
