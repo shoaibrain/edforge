@@ -135,7 +135,7 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     const replacement = await createFee('Library', 600);
 
     await expect(bill(replacement.id, 'Poush 2083')).rejects.toMatchObject({ response: { code: 'DUPLICATE_PERIOD' } });
-    await expect(bill(replacement.id, 'Magh 2083')).resolves.toBeDefined();
+    await expect(bill(replacement.id, 'Falgun 2083')).resolves.toBeDefined();
     await books();
   });
 
@@ -196,13 +196,13 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     expect(row.Item).toMatchObject({ committedResourceId: invoice.id });
 
     // Another request took the claim over (its own claim time): the old one writes nothing.
-    await expect(billWithClaim('Magh 2083', { entityKey: claimKey, claimedAt: '2026-11-12T00:00:00.000Z' }))
+    await expect(billWithClaim('Falgun 2083', { entityKey: claimKey, claimedAt: '2026-11-12T00:00:00.000Z' }))
       .rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_REQUEST_IN_FLIGHT' } });
     const magh = await doc.send(new QueryCommand({
       TableName: TABLE,
       KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
       FilterExpression: 'billingPeriod = :period',
-      ExpressionAttributeValues: { ':t': TENANT, ':p': 'INVOICE#', ':period': 'Magh 2083' },
+      ExpressionAttributeValues: { ':t': TENANT, ':p': 'INVOICE#', ':period': 'Falgun 2083' },
     }));
     expect(magh.Items).toEqual([]);
     await books();
