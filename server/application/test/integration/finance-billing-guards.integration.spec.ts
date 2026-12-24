@@ -6,17 +6,21 @@
  */
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
 import { FeeStructuresService } from '../../microservices/finance/src/fee-structures/fee-structures.service';
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
+import { EntityKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import { SequenceService } from '../../microservices/finance/src/common/services/sequence.service';
 import { assertBooks } from './finance-books';
 import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
+// The finance switches come from an SSM parameter: give the suite a readable, empty set.
+process.env.CORE_FLAGS_JSON ??= '{}';
+
 const TABLE = `edforge-finance-guards-${Date.now()}`;
 const TENANT = 'aaaaaaaa-1111-4111-8111-1111111111a5';
 const SCHOOL = 'bbbbbbbb-2222-4222-8222-2222222222b5';
@@ -68,6 +72,7 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
 
     const identity = financeIdentityStub({
+      getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
       getStudentInfo: jest.fn(async (id: string) => ({ studentId: id, schoolId: SCHOOL, firstName: 'A', lastName: 'B', gradeLevel: '5' })),
       getSchoolName: jest.fn().mockResolvedValue('Guard School'),
       validateSchoolExists: jest.fn().mockResolvedValue(true),
@@ -119,11 +124,31 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
   it('FIN-2.9: a fee deleted and re-created at a corrected amount is the same fee for the period guard', async () => {
     const old = await createFee('Computer Lab', 500);
     await bill(old.id, 'Bhadra 2083');
-    await fees.delete(SCHOOL, old.id, ctx);
+    await expect(fees.delete(SCHOOL, old.id, ctx)).rejects.toMatchObject({ response: { code: 'FEE_STRUCTURE_BILLED' } });
+    // A billed fee can no longer be deleted; rows deleted before that rule carry deletedAt.
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.feeStructure(SCHOOL, old.id) },
+      UpdateExpression: 'SET isActive = :off, deletedAt = :now',
+      ConditionExpression: 'attribute_exists(entityKey)',
+      ExpressionAttributeValues: { ':off': false, ':now': '2026-12-01T00:00:00.000Z' },
+    }));
     const replacement = await createFee('Computer Lab', 600);
 
     await expect(bill(replacement.id, 'Bhadra 2083')).rejects.toMatchObject({ response: { code: 'DUPLICATE_PERIOD' } });
     await expect(bill(replacement.id, 'Ashwin 2083')).resolves.toBeDefined();
+    await books();
+  });
+
+  it('FIN-2.9: a fee retired and re-created at a corrected amount is the same fee for the period guard', async () => {
+    const old = await createFee('Library', 500);
+    await bill(old.id, 'Poush 2083');
+    await expect(fees.delete(SCHOOL, old.id, ctx)).rejects.toMatchObject({ response: { code: 'FEE_STRUCTURE_BILLED' } });
+    await fees.update(SCHOOL, old.id, { isActive: false } as any, ctx);
+    const replacement = await createFee('Library', 600);
+
+    await expect(bill(replacement.id, 'Poush 2083')).rejects.toMatchObject({ response: { code: 'DUPLICATE_PERIOD' } });
+    await expect(bill(replacement.id, 'Falgun 2083')).resolves.toBeDefined();
     await books();
   });
 

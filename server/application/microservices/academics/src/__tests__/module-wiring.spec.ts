@@ -901,7 +901,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('TransportModule provides live bus location with its scope, audit and identity readers (#1935 C4.8)', () => {
       expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
-      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService]);
+      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService, SchoolCalendarService]);
+      expect(getModuleProviders(TransportModule)).toContain(TenantMetadataReaderService);
     });
 
     it('TransportModule provides families\' bus plan changes with scope, audit and identity readers (#2432)', () => {

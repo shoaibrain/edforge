@@ -38,6 +38,7 @@ import { InstalmentPlansModule } from './instalment-plans/instalment-plans.modul
 import { FinanceAuditModule } from './audit/audit.module';
 import { BulkOperationsModule } from './bulk-ops/bulk-ops.module';
 import { ApprovalsModule } from './approvals/approvals.module';
+import { FinanceSwitchesModule } from './flags/finance-switches.module';
 import { BilledTwiceModule } from './billed-twice/billed-twice.module';
 import { MoneyRequestsModule } from './money-requests/money-requests.module';
 import { IdempotentInterceptor } from './common/interceptors/idempotent.interceptor';
@@ -69,6 +70,7 @@ import { IdempotentInterceptor } from './common/interceptors/idempotent.intercep
     FinanceAuditModule,
     BulkOperationsModule,
     ApprovalsModule,
+    FinanceSwitchesModule,
     BilledTwiceModule,
     MoneyRequestsModule,
   ],

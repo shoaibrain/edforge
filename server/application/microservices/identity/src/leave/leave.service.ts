@@ -10,6 +10,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -31,6 +32,7 @@ import {
   PaginatedResult,
 } from '../common/entities/base.entity';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
+import { VisitingStaffLeave } from './visiting-staff-leave';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateLeaveRequestDto,
@@ -57,6 +59,7 @@ export class LeaveService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: IdentityEventsService,
+    @Optional() private readonly visiting?: VisitingStaffLeave,
   ) {}
 
   // ============================================
@@ -208,8 +211,8 @@ export class LeaveService {
   // ============================================
 
   /**
-   * Every leave row whose staff member's primary school is `schoolId` and
-   * whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
+   * Every leave row filed under `schoolId` (the staff member's primary school),
+   * plus approved leave of staff who also work there, whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
    * (SCHOOL#id, LEAVE#startDate) holds them, so a month is one or two pages,
    * not a call per person. The partition is read newest start first from
    * `to`, so when the page cap hits (`truncated`) it is the oldest rows that
@@ -249,8 +252,16 @@ export class LeaveService {
       pages += 1;
     } while (cursor && pages < SCHOOL_LEAVE_MAX_PAGES);
 
-    items.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
-    return { items: items.map((l) => this.toLeaveResponse(l)), truncated: !!cursor };
+    const away = !range.status || range.status === 'approved'
+      ? await this.visiting?.approvedElsewhere(client, context.tenantId, schoolId, range)
+      : undefined;
+    const rows = [
+      ...items.map((l) => this.toLeaveResponse(l)),
+      ...(away ?? []).map((l) => this.toAwayResponse(l)),
+    ];
+
+    rows.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
+    return { items: rows, truncated: !!cursor };
   }
 
   /**
@@ -388,6 +399,10 @@ export class LeaveService {
       ? await this.resolveSubstitute(client, approveDto.substituteStaffId, staffId, leave.schoolId, context)
       : undefined;
 
+    // A TenantAdmin may approve their own leave; the record says nobody else did.
+    const own = context.globalRole === 'TenantAdmin'
+      && (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId)))?.userId === context.userId;
+
     const now = new Date().toISOString();
 
     const updatedLeave = await this.dynamoDBClient.updateItem<Leave>(
@@ -395,6 +410,7 @@ export class LeaveService {
       context.tenantId,
       LeaveKeyBuilder.leave(staffId, leaveId),
       'SET #status = :status, approvedBy = :approvedBy, approvedAt = :approvedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+        (own ? ', noSecondPerson = :noSecondPerson' : '') +
         (substitute ? ', substituteStaffId = :substituteStaffId, substituteStaffName = :substituteStaffName' : ''),
       {
         ':status': 'approved',
@@ -403,6 +419,7 @@ export class LeaveService {
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+        ...(own && { ':noSecondPerson': true }),
         ...(substitute && { ':substituteStaffId': substitute.staffId, ':substituteStaffName': substitute.name }),
       },
       undefined,
@@ -555,6 +572,31 @@ export class LeaveService {
   // ============================================
   // Helper Methods
   // ============================================
+
+  /**
+   * Another school's view of the leave: that the person is away, and when.
+   * Listed field by field so a new one is not shared by default. The type is
+   * required by the response, so it is always `other`.
+   */
+  private toAwayResponse(leave: Leave): LeaveRequestResponseDto {
+    return {
+      leaveId: leave.leaveId,
+      staffId: leave.staffId,
+      staffName: leave.staffName,
+      tenantId: leave.tenantId,
+      schoolId: leave.schoolId,
+      leaveType: 'other',
+      startDate: leave.startDate,
+      endDate: leave.endDate,
+      durationType: leave.durationType,
+      hours: leave.hours,
+      totalDays: leave.totalDays,
+      totalHours: leave.totalHours,
+      status: leave.status,
+      createdAt: leave.createdAt,
+      updatedAt: leave.updatedAt,
+    };
+  }
 
   private toLeaveResponse(leave: Leave): LeaveRequestResponseDto {
     return {

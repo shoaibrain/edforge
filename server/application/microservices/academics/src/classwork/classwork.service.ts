@@ -524,7 +524,10 @@ export class ClassworkService {
       .map(classworkTopicEntityToDto)
       .sort((a, b) => a.sortOrder - b.sortOrder);
 
-    const sortedItems = items
+    // A parent or student reads published work only, as the stream and the attachment list do.
+    const readable = scope.type === 'student' ? items.filter((i) => i.status === 'published') : items;
+
+    const sortedItems = readable
       .map(classworkItemEntityToDto)
       .sort((a, b) => a.sortOrder - b.sortOrder);
 

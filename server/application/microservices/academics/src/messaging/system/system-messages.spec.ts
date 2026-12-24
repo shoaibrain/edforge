@@ -89,6 +89,9 @@ describe('validateSystemMessage', () => {
     ['SYSTEM_MESSAGE_CHANNEL_INVALID', { channels: [] }],
     ['SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', { recipients: [`family:${SCHOOL}`], channels: ['in_app', 'whatsapp'] as never }],
     ['SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', { recipients: [`family:${SCHOOL}`] }],
+    ['SYSTEM_MESSAGE_TIME_CRITICAL_INVALID', { timeCritical: 'yes' as never }],
+    ['SYSTEM_MESSAGE_STALE_AFTER_INVALID', { staleAfter: '2026-12-17T10:30:00Z' as never }],
+    ['SYSTEM_MESSAGE_STALE_AFTER_INVALID', { staleAfter: new Date('not a date') }],
   ])('refuses %s', (expected, over) => expect(code(() => validateSystemMessage(input(over)))).toBe(expected));
 });
 
@@ -145,6 +148,52 @@ describe('SystemMessagesService.send', () => {
     const r = await svc.send({ tenantId: TENANT }, input({ notBefore: later }), NOW);
     expect(rows.get(`SYS_MSG#${SCHOOL}#${r.sendId}`)!.notBefore).toBe(later.toISOString());
     expect([...rows.values()].find((x) => x.entityType === 'OUTBOX')!.nextAttemptAt).toBe(later.toISOString());
+  });
+
+  describe('how the push treats quiet hours is fixed at send time (#2370)', () => {
+    const both = (hold: string) => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadSystemMessages: 'on', [`acadPushQuietHold@tenant:${TENANT}`]: hold } });
+    };
+    const sent = async (over: Partial<SystemMessageInput>, hold = 'on', tenant = TENANT) => {
+      const { svc, rows } = build();
+      both(hold);
+      const r = await svc.send({ tenantId: tenant }, input({ channels: ['in_app', 'push'], ...over }), NOW);
+      return rows.get(`SYS_MSG#${SCHOOL}#${r.sendId}`)!;
+    };
+
+    it('a bus alert is time-critical and goes stale after 30 minutes; the switch, read for the verified tenant, is recorded', async () => {
+      expect(await sent({})).toMatchObject({ timeCritical: true, staleAfter: '2026-12-17T10:30:00.000Z', quietHold: true });
+    });
+
+    it('a same-day attendance alert is time-critical and goes stale after 6 hours', async () => {
+      expect(await sent({ category: 'attendance', source: 'attendance.absence_alert' })).toMatchObject({ timeCritical: true, staleAfter: '2026-12-17T16:00:00.000Z' });
+    });
+
+    it('a notice is not time-critical and never goes stale', async () => {
+      const msg = await sent({ category: 'notice', source: 'notices.published' });
+      expect(msg.timeCritical).toBe(false);
+      expect(msg.staleAfter).toBeUndefined();
+      expect(msg.quietHold).toBe(true);
+    });
+
+    it('the sender may set both explicitly; a deferred send counts its stale time from notBefore', async () => {
+      const stale = new Date('2026-12-17T10:05:00.000Z');
+      expect(await sent({ category: 'general', source: 'today.nudge', timeCritical: true, staleAfter: stale })).toMatchObject({ timeCritical: true, staleAfter: stale.toISOString() });
+      expect((await sent({ timeCritical: false })).staleAfter).toBeUndefined();
+      expect((await sent({ notBefore: new Date('2026-12-17T12:00:00.000Z') })).staleAfter).toBe('2026-12-17T12:30:00.000Z');
+    });
+
+    it('with the switch off for this tenant, or on only for another, nothing says hold', async () => {
+      expect((await sent({}, 'off')).quietHold).toBeUndefined();
+      expect((await sent({}, 'on', 'tenant-2')).quietHold).toBeUndefined();
+    });
+
+    it('an in-app-only send carries none of it', async () => {
+      const msg = await sent({ channels: ['in_app'] });
+      expect(msg).not.toHaveProperty('timeCritical');
+      expect(msg).not.toHaveProperty('staleAfter');
+      expect(msg).not.toHaveProperty('quietHold');
+    });
   });
 
   it('refuses a send without a tenant and passes other errors through', async () => {

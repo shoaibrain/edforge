@@ -73,6 +73,8 @@ function makeService(opts: { pre: Enrollment[]; sections?: unknown[] } = { pre: 
     queryGSI: jest
       .fn<(...args: AnyArgs) => Promise<{ items: unknown[]; hasMore: boolean }>>()
       .mockImplementation(async (...args: AnyArgs) => ({ items: args[1] === 'GSI2' ? opts.sections ?? [] : opts.pre, hasMore: false })),
+    // Final result cards of an enrollment.
+    query: jest.fn<(...args: AnyArgs) => Promise<{ items: unknown[] }>>().mockResolvedValue({ items: [] }),
     getItem: jest
       .fn<(...args: AnyArgs) => Promise<Enrollment | null>>()
       .mockImplementation(async (...args: AnyArgs) => opts.pre.find((e) => e.entityKey === args[2]) ?? null),

@@ -16,6 +16,7 @@ import { queryEveryPage } from '../common/services/query-pages';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/role-assignment.entity';
 import { resolveFamilyViewerScope, type FamilyViewerScope } from '../common/utils/calendar-audience';
+import { assertMayHide } from '../common/utils/calendar-family-marks';
 import { CalendarDateKeyBuilder, type CalendarDate } from '../common/entities/calendar-date.entity';
 import { StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
 import { CalendarDateService } from '../schools/calendar-date.service';
@@ -58,6 +59,7 @@ const ADD_KINDS_BY_ROLE: Record<string, readonly CalendarAddKind[]> = {
   VicePrincipal: ['school', 'club', 'drill', 'deadline', 'staff_meeting'],
   Accountant: ['fees'],
 };
+const ALL_ADD_KINDS: readonly CalendarAddKind[] = [...new Set(Object.values(ADD_KINDS_BY_ROLE).flat())];
 const sameEvent = (a: CalendarEvent, b: CalendarEvent) =>
   a.eventType === b.eventType && (a.description ?? '').trim().toLowerCase() === (b.description ?? '').trim().toLowerCase();
 
@@ -94,7 +96,9 @@ export class CalendarEventDetailService {
       ...(dto.startTime && { startTime: dto.startTime }),
       ...(dto.endTime && { endTime: dto.endTime }),
       audience: dto.audience === 'staff' ? 'faculty' : 'all',
+      ...(dto.familiesSee === false && dto.audience !== 'staff' && { familiesSee: false }),
     };
+    await assertMayHide(context, [], [event]);
     const now = new Date().toISOString();
     const dayKey = CalendarDateKeyBuilder.calendarDate(schoolId, dto.date);
     let updated: CalendarDate | undefined;
@@ -157,6 +161,7 @@ export class CalendarEventDetailService {
       changes: [
         { field: 'event.kind', oldValue: null, newValue: dto.kind },
         { field: 'event.audience', oldValue: null, newValue: event.audience },
+        { field: 'event.familiesSee', oldValue: null, newValue: event.familiesSee ?? true },
         { field: 'event.timed', oldValue: null, newValue: !dto.isAllDay },
         { field: 'event.location', oldValue: null, newValue: dto.location ? '[present]' : null },
       ],
@@ -378,7 +383,7 @@ export class CalendarEventDetailService {
 
   /** The kinds this caller may add at the school, from their live role there. */
   private async adder(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<{ kinds: Set<CalendarAddKind>; leader: boolean }> {
-    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(ADD_KINDS_BY_ROLE.Principal), leader: true };
+    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(ALL_ADD_KINDS), leader: true };
     const roles = await this.liveRoles(client, schoolId, context);
     const kinds = new Set(roles.flatMap((r) => ADD_KINDS_BY_ROLE[r] ?? []));
     if (kinds.size === 0) {

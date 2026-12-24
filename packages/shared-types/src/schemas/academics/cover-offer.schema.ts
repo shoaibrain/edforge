@@ -7,9 +7,11 @@
  * - `GET  /academics/cover-offers?schoolId=&view=free&sectionId=&classPeriodId=` who is free (leaders)
  * - `GET  /academics/cover-offers?schoolId=[&date=]` the day's offers (leaders: all; others: made to them)
  * - `POST /academics/cover-offers` offer a period (leaders)
- * - `PATCH /academics/cover-offers/:offerId?schoolId=` `{ action: 'accept' }` (an offered teacher) or `{ action: 'withdraw' }` (leaders)
+ * - `PATCH /academics/cover-offers/:offerId?schoolId=` `{ action: 'accept' }` (an offered teacher),
+ *   `{ action: 'withdraw' }` (leaders, while open) or `{ action: 'release' }` (cancel an accepted cover until
+ *   the period ends: the tenant admin, or the leader who offered it)
  *
- * Behind `acadCoverOffers` (off by default). No message is sent to anyone.
+ * Behind `acadCoverOffers` (off by default). Only `release` sends a message: it tells the substitute.
  */
 import { z } from 'zod';
 import { dateSchema, timeSchema } from '../common';
@@ -48,7 +50,9 @@ export const createCoverOfferSchema = z.object({
 export type CreateCoverOfferDto = z.infer<typeof createCoverOfferSchema>;
 
 export const coverOfferActionSchema = z.object({
-  action: z.enum(['accept', 'withdraw']),
+  action: z.enum(['accept', 'withdraw', 'release']),
+  /** `release`: the offer's version as last read; a different one is 409 COVER_OFFER_CHANGED. */
+  version: z.number().int().min(1).optional(),
 }).strict();
 export type CoverOfferActionDto = z.infer<typeof coverOfferActionSchema>;
 
@@ -110,6 +114,10 @@ export const coverOfferResponseSchema = coverPeriodSchema.extend({
   substitute: z.object({ staffId: z.string(), name: z.string().nullable(), acceptedAt: z.string() }).nullable(),
   offeredAt: z.string(),
   withdrawnAt: z.string().nullable(),
+  /** The accepted cover that was cancelled: who had it. Null otherwise. The offer then reads `withdrawn`. */
+  released: z.object({ staffId: z.string(), name: z.string().nullable(), acceptedAt: z.string(), releasedAt: z.string() }).nullable().optional(),
+  /** `release` only: whether the message to the substitute was queued. */
+  substituteNotified: z.boolean().optional(),
   version: z.number().int().min(1),
 });
 export type CoverOfferResponseDto = z.infer<typeof coverOfferResponseSchema>;

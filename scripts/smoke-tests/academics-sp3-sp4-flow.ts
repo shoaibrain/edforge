@@ -54,6 +54,7 @@ import * as path from 'path';
 import {
   attendanceReadBackMismatches, bulkAttendanceCounts, emisSchoolCodeFor, enrollmentBody, escBody, gradingPeriodBody, leaBody, seaBody, staffBody, studentBody,
 } from './lib/academics-contracts';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -2022,6 +2023,7 @@ async function main() {
   const api = new ApiClient(BASE_URL, ID_TOKEN, logFile, LOG_LEVEL);
   const sim = new EdForgeSimulation(api);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     await sim.run();
   } finally {

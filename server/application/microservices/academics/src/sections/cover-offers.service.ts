@@ -8,11 +8,15 @@
  *   the offer from `open` to `taken` on condition it is still open and writes
  *   the substitute's dated cover link. A later accept gets 409
  *   COVER_OFFER_TAKEN. The offerer can withdraw while it is still open.
+ * - #2581: an accepted cover can be cancelled (`release`) until the period
+ *   ends, by the tenant admin or the leader who offered it. The link stops
+ *   counting, the substitute is told in the app, and the period needs cover
+ *   again. The audit trail keeps who had it and who cancelled.
  * - The cover link is valid for that date only. It shows on the timetable read
  *   as the period's cover and puts the classroom in the substitute's scope for
  *   that day (attendance, classwork). The classroom's staff is not changed.
  *
- * No message is sent. Off (404 COVER_OFFERS_DISABLED) until `acadCoverOffers` is on.
+ * No other message is sent. Off (404 COVER_OFFERS_DISABLED) until `acadCoverOffers` is on.
  */
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
@@ -20,6 +24,7 @@ import {
   TIMETABLE_PAGE_MAX,
   type CoverFreeResponseDto,
   type CoverOfferListQueryDto,
+  type CoverOfferActionDto,
   type CoverOfferListResponseDto,
   type CoverOfferResponseDto,
   type CreateCoverOfferDto,
@@ -32,6 +37,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { RequestContext } from '../common/entities/base.entity';
 import { SectionTimetableService } from './section-timetable.service';
+import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { freeForCover, signInOf, type CoverSignIn } from './cover-free';
 import { CoverKeys, decodeOfferId, encodeOfferId, toCoverOfferDto, type CoverLinkEntity, type CoverOfferEntity } from './cover-offer.entity';
 
@@ -70,6 +76,7 @@ export class CoverOffersService {
     private readonly dataScope: DataScopeService,
     private readonly timetable: SectionTimetableService,
     private readonly audit: AcademicAuditService,
+    private readonly messages: SystemMessagesService,
   ) {}
 
   /** `GET /academics/cover-offers` — the day's offers, or with `view=free` who is free in a period. */
@@ -183,14 +190,15 @@ export class CoverOffersService {
     return toCoverOfferDto(row);
   }
 
-  /** `PATCH /academics/cover-offers/:offerId` — accept (an offered teacher) or withdraw (a leader). */
-  async act(schoolId: string, offerId: string, action: 'accept' | 'withdraw', context: RequestContext): Promise<CoverOfferResponseDto> {
+  /** `PATCH /academics/cover-offers/:offerId` — accept (an offered teacher), withdraw (a leader) or release. */
+  async act(schoolId: string, offerId: string, action: CoverOfferActionDto['action'], context: RequestContext, version?: number): Promise<CoverOfferResponseDto> {
     await this.assertOn(context);
     const { date, sectionId, classPeriodId } = decodeOfferId(offerId);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const key = CoverKeys.offer(schoolId, date, sectionId, classPeriodId);
     const offer = await this.dynamoDb.getItem<CoverOfferEntity>(client, context.tenantId, key, true);
     if (!offer || offer.entityType !== 'COVER_OFFER') throw notFound();
+    if (action === 'release') return this.release(client, offer, offerId, context, version);
     return action === 'accept' ? this.accept(client, offer, offerId, context) : this.withdraw(client, offer, offerId, context);
   }
 
@@ -241,7 +249,7 @@ export class CoverOffersService {
         },
       },
       // One class per teacher per period: a second accept in the same period fails here.
-      { Put: { TableName: table, Item: link, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      { Put: { TableName: table, Item: link, ConditionExpression: 'attribute_not_exists(entityKey) OR attribute_exists(releasedAt)' } },
     ];
     try {
       await this.audit.commit(client, context, items, [{
@@ -311,6 +319,101 @@ export class CoverOffersService {
     }
     this.logger.log(`cover offer: withdrawn school=${offer.schoolId} date=${offer.date}`);
     return toCoverOfferDto({ ...offer, status: 'withdrawn', withdrawnAt: now, withdrawnBy: context.userId, updatedAt: now, updatedBy: context.userId, version: offer.version + 1 });
+  }
+
+  private async release(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    offer: CoverOfferEntity,
+    offerId: string,
+    context: RequestContext,
+    version?: number,
+  ): Promise<CoverOfferResponseDto> {
+    const admin = context.role === 'TenantAdmin';
+    if (!admin && !(offer.offeredBy === context.userId && (await this.isLeader(offer.schoolId, context)))) {
+      throw new ForbiddenException({ code: 'COVER_RELEASE_NOT_ARRANGER', message: 'Only an admin or the leader who arranged this cover can cancel it.' });
+    }
+    if (offer.status === 'open') {
+      throw new ConflictException({ code: 'COVER_OFFER_NOT_TAKEN', message: 'Nobody has accepted this offer; withdraw it instead', offer: toCoverOfferDto(offer) });
+    }
+    if (offer.status === 'withdrawn') this.assertOpen(offer);
+    const changed = (current: CoverOfferEntity) => new ConflictException({ code: 'COVER_OFFER_CHANGED', message: 'This cover changed since you opened it', offer: toCoverOfferDto(current) });
+    if (version !== undefined && version !== offer.version) throw changed(offer);
+    if (await this.periodEnded(offer, context)) {
+      throw new ConflictException({ code: 'COVER_PERIOD_ENDED', message: 'This period has ended, so the cover can no longer be cancelled', offer: toCoverOfferDto(offer) });
+    }
+    const substitute = offer.substituteStaffId!;
+    const now = new Date().toISOString();
+    const table = this.dynamoDb.getTableName();
+    try {
+      await this.audit.commit(client, context, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: offer.entityKey },
+            UpdateExpression: 'SET #status = :withdrawn, withdrawnAt = :now, withdrawnBy = :user, releasedAt = :now, releasedBy = :user, updatedAt = :now, updatedBy = :user, #version = #version + :one',
+            ConditionExpression: '#status = :taken AND #version = :v',
+            ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+            ExpressionAttributeValues: { ':withdrawn': 'withdrawn', ':taken': 'taken', ':v': offer.version, ':now': now, ':user': context.userId, ':one': 1 },
+          },
+        },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: CoverKeys.link(offer.schoolId, offer.date, substitute, offer.classPeriodId) },
+            UpdateExpression: 'SET releasedAt = :now, updatedAt = :now, updatedBy = :user',
+            ConditionExpression: 'offerId = :offer',
+            ExpressionAttributeValues: { ':offer': offerId, ':now': now, ':user': context.userId },
+          },
+        },
+      ], [{
+        schoolId: offer.schoolId,
+        action: 'COVER_RELEASED',
+        target: { type: 'cover_offer', id: offerId },
+        before: { status: offer.status, substituteStaffId: substitute, acceptedAt: offer.acceptedAt, acceptedBy: offer.acceptedBy, offeredBy: offer.offeredBy },
+        after: { status: 'withdrawn', releasedBy: context.userId, releasedAt: now },
+      }]);
+    } catch (error) {
+      if (!conditionFailed(error)) throw error;
+      const latest = await this.dynamoDb.getItem<CoverOfferEntity>(client, context.tenantId, offer.entityKey, true);
+      throw changed(latest ?? offer);
+    }
+    if (offer.acceptedBy) this.dataScope.invalidateScope(offer.acceptedBy, offer.schoolId);
+    this.logger.log(`cover offer: released school=${offer.schoolId} date=${offer.date}`);
+    const substituteNotified = await this.tellReleased(offer, offerId, substitute, context);
+    return {
+      ...toCoverOfferDto({ ...offer, status: 'withdrawn', withdrawnAt: now, withdrawnBy: context.userId, releasedAt: now, releasedBy: context.userId, updatedAt: now, updatedBy: context.userId, version: offer.version + 1 }),
+      substituteNotified,
+    };
+  }
+
+  /** Cover is for today; it can be cancelled until the period's end time in the tenant's timezone (to the end of the day without one). */
+  private async periodEnded(offer: CoverOfferEntity, context: RequestContext): Promise<boolean> {
+    const timeZone = await this.identityClient.getTenantTimezone(context);
+    const today = localIsoDate(timeZone);
+    if (offer.date !== today) return offer.date < today;
+    if (!offer.endTime) return false;
+    const time = new Intl.DateTimeFormat('en-GB', { timeZone: timeZone ?? 'UTC', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+    return time >= offer.endTime.slice(0, 5);
+  }
+
+  /** The release is done either way: a message that cannot be queued is reported, not thrown. */
+  private async tellReleased(offer: CoverOfferEntity, offerId: string, staffId: string, context: RequestContext): Promise<boolean> {
+    try {
+      const sent = await this.messages.send(context, {
+        schoolId: offer.schoolId,
+        source: 'cover.released',
+        dedupeKey: `${offerId.slice(-150)}:${offer.version}`,
+        category: 'notice',
+        recipients: [`staff:${staffId}`],
+        title: `Cover cancelled: ${offer.sectionName}`.slice(0, 120),
+        body: `You are no longer covering ${offer.sectionName}${offer.periodName ? `, ${offer.periodName}` : ''}${offer.startTime ? ` at ${offer.startTime}` : ''} today.`.slice(0, 1000),
+        channels: ['in_app', 'push'],
+      });
+      return sent.status === 'queued' || sent.status === 'duplicate';
+    } catch (error) {
+      this.logger.warn(`cover offer: substitute not told school=${offer.schoolId}: ${(error as Error)?.message}`);
+      return false;
+    }
   }
 
   private assertOpen(offer: CoverOfferEntity): void {

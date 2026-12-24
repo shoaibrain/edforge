@@ -60,6 +60,8 @@ export const ACADEMIC_FLAGS = {
   acadAbsenceQueueRoles: 'academics',
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
+  acadPushTitleOnly: 'academics',
+  acadConversationRecipients: 'academics',
   acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
   acadFirstMessageFiles: 'academics',
@@ -72,10 +74,12 @@ export const ACADEMIC_FLAGS = {
   acadVehicleDocuments: 'academics',
   acadPaperExpiryWarnings: 'academics',
   acadNotices: 'academics',
+  acadPushQuietHold: 'academics',
   acadNoticeReaders: 'academics',
   acadFormRemind: 'academics',
   acadPtm: 'academics',
   acadGuardianForms: 'academics',
+  acadTeacherNotices: 'academics',
   acadResidential: 'academics',
   acadHostelFees: 'academics',
   acadRollCall: 'academics',
@@ -94,6 +98,7 @@ export const ACADEMIC_FLAGS = {
   acadTransportRiderDays: 'academics',
   acadBusAides: 'academics',
   acadTransportPlanChanges: 'academics',
+  acadTransportPush: 'academics',
   acadQrScan: 'academics',
   acadDevices: 'academics',
   acadLibrary: 'academics',
@@ -103,11 +108,14 @@ export const ACADEMIC_FLAGS = {
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
   acadStudentListPhone: 'academics',
+  acadStudentEntrySource: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
   // Exams and classroom data lane (#2380)
   acadScoreSheets: 'academics',
+  // Families, students and class teachers read published result cards
+  acadResultsRead: 'academics',
   acadCoverOffers: 'academics',
   // Lane 4 (exams and classroom data)
   acadResultsSchedule: 'academics',
@@ -132,6 +140,7 @@ export const ACADEMIC_FLAGS = {
   acadCalendarEventDetail: 'identity',
   acadStaffNamesRead: 'identity',
   acadCalendarAddEvent: 'identity',
+  acadCalendarFamilyVisibility: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;

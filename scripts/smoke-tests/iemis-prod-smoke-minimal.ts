@@ -38,7 +38,7 @@ function check(name: string, ok: boolean, detail?: unknown) {
   }
 }
 
-async function call(method: 'GET' | 'PATCH', path: string, body?: any) {
+async function call(method: 'GET', path: string, body?: any) {
   const r = await axios({
     method,
     url: `${BASE_URL}${path}`,
