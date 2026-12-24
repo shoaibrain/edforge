@@ -648,3 +648,5 @@ export class ApprovalNudgeRequestDtoZ extends createZodDto(sharedTypes.approvalN
 export class LessonSchoolQueryDtoZ extends createZodDto(sharedTypes.lessonSchoolQuerySchema) {}
 export class CreateLessonDtoZ extends createZodDto(sharedTypes.createLessonSchema) {}
 export class UpdateLessonDtoZ extends createZodDto(sharedTypes.updateLessonSchema) {}
+export class ReorderLessonPlanDtoZ extends createZodDto(sharedTypes.reorderLessonPlanSchema) {}
+export class LessonCoverageQueryDtoZ extends createZodDto(sharedTypes.lessonCoverageQuerySchema) {}
