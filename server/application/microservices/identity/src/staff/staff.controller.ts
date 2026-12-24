@@ -36,6 +36,7 @@ import { LoginReissueService } from '../users/login-reissue.service';
 import { IdempotencyConflictError, IdempotencyService } from '../common/services/idempotency.service';
 import { staffSummary } from './staff-summary';
 import { StaffAttendanceTodayService } from './staff-attendance-today.service';
+import { LeaveService } from '../leave/leave.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { StaffRecordWrite, StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
@@ -88,6 +89,7 @@ export class StaffController {
     private readonly idempotency: IdempotencyService,
     private readonly loginReissue: LoginReissueService,
     @Optional() private readonly staffToday?: StaffAttendanceTodayService,
+    @Optional() private readonly leave?: LeaveService,
   ) {}
 
   // ============================================
@@ -227,6 +229,8 @@ export class StaffController {
    * the same population as the school's directory. Counts by employment
    * status are HR detail the directory projection leaves out (POL-03), so
    * only TenantAdmin and the school's Principal or VicePrincipal get them.
+   * `leaveWaiting` is only for those who decide staff leave, so not the
+   * VicePrincipal; it is left out when the read fails.
    */
   @Get('summary')
   @UseGuards(StaffReadGuard)
@@ -243,8 +247,18 @@ export class StaffController {
     const access = await this.access.withAccess(rows.map((r) => ({ userId: r.staff.userId })), context);
     const summary = staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, assignment: r.assignment, accessStatus: access[i].accessStatus })));
     const onStaff = Object.values(summary.byAccessStatus).reduce((n, c) => n + c, 0);
-    const today = await this.staffToday?.forSchool(query.schoolId, onStaff, context).catch(() => undefined);
-    return today ? { ...summary, ...today } : summary;
+    const [today, leaveWaiting] = await Promise.all([
+      this.staffToday?.forSchool(query.schoolId, onStaff, context).catch(() => undefined),
+      this.leaveWaiting(query.schoolId, context).catch(() => undefined),
+    ]);
+    return { ...summary, ...today, ...(leaveWaiting === undefined ? {} : { leaveWaiting }) };
+  }
+
+  /** The same people StaffWriteScopeGuard lets approve or reject a school's leave. */
+  private async leaveWaiting(schoolId: string, context: RequestContext): Promise<number | undefined> {
+    if (!this.leave) return undefined;
+    if (context.globalRole !== 'TenantAdmin' && !(await this.staffReadScope.principalSchools(context)).has(schoolId)) return undefined;
+    return this.leave.schoolLeaveWaiting(schoolId, context);
   }
 
   @Get('by-email')
