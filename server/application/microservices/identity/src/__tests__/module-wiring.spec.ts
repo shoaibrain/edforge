@@ -83,6 +83,7 @@ import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
 import { PeopleAuditReader } from '../roles/people-audit.reader';
 import { RolesModule } from '../roles/roles.module';
 import { ReviewAccessService } from '../roles/review-access.service';
+import { AccessChoicesService } from '../roles/access-choices.service';
 import { ProfilePhotosModule } from '../profile-photos/profile-photos.module';
 import { ProfilePhotoService } from '../profile-photos/profile-photo.service';
 import { StaffPhotoReadGuard } from '../profile-photos/staff-photo-read.guard';
@@ -472,6 +473,12 @@ describe('Module wiring contract — DI graph completeness', () => {
   });
 
   describe('Review access wiring (#2395)', () => {
+    it('RolesModule.providers contains AccessChoicesService + StaffReadScopeService', () => {
+      const providers = getModuleProviders(RolesModule);
+      expect(providers).toContain(AccessChoicesService);
+      expect(providers).toContain(StaffReadScopeService);
+    });
+
     it('RolesModule.providers contains ReviewAccessService + DynamoDBClientService', () => {
       const providers = getModuleProviders(RolesModule);
       expect(providers).toContain(ReviewAccessService);
