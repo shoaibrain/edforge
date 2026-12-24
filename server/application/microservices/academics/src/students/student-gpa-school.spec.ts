@@ -2,6 +2,7 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { StudentsController } from './students.controller';
 import { GpaCalculatorService } from '../grades/gpa-calculator.service';
 import { GradesService } from '../grades/grades.service';
+import { encodeKey } from '@app/common-utils';
 
 const tenant = { tenantId: 't', jwtToken: 'j' } as any;
 const req = { user: { sub: 'u', email: 'x@example.com', 'custom:userRole': 'Parent' }, headers: {} } as any;
@@ -76,5 +77,42 @@ describe('GradesService.canReadStudentGrades', () => {
   it('follows the student scope at the named school', async () => {
     await expect(svc(false).canReadStudentGrades('s', ctx('Parent'), 'school-a')).resolves.toBe(false);
     await expect(svc(true).canReadStudentGrades('s', ctx('Parent'), 'school-a')).resolves.toBe(true);
+  });
+});
+
+describe('GpaCalculatorService reads every page of grades', () => {
+  it('counts a grade on the second page', async () => {
+    const row = (courseId: string, gpaPoints: number) => ({
+      studentId: 's-1', schoolId: 'school-a', courseId, termId: 'q1', academicYearId: 'ay-1', isFinal: true, gpaPoints, credits: 1, tenantId: 't',
+    });
+    const queryGSI = jest.fn()
+      .mockResolvedValueOnce({ items: [row('c-1', 4)], hasMore: true, lastEvaluatedKey: encodeKey({ entityKey: 'GRADE#k1' }) } as never)
+      .mockResolvedValueOnce({ items: [row('c-2', 2)], hasMore: false } as never);
+    const dyn = {
+      getClient: jest.fn(async () => ({})),
+      queryGSI,
+      batchGetItems: jest.fn(async () => [{ courseId: 'c-1', credits: 1 }, { courseId: 'c-2', credits: 1 }]),
+    } as any;
+    const out = await new GpaCalculatorService(dyn, { getDefaultPolicyEntity: jest.fn(async () => null) } as any)
+      .calculateGpa('s-1', 'ay-1', { userId: 'u', tenantId: 't', email: 'x@example.com', role: 'Principal', jwtToken: 'j' } as any, 'school-a');
+    expect(queryGSI).toHaveBeenCalledTimes(2);
+    expect(out.cumulativeGpa).toBe(3);
+  });
+});
+
+describe('GpaCalculatorService counts published grades only', () => {
+  it('leaves out a draft grade, which is not final until it is published', async () => {
+    const row = (courseId: string, gpaPoints: number, isFinal: boolean) => ({
+      studentId: 's-1', schoolId: 'school-a', courseId, termId: 'q1', academicYearId: 'ay-1', isFinal, gpaPoints, credits: 1, tenantId: 't',
+    });
+    const dyn = {
+      getClient: jest.fn(async () => ({})),
+      queryGSI: jest.fn(async () => ({ items: [row('c-1', 4, true), row('c-2', 0, false)], hasMore: false })),
+      batchGetItems: jest.fn(async () => [{ courseId: 'c-1', credits: 1 }, { courseId: 'c-2', credits: 1 }]),
+    } as any;
+    const out = await new GpaCalculatorService(dyn, { getDefaultPolicyEntity: jest.fn(async () => null) } as any)
+      .calculateGpa('s-1', 'ay-1', { userId: 'u', tenantId: 't', email: 'x@example.com', role: 'Parent', jwtToken: 'j' } as any, 'school-a');
+    expect(out.cumulativeGpa).toBe(4);
+    expect(out.totalCredits).toBe(1);
   });
 });

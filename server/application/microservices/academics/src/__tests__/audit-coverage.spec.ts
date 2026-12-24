@@ -79,6 +79,7 @@ const covered: Covered[] = [
   { controller: EnrollmentController, handler: 'markNoShow', service: EnrollmentService, method: 'markNoShow', file: 'enrollment/enrollment.service.ts', actions: ['STUDENT_NO_SHOW'] },
   { controller: AdmissionsController, handler: 'admit', service: AdmissionsService, method: 'admit', file: 'students/admissions.service.ts', actions: [] },
   { controller: StudentsController, handler: 'mergeStudents', service: StudentMergeService, method: 'merge', file: 'students/student-merge.service.ts', actions: ['STUDENT_MERGED'] },
+  { controller: StudentsController, handler: 'dismissDuplicate', service: StudentsService, method: 'dismissDuplicate', file: 'students/students.service.ts', actions: ['STUDENT_DUPLICATE_DISMISSED'] },
   { controller: StudentsController, handler: 'setTestRecord', service: StudentsService, method: 'setTestRecord', file: 'students/students.service.ts', actions: ['STUDENT_TEST_RECORD_MARKED'] },
   // grading policy changes
   { controller: GradingPolicyController, handler: 'createGradingPolicy', service: GradingPolicyService, method: 'createGradingPolicy', file: 'grades/grading-policy.service.ts', actions: ['GRADING_POLICY_CREATED'] },

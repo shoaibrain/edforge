@@ -9,6 +9,8 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import { discountRuleEntityToDto } from '../common/mappers/discount-rule.mapper';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import type { DiscountRule, CreateDiscountRuleDto, UpdateDiscountRuleDto } from '@aibrains/shared-types';
+import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
+import { discountChangeRaises } from './discount-change';
 
 /**
  * Invoice generation applies `sibling` rules (by family size) and named-student
@@ -73,12 +75,14 @@ export class DiscountRulesService {
     schoolId: string,
     dto: CreateDiscountRuleDto,
     context: RequestContext,
+    options: { discountRuleId?: string } = {},
   ): Promise<DiscountRule> {
+    if (await moneyRulesOn(context)) await actDirectly(this.identityClient, schoolId, context, 'discount_rule');
     assertConditionSupported(dto.condition);
     await this.assertStudentsInSchool(schoolId, dto.condition, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    const entity = createDiscountRuleEntity(context.tenantId, schoolId, dto, context.userId);
+    const entity = createDiscountRuleEntity(context.tenantId, schoolId, dto, context.userId, options.discountRuleId);
 
     await this.dynamoDBClient.putItemWithAudit(
       client,
@@ -90,6 +94,7 @@ export class DiscountRulesService {
         schoolId,
         after: { type: entity.type, value: entity.value, isActive: entity.isActive },
       }, context),
+      'attribute_not_exists(entityKey)',
     );
 
     this.logger.log(
@@ -193,6 +198,9 @@ export class DiscountRulesService {
     );
     if (!existing) {
       throw new NotFoundException(`Discount rule ${discountRuleId} not found`);
+    }
+    if (discountChangeRaises(existing, dto) && (await moneyRulesOn(context))) {
+      await actDirectly(this.identityClient, schoolId, context, 'discount_rule');
     }
 
     const updateFields = Object.entries(dto).filter(([, v]) => v !== undefined);

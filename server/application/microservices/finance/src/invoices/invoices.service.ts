@@ -1,4 +1,5 @@
 import { bsToGregorian, csvCell } from '@aibrains/shared-types';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
@@ -102,6 +103,7 @@ import type {
   InvoicesDueResponse,
 } from '@aibrains/shared-types';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { addDays } from '../common/utils/school-days';
@@ -1306,7 +1308,7 @@ export class InvoicesService {
     overrideReason?: string,
   ): Promise<AgreementDecision> {
     const none: AgreementDecision = { plan: null, bypass: null, alreadyPriced: null };
-    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return none;
+    if (!(await financeSwitchOn('finAgreements', context.tenantId))) return none;
     // Spec-harness tolerance only (see constructor note) — Nest DI always
     // wires the resolver in production.
     if (!this.agreementResolver) return none;
@@ -3302,7 +3304,7 @@ export class InvoicesService {
     studentId: string,
     context: RequestContext,
   ): Promise<{ agreementId: string; coveredFeeTypes: Set<string> } | null> {
-    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false' || !this.agreementResolver) return null;
+    if (!this.agreementResolver || !(await financeSwitchOn('finAgreements', context.tenantId))) return null;
     try {
       const resolved = await this.agreementResolver.getActiveAgreementForStudent(
         studentId,
@@ -4691,6 +4693,9 @@ export class InvoicesService {
           params: { amountPaid: existing.amountPaid },
         });
       }
+      if (dto.status === 'cancelled' && existing.status !== 'draft' && (await moneyRulesOn(context))) {
+        await actDirectly(this.identityClient, schoolId, context, 'invoice_void');
+      }
       if (dto.status === 'written_off') {
         await assertConcessionApprover(this.identityClient, schoolId, context, 'write_off');
       }
@@ -5558,7 +5563,7 @@ export class InvoicesService {
     dto: CreateChargeAdjustmentDto,
     context: RequestContext,
   ): Promise<Invoice> {
-    if (process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+    if (!(await financeSwitchOn('finChargeAdjustments', context.tenantId))) {
       throw new NotFoundException({
         code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
         message: 'Charge adjustments are not enabled.',
@@ -6469,7 +6474,7 @@ export class InvoicesService {
     applicableByStudent: Map<string, string[]>,
     context: RequestContext,
   ): Promise<PreviewBillingSource[] | undefined> {
-    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return undefined;
+    if (!(await financeSwitchOn('finAgreements', context.tenantId))) return undefined;
     if (!this.agreementResolver) return undefined;
 
     try {

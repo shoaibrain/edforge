@@ -313,8 +313,8 @@ describe('studentEntityToDto — Sprint A.21 Nepal address round-trip', () => {
  */
 describe('createStudentDtoToEntity — D0a.4 descriptor pass-through', () => {
   const BASE: CreateStudentDto = {
-    firstName: 'Roshani',
-    lastName: 'Khatun',
+    firstName: 'Mira',
+    lastName: 'Lamsal',
     dateOfBirth: '2015-06-27',
     gender: 'female',
     schoolId: '02331d8d-0102-4e06-a721-9928d971c0c2',
@@ -482,7 +482,7 @@ describe('createStudentDtoToEntity — Nepal address fields reach the entity', (
     zipCode: '',
     country: 'NPL',
     wardNumber: '9',
-    municipality: 'Kshireshwarnath',
+    municipality: 'Ramnagar',
     district: 'Dhanusha',
     province: 'Madhesh',
   };
@@ -496,7 +496,7 @@ describe('createStudentDtoToEntity — Nepal address fields reach the entity', (
 
     expect(entity.address).toMatchObject({
       wardNumber: '9',
-      municipality: 'Kshireshwarnath',
+      municipality: 'Ramnagar',
       district: 'Dhanusha',
       province: 'Madhesh',
     });
@@ -517,14 +517,14 @@ describe('createStudentDtoToEntity — Nepal address fields reach the entity', (
   });
 
   it('survives a street-less Nepali address, which is the common shape', () => {
-    // The pilot's own IEMIS data looks like "Kshireshwarnath-9, Dhanusha" —
+    // The pilot's own IEMIS data looks like "Ramnagar-9, Dhanusha" —
     // ward and municipality, no street. Whether the API should accept that at
     // all is a separate question; if it does, the fields must land.
     const entity = createStudentDtoToEntity(
       withAddress({ ...nepaliAddress, street1: undefined }),
     );
 
-    expect(entity.address?.municipality).toBe('Kshireshwarnath');
+    expect(entity.address?.municipality).toBe('Ramnagar');
     expect(entity.address?.wardNumber).toBe('9');
   });
 

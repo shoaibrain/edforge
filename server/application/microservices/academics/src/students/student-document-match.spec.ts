@@ -14,7 +14,7 @@ const student = (n: number, studentNumber: string, extra: Record<string, unknown
   ({ entityType: 'STUDENT', studentId: id(n), studentNumber, firstName: 'Asha', lastName: `S${n}`, isActive: true, ...extra });
 const STUDENTS = [
   student(1, 'SEBS-2026-00001'),
-  student(2, 'ADM1234', { emisStudentId: '1708400128000841' }),
+  student(2, 'ADM1234', { emisStudentId: '1708400129999001' }),
   student(3, 'DUP-1'),
   student(4, 'DUP-1'),
   student(5, 'GONE-1', { mergedIntoStudentId: id(1) }),
@@ -71,7 +71,7 @@ describe('StudentDocumentMatchService', () => {
     const out = await svc.match(SCHOOL, files(
       'SEBS-2026-00001_TC.pdf',
       'adm1234_birth.pdf',
-      '1708400128000841_photo.jpg',
+      '1708400129999001_photo.jpg',
       'ADM1234.pdf',
       'ADM1234_TC_PHOTO.pdf',
       'DUP-1_TC.pdf',

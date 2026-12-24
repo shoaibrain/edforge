@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, HttpCode, Logger, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import {
   addSchoolDocumentSchema,
   addStaffDocumentSchema,
+  addVehicleDocumentSchema,
   type AddRecordDocumentResponseDto,
   type ExpiringDocumentsResponseDto,
   type RecordDocumentListDto,
@@ -13,7 +14,7 @@ import {
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StrictBody } from '../common/dto/strict-body';
 import {
-  AddSchoolDocumentDtoZ, AddStaffDocumentDtoZ, ExpiringDocumentsQueryDtoZ, RecordDocumentQueryDtoZ,
+  AddSchoolDocumentDtoZ, AddStaffDocumentDtoZ, AddVehicleDocumentDtoZ, ExpiringDocumentsQueryDtoZ, RecordDocumentQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
 import { RecordDocumentsService } from './record-documents.service';
@@ -137,6 +138,70 @@ export class SchoolDocumentsController {
   async remove(@Param('documentId') documentId: string, @Query() q: RecordDocumentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<void> {
     this.logger.log(`DELETE /academics/school-documents/${documentId} — schoolId=${q.schoolId}`);
     await this.documents.remove(q.schoolId, { ownerType: 'school', ownerId: q.schoolId }, documentId, contextOf(tenant, req));
+  }
+}
+
+/**
+ * A transport vehicle's papers. Every route needs `transport:manage`, the
+ * permission that already keeps vehicles; the catalog then allows
+ * TenantAdmin, Principal and VicePrincipal.
+ */
+@Controller('academics/transport/vehicles/:vehicleId/documents')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class VehicleDocumentsController {
+  private readonly logger = new Logger(VehicleDocumentsController.name);
+
+  constructor(private readonly documents: RecordDocumentsService) {}
+
+  /** GET /academics/transport/vehicles/:vehicleId/documents?schoolId= */
+  @Get()
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  async list(@Param('vehicleId', ParseUUIDPipe) vehicleId: string, @Query() q: RecordDocumentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<RecordDocumentListDto> {
+    return this.documents.list(q.schoolId, { ownerType: 'vehicle', ownerId: vehicleId }, contextOf(tenant, req));
+  }
+
+  /** POST /academics/transport/vehicles/:vehicleId/documents?schoolId= */
+  @Post()
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  @StrictBody(addVehicleDocumentSchema, 'transport.vehicle.documents.add')
+  async add(
+    @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
+    @Query() q: RecordDocumentQueryDtoZ,
+    @Body() dto: AddVehicleDocumentDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AddRecordDocumentResponseDto> {
+    this.logger.log(`POST /academics/transport/vehicles/${vehicleId}/documents — schoolId=${q.schoolId} type=${dto.documentType}`);
+    return this.documents.add(q.schoolId, { ownerType: 'vehicle', ownerId: vehicleId }, dto, contextOf(tenant, req));
+  }
+
+  /** POST /academics/transport/vehicles/:vehicleId/documents/:documentId/complete?schoolId= */
+  @Post(':documentId/complete')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  async complete(
+    @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: RecordDocumentQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<RecordDocumentResponseDto> {
+    return this.documents.complete(q.schoolId, { ownerType: 'vehicle', ownerId: vehicleId }, documentId, contextOf(tenant, req));
+  }
+
+  /** DELETE /academics/transport/vehicles/:vehicleId/documents/:documentId?schoolId= */
+  @Delete(':documentId')
+  @HttpCode(204)
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  async remove(
+    @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: RecordDocumentQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<void> {
+    this.logger.log(`DELETE /academics/transport/vehicles/${vehicleId}/documents/${documentId} — schoolId=${q.schoolId}`);
+    await this.documents.remove(q.schoolId, { ownerType: 'vehicle', ownerId: vehicleId }, documentId, contextOf(tenant, req));
   }
 }
 
