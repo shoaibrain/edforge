@@ -15,10 +15,10 @@
  *   - the per-tenant runtime switches: the tenant id is added to the
  *     `acadAllOn@tenants` key of the academics and identity parameters (each
  *     service applies it only while the tenant's tag reads internal-*, and
- *     never to NEVER_ALL_ON). School search is read without that list, so they
- *     also get the tenant's `acadSchoolSearch` key. Finance cannot read tags, so its parameter gets
- *     the tenant's own `<flag>@tenant:<id>` keys instead. Nothing else in a
- *     parameter changes, and a tenant key already set is kept.
+ *     never to NEVER_ALL_ON). The switches in OWN_KEY_SWITCHES get the
+ *     tenant's own `<flag>@tenant:<id>` key too. Finance cannot read tags, so
+ *     its parameter gets only those tenant keys. Nothing else in a parameter
+ *     changes, and a tenant key already set is kept.
  * Not covered, because they are environment-wide and would reach every
  * tenant: the global core flags and the finance `*_ENABLED` environment
  * variables. The summary names none of them.
@@ -51,8 +51,18 @@ import { ACADEMIC_FLAGS, NEVER_ALL_ON, TEST_TENANTS_ALL_ON_KEY, listedAllOn } fr
 export class Refusal extends Error {}
 
 /** finance-flags.ts FINANCE_FLAGS (that file needs the service's path aliases; the spec pins the two equal). */
-export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons', 'finBilledTwiceDecisions', 'finDraftDuplicates'] as const;
-// Not set here: finRemindSend sends fee reminders to families, so it is turned on by hand.
+export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons', 'finBilledTwiceDecisions', 'finDraftDuplicates', 'finRemindSend'] as const;
+
+/**
+ * Switches the all-on list does not answer: school search is read without it,
+ * and the rest are in NEVER_ALL_ON. On a test tenant none of them reaches
+ * anyone by itself: no SMS provider exists, pushes go to the test sink, and a
+ * fee reminder leaves only when a person sends one.
+ */
+export const OWN_KEY_SWITCHES: Readonly<Record<string, readonly string[]>> = {
+  academics: ['acadSchoolSearch', 'acadSmsWallet', 'acadResidenceRoomRules', 'acadTransportTripEvents', 'acadTransportPlanChanges', 'acadIncidents'],
+  identity: ['acadSchoolSearch'],
+};
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;
 const SSM_STANDARD_LIMIT = 4096;
@@ -174,7 +184,7 @@ interface Planned {
 }
 
 function planValue(name: string, service: string, raw: string, tenantId: string, replace: boolean, limit: number): Planned {
-  const next = service === 'finance' ? setFinanceKeys(raw, tenantId) : withSearchKey(raw, listTenant(raw, tenantId), tenantId);
+  const next = service === 'finance' ? setFinanceKeys(raw, tenantId) : withOwnKeys(raw, listTenant(raw, tenantId), service, tenantId);
   if (!next || bytes(next) <= limit) return { value: next, removed: 0 };
 
   const covered = service === 'finance' ? [] : coveredTenantKeys(next, service, tenantId);
@@ -189,11 +199,11 @@ function planValue(name: string, service: string, raw: string, tenantId: string,
   throw new Refusal(`Refusing: ${name} is ${bytes(raw)} bytes and would become ${bytes(next)}, past the ${limit} byte limit; ${way}`);
 }
 
-/** Search is read from each service's own key, never from the all-on list, so the tenant gets one. A key already set is kept. */
-function withSearchKey(raw: string, listed: string | undefined, tenantId: string): string | undefined {
+/** The list's value (or `raw` when already listed) with the service's own-key switches on. A key already set is kept. */
+function withOwnKeys(raw: string, listed: string | undefined, service: string, tenantId: string): string | undefined {
   const flags = parseFlags(listed ?? raw);
-  const key = `acadSchoolSearch@tenant:${tenantId}`;
-  return flags[key] === undefined ? JSON.stringify({ ...flags, [key]: 'on' }) : listed;
+  const unset = (OWN_KEY_SWITCHES[service] ?? []).map((k) => `${k}@tenant:${tenantId}`).filter((k) => flags[k] === undefined);
+  return unset.length ? JSON.stringify({ ...flags, ...Object.fromEntries(unset.map((k) => [k, 'on'])) }) : listed;
 }
 
 /**

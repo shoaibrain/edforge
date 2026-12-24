@@ -2,7 +2,7 @@ import { FEATURE_FLAG_KEYS, schoolFeaturesSchema } from '@aibrains/shared-types'
 import { ACADEMIC_FLAGS, NEVER_ALL_ON, TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { FINANCE_TENANT_FLAGS, READ_WITHOUT_LIST, Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, coveredTenantKeys, offForTenant, parseArgs, run, switchesOff, withFinanceTenantKeysOn, withTenantAllOn } from './test-switches';
+import { FINANCE_TENANT_FLAGS, OWN_KEY_SWITCHES, READ_WITHOUT_LIST, Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, coveredTenantKeys, offForTenant, parseArgs, run, switchesOff, withFinanceTenantKeysOn, withTenantAllOn } from './test-switches';
 
 const T = '11111111-aaaa-4aaa-8aaa-111111111111';
 const OTHER = '22222222-bbbb-4bbb-8bbb-222222222222';
@@ -73,10 +73,10 @@ describe('test-switches: the runtime-flag parameter edit', () => {
 });
 
 describe('test-switches: the finance parameter gets tenant keys, not the list', () => {
-  it('names every finance service flag except the one that sends to families', () => {
+  it('names every finance service flag', () => {
     const src = readFileSync(resolve(__dirname, '../../server/application/microservices/finance/src/common/flags/finance-flags.ts'), 'utf8');
     const declared = /FINANCE_FLAGS = \[([^\]]*)\]/.exec(src)?.[1].match(/'([^']+)'/g)?.map((q) => q.slice(1, -1));
-    expect(declared?.filter((k) => k !== 'finRemindSend')).toEqual([...FINANCE_TENANT_FLAGS]);
+    expect(declared).toEqual([...FINANCE_TENANT_FLAGS]);
   });
 
   it('sets each finance flag on for the tenant, keeps a key already set, and keeps every other key', () => {
@@ -189,10 +189,11 @@ describe('test-switches: a parameter at the 4 KB limit', () => {
     const before = JSON.parse(full);
     const gone = coveredTenantKeys(full, 'academics', T);
     expect(gone.length).toBeGreaterThan(20);
-    expect(next).toEqual({ ...Object.fromEntries(Object.entries(before).filter(([k]) => !gone.includes(k))), [TEST_TENANTS_ALL_ON_KEY]: T });
+    expect(next).toEqual({ ...ownKeys('academics'), ...Object.fromEntries(Object.entries(before).filter(([k]) => !gone.includes(k))), [TEST_TENANTS_ALL_ON_KEY]: T });
     expect(next).toMatchObject(kept);
   });
 
+  const ownKeys = (service: string) => Object.fromEntries(OWN_KEY_SWITCHES[service].map((k) => [`${k}@tenant:${T}`, 'on']));
   const advanced = JSON.stringify({ filler: 'x'.repeat(5300) });
 
   it('writes an Advanced parameter past 4 KB and keeps its tier, removing nothing', async () => {
@@ -201,7 +202,7 @@ describe('test-switches: a parameter at the 4 KB limit', () => {
     expect(await run(['--execute', '--confirm-name', 'Test School'], env, s as never)).toBe(0);
     const put = s.puts.find((p) => p.Name.endsWith('/academics'))!;
     expect(put.Tier).toBe('Advanced');
-    expect(JSON.parse(put.Value)).toEqual({ ...JSON.parse(advanced), [TEST_TENANTS_ALL_ON_KEY]: T, [`acadSchoolSearch@tenant:${T}`]: 'on' });
+    expect(JSON.parse(put.Value)).toEqual({ ...JSON.parse(advanced), [TEST_TENANTS_ALL_ON_KEY]: T, ...ownKeys('academics') });
   });
 
   it('refuses past 8 KB on Advanced and past 4 KB on Standard, and never asks for a higher tier', async () => {
@@ -214,6 +215,15 @@ describe('test-switches: a parameter at the 4 KB limit', () => {
     expect(await run(['--execute', '--confirm-name', 'Test School'], env, standard as never)).toBe(2);
     expect(error.mock.calls[1][0]).toContain('past the 4096 byte limit');
     expect([...big.puts, ...standard.puts]).toEqual([]);
+  });
+
+  it('every own-key switch is one the all-on list does not answer, in the service that reads it', () => {
+    for (const [service, keys] of Object.entries(OWN_KEY_SWITCHES)) {
+      for (const key of keys) {
+        expect(NEVER_ALL_ON.has(key) || READ_WITHOUT_LIST.has(key)).toBe(true);
+        if (key !== 'acadSchoolSearch') expect((ACADEMIC_FLAGS as Record<string, string>)[key]).toBe(service);
+      }
+    }
   });
 
   it('names the switches that are off for the tenant today', () => {
