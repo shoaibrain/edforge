@@ -653,6 +653,7 @@ export class RefundsService {
       // the payment's claim are one transaction; a retry posts once because the
       // key is fixed.
       const shortfall = subMoney(existing.amount, refunded);
+      if (tiedOnly) this.assertNotAlreadyPaid(payment, existing, alreadyClosed, madeFor!);
       const done = this.transition(context, schoolId, existing, 'completed', { processedAt: new Date().toISOString() });
       const after = await this.paymentsService.refund(
         schoolId,
@@ -724,6 +725,33 @@ export class RefundsService {
     this.logCompleted(context, schoolId, existing);
 
     return result;
+  }
+
+  /**
+   * #655 — a refund made since the request was raised that names no request and
+   * that no closed request claimed may be this request's money already returned
+   * (made before refunds named one, or by hand). Paying again cannot be undone,
+   * so completing stops here.
+   */
+  private assertNotAlreadyPaid(
+    payment: PaymentEntity,
+    request: RefundRequestEntity,
+    alreadyClosed: number,
+    madeFor: (r: { id: string; refundRequestId?: string }) => boolean,
+  ): void {
+    const done = (payment.refunds ?? []).filter(r => r.status === 'completed');
+    const unclaimed = subMoney(subMoney(sumMoney(done, r => r.amount), alreadyClosed), sumMoney(done.filter(madeFor), r => r.amount));
+    const since = sumMoney(
+      done.filter(r => !r.refundRequestId && !madeFor(r) && r.createdAt >= request.requestedAt),
+      r => r.amount,
+    );
+    const untied = cmpMoney(since, unclaimed) < 0 ? since : unclaimed;
+    if (cmpMoney(untied, 0) <= 0) return;
+    throw new ConflictException({
+      code: FinanceErrors.REFUND_REQUEST_UNTIED_REFUND,
+      message: `${untied} was refunded on this payment after the request was raised, and not for it. Completing would return the money twice.`,
+      params: { refundRequestId: request.refundId, untied },
+    });
   }
 
   private logCompleted(context: RequestContext, schoolId: string, request: RefundRequestEntity): void {

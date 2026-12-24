@@ -234,6 +234,8 @@ export const FinanceErrors = {
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
   /** #655 — a direct refund is refused while a refund request is open on the payment. */
   REFUND_REQUEST_OPEN: 'REFUND_REQUEST_OPEN',
+  /** #655 — completing would pay again: a refund after the request was raised names no request. */
+  REFUND_REQUEST_UNTIED_REFUND: 'REFUND_REQUEST_UNTIED_REFUND',
   // #2363 — one bill on a refund request asks more than that bill can still give back.
   REFUND_REQUEST_BILL_EXCEEDS: 'REFUND_REQUEST_BILL_EXCEEDS',
   // #2363 — a refund request names one bill (invoiceId + amount) or several (bills + returnMethod), never a mix.

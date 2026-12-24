@@ -146,17 +146,39 @@ describe('a refund is tied to its refund request (#655)', () => {
     const items = tx(dynamoDBClient);
     expect(paymentUpdate(items).ExpressionAttributeValues[':refunds'][0]).toMatchObject({ amount: 1000, refundRequestId: 'refund-1' });
     expect(paymentUpdate(items).ExpressionAttributeValues[':closed']).toBe(100000);
+    expect(paymentUpdate(items).ConditionExpression).toContain('attribute_not_exists(refundRequestsClosedPaisa)');
     expect(requestUpdate(items).ExpressionAttributeValues[':newStatus']).toBe('completed');
     expect(result).toMatchObject({ id: 'refund-1', status: 'completed' });
   });
 
-  it('a refund made for something else does not close the request', async () => {
+  it('a later close is conditioned on the count it read', async () => {
     rules(true);
-    const { refunds, dynamoDBClient } = makeService(payment({ refunds: [handRefund], status: 'partially_refunded' }));
+    const { refunds, dynamoDBClient } = makeService(payment({ refundRequestsClosedPaisa: 50000, refunds: [{ ...handRefund, amount: 500, refundRequestId: 'refund-0' }], status: 'partially_refunded' }));
+    await refunds.complete(SCHOOL, 'refund-1', ctx);
+    const update = paymentUpdate(tx(dynamoDBClient));
+    expect(update.ConditionExpression).toContain('refundRequestsClosedPaisa = :before');
+    expect(update.ExpressionAttributeValues).toMatchObject({ ':before': 50000, ':closed': 150000 });
+  });
+
+  it('a refund made before the request was raised does not close it', async () => {
+    rules(true);
+    const earlier = { ...handRefund, createdAt: '2026-11-01T00:00:00Z' };
+    const { refunds, dynamoDBClient } = makeService(payment({ refunds: [earlier], status: 'partially_refunded' }));
     await refunds.complete(SCHOOL, 'refund-1', ctx);
     const written = paymentUpdate(tx(dynamoDBClient)).ExpressionAttributeValues[':refunds'];
     expect(written).toHaveLength(2);
     expect(written[1]).toMatchObject({ refundRequestId: 'refund-1' });
+  });
+
+  it.each([1000, 600])('refuses rather than pay twice when %d was refunded by hand after the request was raised and no record ties it', async (amount) => {
+    rules(true);
+    const { refunds, dynamoDBClient } = makeService(payment({ refunds: [{ ...handRefund, amount }], status: 'partially_refunded' }));
+    await expect(refunds.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
+      status: 409,
+      response: { code: FinanceErrors.REFUND_REQUEST_UNTIED_REFUND, params: { untied: amount } },
+    });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('a refund that completing already made before it carried the id is not made again', async () => {
