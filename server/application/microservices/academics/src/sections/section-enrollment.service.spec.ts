@@ -177,6 +177,29 @@ describe('SectionEnrollmentService', () => {
       expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
 
+    describe('with a start date', () => {
+      const identity = {
+        getTenantTimezone: jest.fn().mockResolvedValue('UTC'),
+        getAcademicYear: jest.fn().mockResolvedValue({ startDate: '2025-04-01', endDate: '2026-03-31' }),
+      };
+      const enroll = () => service.enrollStudent('section-001', 'school-001', 'student-001', mockContext, '2025-05-01');
+      beforeEach(() => { (service as unknown as { identityClient: unknown }).identityClient = identity; });
+
+      it('stores it on the association', async () => {
+        await enroll();
+        const writes = mockDynamoDBClient.transactWrite.mock.calls[0].flatMap((a: unknown) => (Array.isArray(a) ? a : []));
+        expect(writes).toContainEqual(expect.objectContaining({
+          Put: expect.objectContaining({ Item: expect.objectContaining({ entityType: 'SEC_ENROLL', beginDate: '2025-05-01' }) }),
+        }));
+      });
+
+      it('refuses a day the student was already in this classroom', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValueOnce(makeMockEnrollment({ isActive: false, endDate: '2025-05-01' }));
+        await expect(enroll()).rejects.toMatchObject({ response: { code: 'SECTION_BEGIN_DATE_INVALID', meta: { endDate: '2025-05-01' } } });
+        expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      });
+    });
+
     describe('roster checks (ACAD-3.B01, acadEnrollRosterChecks)', () => {
       const other = (o: object) => ({ ...makeMockSection(), sectionId: 'section-002', sectionNumber: '002', ...o });
       const chain = (others: object[]) => {
@@ -899,4 +922,38 @@ describe('SectionEnrollmentService', () => {
       ]);
     });
   });
+
+  describe('correctBeginDate', () => {
+    const identity = {
+      getTenantTimezone: jest.fn().mockResolvedValue('UTC'),
+      getAcademicYear: jest.fn().mockResolvedValue({ startDate: '2024-04-01', endDate: '2025-03-31' }),
+    };
+    const correct = () => service.correctBeginDate('section-001', 'school-001', 'student-001', '2025-02-01', mockContext);
+    const attendance = (items: object[]) => mockDynamoDBClient.queryGSI.mockImplementation(async (_c, _i, _pk, prefix: string) => ({
+      items: prefix.startsWith('SEC_ATTEND') ? items : [], hasMore: false,
+    }));
+
+    beforeEach(() => {
+      (service as unknown as { identityClient: unknown }).identityClient = identity;
+      mockDynamoDBClient.getItem.mockReset();
+      mockDynamoDBClient.getItem
+        .mockResolvedValueOnce(makeMockSection())
+        .mockResolvedValueOnce(makeMockEnrollment())
+        .mockResolvedValueOnce({ entryDate: '2024-04-01' });
+    });
+    afterEach(() => { mockDynamoDBClient.queryGSI.mockReset(); });
+
+    it('writes the new day', async () => {
+      attendance([]);
+      await expect(correct()).resolves.toMatchObject({ beginDate: '2025-02-01' });
+      expect(JSON.stringify(mockDynamoDBClient.transactWrite.mock.calls[0])).toContain('":begin":"2025-02-01"');
+    });
+
+    it('refuses, and writes nothing, when attendance exists before the new day', async () => {
+      attendance([{ sectionId: 'section-001', date: '2025-01-20' }]);
+      await expect(correct()).rejects.toMatchObject({ response: { code: 'SECTION_BEGIN_DATE_HAS_RECORDS' } });
+      expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+  });
+
 });
