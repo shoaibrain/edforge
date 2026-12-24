@@ -148,9 +148,9 @@ describe('controller', () => {
     await expect(c.checkDuplicateDetailed({ ...body, guardianPhones: 'x' as never }, tenant as never, { headers: {} } as never)).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('GET duplicate-candidates requires students:create: TenantAdmin and Principal only', async () => {
+  it('GET duplicate-candidates requires students:edit: TenantAdmin, Principal and VicePrincipal only', async () => {
     const h = createAccessHarness({ service: 'academics' });
     const out = await roleTable(h, { controller: StudentsController, handler: StudentsController.prototype.listDuplicateCandidates, query: { schoolId: SCHOOL } }, async () => undefined);
-    expect(out).toEqual(Object.fromEntries(PERSONAS.map((p) => [p, ['TenantAdmin', 'Principal'].includes(p) ? 'allow' : 403])));
+    expect(out).toEqual(Object.fromEntries(PERSONAS.map((p) => [p, ['TenantAdmin', 'Principal', 'VicePrincipal'].includes(p) ? 'allow' : 403])));
   });
 });

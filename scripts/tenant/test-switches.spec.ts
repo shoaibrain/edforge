@@ -1,8 +1,8 @@
 import { FEATURE_FLAG_KEYS, schoolFeaturesSchema } from '@aibrains/shared-types';
-import { ACADEMIC_FLAGS, TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
+import { ACADEMIC_FLAGS, NEVER_ALL_ON, TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { FINANCE_TENANT_FLAGS, Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, parseArgs, run, switchesOff, withFinanceTenantKeysOn, withTenantAllOn } from './test-switches';
+import { FINANCE_TENANT_FLAGS, READ_WITHOUT_LIST, Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, coveredTenantKeys, parseArgs, run, switchesOff, withFinanceTenantKeysOn, withTenantAllOn } from './test-switches';
 
 const T = '11111111-aaaa-4aaa-8aaa-111111111111';
 const OTHER = '22222222-bbbb-4bbb-8bbb-222222222222';
@@ -73,10 +73,10 @@ describe('test-switches: the runtime-flag parameter edit', () => {
 });
 
 describe('test-switches: the finance parameter gets tenant keys, not the list', () => {
-  it('names exactly the finance service flags', () => {
+  it('names every finance service flag except the one that sends to families', () => {
     const src = readFileSync(resolve(__dirname, '../../server/application/microservices/finance/src/common/flags/finance-flags.ts'), 'utf8');
     const declared = /FINANCE_FLAGS = \[([^\]]*)\]/.exec(src)?.[1].match(/'([^']+)'/g)?.map((q) => q.slice(1, -1));
-    expect(declared).toEqual([...FINANCE_TENANT_FLAGS]);
+    expect(declared?.filter((k) => k !== 'finRemindSend')).toEqual([...FINANCE_TENANT_FLAGS]);
   });
 
   it('sets each finance flag on for the tenant, keeps a key already set, and keeps every other key', () => {
@@ -130,5 +130,65 @@ describe('test-switches: the command', () => {
     const s = stubs('internal-dev');
     expect(await run(['--execute', '--confirm-name', 'Test School'], env(T), s as never)).toBe(0);
     expect(s.writes).toEqual(expect.arrayContaining(['http:PATCH', 'ssm:/edforge/core-flags/academics', 'ssm:/edforge/core-flags/identity', 'ssm:/edforge/core-flags/finance']));
+  });
+});
+
+describe('test-switches: a parameter at the 4 KB limit', () => {
+  const jwt = `h.${Buffer.from(JSON.stringify({ 'custom:tenantId': T })).toString('base64url')}.s`;
+  const env = { EDFORGE_API_BASE: 'https://api.example.test/prod', EDFORGE_JWT: jwt };
+  const covered = Object.entries(ACADEMIC_FLAGS)
+    .filter(([k, s]) => s === 'academics' && !NEVER_ALL_ON.has(k) && !READ_WITHOUT_LIST.has(k))
+    .slice(0, 40)
+    .map(([k]) => `${k}@tenant:${T}`);
+  const kept = {
+    acadRollNumbers: 'warn',
+    [`acadDiary@tenant:${OTHER}`]: 'on',
+    [`acadRollCall@tenant:${T}`]: 'off',
+    [`acadSmsWallet@tenant:${T}`]: 'on',
+    [`acadSchoolSearch@tenant:${T}`]: 'on',
+    [`acadGuardianDocuments@tenant:${T}`]: 'on',
+  };
+  const full = JSON.stringify({ ...Object.fromEntries(covered.filter((k) => !(k in kept)).map((k) => [k, 'on'])), ...kept, filler: 'x'.repeat(1600) });
+
+  function stubs() {
+    const puts: Array<{ Name: string; Value: string }> = [];
+    const writes: string[] = [];
+    const ddb = { send: jest.fn(async () => ({ Item: { name: { S: 'Test School' }, tenantTag: { S: 'internal-dev' } } })) };
+    const ssm = {
+      send: jest.fn(async (cmd: { constructor: { name: string }; input: { Name: string; Value?: string } }) => {
+        if (cmd.constructor.name === 'PutParameterCommand') { puts.push(cmd.input as { Name: string; Value: string }); return {}; }
+        return { Parameter: { Value: cmd.input.Name.endsWith('/academics') ? full : '{}' } };
+      }),
+    };
+    const fetchFn = jest.fn(async (url: string, init?: { method?: string }) => {
+      if (init?.method && init.method !== 'GET') writes.push(init.method);
+      const body = url.includes('/schools?') ? { items: [], hasMore: false } : { features: {} };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+    });
+    return { ddb, ssm, fetchFn, puts, writes };
+  }
+  afterEach(() => jest.restoreAllMocks());
+
+  it('refuses by default, naming the parameter and its size, and writes nothing', async () => {
+    expect(Buffer.byteLength(full)).toBeGreaterThan(4040);
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const s = stubs();
+    expect(await run(['--execute', '--confirm-name', 'Test School'], env, s as never)).toBe(2);
+    expect(error.mock.calls[0][0]).toContain(`/edforge/core-flags/academics is ${Buffer.byteLength(full)} bytes`);
+    expect(error.mock.calls[0][0]).toContain('--replace-tenant-keys');
+    expect(error.mock.calls[0][0]).not.toContain(T);
+    expect([...s.puts, ...s.writes]).toEqual([]);
+  });
+
+  it('with --replace-tenant-keys removes only this tenant\'s redundant keys and lists the tenant', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const s = stubs();
+    expect(await run(['--execute', '--confirm-name', 'Test School', '--replace-tenant-keys'], env, s as never)).toBe(0);
+    const next = JSON.parse(s.puts.find((p) => p.Name.endsWith('/academics'))!.Value);
+    const before = JSON.parse(full);
+    const gone = coveredTenantKeys(full, 'academics', T);
+    expect(gone.length).toBeGreaterThan(20);
+    expect(next).toEqual({ ...Object.fromEntries(Object.entries(before).filter(([k]) => !gone.includes(k))), [TEST_TENANTS_ALL_ON_KEY]: T });
+    expect(next).toMatchObject(kept);
   });
 });

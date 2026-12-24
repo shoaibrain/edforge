@@ -43,9 +43,11 @@ export const ACADEMIC_FLAGS = {
   acadIdCards: 'academics',
   acadAdmitCards: 'academics',
   acadSeatPlans: 'academics',
+  acadExamRoutinePdf: 'academics',
   acadInvigilationRoster: 'academics',
   acadGuardianDocuments: 'academics',
   acadStudentMerge: 'academics',
+  acadDuplicateDismiss: 'academics',
   acadTestRecords: 'academics',
   acadImportReturningMatch: 'academics',
   acadStaffMessages: 'academics',
@@ -54,15 +56,23 @@ export const ACADEMIC_FLAGS = {
   acadSystemMessages: 'academics',
   acadMessagePrefs: 'academics',
   acadWhatsappQueue: 'academics',
+  acadFeeReminders: 'academics',
+  acadAbsenceQueueRoles: 'academics',
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
+  acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
+  acadFirstMessageFiles: 'academics',
+  acadImageThumbnails: 'academics',
   acadSmsWallet: 'academics',
   acadStudentLeave: 'academics',
   acadDayState: 'academics',
   acadDiary: 'academics',
   acadRecordDocuments: 'academics',
+  acadVehicleDocuments: 'academics',
+  acadPaperExpiryWarnings: 'academics',
   acadNotices: 'academics',
+  acadNoticeReaders: 'academics',
   acadPtm: 'academics',
   acadGuardianForms: 'academics',
   acadResidential: 'academics',
@@ -70,6 +80,7 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',
   acadInquiryReminders: 'academics',
@@ -77,26 +88,49 @@ export const ACADEMIC_FLAGS = {
   acadGuardianLinkGrant: 'academics',
   acadTransport: 'academics',
   acadBusTracking: 'academics',
+  acadTransportTripEvents: 'academics',
   acadTransportFees: 'academics',
+  acadTransportRiderDays: 'academics',
+  acadBusAides: 'academics',
+  acadTransportPlanChanges: 'academics',
   acadQrScan: 'academics',
   acadDevices: 'academics',
   acadLibrary: 'academics',
   acadExamSetupPreview: 'academics',
   acadRolloverSections: 'academics',
+  acadRolloverOfferings: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
   acadStudentListPhone: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
+  // Exams and classroom data lane (#2380)
+  acadScoreSheets: 'academics',
+  acadCoverOffers: 'academics',
+  // Lane 4 (exams and classroom data)
+  acadResultsSchedule: 'academics',
+  acadClassroomStream: 'academics',
+  acadLessonPlan: 'academics',
+  acadIncidents: 'academics',
+  acadCounselorFollowUps: 'academics',
+  acadSchoolSearch: 'academics',
+  acadClassTeacherRead: 'academics',
   acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
+  acadAttendanceNudge: 'academics',
   acadStaffSelfLeave: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
+  // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.
+  acadTestSinkEmail: 'identity',
+  acadTestSinkPush: 'academics',
+  acadCalendarEventDetail: 'identity',
+  acadStaffNamesRead: 'identity',
+  acadCalendarAddEvent: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
@@ -139,8 +173,9 @@ export function listedAllOn(flags: Record<string, unknown>, tenantId: string): b
 /**
  * Switches the all-on list never turns on: anything that reaches a real
  * person outside the app (SMS, WhatsApp, texts, reminders to inquirers, a
- * public link) or that cannot be undone (rollover, merging students). A
- * tenant's own `<flag>@tenant:<id>` key can still turn one on.
+ * public link), that cannot be undone (rollover, merging students), or whose
+ * behaviour still waits for a ruling. A tenant's own `<flag>@tenant:<id>` key
+ * can still turn one on.
  */
 export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadSmsWallet',
@@ -152,6 +187,11 @@ export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadRolloverSections',
   'acadStudentMerge',
   'acadStaffMessages',
+  // Off on test tenants too until their open rulings are made (a help call alerts nobody yet).
+  'acadResidenceRoomRules',
+  'acadTransportPlanChanges',
+  'acadTransportTripEvents',
+  'acadIncidents',
 ]);
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;

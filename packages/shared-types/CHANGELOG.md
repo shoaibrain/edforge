@@ -6,12 +6,50 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
+
+Contracts for backend release 2. Additive except for the items under Changed. Every new feature is behind a switch that is off unless a school has it on.
+
 ### Changed
-- `formatCurrency`: sign-style symbols in English sit right next to the amount, minus first: `$143,280.00`, `-$500.00`, `£0.00` (was `$ 143,280.00`, `$ -500.00`). Applies to USD, EUR, GBP, CAD and AUD in the full and `short` modes (`compact` already had no space). Rupees (NPR, INR, Nepali digits included) and currencies shown by code (e.g. `JPY 1,000.00`) are unchanged; a recorded table of 220 rupee outputs pins that. Printed papers use this function, so USD/GBP/EUR papers change the same way and rupee papers do not.
+- `MESSAGE_OUTCOME_REASONS` widened with `register_not_final` (#2373). Exhaustive switches or label maps on the reason must handle it.
+- `boardingScanSchema`: `code` is now optional, because a scan may carry `studentId` instead (#2403). Code that reads `code` from a parsed scan must handle `undefined`.
+- `approvalNudgeRequestSchema` is now a union by `reason` (`marks_not_entered` or `attendance_not_taken`, #2420). Code that reads `examId` from `ApprovalNudgeRequestDto` must check `reason` first.
 
 ### Added
+- Academics: classroom stream and its comments (`classroom-stream.schema`); exam score sheets, change requests and score history (`exam-score-sheet.schema`, #2380), with optional `expectedVersion` and `source` on score writes; cover offers and free staff (`cover-offer.schema`, #2392); incidents (`incident.schema`).
+- Academics: lesson plan order, topic state and coverage (lesson log).
+- Academics messaging: conversation office state (assign, close), attachment thumbnails and `attachmentIds`, `readOnly` on the WhatsApp queue.
+- Academics notices: `allowComments`, readers list and remind result.
+- Academics residence: room floor, position, who the room suits and out of use; hostel fee preview.
+- Academics transport: bus colour and aide, rider days and directions, plan changes and not-riding entries, trip events, stand-in, settings, crew trips.
+- Academics approvals: attendance nudge request, and `approvalNudgeResponseSchema` with each classroom's outcome (#2420).
+- Finance: billed-twice decisions (`billed-twice.schema`) and draft duplicates (`draft-duplicates.schema`).
+- School search (#2401): optional `student` facts (`gradeLevel`, `classSection`, `studentNumber`) and `invoice` facts (`studentName`, `billingPeriod`, `amountDue`, `currency`, `dueDate`, `status`, `isOverdue`, `daysLate`) on `globalSearchRowSchema` rows, so the page writes the row's second line in the reader's language.
+
+## [0.128.0] — prepared 2026-12-24 (publish is an owner action)
+
+Contracts for backend release 1. Additive except for the items under Changed. Every new feature is behind a switch that is off unless a school has it on.
+
+### Changed
+- `formatCurrency`: sign-style symbols in English sit right next to the amount, minus first: `$143,280.00`, `-$500.00`, `£0.00` (was `$ 143,280.00`, `$ -500.00`). Applies to USD, EUR, GBP, CAD and AUD in the full and `short` modes (`compact` already had no space). Rupees (NPR, INR, Nepali digits included) and currencies shown by code (e.g. `JPY 1,000.00`) are unchanged; a recorded table of 220 rupee outputs pins that. Printed papers use this function, so USD/GBP/EUR papers change the same way and rupee papers do not.
+- Finance approvals: `FINANCE_APPROVAL_KINDS` widened from `refund | agreement` to also include `credit_note`, `invoice_void`, `payment_void`, `instalment_plan`, `cheque_bounce`, `discount_rule` and `discount_rule_change` (money requests, #2357; listed only while `finMoneyApprovals` is on). Exhaustive switches on `kind` must handle them.
+- Finance instalment plans: `state` widened with `awaiting_family` (approved, waiting for the family to agree). Exhaustive switches on `state` must handle it.
+- Identity roles: `TransportCrew` added to the school role list (and its `transport_crew` key, #2403). Exhaustive switches on role must handle it.
+- Finance refunds: status widened with `withdrawn` (with `withdrawnAt`). On the create body, `invoiceId` and `amount` are now optional, because a request can name `bills` instead (#2363); the parsed values may be `undefined`.
+- Finance credit notes: `creditNoteCreateTypeEnum` widened with `sibling_discount` and `charged_in_error` (#2364).
+- Academics documents: `DOCUMENT_OWNER_TYPES` widened with `vehicle` (#2387).
+- Academics documents: `EXPIRING_DEFAULT_DAYS` changed from 30 to 60 (#2388). Callers relying on the default see papers expiring within 60 days.
+- Finance audit: entity type `MONEY_REQUEST` and actions `refund_request.withdrawn`, `money_request.created`, `money_request.approved`, `money_request.declined` and `money_request.withdrawn` added.
+- Academics inquiries: closing a lead as lost takes `lostReasonCode` or the free-text `lostReason`; the refine now reports on `lostReasonCode`, and `lostReasonCode` is refused unless `stage` is `lost`.
+
+### Added
+- Academics: `attendanceFollowUpsResponseSchema` and `attendanceFollowUpItemSchema` (types `AttendanceFollowUpsResponse`, `AttendanceFollowUpItem`) for `GET /academics/attendance/follow-ups` (#2393).
 - Academics: `dashboardOverviewFamilyCountSchema` (type `DashboardOverviewFamilyCount`), the optional `familyCount` on `GET /academics/dashboard/overview?include=families` (#2404).
 - Academics approvals inbox (#2406): optional `notForCaller` and `switchedOff` kind lists on `approvalInboxResponseSchema`. A kind in either list, or in `unavailable`, has no items and its `counts` entry is not a true 0.
+- Finance: money requests (`money-request.schema.ts`: create, decide, withdraw and read shapes, #2357); refund requests that name their bills and how the money goes back (#2363); `canWithdraw` / `withdraw` and `targetId` on approval items; instalment plan agreement (`agreeInstalmentPlanSchema`, `agreedAt`, `agreedBy`, `agreedVia`); credit note reasons `sibling_discount` and `charged_in_error`, named by each school (#2364, behind `finCreditNoteReasons`); audit additions.
+- Academics: class teacher read (#2376); course offering copy (#2382); dismiss a duplicate candidate pair (#2449); inquiry source filter, `INQUIRY_LOST_REASON_CODES`, note authors and `guardianPickupToConfirm` (#2385); school and vehicle paper kinds, vehicle documents and the exam routine paper (#2387); paper expiry warnings at 60 and 30 days (#2388); public paper check fields and check codes (#2386); masked primary guardian phone on the students list (#2456).
+- Identity: view-only review role (#2395); bus aide role (#2403); `emergencyContacts` on the staff response (#2354).
+- Search: one search across the school (`schemas/search`, #2401).
 
 ## [0.127.0] — prepared 2026-12-18 (publish is an owner action)
 
