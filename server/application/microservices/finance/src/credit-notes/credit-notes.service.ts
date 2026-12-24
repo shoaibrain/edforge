@@ -1,4 +1,5 @@
 import { localIsoDate } from '@app/common-utils';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -13,8 +14,10 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { cmpMoney, subMoney } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
+import { financeFlagOn } from '../common/flags/finance-flags';
 import {
   createAdjustmentIdempotencySentinel,
   type AdjustmentIdempotencySentinel,
@@ -25,6 +28,14 @@ import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
 import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
 
 const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
+const NEW_REASONS: ReadonlySet<string> = new Set(['sibling_discount', 'charged_in_error']);
+
+/** Refuses the newer credit note reasons while finCreditNoteReasons is off, at ask time and at create time alike. */
+export async function assertCreditNoteReasonAllowed(type: string, tenantId: string): Promise<void> {
+  if (NEW_REASONS.has(type) && !(await financeFlagOn('finCreditNoteReasons', tenantId))) {
+    throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finCreditNoteReasons' } });
+  }
+}
 
 @Injectable()
 export class CreditNotesService {
@@ -42,8 +53,14 @@ export class CreditNotesService {
     schoolId: string,
     dto: CreateCreditNoteDto,
     context: RequestContext,
+    options: { creditNoteId?: string } = {},
   ): Promise<CreditNote> {
-    await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
+    await assertCreditNoteReasonAllowed(dto.type, context.tenantId);
+    if (await moneyRulesOn(context)) {
+      await actDirectly(this.identityClient, schoolId, context, 'credit_note');
+    } else {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Verify the student's billing account exists
@@ -76,6 +93,7 @@ export class CreditNotesService {
         expiryDate: dto.expiryDate,
       },
       context.userId,
+      options.creditNoteId,
     );
 
     await this.dynamoDBClient.putItemWithAudit(
@@ -91,6 +109,7 @@ export class CreditNotesService {
         amount: entity.amount,
         after: { status: entity.status, type: entity.type },
       }, context),
+      'attribute_not_exists(entityKey)',
     );
 
     this.auditLogger.log(
@@ -207,9 +226,9 @@ export class CreditNotesService {
    * the same write, with its own `credit_note.applied` audit row. Payments
    * respect `amountCredited`, so a later payment no longer erases the credit.
    *
-   * Only a scholarship, grant or fee_waiver note applies, between its
-   * effectiveDate and expiryDate (the school's today), in the invoice's
-   * currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
+   * Only a note created for one of the create reasons (creditNoteCreateTypeEnum)
+   * applies, between its effectiveDate and expiryDate (the school's today), in
+   * the invoice's currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
    * CHARGE_ADJUSTMENTS_DISABLED, as for a charge adjustment.
    */
   async apply(
@@ -218,7 +237,7 @@ export class CreditNotesService {
     dto: ApplyCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
-    if (process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+    if (!(await financeSwitchOn('finChargeAdjustments', context.tenantId))) {
       this.logger.warn(
         `apply refused (disabled): creditNote=${creditNoteId} invoice=${dto.invoiceId} ` +
           `school=${schoolId} user=${context.userId}`,

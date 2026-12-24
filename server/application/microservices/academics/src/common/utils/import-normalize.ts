@@ -139,7 +139,7 @@ function titleCaseWord(w: string): string {
 /**
  * Normalize human name capitalization.
  *
- * Saraswati's IEMIS export mixes all-caps ("ROSHANI KHATUN") with mixed case
+ * Saraswati's IEMIS export mixes all-caps ("MIRA LAMSAL") with mixed case
  * ("Ram Prasad") — parents see both on the same receipt unless we normalize.
  * Handles whitespace runs and preserves multi-word compounds.
  *

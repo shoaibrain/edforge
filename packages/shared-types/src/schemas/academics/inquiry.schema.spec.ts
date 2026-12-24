@@ -28,5 +28,6 @@ describe('inquiry schemas (#1938)', () => {
 
   it('describes the admit response as the inquiry plus the admission', () => {
     expect(admitInquiryResponseSchema.shape.inquiry).toBe(inquiryResponseSchema);
+    expect(admitInquiryResponseSchema.shape.guardianPickupToConfirm.safeParse(true).success).toBe(true);
   });
 });

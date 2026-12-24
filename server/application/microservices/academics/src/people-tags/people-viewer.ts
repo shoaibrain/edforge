@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { DataScopeService } from '../common/services/data-scope.service';
 import type { RequestContext } from '../common/entities/base.entity';
+import { reviewLocked } from '../common/guards/read-only-access.guard';
 
 /** Roles that may create tags and groups and change who holds a tag. */
 export const PEOPLE_TAG_MANAGE_ROLES: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
@@ -36,6 +37,9 @@ export function viewerSeesPerson(viewer: PeopleViewer, personType: string, perso
 export class PeopleViewerService {
   constructor(private readonly dataScope: DataScopeService) {}
 
+  /** #2395 — not injected (Nest would try to resolve a function type); tests replace it. */
+  isReviewLocked: (jwt: string) => Promise<boolean> = reviewLocked;
+
   async viewer(schoolId: string, context: RequestContext, need: 'read' | 'manage'): Promise<PeopleViewer> {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const role = scope.role ?? (context.role === 'TenantAdmin' ? 'TenantAdmin' : '');
@@ -47,9 +51,11 @@ export class PeopleViewerService {
         meta: { schoolId, role: role || 'none' },
       });
     }
+    // #2395: a review account reads as a principal but never sees sensitive (welfare) tags.
+    const seesSensitive = PEOPLE_TAG_SENSITIVE_ROLES.has(role) && !(await this.isReviewLocked(context.jwtToken));
     return {
       role,
-      seesSensitive: PEOPLE_TAG_SENSITIVE_ROLES.has(role),
+      seesSensitive,
       studentIds: scope.type === 'school' ? undefined : new Set(scope.studentIds ?? []),
     };
   }
