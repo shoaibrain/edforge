@@ -5,14 +5,14 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import {
-  COLLECTION_NOTE_PREFIX, createCollectionNoteEntity, isLiveNote, type CollectionNoteEntity, type FeeReminderBill,
+  COLLECTION_NOTE_PREFIX, createCollectionNoteEntity, isLiveNote, type CollectionNoteEntity, type FeeReminderBill, type FeeReminderRecord,
 } from '../common/entities/collection-note.entity';
-import { addDays } from '../common/utils/school-days';
+import { addDays, daysBetween } from '../common/utils/school-days';
 import { REMINDER_QUIET_DAYS } from '../student-accounts/follow-up';
 import { FeeReminderMessagingClient, type FeeReminderReach } from './fee-reminder-messaging';
 import { FEE_REMINDER_MAX_BILLS, billsOf, nextAllowedOn, reminderNoteId, type ReminderInvoiceRow } from './fee-reminders';
 
-export type FeeReminderStatus = 'sent' | 'already_sent' | 'too_soon' | 'nothing_owed' | 'no_account' | 'not_delivered';
+export type FeeReminderStatus = 'sent' | 'waiting' | 'already_sent' | 'too_soon' | 'nothing_owed' | 'no_account' | 'not_delivered';
 
 export interface FeeReminderResult {
   studentId: string;
@@ -25,7 +25,7 @@ export interface FeeReminderResult {
   reach?: FeeReminderReach;
   lastSentAt?: string;
   nextAllowedOn?: string;
-  reason?: 'messaging_off' | 'no_family' | 'messaging_unavailable';
+  reason?: FeeReminderRecord['reason'];
 }
 
 /** What messaging may put in the family's message: the recorded figures, never the caller's. */
@@ -51,6 +51,15 @@ interface ReminderWindowEntity {
   sentAt: string;
   noteId: string;
 }
+
+/** The WhatsApp list drops an entry after this long (academics `WHATSAPP_QUEUE_RETENTION_DAYS`). */
+const WAITING_LAPSES_DAYS = 30;
+
+type Standing =
+  | { state: 'waiting' }
+  | { state: 'reached'; note: CollectionNoteEntity }
+  | { state: 'gone' }
+  | { state: 'unknown'; reason: 'messaging_off' };
 
 type Client = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
 
@@ -86,6 +95,11 @@ const isConditionFailure = (err: unknown) => err instanceof ConflictException ||
  * dedupe key sends nothing new), and a repeat of one messaging did not queue
  * starts over from the ledger. A note messaging did not queue stays as
  * `not_delivered`, hidden from the account's notes and the quiet days.
+ *
+ * `sent` means the family has it in the app. A family on the school's
+ * WhatsApp list answers `waiting`: the quiet days start only once the office
+ * has opened the message, which the next press asks messaging about.
+ * Only bills that are due or late are named.
  */
 @Injectable()
 export class FeeRemindersService {
@@ -141,16 +155,31 @@ export class FeeRemindersService {
     const noteId = reminderNoteId(tenantId, schoolId, studentId, idempotencyKey);
     const noteKey = `${COLLECTION_NOTE_PREFIX}${schoolId}#${noteId}`;
     const existing = await this.dynamoDBClient.getItem<CollectionNoteEntity>(client, tenantId, noteKey, { consistentRead: true });
+    if (existing?.reminder?.delivery === 'waiting') {
+      const standing = await this.standing(client, existing, today, context);
+      if (standing.state === 'waiting') return recorded(existing, 'waiting');
+      if (standing.state === 'reached') return recorded(standing.note, 'already_sent');
+      if (standing.state === 'unknown') return { studentId, status: 'not_delivered', reason: standing.reason };
+      return recorded(existing, 'not_delivered');
+    }
     if (existing && existing.reminder?.delivery !== 'pending' && existing.reminder?.delivery !== 'not_delivered') return recorded(existing, 'already_sent');
-    if (existing?.reminder?.delivery === 'pending') return this.deliver(client, existing, context);
+    if (existing?.reminder?.delivery === 'pending') return this.deliver(client, existing, today, context);
 
     const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(client, tenantId, EntityKeyBuilder.billingAccount(schoolId, studentId));
     if (!account) return { studentId, status: 'no_account' };
 
-    const { bills, totalPaisa, currency } = billsOf(await this.studentInvoices(client, tenantId, studentId), schoolId);
+    const { bills, totalPaisa, currency } = billsOf(await this.studentInvoices(client, tenantId, studentId), schoolId, today);
     if (bills.length === 0 || totalPaisa <= 0) return { studentId, status: 'nothing_owed' };
 
-    const last = await this.lastNotice(client, tenantId, schoolId, studentId);
+    const notices = await this.notices(client, tenantId, schoolId, studentId);
+    let last = notices.find(isLiveNote);
+    const listed = notices.find((n) => n.reminder?.delivery === 'waiting');
+    if (listed) {
+      const standing = await this.standing(client, listed, today, context);
+      if (standing.state === 'waiting') return recorded(listed, 'waiting');
+      if (standing.state === 'unknown') return { studentId, status: 'not_delivered', reason: standing.reason };
+      if (standing.state === 'reached' && (!last || standing.note.createdAt > last.createdAt)) last = standing.note;
+    }
     const waitUntil = nextAllowedOn(last?.createdAt.slice(0, 10), today, REMINDER_QUIET_DAYS);
     if (last && waitUntil) return { studentId, status: 'too_soon', lastSentAt: last.createdAt, nextAllowedOn: waitUntil };
 
@@ -179,37 +208,81 @@ export class FeeRemindersService {
       if (!isConditionFailure(err)) throw err;
       const first = await this.dynamoDBClient.getItem<CollectionNoteEntity>(client, tenantId, noteKey, { consistentRead: true });
       if (!first) throw err;
-      return first.reminder?.delivery === 'pending' ? this.deliver(client, first, context) : recorded(first, first.reminder?.delivery === 'not_delivered' ? 'not_delivered' : 'already_sent');
+      if (first.reminder?.delivery === 'pending') return this.deliver(client, first, today, context);
+      return recorded(first, first.reminder?.delivery === 'waiting' || first.reminder?.delivery === 'not_delivered' ? first.reminder.delivery : 'already_sent');
     }
-    return this.deliver(client, note, context);
+    return this.deliver(client, note, today, context);
   }
 
   /** Asks messaging to deliver a pending note, then records what it said. */
-  private async deliver(client: Client, note: CollectionNoteEntity, context: RequestContext): Promise<FeeReminderResult> {
+  private async deliver(client: Client, note: CollectionNoteEntity, today: string, context: RequestContext): Promise<FeeReminderResult> {
     const { tenantId } = context;
     const { schoolId, studentId, noteId, entityKey } = note;
     const delivery = await this.messaging.deliver({ schoolId, studentId, noteId }, context);
     const names = { '#r': 'reminder', '#d': 'delivery' };
-    if (delivery.status !== 'queued' && delivery.status !== 'duplicate') {
-      await this.dynamoDBClient.updateItem(client, tenantId, entityKey, 'SET #r.#d = :nd, #r.reason = :why', { ':nd': 'not_delivered', ':why': delivery.status, ':p': 'pending' }, '#r.#d = :p', names)
-        .catch((err) => { if (!isConditionFailure(err)) throw err; });
+    if (delivery.status === 'messaging_off' || delivery.status === 'no_family' || delivery.status === 'messaging_unavailable' || delivery.status === 'not_reachable') {
+      const reason = delivery.status === 'not_reachable' ? delivery.reason : delivery.status;
+      await this.markNotDelivered(client, tenantId, entityKey, 'pending', reason);
       await this.releaseWindow(client, tenantId, schoolId, studentId, noteId);
-      return { studentId, status: 'not_delivered', reason: delivery.status };
+      return { studentId, status: 'not_delivered', reason };
     }
-    const channel = delivery.reach.inApp > 0 ? 'in_app' : 'whatsapp';
-    let sent: CollectionNoteEntity;
+    const reach = delivery.status === 'queued' || delivery.status === 'duplicate' ? delivery.reach : { inApp: 0, push: 0, whatsapp: 1 };
+    const state = reach.inApp > 0 ? 'queued' : 'waiting';
+    let saved: CollectionNoteEntity;
     try {
-      sent = await this.dynamoDBClient.updateItem<CollectionNoteEntity>(client, tenantId, entityKey,
-        'SET #r.#d = :q, #r.reach = :reach, #ch = :ch', { ':q': 'queued', ':reach': delivery.reach, ':ch': channel, ':p': 'pending' },
+      saved = await this.dynamoDBClient.updateItem<CollectionNoteEntity>(client, tenantId, entityKey,
+        'SET #r.#d = :q, #r.reach = :reach, #ch = :ch', { ':q': state, ':reach': reach, ':ch': state === 'queued' ? 'in_app' : 'whatsapp', ':p': 'pending' },
         '#r.#d = :p', { ...names, '#ch': 'channel' });
     } catch (err) {
       if (!isConditionFailure(err)) throw err;
       const now = await this.dynamoDBClient.getItem<CollectionNoteEntity>(client, tenantId, entityKey, { consistentRead: true });
       if (!now) throw err;
-      sent = now;
+      saved = now;
     }
-    this.logger.log({ action: 'fee_reminder.sent', schoolId, bills: note.reminder?.bills.length, reach: delivery.reach, duplicate: delivery.status === 'duplicate' });
-    return recorded(sent, 'sent');
+    this.logger.log({ action: 'fee_reminder.sent', schoolId, bills: note.reminder?.bills.length, reach, duplicate: delivery.status === 'duplicate' });
+    if (saved.reminder?.delivery !== 'waiting') return recorded(saved, 'sent');
+    // Nothing has reached the family yet, so no quiet days: the listed note itself stops a second one.
+    await this.releaseWindow(client, tenantId, schoolId, studentId, noteId);
+    if (delivery.status !== 'reached') return recorded(saved, 'waiting');
+    return recorded(await this.markReached(client, tenantId, saved, delivery.at), 'sent');
+  }
+
+  /** Where a reminder on the WhatsApp list stands now, recorded on its note. */
+  private async standing(client: Client, note: CollectionNoteEntity, today: string, context: RequestContext): Promise<Standing> {
+    const { tenantId } = context;
+    const { schoolId, studentId, noteId, entityKey } = note;
+    if (daysBetween(note.createdAt.slice(0, 10), today) > WAITING_LAPSES_DAYS) {
+      await this.markNotDelivered(client, tenantId, entityKey, 'waiting', 'skipped');
+      return { state: 'gone' };
+    }
+    const answer = await this.messaging.deliver({ schoolId, studentId, noteId }, context);
+    if (answer.status === 'reached') return { state: 'reached', note: await this.markReached(client, tenantId, note, answer.at) };
+    if (answer.status === 'not_reachable') {
+      await this.markNotDelivered(client, tenantId, entityKey, 'waiting', answer.reason);
+      note.reminder = { ...note.reminder!, delivery: 'not_delivered', reason: answer.reason };
+      return { state: 'gone' };
+    }
+    if (answer.status === 'messaging_off') return { state: 'unknown', reason: answer.status };
+    return { state: 'waiting' };
+  }
+
+  /** The office opened it: it is a notice from that moment, and the quiet days count from then. */
+  private async markReached(client: Client, tenantId: string, note: CollectionNoteEntity, at: string): Promise<CollectionNoteEntity> {
+    const { gsi1sk } = createCollectionNoteEntity(tenantId, note.schoolId, { kind: note.kind, studentId: note.studentId, channel: note.channel, text: note.text }, note.createdBy, note.noteId, at);
+    try {
+      return await this.dynamoDBClient.updateItem<CollectionNoteEntity>(client, tenantId, note.entityKey,
+        'SET #r.#d = :q, createdAt = :at, updatedAt = :at, gsi1sk = :sk', { ':q': 'queued', ':at': at, ':sk': gsi1sk, ':w': 'waiting' },
+        '#r.#d = :w', { '#r': 'reminder', '#d': 'delivery' });
+    } catch (err) {
+      if (!isConditionFailure(err)) throw err;
+      return (await this.dynamoDBClient.getItem<CollectionNoteEntity>(client, tenantId, note.entityKey, { consistentRead: true })) ?? note;
+    }
+  }
+
+  private async markNotDelivered(client: Client, tenantId: string, entityKey: string, from: 'pending' | 'waiting', reason: NonNullable<FeeReminderRecord['reason']>): Promise<void> {
+    const was = from === 'pending' ? ':p' : ':w';
+    await this.dynamoDBClient.updateItem(client, tenantId, entityKey, `SET #r.#d = :nd, #r.reason = :why`, { ':nd': 'not_delivered', ':why': reason, [was]: from }, `#r.#d = ${was}`, { '#r': 'reminder', '#d': 'delivery' })
+      .catch((err) => { if (!isConditionFailure(err)) throw err; });
   }
 
   private async studentInvoices(client: Client, tenantId: string, studentId: string): Promise<ReminderInvoiceRow[]> {
@@ -227,13 +300,13 @@ export class FeeRemindersService {
     return rows;
   }
 
-  /** The account's newest notice, sent here or recorded by hand. */
-  private async lastNotice(client: Client, tenantId: string, schoolId: string, studentId: string): Promise<CollectionNoteEntity | undefined> {
+  /** The account's notices, newest first, sent here or recorded by hand. */
+  private async notices(client: Client, tenantId: string, schoolId: string, studentId: string): Promise<CollectionNoteEntity[]> {
     const page = await this.dynamoDBClient.queryGSI<CollectionNoteEntity>(
       client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `${COLLECTION_NOTE_PREFIX}${studentId}#`, 'begins_with',
       undefined, undefined, undefined, 200, false,
     );
-    return page.items.find((n) => n.kind === 'notice' && isLiveNote(n));
+    return page.items.filter((n) => n.kind === 'notice');
   }
 
   /** Claims the account's reminder window; answers the current holder when another send holds it. */
@@ -261,7 +334,7 @@ export class FeeRemindersService {
   }
 }
 
-function recorded(note: CollectionNoteEntity, status: 'sent' | 'already_sent' | 'not_delivered'): FeeReminderResult {
+function recorded(note: CollectionNoteEntity, status: 'sent' | 'waiting' | 'already_sent' | 'not_delivered'): FeeReminderResult {
   if (status === 'not_delivered') return { studentId: note.studentId, status, ...(note.reminder?.reason ? { reason: note.reminder.reason } : {}) };
   return {
     studentId: note.studentId,
