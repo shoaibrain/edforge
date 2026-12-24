@@ -41,7 +41,7 @@ const live = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.live(SC
 const standIn = (over: object = {}) => ({ entityKey: TripEventKeys.standIn(SCHOOL, ROUTE, TODAY, 'to_school'), schoolId: SCHOOL, routeId: ROUTE, date: TODAY, direction: 'to_school', vehicleId: SPARE, ...over });
 const delay = (over: object = {}) => ({ schoolId: SCHOOL, mutationId: MUTATION, at: secondsAgo(60), kind: 'delay', minutes: 15, reason: 'Road works', ...over }) as any;
 
-function build(rows: Record<string, any>, opts: { staffId?: string; scope?: any; commit?: () => Promise<string>; school?: object } = {}) {
+function build(rows: Record<string, any>, opts: { staffId?: string; scope?: any; commit?: () => Promise<string>; school?: object; staffNames?: Record<string, string> } = {}) {
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
@@ -60,9 +60,10 @@ function build(rows: Record<string, any>, opts: { staffId?: string; scope?: any;
     getTenantTimezone: jest.fn().mockResolvedValue(null),
     getSchool: jest.fn().mockResolvedValue(opts.school ?? { phone: '01-5550100' }),
     getStaffIfExists: jest.fn(async (id: string) => (id === RELIEF ? { staffId: id } : null)),
+    staffNamesAtSchool: jest.fn(async (_school: string, ids: string[]) => new Map(ids.flatMap((id) => (opts.staffNames?.[id] ? [[id, opts.staffNames[id]] as const] : [])))),
   };
   const alerts: any = { rideRecorded: jest.fn(), fixKept: jest.fn() };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts), audit, identity };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any), audit, identity };
 }
 
 const tripRows = (over: object = {}) => ({ [BusKeys.live(SCHOOL, ROUTE)]: live(over) });
@@ -191,8 +192,22 @@ describe('stand-in bus', () => {
     expect(trip.vehicleId).toBe(SPARE);
     expect(trip.standIn).toEqual({ vehicleId: SPARE, label: 'Spare bus', registrationNumber: 'BA 2 KHA 5678' });
     expect(trip.helpPhone).toBe('01-5550100');
-    expect(putItem(audit).crew).toEqual({ driverFirstName: 'Asha', plate: 'BA 2 KHA 5678', busColour: 'White' });
+    expect(putItem(audit).crew).toEqual({ driverFirstName: 'Asha', plate: 'BA 2 KHA 5678', busColour: 'White', busLabel: 'Spare bus' });
     expect(audit.commit.mock.calls[0][3][0].after).toMatchObject({ standInVehicleId: SPARE });
+  });
+
+  it('the crew snapshot names the bus and, with acadBusAides on, the aide by first name', async () => {
+    on();
+    const AIDE = 'eeeeeeee-0000-4000-8000-000000000003';
+    const rows = startRows({ [TransportKeys.route(SCHOOL, ROUTE)]: route({ aideStaffId: AIDE }) });
+    const off = build(rows, { staffNames: { [AIDE]: 'Walter Dawson' } });
+    await off.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx);
+    expect(putItem(off.audit).crew).toEqual({ driverFirstName: 'Asha', plate: 'BA 1 KHA 1234', busColour: 'Yellow', busLabel: 'Bus 1' });
+    expect(off.identity.staffNamesAtSchool).not.toHaveBeenCalled();
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportTripEvents: 'on', acadBusAides: 'on' });
+    const aides = build(rows, { staffNames: { [AIDE]: 'Walter Dawson' } });
+    await aides.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx);
+    expect(putItem(aides.audit).crew).toMatchObject({ aideFirstName: 'Walter', busLabel: 'Bus 1' });
   });
 
   it('the other direction keeps the route bus; a stand-in driver may start it and the route driver may not', async () => {
