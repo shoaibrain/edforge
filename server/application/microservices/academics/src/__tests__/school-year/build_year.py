@@ -18,7 +18,8 @@ Rules (what a school expects; see README.md for where each comes from):
       a student absent from every paper has none.
   R9  The newest entry for a paper replaces older ones (correction, late retake).
   R10 Year end: retained if any subject of the final exam is failed or attendance is under
-      the minimum, otherwise promoted.
+      the minimum, otherwise promoted. A division school fails a subject by its pass marks
+      (R3); a letter school by its letter (F or NG).
   R11 Attendance: present, late and remote 1; half day 0.5; absent 0; excused 0.
 """
 import json, math, random
@@ -170,7 +171,8 @@ def build(name, school, rng):
     for s in students:
         if s["id"] not in final:
             continue
-        failed = any(not c["pass"] for c in final[s["id"]]["courses"].values())
+        courses = final[s["id"]]["courses"].values()
+        failed = any(not c["pass"] if school["scheme"] == "division" else c["grade"] in ("F", "NG") for c in courses)
         short = attendance["expected"][s["id"]]["year"]["markedRate"] < school["attend_min"]
         year_end[s["id"]] = dict(grade=s["grade"], decision="retained" if failed or short else "promoted",
                                  story=s["story"], failedSubject=failed, lowAttendance=short)

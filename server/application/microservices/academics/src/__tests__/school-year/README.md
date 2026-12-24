@@ -33,6 +33,7 @@ The directive also requires 75% attendance to sit the deciding exam (section 4(2
 
 ## Choices a school might not expect
 
+- A US-style school promotes on the letter: a failed practical or theory part inside a passing letter does not hold a student back (PR 2572).
 - Dropping the lowest coursework score never drops a missing (zero) one. The expected figures follow the code.
 - A US-style school sees NG, not F, for an absent paper.
 - Position includes students who failed, and compares raw totals.
