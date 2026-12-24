@@ -40,6 +40,7 @@ async function routeDayRows(
   }, 500);
 }
 
+const LEADERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 const isNotRiding = (c: { kind?: PlanChange['kind'] }) => c.kind !== 'otherCollector';
 
 /** The trips from `from` on that a child is not riding. */
@@ -83,6 +84,27 @@ async function named(collectors: CollectorReads, schoolId: string, wanted: Named
     }
   }
   return out;
+}
+
+/**
+ * The students whose collector's name this caller may read: their unrestricted
+ * guardians, the school's leaders and the transport office. The crew read it on
+ * my-trips. Everyone else, and a check that fails, gets none.
+ */
+export async function collectorNameReaders(
+  dataScope: DataScopeService, identityClient: IdentityClientService, dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient,
+  schoolId: string, studentIds: string[], context: RequestContext,
+): Promise<Set<string>> {
+  const scope = await dataScope.resolveScope(context.userId, schoolId, context);
+  const role = scope.role ?? context.role;
+  if (role === 'Parent' && scope.type === 'student') {
+    const mine = studentIds.filter((id) => scope.studentIds?.includes(id));
+    const students = await Promise.all(mine.map((id) => dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(id))));
+    return new Set(mine.filter((_, i) => students[i] && !students[i]!.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)));
+  }
+  if (scope.type === 'school' && LEADERS.has(role)) return new Set(studentIds);
+  const office = await identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context).then((r) => r.allowed, () => false);
+  return new Set(office ? studentIds : []);
 }
 
 /** The days from `from` on that someone else collects the child. */

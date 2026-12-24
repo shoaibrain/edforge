@@ -14,7 +14,7 @@ import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegis
 import { tripEventsOn } from './trip-events-gate';
 import { BUS_TRIP_DIRECTIONS } from '@aibrains/shared-types';
 import type { AssignTransportDto, BusTripDirection, CreateRouteDto, CreateVehicleDto, NotRidingEntryDto, OtherCollectorEntryDto, RouteStop, TransportRidersQueryDto, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
-import { notRidingOnRoute, otherCollectorsOnRoute } from './plan-changes.service';
+import { collectorNameReaders, notRidingOnRoute, otherCollectorsOnRoute } from './plan-changes.service';
 import { CollectorsService } from '../collectors/collectors.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -236,6 +236,9 @@ export class TransportService {
       this.notRidingToday(client, schoolId, routeId, context),
       this.otherCollectorsToday(client, schoolId, routeId, context),
     ]);
+    const named = otherCollector?.size
+      ? await collectorNameReaders(this.dataScope, this.identityClient, this.dynamoDb, client, schoolId, [...otherCollector.keys()], context)
+      : new Set<string>();
     const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
     const weekday = query.date ? new Date(`${query.date}T00:00:00Z`).getUTCDay() : undefined;
     return {
@@ -247,7 +250,7 @@ export class TransportService {
         .map((r) => ({
           ...r,
           ...(notRiding && { notRiding: notRiding.get(r.studentId) ?? [] }),
-          ...(otherCollector?.has(r.studentId) && { otherCollector: otherCollector.get(r.studentId) }),
+          ...(named.has(r.studentId) && otherCollector?.has(r.studentId) && { otherCollector: otherCollector.get(r.studentId) }),
         })),
     };
   }

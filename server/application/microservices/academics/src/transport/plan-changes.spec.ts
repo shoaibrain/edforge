@@ -311,4 +311,51 @@ describe('reads', () => {
     const { items } = await service.riders(SCHOOL, ROUTE, staffCtx);
     expect(items[0]).not.toHaveProperty('notRiding');
   });
+
+  describe('who collects a child', () => {
+    const plan = { studentId: STUDENT, changeId, kind: 'otherCollector', collectorId: COLLECTOR, date: TODAY, dates: [TODAY], directions: ['from_school'], by };
+    const collectors: any = { listCollectorsForRiders: async () => ({ [STUDENT]: { items: [{ collectorId: COLLECTOR, name: 'Pat Moss', relationship: 'Neighbour' }], neverHandTo: [] } }) };
+    const who = [
+      ['a leader', 'Principal', 'school', false, true],
+      ['the transport office', 'Staff', 'school', true, true],
+      ['a guardian', 'Parent', 'student', false, true],
+      ['the accountant', 'Accountant', 'school', false, false],
+      ['a teacher', 'Teacher', 'section', false, false],
+      ['the student', 'Student', 'student', false, false],
+    ] as const;
+
+    it.each(who)('%s', async (_label, role, type, edits, sees) => {
+      on();
+      const rider = { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-09-01' };
+      const rows: any = { [assignment.entityKey]: assignment, [route.entityKey]: route, [`STUDENT#${STUDENT}`]: { guardians } };
+      const ddb: any = {
+        getClient: async () => ({}), getTableName: () => 't',
+        getItem: async (_c: unknown, _t: string, key: string) => rows[key] ?? null,
+        query: async (_c: unknown, _t: string, prefix: string) => ({ items: prefix.startsWith('TRANSPORT_RIDER#') ? [rider] : [plan], hasMore: false }),
+      };
+      const scope: any = { resolveScope: async () => ({ type, schoolId: SCHOOL, role, studentIds: [STUDENT] }), checkStudentInScope: async () => true };
+      const identity: any = { getTenantTimezone: async () => TZ, checkPermission: async () => ({ allowed: edits }) };
+      const context = { ...parentCtx, role };
+
+      const view = await new BusTrackingService(ddb, scope, {} as any, identity, {} as any, collectors).forStudent(SCHOOL, STUDENT, context);
+      const { items } = await new TransportService(ddb, scope, {} as any, identity, {} as any, {} as any, collectors).riders(SCHOOL, ROUTE, context);
+
+      expect(!!view?.otherCollector).toBe(sees);
+      expect(!!items[0].otherCollector).toBe(sees);
+    });
+
+    it('a restricted guardian gets no name on the riders read', async () => {
+      on();
+      const rider = { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-09-01' };
+      const ddb: any = {
+        getClient: async () => ({}), getTableName: () => 't',
+        getItem: async (_c: unknown, _t: string, key: string) => (key === route.entityKey ? route : { guardians }),
+        query: async (_c: unknown, _t: string, prefix: string) => ({ items: prefix.startsWith('TRANSPORT_RIDER#') ? [rider] : [plan], hasMore: false }),
+      };
+      const scope: any = { resolveScope: async () => parentScope };
+      const identity: any = { getTenantTimezone: async () => TZ };
+      const { items } = await new TransportService(ddb, scope, {} as any, identity, {} as any, {} as any, collectors).riders(SCHOOL, ROUTE, { ...parentCtx, userId: 'other-parent' });
+      expect(items[0]).not.toHaveProperty('otherCollector');
+    });
+  });
 });

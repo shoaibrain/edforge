@@ -14,7 +14,7 @@ import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRider, TransportRoute, TransportVehicle } from './transport.service';
 import { BusKeys, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
 import { BusAlertsService } from './bus-alerts.service';
-import { notRidingForStudent, notRidingOnRoute, otherCollectorsForStudent, otherCollectorsOnRoute } from './plan-changes.service';
+import { collectorNameReaders, notRidingForStudent, notRidingOnRoute, otherCollectorsForStudent, otherCollectorsOnRoute } from './plan-changes.service';
 import { CollectorsService } from '../collectors/collectors.service';
 import { TripEventKeys, firstNameOf, standInExpiry } from './trip-events-rules';
 import { tripEventsOn } from './trip-events-gate';
@@ -674,7 +674,9 @@ export class BusTrackingService {
       notRidingForStudent(this.dynamoDb, client, context.tenantId, schoolId, studentId, today),
       otherCollectorsForStudent(this.dynamoDb, client, this.collectors, schoolId, studentId, today, context),
     ]);
-    return { notRiding, ...(otherCollector.length && { otherCollector }) };
+    const named = otherCollector.length
+      && (await collectorNameReaders(this.dataScope, this.identityClient, this.dynamoDb, client, schoolId, [studentId], context)).has(studentId);
+    return { notRiding, ...(named && { otherCollector }) };
   }
 
   private async planDay(context: RequestContext): Promise<string | null> {
