@@ -5,7 +5,13 @@
  * are a day out. So these use the fixture's data, not its date functions.
  */
 import { bsToGregorian, gregorianToBs } from '@aibrains/shared-types';
-import { WEEKDAY_TOKENS, type PilotFixture, type WeekdayToken } from '@edforge/pilot-fixtures';
+import {
+  eventsOnDate,
+  WEEKDAY_TOKENS,
+  type DayClassification,
+  type PilotFixture,
+  type WeekdayToken,
+} from '@edforge/pilot-fixtures';
 
 export interface BsDay {
   /** YYYY/MM/DD */
@@ -36,14 +42,39 @@ export function bsDaysBetween(startBsDate: string, endBsDate: string): BsDay[] {
   }
 }
 
+/** The AD date and weekday of one BS date. */
+export function bsDayOf(bsDate: string): BsDay {
+  return bsDaysBetween(bsDate, bsDate)[0];
+}
+
+/** The holiday or break the fixture lists on a BS date, whatever its weekday; null if none. */
+export function holidayKind(
+  fixture: Pick<PilotFixture, 'holidaysConsolidated'>,
+  bsDate: string,
+): 'holiday' | 'vacation' | null {
+  // Zero-padded BS dates compare as text.
+  const block = fixture.holidaysConsolidated.blocks.find((b) => bsDate >= b.startBsDate && bsDate <= b.endBsDate);
+  if (block) return block.category === 'school_specific' ? 'vacation' : 'holiday';
+  return fixture.holidaysConsolidated.singleDayHolidays.some((h) => h.bsDate === bsDate) ? 'holiday' : null;
+}
+
 /** For a day with no classes, which kind, in the loader's order (`shiftProfileForDate`); null on any other day. */
 export function nonInstructionalKind(
   fixture: Pick<PilotFixture, 'metadata' | 'holidaysConsolidated'>,
   day: BsDay,
 ): NonInstructionalKind | null {
   if (!fixture.metadata.schoolDays.includes(day.weekday)) return 'weekend';
-  // Zero-padded BS dates compare as text.
-  const block = fixture.holidaysConsolidated.blocks.find((b) => day.bsDate >= b.startBsDate && day.bsDate <= b.endBsDate);
-  if (block) return block.category === 'school_specific' ? 'vacation' : 'holiday';
-  return fixture.holidaysConsolidated.singleDayHolidays.some((h) => h.bsDate === day.bsDate) ? 'holiday' : null;
+  return holidayKind(fixture, day.bsDate);
+}
+
+/** A BS date's classification, by the rules of the loader's `shiftProfileForDate`. */
+export function classificationOn(fixture: PilotFixture, bsDate: string): DayClassification {
+  const off = nonInstructionalKind(fixture, bsDayOf(bsDate));
+  if (off) return off;
+  return eventsOnDate(fixture, bsDate).some((e) => e.eventType === 'exam_window') ? 'exam_day' : 'regular';
+}
+
+/** School days from `startBsDate` to `endBsDate`, both included. Exam days count. */
+export function instructionalDayCount(fixture: PilotFixture, startBsDate: string, endBsDate: string): number {
+  return bsDaysBetween(startBsDate, endBsDate).filter((day) => nonInstructionalKind(fixture, day) === null).length;
 }

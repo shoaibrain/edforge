@@ -60,6 +60,7 @@ export const ACADEMIC_FLAGS = {
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
   acadInboxStudent: 'academics',
+  acadPushTitleOnly: 'academics',
   acadConversationRecipients: 'academics',
   acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
@@ -139,6 +140,7 @@ export const ACADEMIC_FLAGS = {
   acadCalendarEventDetail: 'identity',
   acadStaffNamesRead: 'identity',
   acadCalendarAddEvent: 'identity',
+  acadCalendarFamilyVisibility: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;

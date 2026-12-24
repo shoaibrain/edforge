@@ -197,9 +197,16 @@ export class CalendarFeedsService {
       events.push({ uid: `block-${b.blockId}@edforge`, summary: b.blockName, startDate: start, endDate: end, categories: b.blockDescriptor === 'exam_block' ? 'Exams' : 'Holiday' });
     }
     const namedDates = new Set<string>();
+    // A holiday row of the same name must not bring back an event hidden from families.
+    const hiddenNames = new Set<string>();
+    const nameKey = (date: string, name: string) => `${date}#${name.trim().toLowerCase()}`;
     for (const d of dates) {
       const date = day(d.date);
-      if (d.entityType !== 'CALENDARDATE' || !date || d.blockId) continue;
+      if (d.entityType !== 'CALENDARDATE' || !date) continue;
+      if (family) {
+        for (const e of d.calendarEvents ?? []) if (e.familiesSee === false && e.description) hiddenNames.add(nameKey(date, e.description));
+      }
+      if (d.blockId) continue;
       const visible = family ? filterCalendarEventsForFamily(d.calendarEvents ?? [], family) : (d.calendarEvents ?? []);
       const shown = visible.filter((e) => e.eventType !== 'instructional_day' && !(e.eventType === 'exam_window' && e.sourceTermId));
       if (!shown.length && !d.isHoliday) continue;
@@ -213,7 +220,7 @@ export class CalendarFeedsService {
       if (row.entityType !== 'HOLIDAY') continue;
       const h = row as unknown as Holiday;
       const [start, end] = [day(h.date), day(h.endDate) ?? day(h.date)];
-      if (!start || !end || !overlaps(start, end) || namedDates.has(start)) continue;
+      if (!start || !end || !overlaps(start, end) || namedDates.has(start) || hiddenNames.has(nameKey(start, h.name))) continue;
       events.push({ uid: `holiday-${h.holidayId}@edforge`, summary: h.name, startDate: start, endDate: end, categories: 'Holiday' });
     }
     return events.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.uid.localeCompare(b.uid));

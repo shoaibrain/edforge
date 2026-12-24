@@ -5,8 +5,8 @@
  * Per the C2 execution plan, the first non-negotiable read-path test:
  *
  *   For each term in the pilot's academic-structure:
- *     1. Compute expected instructional-day count from the fixture
- *        via @edforge/pilot-fixtures' instructionalDaysInRange()
+ *     1. Compute expected instructional-day count from the fixture's data
+ *        via ./lib/bs-days' instructionalDayCount() (today's calendar)
  *     2. HTTP GET the deployed backend for the same date range
  *     3. Assert: backend count === fixture count
  *
@@ -40,13 +40,8 @@ import { requireApiBase } from './lib/api-base';
 import * as fs from 'fs';
 import axios from 'axios';
 
-import {
-  loadPilotFixture,
-  instructionalDaysInRange,
-  expandHolidays,
-  bsDayOfWeek,
-  type PilotFixture,
-} from '@edforge/pilot-fixtures';
+import { bsDaysBetween, holidayKind, instructionalDayCount } from './lib/bs-days';
+import { loadPilotFixture, type PilotFixture } from '@edforge/pilot-fixtures';
 import { bsToGregorian, gregorianToBs } from '@aibrains/shared-types';
 
 // ── config ─────────────────────────────────────────────────────────────────
@@ -153,35 +148,15 @@ async function printDivergence(
   const backendNonInstr: { ad: string; bs: string }[] = [];
   const fixtureInstr = new Set<string>();
   const schoolDaysSet = new Set(fixture.metadata.schoolDays);
-  const holidayDateSet = new Set(expandHolidays(fixture).map((h) => h.bsDate));
 
-  // Walk term range one BS day at a time
-  const startBs = term.startBsDate;
-  const endBs = term.endBsDate;
-  const [sy, sm, sd] = startBs.split('/').map(Number);
-  const [, em, ed] = endBs.split('/').map(Number);
-  let m = sm,
-    d = sd;
-  while (true) {
-    const bsStr = `${sy}/${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}`;
-    const adIso = bsToGregorian(sy, m, d);
-    const dow = bsDayOfWeek(sy, m, d);
-    const isWeekend = !schoolDaysSet.has(dow);
-    const isHoliday = holidayDateSet.has(bsStr);
-    const isFixtureInstr = !isWeekend && !isHoliday;
+  for (const { bsDate, adDate, weekday } of bsDaysBetween(term.startBsDate, term.endBsDate)) {
+    const isWeekend = !schoolDaysSet.has(weekday);
+    const isHoliday = holidayKind(fixture, bsDate) !== null;
 
-    if (isFixtureInstr) fixtureInstr.add(adIso);
+    if (!isWeekend && !isHoliday) fixtureInstr.add(adDate);
     else {
-      const why = isWeekend && isHoliday ? `weekend+holiday(${dow})` : isWeekend ? `weekend(${dow})` : 'holiday';
-      fixtureNonInstr.push({ ad: adIso, bs: bsStr, why });
-    }
-
-    if (m === em && d === ed) break;
-    d++;
-    const monthLen = (await import('@aibrains/shared-types')).getBsMonthDays(sy, m);
-    if (d > monthLen) {
-      m++;
-      d = 1;
+      const why = isWeekend && isHoliday ? `weekend+holiday(${weekday})` : isWeekend ? `weekend(${weekday})` : 'holiday';
+      fixtureNonInstr.push({ ad: adDate, bs: bsDate, why });
     }
   }
 
@@ -241,11 +216,7 @@ async function main(): Promise<void> {
   console.log('');
   console.log('── 2. Per-term instructional-day verification ────');
   for (const term of fixture.academicStructure.terms) {
-    const expected = instructionalDaysInRange(
-      fixture,
-      term.startBsDate,
-      term.endBsDate,
-    );
+    const expected = instructionalDayCount(fixture, term.startBsDate, term.endBsDate);
     const adStart = bsToAd(term.startBsDate);
     const adEnd = bsToAd(term.endBsDate);
 
