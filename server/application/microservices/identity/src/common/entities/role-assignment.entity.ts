@@ -61,6 +61,9 @@ export interface RoleAssignment extends BaseEntity {
   assignedAt: string;
   assignedBy: string;
   expiresAt?: string;  // Optional: for temporary assignments
+
+  /** #2395 — a review grant: read-only Principal + Accountant, always with expiresAt. Writes are refused by the account's lock. */
+  readOnly?: boolean;
   
   // Status
   isActive: boolean;
@@ -140,11 +143,13 @@ export const ROLE_SENIORITY: Record<string, number> = {
   Staff: 40,
   Student: 20,
   Parent: 10,
+  // Below Parent: a parent who is also a bus aide keeps Parent as the main role, so the family view's data scope still resolves.
+  TransportCrew: 5,
 };
 
 /** Roles only staff hold; ending a staff assignment or employment ends them, whatever granted them. */
 export const STAFF_SCHOOL_ROLES: ReadonlySet<SchoolRole> = new Set<SchoolRole>([
-  'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse',
+  'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'TransportCrew',
 ]);
 
 const grantKey = (g: RoleGrant) => `${g.role}|${g.source}|${g.sourceId ?? ''}`;
@@ -242,6 +247,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'attendance:*',
     'enrollment:*',
     'courses:*',
+    'course-copy:create',  // #2382 — copy last year's courses and offerings
     'scheduling:*',
     'reports:*',
     'education-organizations:view',
@@ -269,6 +275,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'attendance:*',
     'enrollment:view,edit,export',  // CORE-1.B04 — roster export; Principal has it via enrollment:*
     'courses:view',
+    'course-copy:create',  // #2382 — the copy alone, not courses:create (approved Curriculum screen gives the VP the copy)
     'scheduling:view,edit',
     'reports:view,export',
     'education-organizations:view',
@@ -335,6 +342,13 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'calendar:view',
     'students:view',
     'health-records:*',
+  ],
+  // #2403 — a bus aide (or other crew): their own bus only, enforced in the
+  // transport routes by the bus's crew assignment. No transport:view, so the
+  // school-wide route, rider and live reads refuse them; no students, fees or contacts.
+  TransportCrew: [
+    'calendar:view',
+    'transport-crew:view,enter',
   ],
   Student: [
     'calendar:view',

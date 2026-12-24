@@ -300,7 +300,7 @@ describe('<ReceiptPdf> — governance student identifier (school number + EMIS, 
       ...receiptDescriptor.sampleData('PABSON', 'ne-NP'),
       studentId: STUDENT_UUID,
       studentNumber: 'SSSEB-2026-00044',
-      emisStudentId: '1708400128200043',
+      emisStudentId: '1708400129999002',
     };
     const tree = TestRenderer.create(
       <ReceiptPdf data={data} template={template} branding={sampleBranding} settings={settingsPABSON} />,
@@ -308,7 +308,7 @@ describe('<ReceiptPdf> — governance student identifier (school number + EMIS, 
     try {
       const text = collectText(tree.root);
       expect(text).toContain('SSSEB-2026-00044'); // school roll number — primary
-      expect(text).toContain('1708400128200043'); // EMIS id — secondary line
+      expect(text).toContain('1708400129999002'); // EMIS id — secondary line
       expect(text).not.toContain(STUDENT_UUID); // internal UUID never leaks
     } finally {
       tree.unmount();

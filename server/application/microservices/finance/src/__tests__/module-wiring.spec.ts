@@ -64,6 +64,7 @@ import { FeeReminderMessagingClient } from '../collection-notes/fee-reminder-mes
 import { FeeRemindersController } from '../collection-notes/fee-reminders.controller';
 import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
+import { MoneyRequestsModule } from '../money-requests/money-requests.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
 import { FinanceAuditModule } from '../audit/audit.module';
 import { LedgerAuditService } from '../audit/ledger-audit.service';
@@ -142,6 +143,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       // Sprint D.4 — BulkOperationsModule's FinanceJobsService writes
@@ -184,6 +186,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       // Phase E hotfix incident #2 — FinanceAuditModule declares
       // PermissionGuard but pre-fix omitted IdentityClientService,
@@ -254,6 +257,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
     ];
@@ -542,6 +546,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
     ];
@@ -680,6 +685,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
+      { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },

@@ -62,7 +62,7 @@ describe('POST /messages/fee-reminders', () => {
     const { svc, send, finance } = build({ reminder: recorded({ totalPaisa: 990000, billCount: 1, bills: [{ invoiceNumber: 'INV-0777', amountDuePaisa: 990000, dueDate: '2083-03-01' }] }) });
     await new FeeRemindersController(svc).deliver(dto(), tenant, req);
     expect(finance.reminder).toHaveBeenCalledWith(SCHOOL, NOTE, expect.objectContaining({ tenantId: T, jwtToken: 'j' }));
-    expect(send.mock.calls[0][1].body).toBe('Fee reminder for Maya Ortiz.\nOpen bills: INV-0777: $ 9,900.00, due 2083-03-01.\nTotal due: $ 9,900.00.');
+    expect(send.mock.calls[0][1].body).toBe('Fee reminder for Maya Ortiz.\nOpen bills: INV-0777: $9,900.00, due 2083-03-01.\nTotal due: $9,900.00.');
   });
 });
 
@@ -82,11 +82,11 @@ describe('FinanceFeeReminderReader', () => {
 
 describe('feeReminderText', () => {
   it('names the child, each bill with its amount and due date, and the total', () => {
-    expect(feeReminderText('Maya Ortiz', recorded())).toBe('Fee reminder for Maya Ortiz.\nOpen bills: INV-0001: $ 750.00, due 2083-02-01; INV-0002: $ 500.00.\nTotal due: $ 1,250.00.');
+    expect(feeReminderText('Maya Ortiz', recorded())).toBe('Fee reminder for Maya Ortiz.\nOpen bills: INV-0001: $750.00, due 2083-02-01; INV-0002: $500.00.\nTotal due: $1,250.00.');
   });
 
   it('says how many more bills the total covers', () => {
-    expect(feeReminderText('Maya Ortiz', recorded({ billCount: 12 }))).toContain('INV-0002: $ 500.00; 10 more.');
+    expect(feeReminderText('Maya Ortiz', recorded({ billCount: 12 }))).toContain('INV-0002: $500.00; 10 more.');
   });
 });
 

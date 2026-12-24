@@ -37,8 +37,8 @@ describe('returning students on import (DynamoDB Local, ACAD-6.B07)', () => {
   const registerLeaverId = randomUUID();
   const emisId = '9876543218200020';
   const iemisRow: IemisRow = {
-    'S.N': 1, 'IEMIS Code': '170840012', 'Student Id': emisId, FullName: 'Aaditya Kumar Yadav', Gender: 'Male', 'Father Name': 'Hem Shankar Sah',
-    'Mother Name': 'Rukmani Devi Sah', CurrentClass: '2', Year: '2082', DOB: '2076-01-01', 'Is Transferred': 'No', 'Mother Tongue': 'Nepali', 'Disability Type': 'No Disability',
+    'S.N': 1, 'IEMIS Code': '170840012', 'Student Id': emisId, FullName: 'Arjun Kumar Gurung', Gender: 'Male', 'Father Name': 'Gopal Prasad Gurung',
+    'Mother Name': 'Kamala Devi Gurung', CurrentClass: '2', Year: '2082', DOB: '2076-01-01', 'Is Transferred': 'No', 'Mother Tongue': 'Nepali', 'Disability Type': 'No Disability',
   };
   let students: StudentsService;
   let jobs: IemisImportJobsService;
@@ -65,7 +65,7 @@ describe('returning students on import (DynamoDB Local, ACAD-6.B07)', () => {
     } as any);
     await client.send(new BatchWriteCommand({ RequestItems: { [table]: [
       leaver(leaverId, { firstName: 'Asha', lastName: 'Rai', dateOfBirth: '2015-02-03', guardians: [{ guardianId: randomUUID(), relationship: 'mother', firstName: 'Sita', lastName: 'Rai', phone: '980-123-4567', isPrimary: true, hasPortalAccess: false, canPickup: true }] }),
-      leaver(registerLeaverId, { firstName: 'Aaditya Kumar', lastName: 'Yadav', dateOfBirth: registerDob, emisStudentId: emisId, gender: 'male' }),
+      leaver(registerLeaverId, { firstName: 'Arjun Kumar', lastName: 'Gurung', dateOfBirth: registerDob, emisStudentId: emisId, gender: 'male' }),
       createEnrollmentEntity(tenantId, randomUUID(), leaverId, schoolId, lastYear, { gradeLevel: '4', status: 'withdrawn', entryDate: '2025-04-14', ...meta } as any),
     ].map((Item) => ({ PutRequest: { Item: JSON.parse(JSON.stringify(Item)) } })) } }));
     const ddb = new DynamoDBClientService();

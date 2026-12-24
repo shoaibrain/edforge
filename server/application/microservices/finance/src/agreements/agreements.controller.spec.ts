@@ -37,26 +37,43 @@ describe('BillingAgreementsFlagGuard — feature flag (FB-0.4 contract)', () => 
     }
   });
 
-  it("throws NotFoundException when BILLING_AGREEMENTS_ENABLED === 'false' (routes don't exist)", () => {
+  const http = (tenantId = 't-1') => ({ switchToHttp: () => ({ getRequest: () => ({ user: { tenantId } }) }) }) as never;
+
+  it("throws NotFoundException when BILLING_AGREEMENTS_ENABLED === 'false' (routes don't exist)", async () => {
     process.env.BILLING_AGREEMENTS_ENABLED = 'false';
-    expect(() => guard.canActivate()).toThrow(NotFoundException);
+    await expect(guard.canActivate(http())).rejects.toThrow(NotFoundException);
   });
 
-  it("allows when BILLING_AGREEMENTS_ENABLED === 'true'", () => {
+  it("allows when BILLING_AGREEMENTS_ENABLED === 'true'", async () => {
     process.env.BILLING_AGREEMENTS_ENABLED = 'true';
-    expect(guard.canActivate()).toBe(true);
+    await expect(guard.canActivate(http())).resolves.toBe(true);
   });
 
-  it('allows when BILLING_AGREEMENTS_ENABLED is unset (default-on)', () => {
+  it('allows when BILLING_AGREEMENTS_ENABLED is unset (default-on)', async () => {
     delete process.env.BILLING_AGREEMENTS_ENABLED;
-    expect(guard.canActivate()).toBe(true);
+    await expect(guard.canActivate(http())).resolves.toBe(true);
   });
 
-  it('reads the flag at request time, not module init (flip without re-instantiation)', () => {
+  it('reads the flag at request time, not module init (flip without re-instantiation)', async () => {
     process.env.BILLING_AGREEMENTS_ENABLED = 'true';
-    expect(guard.canActivate()).toBe(true);
+    await expect(guard.canActivate(http())).resolves.toBe(true);
     process.env.BILLING_AGREEMENTS_ENABLED = 'false';
-    expect(() => guard.canActivate()).toThrow(NotFoundException);
+    await expect(guard.canActivate(http())).rejects.toThrow(NotFoundException);
+  });
+
+  it('a tenant key off closes the routes for that tenant only; it cannot reopen them under the env off', async () => {
+    const saved = process.env.CORE_FLAGS_JSON;
+    try {
+      delete process.env.BILLING_AGREEMENTS_ENABLED;
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { 'finAgreements@tenant:t-1': 'off' } });
+      await expect(guard.canActivate(http('t-1'))).rejects.toThrow(NotFoundException);
+      await expect(guard.canActivate(http('t-2'))).resolves.toBe(true);
+      process.env.BILLING_AGREEMENTS_ENABLED = 'false';
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { finAgreements: 'on', 'finAgreements@tenant:t-2': 'on' } });
+      await expect(guard.canActivate(http('t-2'))).rejects.toThrow(NotFoundException);
+    } finally {
+      if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved;
+    }
   });
 });
 
@@ -200,3 +217,8 @@ describe('FIN-AG.10 — student summary (AG-D7: finance staff + billing:view)', 
     expect(guardNames).toEqual(['PermissionGuard', 'FinanceStaffGuard']);
   });
 });
+
+// Finance switches refuse when the flag store has never been read; these specs run on an empty, known store.
+const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });

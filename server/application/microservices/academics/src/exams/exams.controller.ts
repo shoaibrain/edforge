@@ -140,13 +140,16 @@ export class ExamsController {
     if (!schoolId) {
       throw new BadRequestException('schoolId query parameter is required');
     }
+    const context = this.buildContext(tenant, req);
+    // getExam applies the draft rule (#1927), so every view of a hidden draft reads as missing.
+    const exam = await this.examsService.getExam(examId, schoolId, context);
     if (view === 'timetable') {
-      return this.progressService.timetable(examId, schoolId, this.buildContext(tenant, req));
+      return this.progressService.timetable(examId, schoolId, context);
     }
     if (view === 'summary') {
-      return this.progressService.summary(examId, schoolId, this.buildContext(tenant, req));
+      return this.progressService.summary(examId, schoolId, context);
     }
-    return this.examsService.getExam(examId, schoolId, this.buildContext(tenant, req));
+    return exam;
   }
 
   @Patch(':examId')

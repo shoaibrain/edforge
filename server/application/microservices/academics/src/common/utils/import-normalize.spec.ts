@@ -55,7 +55,7 @@ describe('cleanNullish', () => {
   });
 
   it('trims whitespace but preserves meaningful strings', () => {
-    expect(cleanNullish('  Roshani  ')).toBe('Roshani');
+    expect(cleanNullish('  Mira  ')).toBe('Mira');
     expect(cleanNullish('   Khadka Bahadur Karki   ')).toBe('Khadka Bahadur Karki');
   });
 
@@ -77,7 +77,7 @@ describe('cleanPhone', () => {
   });
 
   it('preserves a real Nepali mobile number', () => {
-    expect(cleanPhone('9825851510')).toBe('9825851510');
+    expect(cleanPhone('9800000001')).toBe('9800000001');
   });
 
   it('preserves numbers with country code / spaces', () => {
@@ -108,9 +108,9 @@ describe('splitFullNameLastSpace', () => {
   });
 
   it('collapses internal whitespace runs', () => {
-    expect(splitFullNameLastSpace('  Roshani   Khatun  ')).toEqual({
-      first: 'Roshani',
-      last: 'Khatun',
+    expect(splitFullNameLastSpace('  Mira   Lamsal  ')).toEqual({
+      first: 'Mira',
+      last: 'Lamsal',
     });
   });
 
@@ -154,7 +154,7 @@ describe('isValidGradeForArchetype', () => {
 
 describe('normalizeName', () => {
   it('title-cases ALL CAPS', () => {
-    expect(normalizeName('ROSHANI KHATUN')).toBe('Roshani Khatun');
+    expect(normalizeName('MIRA LAMSAL')).toBe('Mira Lamsal');
   });
 
   it('preserves already-title-case', () => {
@@ -162,7 +162,7 @@ describe('normalizeName', () => {
   });
 
   it('handles mixed case', () => {
-    expect(normalizeName('roSHANI khaTUN')).toBe('Roshani Khatun');
+    expect(normalizeName('miRA laMSAL')).toBe('Mira Lamsal');
   });
 
   it('trims whitespace and collapses internal runs', () => {
