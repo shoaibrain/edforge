@@ -30,7 +30,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
-import { letterBandFor, numericBands, type LetterGradeEntryDto } from '@aibrains/shared-types';
+import { letterBandFor, numericBands, subjectPassed, type LetterGradeEntryDto } from '@aibrains/shared-types';
 import { Exam } from '../common/entities/exam.entity';
 import { ExamCourse } from '../common/entities/exam-course.entity';
 import { ExamScore } from '../common/entities/exam-score.entity';
@@ -364,7 +364,7 @@ export class TermAggregationService {
       let division: string | null | undefined;
       let result: 'pass' | 'fail' | undefined;
       if (gradingPolicy.schemeType === 'division') {
-        const allPassed = courseScores.every((cs) => cs.pass === true);
+        const allPassed = courseScores.every((cs) => subjectPassed(cs, 'division'));
         result = allPassed ? 'pass' : 'fail';
         division = allPassed
           ? deriveDivision(overallPercentage, gradingPolicy.divisions ?? [])
