@@ -82,6 +82,8 @@ import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { financeFlagOn } from '../common/flags/finance-flags';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { actDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
+import { drawerCloseKey } from './drawer-closes.service';
 import { invoiceAmountCredited, invoiceAmountDue } from '../common/utils/invoice-amounts';
 import { planCounterDiscount, type CounterDiscountPlan } from '../invoices/counter-discount';
 
@@ -2978,6 +2980,12 @@ export class PaymentsService {
     if (existing.status !== 'completed') {
       throw new BadRequestException({ code: FinanceErrors.PAYMENT_VOID_NOT_COMPLETED, message: `Cannot void a ${existing.status} payment` });
     }
+    if (await moneyRulesOn(context)) {
+      const standing = await moneyStanding(this.identityClient, schoolId, context);
+      if (standing !== 'asker' || (await this.isPastDayClose(client, schoolId, existing, context))) {
+        await actDirectly(this.identityClient, schoolId, context, 'payment_void');
+      }
+    }
 
     this.logger.log({
       action: 'payment.voiding',
@@ -2994,6 +3002,34 @@ export class PaymentsService {
     // paid exactly one invoice in full.
     const { invoiceLegs, openingLegs } = reversalLegsOf(existing);
     return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, reason, context);
+  }
+
+  /**
+   * #2357 — a payment is past the day's close once its school-local day has
+   * ended, or once the cashier who took it closed their drawer for that day.
+   */
+  async isPastDayClose(client: any, schoolId: string, payment: PaymentEntity, context: RequestContext): Promise<boolean> {
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    const at = new Date(payment.paidAt || payment.createdAt);
+    if (Number.isNaN(at.getTime())) return true;
+    const day = localIsoDate(timeZone, at);
+    if (day < localIsoDate(timeZone)) return true;
+    if (!payment.createdBy) return false;
+    const close = await this.dynamoDBClient.getItem(client, context.tenantId, drawerCloseKey(schoolId, day, payment.createdBy));
+    return !!close;
+  }
+
+  /** #2357 — the refund route that skips the request: the principal only, while finMoneyApprovals is on. */
+  async refundDirectly(
+    schoolId: string,
+    paymentId: string,
+    dto: CreateRefundWithModeDto,
+    context: RequestContext,
+  ): Promise<Payment> {
+    if (await moneyRulesOn(context)) {
+      await actDirectly(this.identityClient, schoolId, context, 'refund');
+    }
+    return this.refund(schoolId, paymentId, dto, context);
   }
 
   /**
@@ -3030,6 +3066,12 @@ export class PaymentsService {
     }
 
     if (dto.outcome === 'bounced') {
+      if (await moneyRulesOn(context)) {
+        const standing = await moneyStanding(this.identityClient, schoolId, context);
+        if (standing !== 'asker' || (await this.isPastDayClose(client, schoolId, existing, context))) {
+          await actDirectly(this.identityClient, schoolId, context, 'cheque_bounce');
+        }
+      }
       const { invoiceLegs, openingLegs } = reversalLegsOf(existing);
       return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, dto.reason!, context, true);
     }

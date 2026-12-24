@@ -1,7 +1,8 @@
 /**
  * Refund Request Schemas
  *
- * Governed refund workflow: requested → pending_approval → approved → processing → completed | rejected
+ * Governed refund workflow: requested → pending_approval → approved → processing → completed,
+ * or pending_approval → rejected (declined) | withdrawn (by the person who asked)
  */
 
 import { z } from 'zod';
@@ -9,7 +10,7 @@ import { amountSchema, currencyEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
 
 export const refundStatusEnum = z.enum([
-  'requested', 'pending_approval', 'approved', 'processing', 'completed', 'rejected',
+  'requested', 'pending_approval', 'approved', 'processing', 'completed', 'rejected', 'withdrawn',
 ]);
 export type RefundStatus = z.infer<typeof refundStatusEnum>;
 
@@ -28,6 +29,7 @@ export const refundRequestResponseSchema = z.object({
   approvedBy: z.string().optional().nullable(),
   approvedAt: z.string().optional().nullable(),
   rejectedReason: z.string().optional().nullable(),
+  withdrawnAt: z.string().optional().nullable(),
   processedAt: z.string().optional().nullable(),
   gatewayRefundId: z.string().optional().nullable(),
   createdAt: z.string(),

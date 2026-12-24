@@ -14,6 +14,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { cmpMoney, subMoney } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
 import {
@@ -43,8 +44,13 @@ export class CreditNotesService {
     schoolId: string,
     dto: CreateCreditNoteDto,
     context: RequestContext,
+    options: { creditNoteId?: string } = {},
   ): Promise<CreditNote> {
-    await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
+    if (await moneyRulesOn(context)) {
+      await actDirectly(this.identityClient, schoolId, context, 'credit_note');
+    } else {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Verify the student's billing account exists
@@ -77,6 +83,7 @@ export class CreditNotesService {
         expiryDate: dto.expiryDate,
       },
       context.userId,
+      options.creditNoteId,
     );
 
     await this.dynamoDBClient.putItemWithAudit(
@@ -92,6 +99,7 @@ export class CreditNotesService {
         amount: entity.amount,
         after: { status: entity.status, type: entity.type },
       }, context),
+      'attribute_not_exists(entityKey)',
     );
 
     this.auditLogger.log(

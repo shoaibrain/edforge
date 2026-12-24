@@ -61,8 +61,8 @@ export function createCreditNoteEntity(
     expiryDate?: string;
   },
   userId: string,
+  creditNoteId: string = uuid(),
 ): CreditNoteEntity {
-  const creditNoteId = uuid();
   const now = new Date().toISOString();
 
   return {

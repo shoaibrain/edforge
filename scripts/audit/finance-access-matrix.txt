@@ -57,7 +57,13 @@ staff POST /finance/schools/:schoolId/payments/:paymentId/clearance
 staff PUT /finance/schools/:schoolId/payment-gateways/:gateway
 staff PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance
 staff POST /finance/schools/:schoolId/student-accounts/opening-balances/import
+staff POST /finance/schools/:schoolId/money-requests
+staff POST /finance/schools/:schoolId/money-requests/:id/approve
+staff POST /finance/schools/:schoolId/money-requests/:id/decline
+staff POST /finance/schools/:schoolId/money-requests/:id/withdraw
+staff POST /finance/schools/:schoolId/refunds/:id/withdraw
 family POST /finance/schools/:schoolId/payments/initiate
+permission POST /finance/schools/:schoolId/instalment-plans/:planId/agree
 
 # School-wide reads
 staff GET /finance/audit/bulk-export
@@ -77,6 +83,8 @@ staff GET /finance/schools/:schoolId/payments/export
 staff GET /finance/schools/:schoolId/payments/summary
 staff GET /finance/schools/:schoolId/approvals
 staff GET /finance/schools/:schoolId/search
+staff GET /finance/schools/:schoolId/money-requests
+staff GET /finance/schools/:schoolId/money-requests/:id
 staff GET /finance/schools/:schoolId/refunds
 staff GET /finance/schools/:schoolId/refunds/:id
 staff GET /finance/schools/:schoolId/student-accounts
@@ -114,6 +122,7 @@ family GET /finance/schools/:schoolId/student-accounts/:accountId
 family GET /finance/schools/:schoolId/student-accounts/:accountId/ledger
 family GET /finance/schools/:schoolId/student-accounts/:accountId/statement
 family GET /finance/schools/:schoolId/student-accounts/:accountId/statement/pdf
+permission GET /finance/schools/:schoolId/instalment-plans/waiting
 
 # Other
 authn GET /finance/jobs/:jobId

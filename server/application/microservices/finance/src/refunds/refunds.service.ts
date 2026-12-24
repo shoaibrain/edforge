@@ -8,6 +8,8 @@ import type { TransactItem } from '../common/services/dynamodb-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
 import { PaymentsService } from '../payments/payments.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { assertMayAsk, assertMayDecide, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -22,7 +24,13 @@ export class RefundsService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly paymentsService: PaymentsService,
+    private readonly identityClient: IdentityClientService,
   ) {}
+
+  /** #2357 — while finMoneyApprovals is on, who may ask, decide and pay out. */
+  private async standing(schoolId: string, context: RequestContext) {
+    return (await moneyRulesOn(context)) ? moneyStanding(this.identityClient, schoolId, context) : null;
+  }
 
   // ---------------------------------------------------------------------------
   // Status transition validation
@@ -31,11 +39,12 @@ export class RefundsService {
   private validateTransition(current: RefundStatus, target: RefundStatus): void {
     const allowed: Record<RefundStatus, RefundStatus[]> = {
       requested: ['pending_approval'],
-      pending_approval: ['approved', 'rejected'],
+      pending_approval: ['approved', 'rejected', 'withdrawn'],
       approved: ['processing'],
       processing: ['completed'],
       completed: [],
       rejected: [],
+      withdrawn: [],
     };
     if (!allowed[current]?.includes(target)) {
       throw new BadRequestException(`Cannot transition from ${current} to ${target}`);
@@ -51,6 +60,8 @@ export class RefundsService {
     dto: CreateRefundRequestDto,
     context: RequestContext,
   ): Promise<RefundRequest> {
+    const standing = await this.standing(schoolId, context);
+    if (standing) assertMayAsk(standing, 'refund');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Validate payment exists and amount is within bounds
@@ -261,7 +272,7 @@ export class RefundsService {
     context: RequestContext,
     schoolId: string,
     existing: RefundRequestEntity,
-    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed'>,
+    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn'>,
     extraFields: Record<string, any> = {},
     reason?: string,
     alsoWrite: TransactItem[] = [],
@@ -326,6 +337,8 @@ export class RefundsService {
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    const standing = await this.standing(schoolId, context);
+    if (standing) assertMayDecide(standing, 'refund', existing.requestedBy, context, 'approve');
     if (existing.requestedBy === context.userId) {
       throw new ForbiddenException({
         code: FinanceErrors.SELF_APPROVAL,
@@ -362,6 +375,8 @@ export class RefundsService {
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    const standing = await this.standing(schoolId, context);
+    if (standing) assertMayDecide(standing, 'refund', existing.requestedBy, context, 'decline');
 
     const result = await this.applyTransition(client, context, schoolId, existing, 'rejected', {
       rejectedReason: reason,
@@ -377,11 +392,36 @@ export class RefundsService {
     return result;
   }
 
+  /** #2357 — the person who asked takes back a request that still waits. */
+  async withdraw(
+    schoolId: string,
+    refundId: string,
+    context: RequestContext,
+  ): Promise<RefundRequest> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    if (existing.requestedBy !== context.userId) {
+      throw new ForbiddenException({
+        code: FinanceErrors.MONEY_REQUEST_NOT_REQUESTER,
+        message: 'Only the person who asked for this refund can withdraw it.',
+        params: { refundRequestId: refundId },
+      });
+    }
+    return this.applyTransition(client, context, schoolId, existing, 'withdrawn', { withdrawnAt: new Date().toISOString() });
+  }
+
+  /** A vice principal never pays out money (#2357, while finMoneyApprovals is on). */
+  private async assertMayPayOut(schoolId: string, context: RequestContext): Promise<void> {
+    const standing = await this.standing(schoolId, context);
+    if (standing && standing !== 'principal' && standing !== 'asker') assertMayAsk(standing, 'refund');
+  }
+
   async process(
     schoolId: string,
     refundId: string,
     context: RequestContext,
   ): Promise<RefundRequest> {
+    await this.assertMayPayOut(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
 
@@ -440,6 +480,7 @@ export class RefundsService {
     refundId: string,
     context: RequestContext,
   ): Promise<RefundRequest> {
+    await this.assertMayPayOut(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
     this.validateTransition(existing.status, 'completed');
