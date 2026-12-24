@@ -17,6 +17,7 @@ import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { cmpMoney, subMoney } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
+import { financeFlagOn } from '../common/flags/finance-flags';
 import {
   createAdjustmentIdempotencySentinel,
   type AdjustmentIdempotencySentinel,
@@ -27,6 +28,7 @@ import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
 import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
 
 const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
+const NEW_REASONS: ReadonlySet<string> = new Set(['sibling_discount', 'charged_in_error']);
 
 @Injectable()
 export class CreditNotesService {
@@ -46,6 +48,9 @@ export class CreditNotesService {
     context: RequestContext,
     options: { creditNoteId?: string } = {},
   ): Promise<CreditNote> {
+    if (NEW_REASONS.has(dto.type) && !(await financeFlagOn('finCreditNoteReasons', context.tenantId))) {
+      throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finCreditNoteReasons' } });
+    }
     if (await moneyRulesOn(context)) {
       await actDirectly(this.identityClient, schoolId, context, 'credit_note');
     } else {
@@ -216,9 +221,9 @@ export class CreditNotesService {
    * the same write, with its own `credit_note.applied` audit row. Payments
    * respect `amountCredited`, so a later payment no longer erases the credit.
    *
-   * Only a scholarship, grant or fee_waiver note applies, between its
-   * effectiveDate and expiryDate (the school's today), in the invoice's
-   * currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
+   * Only a note created for one of the create reasons (creditNoteCreateTypeEnum)
+   * applies, between its effectiveDate and expiryDate (the school's today), in
+   * the invoice's currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
    * CHARGE_ADJUSTMENTS_DISABLED, as for a charge adjustment.
    */
   async apply(
