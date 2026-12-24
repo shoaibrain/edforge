@@ -124,6 +124,10 @@ export class CalendarDateService {
     // Validate academic year exists
     await this.academicYearsService.getAcademicYear(schoolId, academicYearId, context);
 
+    const bell = createDto.bellScheduleId
+      ? await this.assertBellSchedule(client, schoolId, createDto.bellScheduleId, context)
+      : undefined;
+
     const resolvedIsWeekend = createDto.isWeekend !== undefined
       ? createDto.isWeekend
       : isWeekendDate(
@@ -141,7 +145,7 @@ export class CalendarDateService {
       isWeekend: resolvedIsWeekend,
       dayOfWeek: this.getDayOfWeekFromDate(createDto.date),
       bellScheduleId: createDto.bellScheduleId,
-      bellScheduleName: createDto.bellScheduleName,
+      bellScheduleName: bell?.bellScheduleName,
       gradingPeriodId: createDto.gradingPeriodId,
       gradingPeriodName: createDto.gradingPeriodName,
       notes: createDto.notes,
