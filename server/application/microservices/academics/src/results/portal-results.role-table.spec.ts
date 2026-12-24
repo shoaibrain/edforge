@@ -201,6 +201,13 @@ describe('published results for families, students and class teachers', () => {
     expect((await list('Parent')).items.map((c) => c.cardId)).not.toContain(removed);
   });
 
+  it('a class teacher reads the position within the grade, not the stored one', async () => {
+    const { get, list } = build();
+    // Stored as 4th; both pupils of the class have the same total, so both are 1st.
+    expect((await get('Teacher', CHILD)).body.classRank).toBe(1);
+    expect((await list('Teacher')).items.map((c) => c.classRank)).toEqual([1, 1]);
+  });
+
   it('a family gets no rank, class figure or staff id', async () => {
     const { get } = build();
     const card = (await get('Parent', CHILD)).body;
