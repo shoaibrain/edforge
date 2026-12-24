@@ -54,9 +54,9 @@ import { requireApiBase } from './lib/api-base';
 import * as fs from 'fs';
 import axios from 'axios';
 
+import { classificationOn } from './lib/bs-days';
 import {
   loadPilotFixture,
-  shiftProfileForDate,
   type PilotFixture,
   type DayClassification,
 } from '@edforge/pilot-fixtures';
@@ -169,7 +169,7 @@ function planEdgeCases(fixture: PilotFixture): EdgeCase[] {
     adDate: bsToAd(ayStartBs),
     expected: {
       kind: 'classification',
-      value: shiftProfileForDate(fixture, ayStartBs).classification,
+      value: classificationOn(fixture, ayStartBs),
     },
   });
 
@@ -227,7 +227,7 @@ function planEdgeCases(fixture: PilotFixture): EdgeCase[] {
       adDate: bsToAd(midBs),
       expected: {
         kind: 'classification',
-        value: shiftProfileForDate(fixture, midBs).classification,
+        value: classificationOn(fixture, midBs),
       },
     });
   }
@@ -251,7 +251,7 @@ function planEdgeCases(fixture: PilotFixture): EdgeCase[] {
         adDate: bsToAd(dayAfter),
         expected: {
           kind: 'classification',
-          value: shiftProfileForDate(fixture, dayAfter).classification,
+          value: classificationOn(fixture, dayAfter),
         },
       });
     } catch {
