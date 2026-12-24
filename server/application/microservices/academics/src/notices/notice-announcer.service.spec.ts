@@ -70,7 +70,7 @@ describe('NoticeAnnouncerService (#1798)', () => {
     await grade.svc.announce(notice({ gradeLevels: ['6'] }), ctx, NOW);
     expect(grade.systemMessages.send.mock.calls[0][1].recipients).toEqual(['guardian:g3']);
 
-    const room = setup({ students, enrolments: { 's-1': [{ studentId: sid(1), isActive: true, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(2), isActive: false, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(3), isActive: true, enrolledAt: '2027-01-01T00:00:00.000Z' }] } });
+    const room = setup({ students, enrolments: { 's-1': [{ studentId: sid(1), isActive: true, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(2), isActive: false, enrolledAt: '2026-04-01T00:00:00.000Z' }, { studentId: sid(3), isActive: true, enrolledAt: '2999-01-01T00:00:00.000Z' }] } });
     await room.svc.announce(notice({ sectionIds: ['s-1'] }), ctx, NOW);
     expect(room.systemMessages.send.mock.calls[0][1].recipients).toEqual(['guardian:g1', 'guardian:g2']);
 

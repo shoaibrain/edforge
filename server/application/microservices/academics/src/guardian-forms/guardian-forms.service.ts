@@ -392,6 +392,28 @@ export class GuardianFormsService {
     };
   }
 
+  /**
+   * #2421 — for the form writers' "remind who has not answered": the open form
+   * and the current students it is for with no answer yet. A draft, closed or
+   * past-due form is 409.
+   */
+  async unanswered(schoolId: string, formId: string, context: RequestContext): Promise<{ form: GuardianFormEntity; today: string; students: Student[] }> {
+    await this.assertOn(context);
+    await this.requireManager(schoolId, context);
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const form = await this.load(client, schoolId, formId, context);
+    const today = await this.today(context);
+    if (form.status !== 'published' || form.dueDate < today) {
+      throw new ConflictException({ code: 'FORM_NOT_OPEN', message: 'Only a published form that is not past due can be reminded', meta: { formId } });
+    }
+    const answered = new Set((await queryEveryPage<FormResponseEntity>(async (startKey, pageSize) => {
+      const r = await this.dynamoDb.query<FormResponseEntity>(client, context.tenantId, EntityKeyBuilder.formResponsePrefix(schoolId, formId), undefined, undefined, undefined, pageSize, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    })).map((row) => row.studentId));
+    const students = (await this.rosterStudents(client, form, context)).filter((s) => !answered.has(s.studentId));
+    return { form, today, students };
+  }
+
   private async assertOn(context: RequestContext): Promise<void> {
     if (!(await academicFlagOn('acadGuardianForms', context.tenantId))) {
       throw new NotFoundException({ code: 'FORMS_DISABLED', message: 'Guardian forms are not turned on for this school' });
@@ -471,6 +493,10 @@ export class GuardianFormsService {
 
   /** Every current student of the school the form is for. */
   private async roster(client: DynamoDBDocumentClient, form: GuardianFormEntity, context: RequestContext): Promise<string[]> {
+    return (await this.rosterStudents(client, form, context)).map((s) => s.studentId);
+  }
+
+  private async rosterStudents(client: DynamoDBDocumentClient, form: GuardianFormEntity, context: RequestContext): Promise<Student[]> {
     const students = await queryEveryPage<Student>(async (startKey, pageSize) => {
       const r = await this.dynamoDb.queryGSI<Student>(
         client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, form.schoolId), 'STUDENT#', 'begins_with',
@@ -479,10 +505,10 @@ export class GuardianFormsService {
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     });
     const current = students.filter((s) => s.entityType === 'STUDENT' && ROSTER_STATUSES.has(s.status) && !s.mergedIntoStudentId && !s.isTestRecord);
-    if (!form.gradeLevels && !form.sectionIds) return current.map((s) => s.studentId);
+    if (!form.gradeLevels && !form.sectionIds) return current;
     const inSections = await this.sectionMembers(client, form.schoolId, form.sectionIds ?? [], context);
     const grades = new Set(form.gradeLevels ?? []);
-    return current.filter((s) => grades.has(s.currentGradeLevel) || inSections.has(s.studentId)).map((s) => s.studentId);
+    return current.filter((s) => grades.has(s.currentGradeLevel) || inSections.has(s.studentId));
   }
 
   private async sectionMembers(client: DynamoDBDocumentClient, schoolId: string, sectionIds: string[], context: RequestContext): Promise<Set<string>> {
