@@ -316,6 +316,7 @@ export const schoolRoleSchema = z.enum([
   'Staff',
   'Counselor',
   'Nurse',
+  'TransportCrew',
   'Student',
   'Parent',
 ]);

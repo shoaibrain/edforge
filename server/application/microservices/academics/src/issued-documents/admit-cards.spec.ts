@@ -5,7 +5,7 @@
 import 'reflect-metadata';
 import { admitCardsQuerySchema } from '@aibrains/shared-types';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
-import { AdmitCardsService, papersForGrade } from './admit-cards.service';
+import { AdmitCardsService, lastSittingDay, papersForGrade } from './admit-cards.service';
 import { AdmitCardsController } from './id-cards.controller';
 import { IdCardsService } from './id-cards.service';
 import { IssuedDocumentsService } from './issued-documents.service';
@@ -29,6 +29,8 @@ const TIMETABLE = buildExamTimetable(EXAM_ROW, [
   { examCourseId: 'p3', courseId: 'c3', courseName: 'Optional Maths', sittingDate: '2026-12-21', gradeLevels: ['6'] },
   { examCourseId: 'p4', courseId: 'c4', courseCode: 'COMP', gradeLevels: ['5'] },
 ]);
+
+const NO_CHECKS: any = { issue: jest.fn(async () => new Map()) };
 
 describe('query and route', () => {
   it('needs the school and the classroom; at most 100 chosen students', () => {
@@ -55,7 +57,7 @@ describe('papersForGrade', () => {
 });
 
 describe('AdmitCardsService', () => {
-  function build(opts: { role?: string; inScope?: boolean; exam?: any; section?: any; course?: any; timetable?: any } = {}) {
+  function build(opts: { role?: string; inScope?: boolean; exam?: any; section?: any; course?: any; timetable?: any ; checks?: any } = {}) {
     const order: string[] = [];
     const section = opts.section === undefined ? { sectionId: SECTION, schoolId: SCHOOL, courseId: 'c5', courseName: 'Class 5', sectionNumber: 'A', gradeLevel: '5' } : opts.section;
     const ddb: any = {
@@ -86,9 +88,9 @@ describe('AdmitCardsService', () => {
       getAcademicYears: jest.fn().mockResolvedValue([]),
     };
     const issued = new IssuedDocumentsService(ddb, scope, storage, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any, {} as any);
-    const idCards = new IdCardsService(ddb, scope, storage, audit, identity, issued);
+    const idCards = new IdCardsService(ddb, scope, storage, audit, identity, issued, opts.checks ?? NO_CHECKS);
     const exams: any = { timetable: jest.fn().mockResolvedValue(opts.timetable ?? TIMETABLE) };
-    return { svc: new AdmitCardsService(ddb, scope, audit, idCards, issued, exams), ddb, audit, order, exams };
+    return { svc: new AdmitCardsService(ddb, scope, audit, idCards, issued, exams, opts.checks ?? NO_CHECKS), ddb, audit, order, exams };
   }
   const q = (over: Record<string, unknown> = {}) => admitCardsQuerySchema.parse({ schoolId: SCHOOL, sectionId: SECTION, ...over });
 
@@ -125,4 +127,20 @@ describe('AdmitCardsService', () => {
     expect(order[0]).toBe('audit');
     expect(await code(build().svc.render(EXAM, q({ students: 'cccccccc-0000-4000-8000-000000000009' }), ctx))).toBe('STUDENT_NOT_IN_SECTION');
   }, 30_000);
+
+  it('gives each card a check code tied to the exam, standing until the last paper (#2386)', async () => {
+    flags({ acadAdmitCards: 'enforce' });
+    const checks: any = { issue: jest.fn(async (_c: unknown, holders: Array<{ studentId: string }>) => new Map(holders.map((h, i) => [h.studentId, { verifyUrl: `https://check.example.test/verify/t${i}`, cardNumber: `A${i}` }]))) };
+    const out = await build({ checks }).svc.render(EXAM, q(), ctx);
+    expect(out.buffer.subarray(0, 5).toString()).toBe('%PDF-');
+    const [, holders, batch] = checks.issue.mock.calls[0];
+    expect(holders.map((h: { studentId: string }) => h.studentId)).toEqual([S1, S2]);
+    expect(batch).toMatchObject({ kind: 'admit_card', schoolId: SCHOOL, scope: EXAM });
+  }, 30_000);
+
+  it('a card stands until the last dated paper, and has no end while any paper is undated', () => {
+    expect(lastSittingDay([{ subject: 'A', date: '2027-02-12' }, { subject: 'B', date: '2027-02-10' }])).toBe('2027-02-12');
+    expect(lastSittingDay([{ subject: 'A', date: '2027-02-12' }, { subject: 'B' }])).toBeUndefined();
+    expect(lastSittingDay([])).toBeUndefined();
+  });
 });

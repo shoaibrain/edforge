@@ -1,4 +1,5 @@
 import { csvCell } from '@aibrains/shared-types';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
@@ -3502,7 +3503,7 @@ export class PaymentsService {
     const discounted = dto.discounts !== undefined
       || (dto.applications ?? []).some(a => 'invoiceId' in a && a.discounts !== undefined);
     if (!discounted) return false;
-    if (process.env.FINANCE_COUNTER_DISCOUNTS_ENABLED !== 'true') {
+    if (!(await financeSwitchOn('finCounterDiscounts', context.tenantId))) {
       throw new NotFoundException({
         code: FinanceErrors.COUNTER_DISCOUNTS_DISABLED,
         message: 'Discounts while taking a payment are not enabled.',
@@ -3635,7 +3636,7 @@ export class PaymentsService {
     context: RequestContext,
   ): Promise<Payment> {
     const priceReduced = dto.mode === 'price_reduced';
-    if (priceReduced && process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+    if (priceReduced && !(await financeSwitchOn('finChargeAdjustments', context.tenantId))) {
       throw new NotFoundException({
         code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
         message: 'Refunds that lower the charge are not enabled.',
