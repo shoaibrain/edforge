@@ -54,8 +54,11 @@ class FakeTable {
 
 function holds(condition: string | undefined, row: Record<string, any> | undefined, names: Record<string, string>, values: Record<string, any>): boolean {
   if (!condition) return true;
+  if (/\s+OR\s+/.test(condition)) return condition.split(/\s+OR\s+/).some((c) => holds(c, row, names, values));
   return condition.split(/\s+AND\s+/).every((clause) => {
     if (clause === 'attribute_not_exists(entityKey)') return !row;
+    const exists = /^attribute_exists\((\w+)\)$/.exec(clause);
+    if (exists) return row?.[exists[1]] !== undefined;
     const contains = /^contains\((\w+), (:\w+)\)$/.exec(clause);
     if (contains) return Array.isArray(row?.[contains[1]]) && row![contains[1]].includes(values[contains[2]]);
     const [lhs, rhs] = clause.split(/\s*=\s*/);
@@ -114,8 +117,9 @@ function setup(opts: { periods?: TimetablePeriodDto[]; leaders?: string[]; staff
   const dataScope = { invalidateScope: jest.fn() };
   const timetable = { timetable: jest.fn().mockResolvedValue({ periods: opts.periods ?? [period()] }) };
   const audit = new AcademicAuditService(table as never);
-  const service = new CoverOffersService(table as never, identityClient as never, dataScope as never, timetable as never, audit);
-  return { service, table, identityClient, dataScope, timetable };
+  const messages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 's1', recipients: 1 }) };
+  const service = new CoverOffersService(table as never, identityClient as never, dataScope as never, timetable as never, audit, messages as never);
+  return { service, table, identityClient, dataScope, timetable, messages };
 }
 
 const offerId = encodeOfferId(TODAY, SECTION, 'p1');
@@ -269,6 +273,99 @@ describe('CoverOffersService (#2392)', () => {
       const err = await service.act(SCHOOL, offerId, 'withdraw', ctx('vp')).catch((e) => e);
       expect(err).toBeInstanceOf(ConflictException);
       expect(err.getResponse()).toMatchObject({ code: 'COVER_OFFER_TAKEN' });
+    });
+  });
+
+  describe('release (#2581): cancelling an accepted cover', () => {
+    /** 09:15 in Kathmandu: the period runs 09:00 to 09:45. */
+    const DURING = new Date('2026-12-23T03:30:00Z');
+
+    async function taken(opts: Parameters<typeof setup>[0] = { leaders: ['vp', 'principal'] }) {
+      jest.setSystemTime(DURING);
+      const env = setup(opts);
+      await env.service.create(offerBody, ctx('vp'));
+      await env.service.act(SCHOOL, offerId, 'accept', ctx('t2'));
+      env.dataScope.invalidateScope.mockClear();
+      return env;
+    }
+    const release = (env: { service: CoverOffersService }, who: RequestContext = ctx('vp'), version?: number) =>
+      env.service.act(SCHOOL, offerId, 'release', who, version);
+
+    it('takes the class back from the substitute and keeps who had it', async () => {
+      const env = await taken();
+      const out = await release(env, ctx('vp'), 2);
+      expect(out).toMatchObject({
+        status: 'withdrawn', substitute: null, version: 3, substituteNotified: true,
+        released: { staffId: T2, name: 'Bina L', releasedAt: DURING.toISOString() },
+      });
+      await expect(readCoverLinks(env.table as never, {} as never, TENANT, SCHOOL, TODAY)).resolves.toEqual([]);
+      expect(env.table.rows.get(CoverKeys.link(SCHOOL, TODAY, T2, 'p1'))).toMatchObject({ releasedAt: DURING.toISOString() });
+      expect(env.dataScope.invalidateScope).toHaveBeenCalledWith('t2', SCHOOL);
+      const events = [...env.table.rows.values()].filter((r) => r.action === 'COVER_RELEASED');
+      expect(events).toHaveLength(1);
+      expect(JSON.stringify(events[0])).toContain(T2);
+      expect(JSON.stringify(events[0])).toContain('"vp"');
+    });
+
+    it('tells the substitute in the app', async () => {
+      const env = await taken();
+      await release(env);
+      expect(env.messages.send).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT }), expect.objectContaining({
+        schoolId: SCHOOL, source: 'cover.released', recipients: [`staff:${T2}`], channels: ['in_app', 'push'],
+      }));
+    });
+
+    it('still cancels when the message cannot be sent, and says the substitute was not told', async () => {
+      for (const send of [jest.fn().mockRejectedValue(new Error('down')), jest.fn().mockResolvedValue({ status: 'disabled' })]) {
+        const env = await taken();
+        env.messages.send.mockImplementation(send);
+        await expect(release(env)).resolves.toMatchObject({ status: 'withdrawn', substituteNotified: false });
+      }
+    });
+
+    it('lets the class be offered again, and the same teacher take it again', async () => {
+      const env = await taken();
+      await release(env);
+      await expect(env.service.create(offerBody, ctx('vp'))).resolves.toMatchObject({ status: 'open', version: 4, released: null });
+      await expect(env.service.act(SCHOOL, offerId, 'accept', ctx('t2'))).resolves.toMatchObject({ status: 'taken' });
+      await expect(readCoverLinks(env.table as never, {} as never, TENANT, SCHOOL, TODAY, T2)).resolves.toHaveLength(1);
+    });
+
+    it('is open to the tenant admin and to the leader who arranged it, nobody else', async () => {
+      await expect(release(await taken(), ctx('someone', 'TenantAdmin'))).resolves.toMatchObject({ status: 'withdrawn' });
+      // Another leader, the substitute, and another teacher.
+      for (const who of ['principal', 't2', 't3']) {
+        const env = await taken();
+        await expect(code(release(env, ctx(who)))).resolves.toBe('COVER_RELEASE_NOT_ARRANGER');
+        await expect(readCoverLinks(env.table as never, {} as never, TENANT, SCHOOL, TODAY)).resolves.toHaveLength(1);
+        expect(env.messages.send).not.toHaveBeenCalled();
+      }
+    });
+
+    it('is refused to the arranger once they no longer lead the school', async () => {
+      const env = await taken();
+      env.identityClient.checkPermission.mockResolvedValue({ allowed: false });
+      await expect(code(release(env))).resolves.toBe('COVER_RELEASE_NOT_ARRANGER');
+    });
+
+    it('is refused once the period has ended, or on a later day, also for the admin', async () => {
+      for (const at of ['2026-12-23T04:00:00Z', '2026-12-24T03:30:00Z']) {
+        const env = await taken();
+        jest.setSystemTime(new Date(at));
+        await expect(code(release(env, ctx('a', 'TenantAdmin')))).resolves.toBe('COVER_PERIOD_ENDED');
+        expect(env.table.rows.get(CoverKeys.offer(SCHOOL, TODAY, SECTION, 'p1'))).toMatchObject({ status: 'taken' });
+      }
+    });
+
+    it('is refused for an offer nobody has accepted, one already cancelled, and a stale version', async () => {
+      jest.setSystemTime(DURING);
+      const open = setup();
+      await open.service.create(offerBody, ctx('vp'));
+      await expect(code(release(open))).resolves.toBe('COVER_OFFER_NOT_TAKEN');
+      await expect(code(release(await taken(), ctx('vp'), 1))).resolves.toBe('COVER_OFFER_CHANGED');
+      const env = await taken();
+      await release(env);
+      await expect(code(release(env))).resolves.toBe('COVER_OFFER_WITHDRAWN');
     });
   });
 
