@@ -32,7 +32,7 @@ import {
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
-import { trackPendingWork, decodeKey, queryEveryPage } from '@app/common-utils';
+import { trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage } from '@app/common-utils';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Exam } from '../common/entities/exam.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -57,6 +57,7 @@ import type {
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
 import { withPositions } from './card-positions';
+import { cardsOfStudent } from './student-cards';
 
 interface ResultCardListResult {
   items: ResultCardResponseDto[];
@@ -121,6 +122,8 @@ export class ResultCardsService {
    *   - `schoolId` → GSI1 (school-scope) with filter expressions
    *
    * At least ONE of {schoolId, examId, enrollmentId} MUST be provided.
+   * `schoolId` with `studentId` reads that student's enrollments instead: an
+   * index page is cut before its filter runs, so it would miss the student.
    */
   async listResultCards(
     filter: ResultCardFilterDto,
@@ -135,6 +138,11 @@ export class ResultCardsService {
       });
     }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    const { schoolId, studentId } = filter;
+    if (schoolId && studentId && !filter.enrollmentId) {
+      return this.listStudentCards(client, { ...filter, schoolId, studentId }, context, limit, cursor);
+    }
 
     const filterExpression = this.buildFilterExpression(filter);
     const filterValues = this.buildFilterValues(filter);
@@ -195,6 +203,37 @@ export class ResultCardsService {
         .map((e) => resultCardEntityToDto(e)),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+    };
+  }
+
+  /** One student's cards at the school, in the school index's order, paged by offset. */
+  private async listStudentCards(
+    client: DynamoDBDocumentClient,
+    filter: ResultCardFilterDto & { schoolId: string; studentId: string },
+    context: RequestContext,
+    limit: number,
+    cursor?: string,
+  ): Promise<ResultCardListResult> {
+    const matching = (await cardsOfStudent(this.dynamoDBClient, client, filter.studentId, filter, context))
+      .filter((c) =>
+        c.isActive
+        && c.schoolId === filter.schoolId
+        && c.studentId === filter.studentId
+        && (!filter.examId || c.examId === filter.examId)
+        && (!filter.termId || c.termId === filter.termId)
+        && (!filter.academicYearId || c.academicYearId === filter.academicYearId)
+        && (!filter.status || c.status === filter.status)
+        && (filter.isTerminalExam === undefined || c.isTerminalExam === filter.isTerminalExam)
+        && (filter.isActive === undefined || c.isActive === filter.isActive))
+      .sort((a, b) => a.gsi1sk.localeCompare(b.gsi1sk));
+    const from = decodeOffset(cursor, 'offset');
+    const to = from + limit;
+    const hasMore = to < matching.length;
+    return {
+      items: (await withPositions(this.dynamoDBClient, client, context.tenantId, matching.slice(from, to)))
+        .map((e) => resultCardEntityToDto(e)),
+      lastEvaluatedKey: hasMore ? encodeKey({ offset: to }) : undefined,
+      hasMore,
     };
   }
 
