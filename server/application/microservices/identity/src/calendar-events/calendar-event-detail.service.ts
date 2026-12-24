@@ -131,6 +131,7 @@ export class CalendarEventDetailService {
     context: RequestContext,
   ): Promise<CalendarEventItemDto> {
     const client = await this.open(date, context);
+    const viewer = await this.staffViewer(client, schoolId, context);
     const { day, event } = await this.findEvent(client, schoolId, date, eventKey, context);
     const staffIds = dto.responsibleStaffIds ? [...new Set(dto.responsibleStaffIds)] : undefined;
     if (staffIds?.length) await this.assertSchoolStaff(client, schoolId, staffIds, context);
@@ -168,7 +169,6 @@ export class CalendarEventDetailService {
       ],
     });
 
-    const viewer = await this.staffViewer(client, schoolId, context);
     const { seen } = await this.dayRows(client, schoolId, date, context);
     const { users: staffUsers, names, unread } = await this.staffUsers(client, detail.responsibleStaffIds ?? [], context);
     return toEventItem(day, event, eventKey, detail, seen.get(eventKey) ?? new Map(), staffUsers, viewer, unread, names);

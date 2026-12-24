@@ -121,6 +121,27 @@ describe('switch on', () => {
     expect(await staffDay(service, SCHOOL, DATE, ctx('teacher-u'))).toEqual({ schoolId: SCHOOL, date: DATE, items: [] });
   });
 
+  describe('saving details: only an event the editor can see', () => {
+    it('writes nothing for a caller who is not staff, even past the permission check', async () => {
+      const { service, ddb, audit } = setup();
+      await expect(service.putDetail(SCHOOL, DATE, SPORTS_KEY, { location: 'Hall' }, ctx('parent-u'))).rejects.toThrow(ForbiddenException);
+      await expect(service.putDetail(SCHOOL, DATE, SPORTS_KEY, { location: 'Hall' }, ctx('stranger'))).rejects.toThrow(ForbiddenException);
+      expect(ddb.putItem).not.toHaveBeenCalled();
+      expect(audit.emit).not.toHaveBeenCalled();
+    });
+
+    it("can't reach another school's event: the key is read from the school in the path only", async () => {
+      const { service, ddb, audit } = setup({ roles: { 'vp-u': ['VicePrincipal'] } });
+      ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        key.startsWith('ROLE') || key.includes('school-2') ? { entityType: 'ROLE_ASSIGNMENT', role: 'VicePrincipal', roles: ['VicePrincipal'], isActive: true } : null);
+      await expect(service.putDetail('school-2', DATE, SPORTS_KEY, { location: 'Hall' }, ctx('vp-u')))
+        .rejects.toMatchObject({ response: { code: 'CALENDAR_EVENT_NOT_FOUND' } });
+      expect(ddb.getItem).toHaveBeenCalledWith(expect.anything(), expect.anything(), CalendarDateKeyBuilder.calendarDate('school-2', DATE));
+      expect(ddb.putItem).not.toHaveBeenCalled();
+      expect(audit.emit).not.toHaveBeenCalled();
+    });
+  });
+
   it('refuses callers with no role at the school, and keeps writes and seen marks for staff', async () => {
     const { service } = setup();
     await expect(service.listDay(SCHOOL, DATE, ctx('stranger'))).rejects.toThrow(ForbiddenException);
