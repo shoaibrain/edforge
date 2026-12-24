@@ -99,6 +99,7 @@ export interface StaffResponse {
     schoolId: string;
     isPrimary: boolean;
     role?: string;
+    endDate?: string;
   }>;
 }
 

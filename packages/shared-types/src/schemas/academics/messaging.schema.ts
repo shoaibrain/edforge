@@ -20,6 +20,8 @@ export type MessageRecipientStatus = z.infer<typeof messageRecipientStatusSchema
 export const MESSAGE_OUTCOME_REASONS = [
   'email_not_enabled', 'channel_unavailable',
   'not_absent', 'no_primary_guardian', 'contact_restricted', 'no_phone', 'no_consent', 'consent_withdrawn', 'consent_phone_changed',
+  /** #2373: the student's register for the day is not final yet, so a late arrival is never reported absent. */
+  'register_not_final',
 ] as const;
 export const messageOutcomeReasonSchema = z.enum(MESSAGE_OUTCOME_REASONS);
 export type MessageOutcomeReason = z.infer<typeof messageOutcomeReasonSchema>;
@@ -544,7 +546,12 @@ export const whatsappQueueItemSchema = z.object({
 });
 export type WhatsappQueueItemDto = z.infer<typeof whatsappQueueItemSchema>;
 
-export const whatsappQueueSchema = z.object({ items: z.array(whatsappQueueItemSchema), pending: z.number().int().optional() });
+export const whatsappQueueSchema = z.object({
+  items: z.array(whatsappQueueItemSchema),
+  pending: z.number().int().optional(),
+  /** #2373: the caller may read the queue but not open or mark a family; items carry no `link`. */
+  readOnly: z.boolean().optional(),
+});
 export type WhatsappQueueDto = z.infer<typeof whatsappQueueSchema>;
 
 export const markWhatsappSchema = z.object({
