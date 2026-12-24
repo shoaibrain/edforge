@@ -56,6 +56,7 @@ import type {
 } from '@aibrains/shared-types';
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
+import { withPositions } from './card-positions';
 
 interface ResultCardListResult {
   items: ResultCardResponseDto[];
@@ -108,7 +109,8 @@ export class ResultCardsService {
       });
     }
 
-    return resultCardEntityToDto(entity);
+    const [positioned] = await withPositions(this.dynamoDBClient, client, context.tenantId, [entity]);
+    return resultCardEntityToDto(positioned!);
   }
 
   /**
@@ -189,8 +191,7 @@ export class ResultCardsService {
     }
 
     return {
-      items: result.items
-        .filter((e) => e.isActive)
+      items: (await withPositions(this.dynamoDBClient, client, context.tenantId, result.items.filter((e) => e.isActive)))
         .map((e) => resultCardEntityToDto(e)),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,

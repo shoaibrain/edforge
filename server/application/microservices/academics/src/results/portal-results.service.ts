@@ -15,6 +15,7 @@ import type { Course, CourseSection } from '../common/entities/course.entity';
 import type { ResultCard } from '../common/entities/result-card.entity';
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { classTeachers } from '../sections/class-teachers';
+import { withPositions } from './card-positions';
 
 interface Readable {
   /** The caller's own children, or the caller as a student. */
@@ -37,7 +38,9 @@ export class PortalResultsService {
   async get(cardId: string, enrollmentId: string, schoolId: string, scope: DataScope, context: RequestContext): Promise<ResultCardResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const card = await this.dynamoDBClient.getItem<ResultCard>(client, context.tenantId, EntityKeyBuilder.resultCard(enrollmentId, cardId));
-    const dto = card && card.schoolId === schoolId ? this.visible(card, await this.readable(client, scope, schoolId, context)) : undefined;
+    const readable = card && card.schoolId === schoolId ? await this.readable(client, scope, schoolId, context) : undefined;
+    const [positioned] = readable ? await this.positionedForClass(client, [card!], readable, context) : [];
+    const dto = positioned ? this.visible(positioned, readable!) : undefined;
     if (!dto) {
       throw new NotFoundException({
         errorCode: 'RESULT_CARD_NOT_FOUND',
@@ -65,7 +68,7 @@ export class PortalResultsService {
     }
 
     const wanted = new Set(students);
-    const items = cards
+    const matching = cards
       .filter((c) =>
         c.schoolId === filter.schoolId
         && wanted.has(c.studentId)
@@ -73,11 +76,20 @@ export class PortalResultsService {
         && (!filter.termId || c.termId === filter.termId)
         && (!filter.academicYearId || c.academicYearId === filter.academicYearId)
         && (!filter.status || c.status === filter.status)
-        && (filter.isTerminalExam === undefined || c.isTerminalExam === filter.isTerminalExam))
+        && (filter.isTerminalExam === undefined || c.isTerminalExam === filter.isTerminalExam));
+    const items = (await this.positionedForClass(client, matching, readable, context))
       .map((c) => this.visible(c, readable))
       .filter((dto): dto is ResultCardResponseDto => !!dto)
       .sort((a, b) => (b.publishedAt ?? '').localeCompare(a.publishedAt ?? ''));
     return { items, hasMore: false };
+  }
+
+  /** Positions are worked out only for cards whose reader is shown them: a family never is. */
+  private async positionedForClass(client: DynamoDBDocumentClient, cards: ResultCard[], readable: Readable, context: RequestContext): Promise<ResultCard[]> {
+    const shown = cards.filter((c) => c.status === 'published' && readable.classStudents.has(c.studentId));
+    if (!shown.length) return cards;
+    const positioned = new Map((await withPositions(this.dynamoDBClient, client, context.tenantId, shown)).map((c) => [c.cardId, c]));
+    return cards.map((c) => positioned.get(c.cardId) ?? c);
   }
 
   /** The card as this caller may see it, or nothing. A family never sees a rank or another student's figures. */

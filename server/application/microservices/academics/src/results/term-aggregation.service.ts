@@ -265,7 +265,7 @@ function computeWeightedTermGpa(
  *     competition ranking (ties share a rank; the next rank skips). Rows with no
  *     graded subject (fully absent) are left unranked (`null`).
  */
-function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
+export function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
   const highest = new Map<string, number>();
   const totals = new Map<string, { sum: number; count: number }>();
   for (const row of rows) {
