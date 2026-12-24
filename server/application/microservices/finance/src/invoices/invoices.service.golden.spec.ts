@@ -297,6 +297,11 @@ const GOLDEN_DTO_DRAFT: Record<string, unknown> = {
   updatedAt: '2026-07-04T10:00:00.000Z',
 };
 
+// The agreements switch reads the finance runtime flags (no tenant key here, so it stays on); serve them locally instead of from SSM.
+const savedCoreFlags = process.env.CORE_FLAGS_JSON;
+beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
+afterAll(() => { if (savedCoreFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedCoreFlags; });
+
 describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () => {
   const ORIGINAL_FLAG = process.env.BILLING_AGREEMENTS_ENABLED;
   let service: InvoicesService;

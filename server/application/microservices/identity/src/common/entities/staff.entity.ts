@@ -32,6 +32,7 @@ export type StaffRole =
   | 'admin_staff'
   | 'support_staff'
   | 'it_staff'
+  | 'transport_crew'
   | 'substitute'
   | 'contractor';
 

@@ -70,18 +70,32 @@ export class RuntimeFlags {
 
   /** All flags for a service (empty object when none are set). */
   async forService(service: string): Promise<FlagMap> {
+    return (await this.entry(service)).flags;
+  }
+
+  /**
+   * All flags for a service, or undefined when no read has ever succeeded in
+   * this process (a fresh start while the parameter is unreadable). After one
+   * good read, a failed refresh keeps answering the last good value.
+   */
+  async forServiceKnown(service: string): Promise<FlagMap | undefined> {
+    const entry = await this.entry(service);
+    return entry.good ? entry.flags : undefined;
+  }
+
+  private async entry(service: string): Promise<CacheEntry> {
     const override = this.env.CORE_FLAGS_JSON;
-    if (override !== undefined) return this.fromOverride(override, service);
+    if (override !== undefined) return { flags: this.fromOverride(override, service), expiresAt: 0, good: true };
 
     const cached = this.cache.get(service);
-    if (cached && cached.expiresAt > this.now()) return cached.flags;
+    if (cached && cached.expiresAt > this.now()) return cached;
 
     let pending = this.inflight.get(service);
     if (!pending) {
       pending = this.load(service, cached).finally(() => this.inflight.delete(service));
       this.inflight.set(service, pending);
     }
-    return (await pending).flags;
+    return pending;
   }
 
   /** Drop cached values (tests, or after a known flip in the same process). */

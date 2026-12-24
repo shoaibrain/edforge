@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 import { PaymentsController } from './payments.controller';
+import { FinanceSearchController } from '../common/search/finance-search.controller';
 import { PaymentsService } from './payments.service';
 import { PaymentsSummaryService } from './payments-summary.service';
 import { DrawerClosesController } from './drawer-closes.controller';
@@ -42,7 +43,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
   // InvoicesService) is a strict subset of this module's providers, and
   // the endpoint is a payments-flow read (mirrors the bulk-receipt
   // endpoint's placement beside the single-receipt endpoint).
-  controllers: [PaymentsController, FamilyBillingController, DrawerClosesController],
+  controllers: [PaymentsController, FamilyBillingController, DrawerClosesController, FinanceSearchController],
   providers: [
     PaymentsService,
     PaymentsSummaryService,

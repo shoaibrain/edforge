@@ -48,6 +48,8 @@ import { BrandingModule } from '../branding/branding.module';
 import { PdfTemplatesModule } from '../pdf-templates/pdf-templates.module';
 import { MasterScheduleModule } from '../schools/master-schedule.module';
 import { StaffModule } from '../staff/staff.module';
+import { StaffService } from '../staff/staff.service';
+import { SchoolSearchController } from '../staff/school-search.controller';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { StaffAccountService } from '../staff/staff-account.service';
 import { StaffAccessService } from '../staff/staff-access.service';
@@ -79,6 +81,7 @@ import { SchoolArchivedInterceptor } from '../common/guards/school-archived';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
 import { PeopleAuditReader } from '../roles/people-audit.reader';
 import { RolesModule } from '../roles/roles.module';
+import { ReviewAccessService } from '../roles/review-access.service';
 import { ProfilePhotosModule } from '../profile-photos/profile-photos.module';
 import { ProfilePhotoService } from '../profile-photos/profile-photo.service';
 import { StaffPhotoReadGuard } from '../profile-photos/staff-photo-read.guard';
@@ -294,6 +297,12 @@ describe('Module wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffReadScopeService);
     });
 
+    it('StaffModule registers SchoolSearchController, whose deps it provides (#2401)', () => {
+      expect(Reflect.getMetadata('controllers', StaffModule)).toContain(SchoolSearchController);
+      expect(Reflect.getMetadata('design:paramtypes', SchoolSearchController)).toEqual([StaffService, StaffReadScopeService]);
+      expect(getModuleProviders(StaffModule)).toEqual(expect.arrayContaining([StaffService, StaffReadScopeService, StaffReadGuard]));
+    });
+
     it('StaffModule.providers contains StaffLifecycleService (CORE-6.B02; injected by StaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffLifecycleService);
       expect(getModuleProviders(StaffModule)).toContain(AcademicsSectionUsageReaderService);
@@ -453,6 +462,14 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('RolesModule.providers contains PeopleAuditReader + DynamoDBClientService', () => {
       const providers = getModuleProviders(RolesModule);
       expect(providers).toContain(PeopleAuditReader);
+      expect(providers).toContain(DynamoDBClientService);
+    });
+  });
+
+  describe('Review access wiring (#2395)', () => {
+    it('RolesModule.providers contains ReviewAccessService + DynamoDBClientService', () => {
+      const providers = getModuleProviders(RolesModule);
+      expect(providers).toContain(ReviewAccessService);
       expect(providers).toContain(DynamoDBClientService);
     });
   });

@@ -346,3 +346,43 @@ describe('transaction size guard', () => {
     expect(() => (h.service as any).assertTransactItemLimit(100, 'ok')).not.toThrow();
   });
 });
+
+describe('refund — named bills on a multi-target payment (#2363)', () => {
+  const legs = (a: number, b: number) => [{ invoiceId: INVOICE_A, amount: a }, { invoiceId: INVOICE_B, amount: b }];
+
+  it('a partial refund that names each bill returns each its own amount in one transaction', async () => {
+    const h = buildHarness(multiPayment());
+    const dto = await h.service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 700, reason: 'left' } as any, ctx, { invoiceLegs: legs(300, 400) });
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
+    expect(items[0].Update.ExpressionAttributeValues[':newStatus']).toBe('partially_refunded');
+    expect(items[0].Update.ExpressionAttributeValues[':refunds'][0]).toMatchObject({ amount: 700, legs: legs(300, 400) });
+    expect(items[1].Update).toMatchObject({ _invoiceId: INVOICE_A, _amount: 300 });
+    expect(items[2].Update).toMatchObject({ _invoiceId: INVOICE_B, _amount: 400 });
+    expect(dto.status).toBe('partially_refunded');
+  });
+
+  it('refuses bills that do not add up to the refund', async () => {
+    const h = buildHarness(multiPayment());
+    await expect(h.service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 700, reason: 'x' } as any, ctx, { invoiceLegs: legs(300, 300) }))
+      .rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_LEGS_INVALID' } });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('refuses a bill the payment did not pay', async () => {
+    const h = buildHarness(multiPayment());
+    await expect(h.service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 100, reason: 'x' } as any, ctx, {
+      invoiceLegs: [{ invoiceId: '99999999-9999-4999-8999-999999999999', amount: 100 }],
+    })).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_LEGS_INVALID' } });
+  });
+
+  it('refuses more from a bill than is left on it after earlier named refunds', async () => {
+    const h = buildHarness(multiPayment({
+      status: 'partially_refunded',
+      refunds: [{ id: 'r1', paymentId: PAYMENT_ID, amount: 800, reason: 'x', status: 'completed', refundedAt: '', createdAt: '', legs: [{ invoiceId: INVOICE_A, amount: 800 }] }],
+    } as any));
+    await expect(h.service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 300, reason: 'x' } as any, ctx, {
+      invoiceLegs: [{ invoiceId: INVOICE_A, amount: 300 }],
+    })).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_LEGS_INVALID', params: { invoiceId: INVOICE_A, left: 200 } } });
+  });
+});
