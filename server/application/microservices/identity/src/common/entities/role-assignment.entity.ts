@@ -264,6 +264,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'inquiries:*',  // #1938
     'transport:*',  // #1935
     'library:*',  // #1936
+    'incidents:view,create,edit,manage',  // #2419 — all at their school; manage = close and tell the family
+    'health-records:view',  // #2384 — the service returns the limited view only
   ],
   VicePrincipal: [
     'calendar:view,edit',
@@ -293,6 +295,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'inquiries:view,create,edit',
     'transport:view,manage,edit',
     'library:view,manage,edit,approve',
+    'incidents:view,create,edit,manage',  // #2419
+    'health-records:view',  // #2384 — limited view only, decided in the service
   ],
   Teacher: [
     'calendar:view',
@@ -308,6 +312,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exam-scores:enter',  // D1 — academics limits it to the teacher's own course sections
     'transport:view',  // a teacher's own students only
     'library:view',
+    'incidents:view,create,edit',  // #2419 — the service limits these to incidents they reported
   ],
   Accountant: [
     'calendar:view',
@@ -330,6 +335,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'inquiries:view,create,edit',  // #1938 — the front office keeps the leads
     'transport:view,edit',  // #1935 — the transport office assigns riders
     'library:view,edit',  // #1936 — the librarian is usually Staff; edit = issue and return
+    'incidents:view,create,edit',  // #2419 — own reports only, in the service
   ],
   Counselor: [
     'calendar:view',
@@ -337,11 +343,13 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'students:view',
     'special-programs:*',
     'scheduling:view',
+    'incidents:view,create,edit,manage',  // #2419
   ],
   Nurse: [
     'calendar:view',
     'students:view',
     'health-records:*',
+    'incidents:view,create,edit',  // #2419 — own reports only, in the service
   ],
   // #2403 — a bus aide (or other crew): their own bus only, enforced in the
   // transport routes by the bus's crew assignment. No transport:view, so the
