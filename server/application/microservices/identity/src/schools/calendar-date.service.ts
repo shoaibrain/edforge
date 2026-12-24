@@ -394,6 +394,13 @@ export class CalendarDateService {
       CalendarDateKeyBuilder.calendarDate(schoolId, date)
     );
 
+    // A bell is checked only when the date's id changes, and before anything is
+    // written. Bulk update has already checked it (`options.bell`).
+    const newBellId = updateDto.bellScheduleId;
+    const bell = newBellId && (options.bell || newBellId !== existing?.bellScheduleId)
+      ? options.bell ?? await this.assertBellSchedule(client, schoolId, newBellId, context)
+      : undefined;
+
     // #1750: the calendar is sparse, so an ordinary day inside a year has no
     // row. Write the school week's plain day first, then apply the update.
     if (!existing) {
@@ -445,19 +452,16 @@ export class CalendarDateService {
     if (updateDto.bellScheduleId === null) {
       removes.push('bellScheduleId', 'bellScheduleName');
       changes.push({ field: 'bellScheduleId', oldValue: existing.bellScheduleId ?? null, newValue: null });
-    } else if (updateDto.bellScheduleId !== undefined) {
-      const bell = options.bell ?? await this.assertBellSchedule(client, schoolId, updateDto.bellScheduleId, context);
+    } else if (bell) {
+      // The stored name is always the schedule's own, never the caller's.
       updates.push('bellScheduleId = :bellScheduleId', 'bellScheduleName = :bellScheduleName');
-      values[':bellScheduleId'] = updateDto.bellScheduleId;
-      values[':bellScheduleName'] = updateDto.bellScheduleName ?? bell.bellScheduleName;
+      values[':bellScheduleId'] = newBellId;
+      values[':bellScheduleName'] = bell.bellScheduleName;
       changes.push({
         field: 'bellScheduleId',
         oldValue: existing.bellScheduleId ?? null,
-        newValue: updateDto.bellScheduleId,
+        newValue: newBellId,
       });
-    } else if (updateDto.bellScheduleName !== undefined) {
-      updates.push('bellScheduleName = :bellScheduleName');
-      values[':bellScheduleName'] = updateDto.bellScheduleName;
     }
     if (updateDto.gradingPeriodId !== undefined) {
       updates.push('gradingPeriodId = :gradingPeriodId');
@@ -528,6 +532,13 @@ export class CalendarDateService {
   ): Promise<{ created: number }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.academicYearsService.getAcademicYear(schoolId, academicYearId, context);
+    // Every named bell is read once and checked before any date is written.
+    const bellNames = new Map<string, string>();
+    for (const bellScheduleId of new Set(dates.map((item) => item.bellScheduleId))) {
+      if (!bellScheduleId) continue;
+      const bell = await this.assertBellSchedule(client, schoolId, bellScheduleId, context);
+      bellNames.set(bellScheduleId, bell.bellScheduleName);
+    }
     const dayNames = await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId);
     const now = new Date().toISOString();
 
@@ -544,7 +555,7 @@ export class CalendarDateService {
       isWeekend: item.isWeekend !== undefined ? item.isWeekend : isWeekendDate(item.date, dayNames),
       dayOfWeek: this.getDayOfWeekFromDate(item.date),
       bellScheduleId: item.bellScheduleId,
-      bellScheduleName: item.bellScheduleName,
+      bellScheduleName: item.bellScheduleId ? bellNames.get(item.bellScheduleId) : undefined,
       gradingPeriodId: item.gradingPeriodId,
       gradingPeriodName: item.gradingPeriodName,
       notes: item.notes,
