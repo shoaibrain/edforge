@@ -122,6 +122,8 @@ export interface ReceiptDocumentData {
   taxTotal: number;
   discountTotal: number;
   grandTotal: number;
+  /** What credits and charge adjustments had taken off the charge when the receipt was issued. */
+  amountCredited?: number;
   /**
    * Amount captured by this payment. For typical full-pay receipts this
    * equals `grandTotal`; partial-payment flows can show a smaller value
@@ -415,6 +417,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
                 taxTotal: data.taxTotal,
                 discountTotal: data.discountTotal,
                 grandTotal: data.grandTotal,
+                amountCredited: data.amountCredited,
                 amountPaid: data.paidAmount,
                 // amountDue intentionally omitted — by definition a receipt
                 // documents an applied payment; there is no "amount due" line.
@@ -432,6 +435,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
                 taxTotal: buildPrimary('totalTax', langs),
                 discountTotal: buildPrimary('totalDiscount', langs),
                 grandTotal: buildPrimary('grandTotal', langs),
+                amountCredited: buildPrimary('amountCredited', langs),
                 amountPaid: buildPrimary('paidAmount', langs),
                 amountDue: '',
               }}

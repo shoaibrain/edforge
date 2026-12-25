@@ -861,6 +861,8 @@ export const receiptSchema = z.object({
   taxTotal: z.number(),
   discountTotal: z.number(),
   grandTotal: z.number(),
+  /** Taken off the bill by credits and charge adjustments before this receipt was issued. Absent when nothing was. */
+  amountCredited: z.number().optional(),
   taxBreakdown: z.object({
     panNumber: z.string().optional(),
     vatNumber: z.string().optional(),
@@ -881,6 +883,8 @@ export const receiptSchema = z.object({
   /** Status `refunded` / `partially_refunded`: the refunds that did not fail, summed, and the latest one's date. */
   refundedAmount: z.number().optional(),
   refundedAt: z.string().optional(),
+  /** A cheque the bank has not cleared yet. Absent once it clears, and on older servers. */
+  clearance: z.enum(['pending']).optional(),
   /** #1484 — fee-line discounts given with this payment. Not money received. */
   discounts: z.array(paymentDiscountSchema).optional(),
 });

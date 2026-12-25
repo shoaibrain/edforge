@@ -243,12 +243,12 @@ describe('one term, every Finance read (DynamoDB Local)', () => {
   });
 
   // Differences that stand today. Each test starts to fail once its read is fixed; then it becomes `it`.
-  it.failing('DIFFERS: the receipt of a cheque not yet cleared says so', async () => {
+  it('the receipt of a cheque not yet cleared says so', async () => {
     const r = (await payments.getReceipt(SCHOOL, taken.Chhiring.id, admin)) as any;
     expect(r.clearance).toBe('pending');
   });
 
-  it.failing('DIFFERS: the receipt of a bill with a credit shows the credit', async () => {
+  it('the receipt of a bill with a credit shows the credit', async () => {
     const [r, b] = await Promise.all([payments.getReceipt(SCHOOL, taken.Dipa.id, admin) as Promise<any>, bill('Dipa')]);
     expect(r.amountCredited).toBe(b.amountCredited);
   });
