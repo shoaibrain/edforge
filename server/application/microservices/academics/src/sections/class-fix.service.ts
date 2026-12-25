@@ -31,6 +31,7 @@ import { createSectionEnrollmentEntity, sectionEnrollmentKey, type SectionEnroll
 import { assertSectionOpen, sectionLockEnforced, SECTION_OPEN } from '../common/section-state';
 import { SectionRulesService } from './section-rules.service';
 import { needsSchoolDays, rosterConflict } from './roster-checks';
+import { associationCoversDate } from './roster-as-of';
 import { gradeOf, sectionLetter } from './class-teachers';
 import { endSectionAssociationItems, type TransactItem } from './section-association-end';
 
@@ -150,6 +151,10 @@ export class ClassFixService {
       throw new BadRequestException({ code: 'CLASS_MOVE_DATE_INVALID', message: 'The first day is before the student joined the class they are leaving.', meta: { effectiveDate } });
     }
 
+    const earlier = await Promise.all(joining.map((s) =>
+      this.dynamoDBClient.getItem<SectionEnrollment>(client, context.tenantId, sectionEnrollmentKey(schoolId, s.sectionId, studentId), true)));
+    const restored = earlier.map((row) => this.reopens(row, effectiveDate));
+
     const table = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
     const lock = await sectionLockEnforced(context.tenantId);
@@ -161,28 +166,38 @@ export class ClassFixService {
     const studentName = student.firstName && student.lastName ? `${student.firstName} ${student.lastName}` : undefined;
     const ends = leaving.flatMap((m) =>
       endSectionAssociationItems(table, context, schoolId, m.sectionId, studentId, { endDate: effectiveDate, reason: 'moved', now, lock }));
-    const joins: TransactItem[] = joining.flatMap((s) => [
-      {
-        Put: {
-          TableName: table,
-          Item: {
-            ...createSectionEnrollmentEntity(context.tenantId, schoolId, s.sectionId, studentId, {
-              courseId: s.courseId!,
-              academicYearId: s.academicYearId,
-              courseCode: s.courseCode,
-              courseName: s.courseName,
-              sectionNumber: s.sectionNumber,
-              studentName,
-              studentNumber: student.studentNumber,
-              currentGradeLevel: student.currentGradeLevel,
-              enrolledBy: context.userId,
-            }),
-            beginDate: effectiveDate,
+    const joins: TransactItem[] = joining.flatMap((s, i) => [
+      restored[i]
+        ? {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, s.sectionId, studentId) },
+              UpdateExpression: 'SET isActive = :true, currentGradeLevel = :grade, updatedAt = :now, updatedBy = :by REMOVE droppedAt, droppedBy, dropReason, endDate',
+              ConditionExpression: 'isActive = :false AND endDate = :seen',
+              ExpressionAttributeValues: { ':true': true, ':false': false, ':grade': student.currentGradeLevel ?? null, ':now': now, ':by': context.userId, ':seen': earlier[i]!.endDate },
+            },
+          }
+        : {
+            Put: {
+              TableName: table,
+              Item: {
+                ...createSectionEnrollmentEntity(context.tenantId, schoolId, s.sectionId, studentId, {
+                  courseId: s.courseId!,
+                  academicYearId: s.academicYearId,
+                  courseCode: s.courseCode,
+                  courseName: s.courseName,
+                  sectionNumber: s.sectionNumber,
+                  studentName,
+                  studentNumber: student.studentNumber,
+                  currentGradeLevel: student.currentGradeLevel,
+                  enrolledBy: context.userId,
+                }),
+                beginDate: effectiveDate,
+              },
+              ConditionExpression: 'attribute_not_exists(entityKey) OR isActive = :false',
+              ExpressionAttributeValues: { ':false': false },
+            },
           },
-          ConditionExpression: 'attribute_not_exists(entityKey) OR isActive = :false',
-          ExpressionAttributeValues: { ':false': false },
-        },
-      },
       {
         Update: {
           TableName: table,
@@ -302,6 +317,26 @@ export class ClassFixService {
     this.events.publishStudentUpdated(context.tenantId, studentId, schoolId, ['currentGradeLevel'])
       .catch((e) => this.logger.error('Failed to publish StudentUpdated event', e));
     return result;
+  }
+
+  /**
+   * What to do with a row left from an earlier stay in a classroom being
+   * joined. True: the student is still in it up to the first day (a move being
+   * undone), so it is reopened and keeps its begin date. False: no row, or one
+   * that covers no day, so it can be written over. A stay that ended earlier
+   * cannot be written over without losing it, so the move is refused.
+   */
+  private reopens(row: SectionEnrollment | null | undefined, effectiveDate: string): boolean {
+    if (!row || row.isActive) return false;
+    const began = (row.beginDate ?? row.enrolledAt).slice(0, 10);
+    if (!associationCoversDate(row, began)) return false;
+    if (row.dropReason === 'moved' && row.endDate && row.endDate >= effectiveDate) return true;
+    const endDate = (row.endDate ?? row.droppedAt)?.slice(0, 10);
+    throw new ConflictException({
+      code: 'SECTION_BEGIN_DATE_INVALID',
+      message: `The student was already in that class until ${endDate}.`,
+      meta: { sectionId: row.sectionId, beginDate: effectiveDate, endDate },
+    });
   }
 
   private async open(schoolId: string, studentId: string, context: RequestContext) {

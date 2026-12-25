@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const day = z.string().date();
 
 /** POST /academics/schools/{schoolId}/students/{studentId}/class-move */
 export const classMoveSchema = z.object({
