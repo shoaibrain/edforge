@@ -48,6 +48,10 @@ import { PtmModule } from '../ptm/ptm.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
+import { BillingMessagesController } from '../messaging/billing-messages/billing-messages.controller';
+import { BillingMessagesService } from '../messaging/billing-messages/billing-messages.service';
+import { FinanceBillingMessageReader } from '../messaging/billing-messages/finance-billing-message-reader';
+import { BillingMessagesFlagGuard } from '../messaging/billing-messages/billing-messages-flag.guard';
 import { ConversationsController } from '../messaging/conversations/conversations.controller';
 import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
 import { ConversationsService } from '../messaging/conversations/conversations.service';
@@ -893,6 +897,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', SystemMessagesService)).toEqual([DynamoDBClientService]);
     });
 
+    it('MessagingModule registers the invoice and receipt message routes with the readers they need (#2360)', () => {
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(BillingMessagesController);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([BillingMessagesService, BillingMessagesFlagGuard, FinanceBillingMessageReader, DynamoDBClientService, DataScopeService, SystemMessagesService]));
+      expect(Reflect.getMetadata('design:paramtypes', BillingMessagesService)).toEqual([DynamoDBClientService, DataScopeService, SystemMessagesService, FinanceBillingMessageReader]);
+    });
+
     it('MessagingModule registers the preference and push routes with the store they need (#1798)', () => {
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(MessagePrefsController);
       expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([MessagePrefsService, MessagePrefsFlagGuard, DynamoDBClientService]));
@@ -919,20 +929,20 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(TransportModule);
       for (const dep of [TransportService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(TransportController);
-      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader, TransportFeesService]);
+      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader, TransportFeesService, CollectorsService]);
     });
 
     it('TransportModule provides live bus location with its scope, audit and identity readers (#1935 C4.8)', () => {
       expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
-      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService, SchoolCalendarService]);
+      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService, SchoolCalendarService, CollectorsService]);
       expect(getModuleProviders(TransportModule)).toContain(TenantMetadataReaderService);
     });
 
     it('TransportModule provides families\' bus plan changes with scope, audit and identity readers (#2432)', () => {
       expect(getModuleProviders(TransportModule)).toContain(PlanChangesService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(PlanChangesController);
-      expect(Reflect.getMetadata('design:paramtypes', PlanChangesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+      expect(Reflect.getMetadata('design:paramtypes', PlanChangesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, CollectorsService]);
     });
 
     it('TransportModule sends bus alerts through the messaging module\'s system messages (#1935 C4.5)', () => {

@@ -2,6 +2,7 @@
  * #1935 (C4.8) — live bus location: consent, trips, location ingest and who reads it.
  */
 import { TransportKeys } from './transport-rules';
+import { TripEventKeys } from './trip-events-rules';
 import { BusKeys, RIDE_RETENTION_DAYS, TRIP_MAX_HOURS, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
 import { BUS_LOCATION_CONSENT_VERSION, boardingScansSchema, grantBusConsentSchema, tripLocationsSchema } from '@aibrains/shared-types';
 import { BusTrackingService } from './bus-tracking.service';
@@ -58,7 +59,7 @@ function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string,
   };
   const calendar: any = { range: jest.fn(async (_school: string, query: { from: string; to: string }) => (opts.calendar ? opts.calendar(query) : Promise.reject(new Error('no calendar')))) };
   const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, calendar), ddb, audit, send, identity, scope, alerts };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, calendar, {} as any), ddb, audit, send, identity, scope, alerts };
 }
 
 describe('rules and bodies', () => {
@@ -483,6 +484,44 @@ describe('bus aides (#2403)', () => {
     expect(items[0].rides).toEqual([{ tripId: TRIP, direction: 'to_school', studentId: STUDENT, boardedAt: secondsAgo(300) }]);
     expect(items[1]).toMatchObject({ trip: null, rides: [], riders: [] });
     expect(JSON.stringify(items)).not.toMatch(/guardians|phone|fee/i);
+  });
+
+  it('the student bus view names the route\'s usual bus with no trip running, and null when the route has none', async () => {
+    on();
+    const assigned = { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate' };
+    const vehicle = { vehicleId: VEHICLE, label: 'Bus 2', registrationNumber: 'SBX 4417', busColour: 'yellow', driverStaffId: DRIVER, seats: 40 };
+    const rows = { [TransportKeys.assignment(SCHOOL, STUDENT)]: assigned, [TransportKeys.route(SCHOOL, ROUTE)]: route(), [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicle };
+    const view = await build(rows).service.forStudent(SCHOOL, STUDENT, ctx);
+    expect(view).toMatchObject({ trip: null, bus: { label: 'Bus 2', plate: 'SBX 4417', busColour: 'yellow' } });
+    expect(Object.keys(view!.bus!).sort()).toEqual(['busColour', 'label', 'plate']);
+    const without = await build({ ...rows, [TransportKeys.route(SCHOOL, ROUTE)]: route({ vehicleId: undefined }) }).service.forStudent(SCHOOL, STUDENT, ctx);
+    expect(without?.bus).toBeNull();
+  });
+
+  it('my-trips carries the plate and colour, and the running trip\'s stops, delay, help and school phone', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadBusAides: 'on', acadTransportTripEvents: 'on', acadTransportStopTimes: 'on' });
+    const running = live({ delayMinutes: 12, delayReason: 'Traffic', delayAt: secondsAgo(60), helpAt: secondsAgo(30) });
+    const { service } = build({
+      [BusKeys.live(SCHOOL, ROUTE)]: running,
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [TripEventKeys.settings(SCHOOL)]: { transportPhone: '+1 555 0100' },
+    }, {
+      queryByPrefix: { [TransportKeys.routePrefix(SCHOOL)]: [route()], [TransportKeys.vehiclePrefix(SCHOOL)]: [{ vehicleId: VEHICLE, label: 'Bus 2', registrationNumber: 'SBX 4417', busColour: 'yellow' }] },
+    });
+    const [item] = (await service.myTrips(SCHOOL, ctx)).items;
+    expect(item.vehicle).toEqual({ vehicleId: VEHICLE, label: 'Bus 2', plate: 'SBX 4417', busColour: 'yellow' });
+    expect(item.trip).toMatchObject({ nextStopId: 'gate', stops: [{ stopId: 'gate', expectedAt: null }, { stopId: 'chowk', expectedAt: null }], delay: { minutes: 12, reason: 'Traffic' }, help: { at: secondsAgo(30) }, helpPhone: '+1 555 0100' });
+  });
+
+  it('my-trips leaves delay, help and the school phone off a running trip with trip events off', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadBusAides: 'on' });
+    const { service } = build({
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ delayMinutes: 12, delayAt: secondsAgo(60), helpAt: secondsAgo(30) }),
+      [TripEventKeys.settings(SCHOOL)]: { transportPhone: '+1 555 0100' },
+    }, { queryByPrefix: { [TransportKeys.routePrefix(SCHOOL)]: [route()] } });
+    const [item] = (await service.myTrips(SCHOOL, ctx)).items;
+    expect(item.trip).toEqual(expect.objectContaining({ routeId: ROUTE }));
+    for (const field of ['delay', 'help', 'helpPhone']) expect(item.trip).not.toHaveProperty(field);
   });
 
   it('my-trips names the driver as driver and needs a staff record', async () => {

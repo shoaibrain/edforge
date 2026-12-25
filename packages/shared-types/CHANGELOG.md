@@ -7,6 +7,8 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Academics transport: `bus` (label, colour, plate) on the student bus view; `vehicle.plate` and `vehicle.busColour` on my-trips; `notRiding` and `otherCollector` declared on my-trips riders. A running trip on my-trips now carries the same stop, delay and help fields as the live read, with `helpPhone`.
+- Academics transport: plan change `kind: 'otherCollector'` with `collectorId`; `otherCollector` on the student bus view, route riders and my-trips riders, and `notRiding` on my-trips riders (#2432).
 - Academics: cover offers take `action: 'release'` (cancel an accepted cover), with optional `version`; the offer answers `released` and `substituteNotified`.
 - Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
 - Identity: optional `familiesSee` on a calendar event (`calendarEventSchema`). `false` hides the event from parents and students; absent reads as before.

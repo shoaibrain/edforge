@@ -7,6 +7,8 @@
 export const FinanceErrors = {
   // Access: the route needs TenantAdmin or a finance-staff role at the school.
   FINANCE_STAFF_REQUIRED: 'FINANCE_STAFF_REQUIRED',
+  // #2366 — a several-bill online payment is the family's own.
+  FINANCE_FAMILY_PAYER_REQUIRED: 'FINANCE_FAMILY_PAYER_REQUIRED',
   // The student belongs to another school than the one in the URL (F-19).
   STUDENT_NOT_IN_SCHOOL: 'STUDENT_NOT_IN_SCHOOL',
   // Identity or academics could not be reached; nothing was written. Retry.

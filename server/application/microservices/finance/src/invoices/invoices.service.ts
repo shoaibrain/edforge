@@ -822,12 +822,35 @@ export function billedFeeIds(
   return feeStructureIds.filter(id => billsFee(invFeeIds, id, families));
 }
 
+/** Whether an invoice labelled `stored` that bills `feeId` counts for that fee's year. */
+export type YearBoundMatch = (stored: string | undefined, feeId: string) => boolean;
+
+/**
+ * A fee tied to a year by id can only be billed for that year, so an invoice
+ * billing it counts even when its label is one no year answers to any more:
+ * labels go stale when a year is renamed. A label naming another of the
+ * school's years, and not the fee's own, is left out.
+ */
+export function yearBoundMatch(
+  fees: ReadonlyArray<{ feeStructureId: string; academicYear?: string; academicYearId?: string }>,
+  years: ReadonlyArray<{ yearId: string; name: string }>,
+): YearBoundMatch {
+  const byId = new Map(fees.map(fs => [fs.feeStructureId, fs]));
+  return (stored, feeId) => {
+    const fee = byId.get(feeId);
+    if (!fee?.academicYearId) return false;
+    if (!stored || (!!fee.academicYear && sameYear(stored, fee.academicYear))) return true;
+    return !years.some(y => y.yearId !== fee.academicYearId && (y.yearId === stored || sameYear(y.name, stored)));
+  };
+}
+
 /**
  * The first invoice in `academicYear` already billing each of `feeIds`
  * (under any id of the fee's family), keyed by the requested id. Only
  * invoices whose status `counts` are considered. An invoice is in the year
- * when it carries the year's label, compared like fee-billable does, or the
- * year's id: enrollment invoices written before FIN-2.11 stored the id.
+ * when it carries the year's label,
+ * compared like fee-billable does, or the year's id: enrollment invoices
+ * written before FIN-2.11 stored the id; or when `bound` says so.
  */
 function findBilledInYear<T extends GuardLineItems & { academicYear?: string; status?: string }>(
   invoices: readonly T[],
@@ -836,16 +859,18 @@ function findBilledInYear<T extends GuardLineItems & { academicYear?: string; st
   families: FeeFamilies | undefined,
   counts: (status: string | undefined) => boolean,
   academicYearId?: string,
+  bound?: YearBoundMatch,
 ): Map<string, T> {
   const billed = new Map<string, T>();
   if (!academicYear || feeIds.length === 0) return billed;
   const inYear = (stored: string | undefined): boolean =>
     !!stored && (sameYear(stored, academicYear) || (!!academicYearId && stored === academicYearId));
   for (const inv of invoices) {
-    if (!inYear(inv.academicYear) || !counts(inv.status)) continue;
+    if (!counts(inv.status)) continue;
+    const labelled = inYear(inv.academicYear);
     const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
     for (const id of feeIds) {
-      if (!billed.has(id) && billsFee(invFeeIds, id, families)) billed.set(id, inv);
+      if (!billed.has(id) && (labelled || bound?.(inv.academicYear, id)) && billsFee(invFeeIds, id, families)) billed.set(id, inv);
     }
   }
   return billed;
@@ -861,8 +886,9 @@ export function findBilledOneTimeFees<T extends GuardLineItems & { academicYear?
   academicYear: string | undefined,
   families?: FeeFamilies,
   academicYearId?: string,
+  bound?: YearBoundMatch,
 ): Map<string, T> {
-  return findBilledInYear(invoices, oneTimeFeeIds, academicYear, families, () => true, academicYearId);
+  return findBilledInYear(invoices, oneTimeFeeIds, academicYear, families, () => true, academicYearId, bound);
 }
 
 /**
@@ -877,8 +903,9 @@ export function findBilledAnnualFees<T extends GuardLineItems & { academicYear?:
   academicYear: string | undefined,
   families?: FeeFamilies,
   academicYearId?: string,
+  bound?: YearBoundMatch,
 ): Map<string, T> {
-  return findBilledInYear(invoices, annualFeeIds, academicYear, families, s => !!s && PERIOD_GUARD_STATUSES.has(s), academicYearId);
+  return findBilledInYear(invoices, annualFeeIds, academicYear, families, s => !!s && PERIOD_GUARD_STATUSES.has(s), academicYearId, bound);
 }
 
 /**
@@ -901,6 +928,7 @@ export function findAgreementPricedFee<T extends {
   dto: { academicYear?: string; academicYearId?: string; billingPeriod?: string },
   families?: FeeFamilies,
   rangeOf?: PeriodRangeOf,
+  bound?: YearBoundMatch,
 ): { invoice: T; feeStructureIds: string[] } | undefined {
   if (!dto.academicYear || fees.length === 0) return undefined;
   const periodKey = dto.billingPeriod ? normaliseBillingPeriod(dto.billingPeriod) : '';
@@ -908,14 +936,15 @@ export function findAgreementPricedFee<T extends {
   for (const inv of invoices) {
     if (AGREEMENT_GUARD_DEAD_STATUSES.has(inv.status)) continue;
     const stored = inv.academicYear;
-    if (!stored || !(sameYear(stored, dto.academicYear) || (!!dto.academicYearId && stored === dto.academicYearId))) continue;
+    const labelled = !!stored && (sameYear(stored, dto.academicYear) || (!!dto.academicYearId && stored === dto.academicYearId));
     const suppressed = new Set<string | undefined>(
       (inv.lineItems ?? []).filter((li) => li.agreementId).flatMap((li) => li.suppressedFeeStructureIds ?? []),
     );
     if (suppressed.size === 0) continue;
     const yearly = (fs: { frequency?: string }) => fs.frequency === 'annual' || fs.frequency === 'one_time';
     const hit = fees.filter(
-      (fs) => billsFee(suppressed, fs.feeStructureId, families) && (yearly(fs) || (!!periodKey && billsPeriod(inv, requested, rangeOf))),
+      (fs) => billsFee(suppressed, fs.feeStructureId, families) &&
+        (yearly(fs) ? labelled || !!bound?.(stored, fs.feeStructureId) : labelled && !!periodKey && billsPeriod(inv, requested, rangeOf)),
     );
     if (hit.length > 0) return { invoice: inv, feeStructureIds: hit.map((fs) => fs.feeStructureId) };
   }
@@ -1710,6 +1739,14 @@ export class InvoicesService {
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
   }
 
+  private async boundMatch(
+    schoolId: string,
+    fees: ReadonlyArray<{ feeStructureId: string; academicYear?: string; academicYearId?: string }>,
+    context: RequestContext,
+  ): Promise<YearBoundMatch> {
+    return yearBoundMatch(fees, fees.length ? (await this.identityClient.getAcademicYears(schoolId, context)) ?? [] : []);
+  }
+
   /** The id of the year a label names, or undefined when identity is unavailable or knows no such year. */
   private async academicYearIdOf(
     schoolId: string,
@@ -2385,6 +2422,7 @@ export class InvoicesService {
           dto.academicYear,
           await families(),
           await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
+          await this.boundMatch(schoolId, oneTimeFees, context),
         );
         const duplicateFees = oneTimeFees.filter(fs => billed.has(fs.feeStructureId));
         if (duplicateFees.length > 0) {
@@ -2495,6 +2533,7 @@ export class InvoicesService {
         },
         await families(),
         rangeOf,
+        await this.boundMatch(schoolId, feeStructures, context),
       );
       if (priced) {
         const error = feePricedByAgreementError(priced);
@@ -2522,6 +2561,7 @@ export class InvoicesService {
           dto.academicYear,
           await families(),
           await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
+          await this.boundMatch(schoolId, annualFees, context),
         );
         const billedAnnual = annualFees.filter(fs => annualBilled.has(fs.feeStructureId));
         if (billedAnnual.length > 0) {
@@ -3265,8 +3305,9 @@ export class InvoicesService {
     const yearId = idsOf('one_time').length + idsOf('annual').length > 0
       ? await this.academicYearIdOf(schoolId, query.academicYear, context)
       : undefined;
-    const oneTimeBilled = findBilledOneTimeFees(invoices, idsOf('one_time'), query.academicYear, families, yearId);
-    const annualBilled = findBilledAnnualFees(invoices, idsOf('annual'), query.academicYear, families, yearId);
+    const bound = await this.boundMatch(schoolId, fees, context);
+    const oneTimeBilled = findBilledOneTimeFees(invoices, idsOf('one_time'), query.academicYear, families, yearId, bound);
+    const annualBilled = findBilledAnnualFees(invoices, idsOf('annual'), query.academicYear, families, yearId, bound);
     const agreement = await this.readAgreementCoverage(schoolId, studentId, context);
     const optInFees = fees.filter(isOptInFee);
     const assignedFeeIds = optInFees.length > 0
@@ -7033,6 +7074,7 @@ export class InvoicesService {
         },
         families ?? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context),
         rangeOf,
+        await this.boundMatch(schoolId, feeStructures, context),
       );
       if (pricedFee) throw feePricedByAgreementError(pricedFee);
     }
@@ -7625,9 +7667,10 @@ export class InvoicesService {
     );
     if (period) return { invoiceId: period.invoiceId, invoiceNumber: period.invoiceNumber, status: period.status };
 
+    const bound = yearly ? await this.boundMatch(schoolId, applicableFees, context) : undefined;
     const [yearlyBilled] = [
-      ...findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear, families, dto.academicYearId).values(),
-      ...findBilledAnnualFees(invoices, annualIds, dto.academicYear, families, dto.academicYearId).values(),
+      ...findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear, families, dto.academicYearId, bound).values(),
+      ...findBilledAnnualFees(invoices, annualIds, dto.academicYear, families, dto.academicYearId, bound).values(),
     ];
     return yearlyBilled
       ? { invoiceId: yearlyBilled.invoiceId, invoiceNumber: yearlyBilled.invoiceNumber, status: yearlyBilled.status }

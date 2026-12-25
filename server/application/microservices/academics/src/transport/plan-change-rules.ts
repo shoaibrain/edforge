@@ -30,7 +30,8 @@ export interface PlanChange {
   studentId: string;
   routeId: string;
   changeId: string;
-  kind: 'notRiding';
+  kind: 'notRiding' | 'otherCollector';
+  collectorId?: string;
   directions: BusTripDirection[];
   dates: string[];
   by: PlanAuthor;
@@ -40,6 +41,9 @@ export interface PlanChange {
 }
 
 export interface PlanRouteDay {
+  /** Absent on rows written before `otherCollector`: not riding. */
+  kind?: PlanChange['kind'];
+  collectorId?: string;
   tenantId: string;
   entityKey: string;
   entityType: 'TRANSPORT_PLAN_ROUTE';
