@@ -44,6 +44,7 @@ export function paymentEntityToDto(
       status: r.status,
       refundedAt: r.refundedAt,
       createdAt: r.createdAt,
+      ...(r.returnMethod ? { returnMethod: r.returnMethod } : {}),
     })),
     ...(enrichment?.studentName ? { studentName: enrichment.studentName } : {}),
     ...(enrichment?.invoiceNumber !== undefined ? { invoiceNumber: enrichment.invoiceNumber || null } : {}),

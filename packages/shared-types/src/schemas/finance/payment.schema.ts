@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import { paymentStatusEnum, paymentGatewayEnum, manualPaymentGatewayEnum, currencyEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
+import { refundBillSchema, refundReturnMethodEnum } from './refund.schema';
 
 /** True for a `YYYY-MM-DD` string naming a date that exists (rejects 2026-02-30). */
 function isRealIsoDate(value: string): boolean {
@@ -31,6 +32,8 @@ export const refundResponseSchema = z.object({
   status: z.enum(['pending', 'completed', 'failed']),
   refundedAt: z.string().nullable(),
   createdAt: z.string(),
+  /** #2672 — how a direct refund went back; absent when none was named. */
+  returnMethod: refundReturnMethodEnum.optional(),
 });
 
 export type Refund = z.infer<typeof refundResponseSchema>;
@@ -802,6 +805,13 @@ export type RefundMode = z.infer<typeof refundModeEnum>;
 
 export const createRefundWithModeSchema = createRefundSchema.extend({
   mode: refundModeEnum.optional(),
+  /**
+   * #2672 — the bills the money comes back from, as on a refund request: with
+   * `bills`, `returnMethod` is required, each bill appears once and they add up
+   * to `amount`. Both need the school's finMoneyApprovals switch.
+   */
+  bills: z.array(refundBillSchema).min(1).max(20).optional(),
+  returnMethod: refundReturnMethodEnum.optional(),
 });
 
 export type CreateRefundWithModeDto = z.infer<typeof createRefundWithModeSchema>;
