@@ -113,3 +113,37 @@ describe('academics dashboard reads the same daily figure (#1796)', () => {
     expect(dash.attendance?.attendanceRate).toBe(overview.todaySummary.attendanceRate);
   });
 });
+
+describe('the academic-year figure covers the whole year to date', () => {
+  const days = (from: string, to: string) => {
+    const out: string[] = [];
+    for (let t = Date.parse(from); t <= Date.parse(to); t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10));
+    return out;
+  };
+
+  it('counts the days between the 90th day of the year and the last 30', async () => {
+    const all = days(YEAR.startDate, '2026-10-31');
+    const byDate = Object.fromEntries(all.map((date) => [date, [{ studentId: 's1', status: date >= '2026-07-13' && date < '2026-10-01' ? 'absent' : 'present' }]]));
+    const { svc } = build(byDate, { enrolled: ids(1), instructional: all });
+    const o = await svc.getAttendanceOverview('sch', 'ay', '2026-10-31', ctx);
+    expect(o.periodMetrics.academicYear.schoolDays).toBe(all.length);
+    expect(o.periodAverages.academicYear).toBeCloseTo((100 * (all.length - 80)) / all.length, 1);
+    expect(o.trend).toHaveLength(31);
+  });
+
+  it('gives no year figure, rather than a part of it, when the year is too long to read', async () => {
+    const { svc } = build({ '2027-07-01': [{ studentId: 's1', status: 'present' }] }, { enrolled: ids(1), instructional: ['2027-07-01'] });
+    const o = await svc.getAttendanceOverview('sch', 'ay', '2027-07-01', ctx);
+    expect(o.periodAverages.last30Days).toBe(100);
+    expect(o.periodAverages.academicYear).toBeNull();
+  });
+
+  it('the trend answers a whole year and refuses a longer range', async () => {
+    const all = days('2026-04-14', '2027-04-15');
+    expect(all).toHaveLength(367);
+    const { svc } = build({}, { instructional: all });
+    await expect(svc.getSchoolAttendanceTrend('sch', all[0], all[365], ctx, 'ay')).resolves.toHaveLength(366);
+    await expect(svc.getSchoolAttendanceTrend('sch', all[0], all[366], ctx, 'ay'))
+      .rejects.toMatchObject({ response: { code: 'INVALID_DATE_RANGE', meta: { maxDays: 366 } } });
+  });
+});

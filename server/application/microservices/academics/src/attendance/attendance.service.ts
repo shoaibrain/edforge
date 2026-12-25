@@ -98,6 +98,8 @@ const POLICY_CACHE_TTL_MS = 60_000;
 const STUDENT_RATES_CACHE_TTL_MS = 60_000;
 const STUDENT_RATES_CACHE_MAX_SIZE = 50;
 export const MAX_STUDENT_RATES_WINDOW_DAYS = 366;
+/** A school year; a longer trend is refused rather than cut. */
+const MAX_TREND_DAYS = 366;
 
 interface SectionCompletion {
   totalSections: number;
@@ -1121,7 +1123,14 @@ export class AttendanceService {
     opts: { schoolDays?: boolean } = {},
   ): Promise<DailyAttendanceSummaryDto[]> {
     this.logger.debug(`getAttendanceTrend: entry, schoolId=${schoolId}, startDate=${startDate}, endDate=${endDate}, academicYearId=${academicYearId || 'none'}`);
-    const dates = enumerateDatesUTC(startDate, endDate).slice(0, 90);
+    const dates = enumerateDatesUTC(startDate, endDate);
+    if (dates.length > MAX_TREND_DAYS) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        message: `Date range must not exceed ${MAX_TREND_DAYS} days`,
+        meta: { startDate, endDate, maxDays: MAX_TREND_DAYS },
+      });
+    }
 
     let instructional: Set<string> | undefined;
     if (opts.schoolDays && this.schoolCalendar && dates.length) {
@@ -2097,6 +2106,7 @@ export class AttendanceService {
         const trend = schoolDays30.filter((d) => d.dayState === undefined || d.dayState === 'recorded');
         const sevenDaysAgoStr = addDaysUTC(effectiveDate, -7);
         const last7 = schoolDays30.filter((d) => d.date > sevenDaysAgoStr);
+        // Empty when the year cannot be read in full, so no part of it is shown as the whole.
         let yearDays: DailyAttendanceSummaryDto[] = schoolDays30;
         try {
           if (academicYear?.startDate && new Date(academicYear.startDate) < thirtyDaysAgo) {
@@ -2107,6 +2117,7 @@ export class AttendanceService {
           }
         } catch (error) {
           this.logger.warn(`Failed to compute academic year average: ${error}`);
+          yearDays = [];
         }
         const periodMetrics = {
           last7Days: periodMetric(last7),
