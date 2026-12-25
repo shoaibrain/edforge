@@ -63,7 +63,7 @@ function build(rows: Record<string, any>, opts: { staffId?: string; scope?: any;
     staffNamesAtSchool: jest.fn(async (_school: string, ids: string[]) => new Map(ids.flatMap((id) => (opts.staffNames?.[id] ? [[id, opts.staffNames[id]] as const] : [])))),
   };
   const alerts: any = { rideRecorded: jest.fn(), fixKept: jest.fn() };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any), audit, identity };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any, {} as any), audit, identity };
 }
 
 const tripRows = (over: object = {}) => ({ [BusKeys.live(SCHOOL, ROUTE)]: live(over) });

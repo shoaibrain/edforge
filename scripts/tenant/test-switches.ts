@@ -51,7 +51,7 @@ import { ACADEMIC_FLAGS, NEVER_ALL_ON, TEST_TENANTS_ALL_ON_KEY, listedAllOn } fr
 export class Refusal extends Error {}
 
 /** finance-flags.ts FINANCE_FLAGS (that file needs the service's path aliases; the spec pins the two equal). */
-export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons', 'finBilledTwiceDecisions', 'finDraftDuplicates', 'finRemindSend', 'finOwedBySection'] as const;
+export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons', 'finCreditNoteHistory', 'finBilledTwiceDecisions', 'finDraftDuplicates', 'finRemindSend', 'finOwedBySection', 'finCounterMethods'] as const;
 
 /**
  * Switches the all-on list does not answer: school search is read without it,
@@ -61,7 +61,7 @@ export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHoste
  * fee reminder leaves only when a person sends one.
  */
 export const OWN_KEY_SWITCHES: Readonly<Record<string, readonly string[]>> = {
-  academics: ['acadSchoolSearch', 'acadSmsWallet', 'acadResidenceRoomRules', 'acadTransportTripEvents', 'acadTransportPlanChanges', 'acadIncidents', 'acadTestSinkPush'],
+  academics: ['acadSchoolSearch', 'acadSmsWallet', 'acadResidenceRoomRules', 'acadTransportTripEvents', 'acadTransportPlanChanges', 'acadIncidents', 'acadHealthRoom', 'acadTestSinkPush'],
   identity: ['acadSchoolSearch', 'acadTestSinkEmail'],
 };
 
