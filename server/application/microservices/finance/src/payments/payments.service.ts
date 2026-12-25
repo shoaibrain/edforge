@@ -4157,6 +4157,14 @@ export class PaymentsService {
       });
     }
 
+    // After a refund that took part of a bill, "the rest" is each bill's
+    // remainder, not what the payment first put on it.
+    const restLegs = isMultiTargetRefund && !namedLegs && totalRefunded > 0
+      ? [...paidPerInvoice(existing)]
+          .map(([invoiceId, paid]) => ({ invoiceId, amount: subMoney(paid, refundedFromInvoice(existing, invoiceId)) }))
+          .filter(l => l.amount > 0)
+      : undefined;
+
     const refund: RefundData = {
       id: uuid(),
       paymentId: existing.paymentId,
@@ -4165,7 +4173,7 @@ export class PaymentsService {
       status: 'completed',
       refundedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
-      ...(namedLegs ? { legs: namedLegs } : {}),
+      ...(namedLegs ?? restLegs ? { legs: namedLegs ?? restLegs } : {}),
       ...(dto.returnMethod ? { returnMethod: dto.returnMethod } : {}),
       ...(options.closes ? { refundRequestId: options.closes.refundRequestId } : {}),
     };
@@ -4196,11 +4204,12 @@ export class PaymentsService {
       newStatus,
     });
 
-    // Every refund is ONE transaction. A payment applied to several invoices
-    // or to a previous balance is refunded in full (the guards above), so its
-    // legs come back whole; a single-invoice payment returns what was asked.
-    const invoiceLegs: InvoiceLeg[] = namedLegs && !isSplitPayment
-      ? namedLegs.map(l => ({ targetType: 'invoice' as const, invoiceId: l.invoiceId, amount: l.amount }))
+    // Every refund is ONE transaction. Without named bills, a payment applied
+    // to several invoices or to a previous balance returns all that is left
+    // (the guards above); a single-invoice payment returns what was asked.
+    const chosenLegs = isSplitPayment ? undefined : namedLegs ?? restLegs;
+    const invoiceLegs: InvoiceLeg[] = chosenLegs
+      ? chosenLegs.map(l => ({ targetType: 'invoice' as const, invoiceId: l.invoiceId, amount: l.amount }))
       : isMultiTargetRefund || isSplitPayment
       ? refundInvoiceApps
       : [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: dto.amount }];

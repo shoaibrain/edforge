@@ -121,10 +121,51 @@ describe('direct refund with named bills (#2672)', () => {
     },
   );
 
+  it('a resend that says the money went back another way is not the same request', () => {
+    const bills = [{ invoiceId: INV_1, amount: 500 }];
+    expect(refundRequestHash('pay-1', body({ bills, returnMethod: 'cash' })))
+      .not.toBe(refundRequestHash('pay-1', body({ bills, returnMethod: 'bank_transfer' })));
+    expect(refundRequestHash('pay-1', body({ returnMethod: 'cash' }))).not.toBe(refundRequestHash('pay-1', body()));
+  });
+
   it('a resend that names other bills is not the same request; a plain resend hashes as before', () => {
     const plain = refundRequestHash('pay-1', body());
     expect(refundRequestHash('pay-1', body({ bills: undefined, returnMethod: undefined }))).toBe(plain);
     expect(refundRequestHash('pay-1', body({ bills: [{ invoiceId: INV_1, amount: 500 }], returnMethod: 'cash' })))
       .not.toBe(refundRequestHash('pay-1', body({ bills: [{ invoiceId: INV_2, amount: 500 }], returnMethod: 'cash' })));
   });
+
+  const partly = () => ({
+    ...familyPayment(), status: 'partially_refunded',
+    refunds: [{ id: 'r-1', amount: 500, status: 'completed', legs: [{ invoiceId: INV_2, amount: 500 }] }],
+  }) as unknown as PaymentEntity;
+
+  it('with the switch off, the rest after a part refund still returns only what is left', async () => {
+    rules(false);
+    const { service, ddb } = make(partly());
+    await service.refundDirectly(SCHOOL, 'pay-1', body({ amount: 3500 }), ctx);
+    expect(refundWritten(ddb).refund.legs).toEqual([{ invoiceId: INV_1, amount: 3000 }, { invoiceId: INV_2, amount: 500 }]);
+  });
+
+  it('a bill already returned in full is left out of the rest', async () => {
+    rules(true);
+    const pay = { ...partly(), refunds: [{ id: 'r-1', amount: 1000, status: 'completed', legs: [{ invoiceId: INV_2, amount: 1000 }] }] } as unknown as PaymentEntity;
+    const { service, ddb } = make(pay);
+    await service.refundDirectly(SCHOOL, 'pay-1', body({ amount: 3000 }), ctx);
+    expect(refundWritten(ddb).refund.legs).toEqual([{ invoiceId: INV_1, amount: 3000 }]);
+  });
+
+  it.each([
+    ['naming no bills', {}],
+    ['naming the bills', { returnMethod: 'cash', bills: [{ invoiceId: INV_1, amount: 3000 }, { invoiceId: INV_2, amount: 500 }] }],
+  ])('after part of one bill went back, refunding the rest %s returns only what is left', async (_name, extra) => {
+    rules(true);
+    const { service, ddb } = make(partly());
+    await service.refundDirectly(SCHOOL, 'pay-1', body({ amount: 3500, ...extra }), ctx);
+    const { items, refund } = refundWritten(ddb);
+    expect(refund.legs).toEqual([{ invoiceId: INV_1, amount: 3000 }, { invoiceId: INV_2, amount: 500 }]);
+    const moved = items.find((i) => i.Update?.Key.entityKey === `BILLING_ACCOUNT#${SCHOOL}#stu-1`).Update.ExpressionAttributeValues;
+    expect(moved).toMatchObject({ ':newBalance': account.balance + 3500, ':newTotalPaid': account.totalPaid - 3500 });
+  });
+
 });
