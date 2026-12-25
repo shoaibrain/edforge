@@ -358,6 +358,42 @@ describe('doubled, retried and half-finished money writes (DynamoDB Local)', () 
       const mine = (await credits.list(SCHOOL, admin, {})).items.filter((c: any) => c.studentId === b.studentId);
       expect(mine).toHaveLength(1);
     });
+
+    const notesOf = async (studentId: string) =>
+      (await credits.list(SCHOOL, admin, {})).items.filter((c: any) => c.studentId === studentId && c.status !== 'cancelled');
+
+    it('a credit note sent twice with no key, as the live web sends it, makes one note', async () => {
+      const b = await billed();
+      const sent = await together(2, () => note(b.studentId));
+      expect(sent.refused).toEqual([]);
+      const again = await note(b.studentId);
+      expect([sent.ok[1]!.id, again.id]).toEqual([sent.ok[0]!.id, sent.ok[0]!.id]);
+      expect(await notesOf(b.studentId)).toHaveLength(1);
+    });
+
+    it('notes with no key that differ in any field are separate notes', async () => {
+      const b = await billed();
+      await note(b.studentId);
+      await note(b.studentId, 999);
+      await credits.create(SCHOOL, { studentId: b.studentId, amount: 1_000, type: 'scholarship', description: 'Another made-up reason', effectiveDate: day(0) } as any, admin);
+      expect(await notesOf(b.studentId)).toHaveLength(3);
+    });
+
+    it('the same note can be made again once it is cancelled, or after two minutes', async () => {
+      const b = await billed();
+      const first = await note(b.studentId);
+      await credits.cancel(SCHOOL, first.id, admin);
+      const second = await note(b.studentId);
+      expect(second.id).not.toBe(first.id);
+      const later = Date.now() + 2 * 60 * 1000 + 1;
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+      try {
+        expect((await note(b.studentId)).id).not.toBe(second.id);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(await notesOf(b.studentId)).toHaveLength(2);
+    });
   });
 
   it('after all of it, the school adds up: accounts, bills and the overview', async () => {

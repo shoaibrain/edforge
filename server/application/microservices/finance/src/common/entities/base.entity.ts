@@ -174,6 +174,10 @@ export const EntityKeyBuilder = {
   adjustmentIdempotency: (schoolId: string, idempotencyKey: string): string =>
     `ADJUSTMENT_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
 
+  /** The last credit note made from this body by this person, for a caller that sends no idempotency key. */
+  creditNoteSend: (schoolId: string, bodyHash: string): string =>
+    `CREDIT_NOTE_SEND#${schoolId}#${bodyHash}`,
+
   /**
    * Sprint 0.3 — finance bulk-export audit-event row.
    * Append-only PII access trail for compliance review. Time-sorted SK
