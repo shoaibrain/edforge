@@ -38,7 +38,7 @@ function setup() {
     publishSectionCreated: jest.fn<any>().mockResolvedValue(undefined),
     publishSectionUpdated: jest.fn<any>().mockResolvedValue(undefined),
   };
-  const identity = {
+  const identity = { getTenantTimezone: jest.fn<any>().mockResolvedValue(null),
     validateSchoolExists: jest.fn<any>().mockResolvedValue(true),
     listBellSchedules: jest.fn<any>().mockResolvedValue([]),
     getSchoolConfiguration: jest.fn<any>().mockResolvedValue(null),
