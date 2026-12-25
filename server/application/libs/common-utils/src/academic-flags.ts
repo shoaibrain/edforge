@@ -110,6 +110,8 @@ export const ACADEMIC_FLAGS = {
   acadLibrary: 'academics',
   acadExamSetupPreview: 'academics',
   acadRolloverSections: 'academics',
+  /** `POST /academics/sections?mode=add-class`: a whole class in one save. */
+  acadAddClass: 'academics',
   acadRolloverOfferings: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
