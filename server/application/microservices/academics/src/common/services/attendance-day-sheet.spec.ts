@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { Logger } from '@nestjs/common';
 import { DynamoDBClientService } from './dynamodb-client.service';
-import { openSchoolDays, QUIET_MS } from './attendance-day-sheet';
+import { openSchoolDays } from './attendance-day-sheet';
+import { QUIET_MS } from './attendance-day-sheet.format';
 import { AttendanceService } from '../../attendance/attendance.service';
 import type { SchoolAttendance } from '../entities/school-attendance.entity';
 
@@ -10,7 +11,7 @@ const SCHOOL = 'sch-1';
 const DATE = '2026-09-01';
 const row = (studentId: string, extra: Record<string, unknown> = {}) => ({
   tenantId: TENANT, entityKey: `SCH_ATTEND#${DATE}#${studentId}`, entityType: 'SCHOOL_ATTENDANCE',
-  schoolId: SCHOOL, date: DATE, studentId, status: 'present', academicYearId: 'ay', ...extra,
+  schoolId: SCHOOL, date: DATE, studentId, studentName: `Name ${studentId}`, status: 'present', academicYearId: 'ay', ...extra,
 });
 
 /** A table in memory that understands the commands the client service and the sheets send. */

@@ -5,47 +5,22 @@
  *
  * Every write of a school-day row first changes that date's mark
  * (`DynamoDBClientService`). A sheet is used only while the mark it was built
- * from is unchanged; anything else is read from the rows.
- *
- * Raise `SHEET_FORMAT` when the stored fields change, and when redeploying after
- * a rollback to code that did not write marks.
+ * from is unchanged; anything else is read from the rows. The stored shape is
+ * in `attendance-day-sheet.format.ts`.
  */
-import { gunzipSync, gzipSync } from 'zlib';
 import { Logger } from '@nestjs/common';
 import { DynamoDBDocumentClient, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn } from '@app/common-utils';
-import { EntityKeyBuilder } from '../entities/base.entity';
 import type { SchoolAttendance } from '../entities/school-attendance.entity';
+import {
+  dayMarkKey, daySheetKey, decodeSheet, encodeSheet, isCurrent, isQuiet, sheetContent, sheetItem,
+  type DayMark, type DaySheet,
+} from './attendance-day-sheet.format';
 
 export type DayReader = (date: string) => Promise<SchoolAttendance[]>;
 
-export const SHEET_FORMAT = 1;
-/** Longer than the longest function run (300 s), so no write is still in flight. */
-export const QUIET_MS = 15 * 60_000;
 const RECHECK_AFTER_MS = 30 * 24 * 60 * 60_000;
 const RECHECKS_PER_READ = 5;
-const MAX_DATA_BYTES = 380_000;
-
-interface DayMark { entityKey: string; seq: number; markToken: string; changedAt: string }
-interface DaySheet {
-  entityKey: string; date: string; format: number; markSeq: number; markToken: string; builtAt: string; data: Uint8Array;
-}
-
-/** The per-row fields a sheet keeps; with `date`, `schoolId` and `entityType` they are `SCHOOL_DAY_FIELDS` less the name. */
-const KEPT = ['studentId', 'status', 'halfDay', 'dayWeight', 'derivedFrom', 'academicYearId', 'isActive', 'isTestRecord'] as const;
-
-export function encodeSheet(rows: readonly SchoolAttendance[]): string {
-  const sorted = [...rows].sort((a, b) => a.studentId.localeCompare(b.studentId));
-  return JSON.stringify(sorted.map((row) => KEPT.map((field) => row[field as keyof SchoolAttendance] ?? null)));
-}
-
-export function decodeSheet(json: string, schoolId: string, date: string): SchoolAttendance[] {
-  return (JSON.parse(json) as unknown[][]).map((values) => {
-    const row: Record<string, unknown> = { entityType: 'SCHOOL_ATTENDANCE', schoolId, date };
-    for (let i = 0; i < KEPT.length; i++) if (values[i] !== null) row[KEPT[i]] = values[i];
-    return row as unknown as SchoolAttendance;
-  });
-}
 
 async function queryAll<T>(client: DynamoDBDocumentClient, input: ConstructorParameters<typeof QueryCommand>[0]): Promise<T[]> {
   const items: T[] = [];
@@ -91,9 +66,9 @@ export async function openSchoolDays(args: {
   const readAt = Date.now();
   try {
     // Marks first: a write that lands after this makes the sheet built from here stale.
-    const found = await queryAll<DayMark>(client, range(EntityKeyBuilder.attendanceDayMark));
+    const found = await queryAll<DayMark>(client, range(dayMarkKey));
     marks = new Map(found.map((m) => [m.entityKey, m]));
-    const stored = await queryAll<DaySheet>(client, range((date) => EntityKeyBuilder.attendanceDaySheet(schoolId, date)));
+    const stored = await queryAll<DaySheet>(client, range((date) => daySheetKey(schoolId, date)));
     sheets = new Map(stored.map((s) => [s.date, s]));
   } catch (err) {
     logger.warn(`attendance day sheets unavailable for ${schoolId}: ${(err as Error).message}`);
@@ -102,42 +77,27 @@ export async function openSchoolDays(args: {
 
   let rechecks = 0;
   return async (date) => {
-    const mark = marks.get(EntityKeyBuilder.attendanceDayMark(date));
+    const mark = marks.get(dayMarkKey(date));
     const sheet = sheets.get(date);
-    const markSeq = mark?.seq ?? 0;
-    const markToken = mark?.markToken ?? '';
-    const current = !!sheet && sheet.format === SHEET_FORMAT && sheet.markSeq === markSeq && sheet.markToken === markToken;
     let kept: string | undefined;
-    if (current) {
-      try {
-        kept = gunzipSync(sheet.data).toString();
-      } catch (err) {
-        logger.error(`attendance day sheet unreadable: school=${schoolId} date=${date}: ${(err as Error).message}`);
-      }
-    }
-    if (kept !== undefined) {
-      const due = readAt - Date.parse(sheet!.builtAt) > RECHECK_AFTER_MS && rechecks < RECHECKS_PER_READ;
-      if (!due) return decodeSheet(kept, schoolId, date);
-      rechecks++;
+    if (isCurrent(sheet, mark)) {
+      kept = sheetContent(sheet);
+      if (kept === undefined) logger.error(`attendance day sheet unreadable: school=${schoolId} date=${date}`);
+      else if (readAt - Date.parse(sheet.builtAt) <= RECHECK_AFTER_MS || rechecks >= RECHECKS_PER_READ) {
+        return decodeSheet(kept, schoolId, date);
+      } else rechecks++;
     }
 
     const rows = await readRows(date);
-    const quiet = !mark || readAt - Date.parse(mark.changedAt) >= QUIET_MS;
-    if (!quiet || rows.length === 0) return rows;
+    if (!isQuiet(mark, readAt) || rows.length === 0) return rows;
     const encoded = encodeSheet(rows);
     if (kept !== undefined && kept !== encoded) {
       logger.error(`attendance day sheet drift: school=${schoolId} date=${date}; rebuilt from the rows`);
     }
-    const data = gzipSync(encoded);
-    if (data.length > MAX_DATA_BYTES) return rows;
+    const item = sheetItem({ tenantId, schoolId, date, encoded, mark, builtAt: readAt });
+    if (!item) return rows;
     try {
-      await client.send(new PutCommand({
-        TableName: tableName,
-        Item: {
-          tenantId, entityKey: EntityKeyBuilder.attendanceDaySheet(schoolId, date), entityType: 'ATTENDANCE_DAY_SHEET',
-          schoolId, date, format: SHEET_FORMAT, markSeq, markToken, builtAt: new Date(readAt).toISOString(), data,
-        },
-      }));
+      await client.send(new PutCommand({ TableName: tableName, Item: item }));
     } catch (err) {
       logger.warn(`attendance day sheet not saved: school=${schoolId} date=${date}: ${(err as Error).message}`);
     }
