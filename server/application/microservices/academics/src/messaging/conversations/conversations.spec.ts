@@ -1329,7 +1329,7 @@ describe('contact settings on every message', () => {
   const T = sid(2);
   const saved = process.env.CORE_FLAGS_JSON;
   beforeEach(() => {
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: Object.fromEntries(['acadOfficeInbox', 'acadMessageAttachments', 'acadConversationRecipients'].map((f) => [`${f}@tenant:${TENANT}`, 'on'])) });
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: Object.fromEntries(['acadOfficeInbox', 'acadMessageAttachments', 'acadConversationRecipients', 'acadConversationMute'].map((f) => [`${f}@tenant:${TENANT}`, 'on'])) });
   });
   afterEach(() => {
     if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
@@ -1360,6 +1360,7 @@ describe('contact settings on every message', () => {
     await expect(say(h.svc, h.id, 2)).rejects.toMatchObject(gone);
     await expect(h.svc.markRead(h.id, { ...q, seq: 1 }, context())).rejects.toMatchObject(gone);
     await expect(h.svc.createAttachment(h.id, file, context(), T0)).rejects.toMatchObject(gone);
+    await expect(h.svc.mute(h.id, { ...q, muted: true }, context())).rejects.toMatchObject(gone);
     await expect(h.svc.attachmentDownload(h.id, attachmentId, q, context())).rejects.toMatchObject(gone);
     // A retry of the first send must not answer with the conversation either.
     await expect(h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: T }], studentId: STUDENT, text: 'Hello', clientMessageId: cid(1) }, context(), T0)).rejects.toMatchObject(gone);
