@@ -84,6 +84,8 @@ export const createCreditNoteSchema = z.object({
   fundingSource: z.string().max(200).optional(),
   effectiveDate: dateSchema,
   expiryDate: dateSchema.optional(),
+  /** A retry with the same key returns the first note; the same key for another note is refused. */
+  idempotencyKey: uuidSchema.optional(),
 });
 
 export type CreateCreditNoteDto = z.infer<typeof createCreditNoteSchema>;

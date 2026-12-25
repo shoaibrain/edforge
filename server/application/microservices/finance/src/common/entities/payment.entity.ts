@@ -118,6 +118,8 @@ export interface PaymentEntity extends BaseEntity {
   refunds: RefundData[];
   /** #536 — the amounts of refund requests closed against this payment, in paisa; moved with each close. Absent before the first close. */
   refundRequestsClosedPaisa?: number;
+  /** How many refund requests have been saved against this payment. */
+  refundAsks?: number;
   idempotencyKey?: string;
 
   /**
