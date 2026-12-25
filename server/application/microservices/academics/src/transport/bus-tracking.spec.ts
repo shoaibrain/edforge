@@ -728,4 +728,32 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
     expect(await atGate(false, true, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
     expect(await atGate(true, false, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
   });
+
+  it('the office takes back only its own boarding, and a crew tap makes it the crew\'s', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadTransportGateBoarding: 'on' });
+    const ride = BusKeys.ride(SCHOOL, TRIP, STUDENT);
+    const atGate = (row: object, scans: any[]) => {
+      const built = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }), [ride]: row }), { collectors, manager: true, staffId: null });
+      return built.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans }, ctx).then((r) => ({ results: r.results.map((x) => x.code ?? x.result), audit: built.audit }));
+    };
+    const undo = [drop({ event: 'undo', undoes: 'boarded' })];
+    const crews = await atGate({ boardedAt: secondsAgo(600) }, undo);
+    expect(crews.results).toEqual(['TRANSPORT_GATE_OWN_ONLY']);
+    expect(crews.audit.commit).not.toHaveBeenCalled();
+    const own = await atGate({ boardedAt: secondsAgo(600), officeBoarded: true }, undo);
+    expect(own.results).toEqual(['recorded']);
+    expect(own.audit.commit.mock.calls[0][2][0].Update.ConditionExpression).toContain('attribute_exists(officeBoarded)');
+    const record = await atGate({}, [drop({ event: 'boarded' })]);
+    const written = record.audit.commit.mock.calls[0][2][0].Update;
+    expect(written.UpdateExpression).toContain('officeBoarded = :yes');
+    expect(written.ConditionExpression).toMatch(/^\(attribute_not_exists\(#f\)\) AND /);
+
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadBusAides: 'on' });
+    const crew = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home(), [ride]: { boardedAt: secondsAgo(600), officeBoarded: true } }), { collectors });
+    crew.audit.commit.mockRejectedValueOnce(cancelled(0));
+    const said = await crew.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ event: 'boarded' })] }, ctx);
+    expect(said.results).toEqual([expect.objectContaining({ result: 'kept' })]);
+    expect(crew.audit.commit.mock.calls[0][2][0].Update.UpdateExpression).toContain('REMOVE officeBoarded');
+    expect(crew.audit.commit.mock.calls[1][2][0].Update).toMatchObject({ UpdateExpression: 'REMOVE officeBoarded' });
+  });
 });
