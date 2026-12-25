@@ -12,6 +12,8 @@ export interface ReceiptState {
   refundedAmount?: number;
   /** The latest of those refunds. */
   refundedAt?: string;
+  /** A cheque the bank has not cleared yet. Absent once it clears. */
+  clearance?: 'pending';
 }
 
 interface PaymentForState {
@@ -19,6 +21,7 @@ interface PaymentForState {
   receiptNumber?: string | null;
   updatedAt: string;
   metadata?: Record<string, unknown> | null;
+  clearance?: string | null;
   refunds?: Array<{ amount: number; status: string; refundedAt?: string | null; createdAt: string }> | null;
 }
 
@@ -29,6 +32,11 @@ interface PaymentForState {
  * session cancelled before payment) has no receipt: 400.
  */
 export function receiptState(payment: PaymentForState): ReceiptState {
+  const state = lifecycleState(payment);
+  return payment.clearance === 'pending' && state.status !== 'cancelled' ? { ...state, clearance: 'pending' } : state;
+}
+
+function lifecycleState(payment: PaymentForState): ReceiptState {
   switch (payment.status) {
     case 'completed':
       return { status: 'completed' };
@@ -60,6 +68,14 @@ export function receiptState(payment: PaymentForState): ReceiptState {
 
 /** One line for the receipt PDF's notes saying the payment was voided or refunded. */
 export function receiptStateNote(state: ReceiptState, formatAmount: (n: number) => string): string | undefined {
+  const notes = [
+    lifecycleNote(state, formatAmount),
+    state.clearance === 'pending' ? 'Cheque not cleared yet.' : undefined,
+  ].filter(Boolean);
+  return notes.join('\n') || undefined;
+}
+
+function lifecycleNote(state: ReceiptState, formatAmount: (n: number) => string): string | undefined {
   const day = (iso?: string) => (iso ? iso.slice(0, 10) : undefined);
   if (state.status === 'cancelled') {
     return ['Voided', day(state.voidedAt) && `on ${day(state.voidedAt)}`, state.voidReason && `— ${state.voidReason}`]
