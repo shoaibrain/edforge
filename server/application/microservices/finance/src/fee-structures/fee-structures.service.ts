@@ -23,7 +23,7 @@ import { sameYear } from './fee-billable';
 import { feeCleanupReport, findPossibleDuplicates, type FeeCleanupReport, type PossibleDuplicate } from './fee-reports';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
-import { localIsoDate } from '@app/common-utils';
+import { localIsoDate, VERSION_CONFLICT } from '@app/common-utils';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
 import type {
@@ -698,6 +698,7 @@ export class FeeStructuresService {
       client,
       context.tenantId,
       entityKey,
+      { consistentRead: dto.expectedVersion !== undefined },
     );
     if (!existing) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
@@ -705,12 +706,16 @@ export class FeeStructuresService {
     if (existing.deletedAt) {
       throw new NotFoundException(`Fee structure ${feeStructureId} has been deleted`);
     }
+    // A page that says which version it read never writes over a later one.
+    if (dto.expectedVersion !== undefined && dto.expectedVersion !== existing.version) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
+    }
 
     // Only fields whose value differs count. A client that sends the whole
     // form must not turn a rename into a new price version.
     const current = { ...existing, assignmentMode: existing.assignmentMode ?? 'grade' };
     const updateFields = Object.entries(dto).filter(
-      ([key, v]) => key !== 'reason' && v !== undefined && !sameValue(v, (current as any)[key]),
+      ([key, v]) => key !== 'reason' && key !== 'expectedVersion' && v !== undefined && !sameValue(v, (current as any)[key]),
     );
     if (updateFields.length === 0) return feeStructureEntityToDto(existing);
 

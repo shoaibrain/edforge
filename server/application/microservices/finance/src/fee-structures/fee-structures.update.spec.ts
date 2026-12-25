@@ -296,3 +296,19 @@ describe('FeeStructuresService.get — deleted fees', () => {
     await expect(service.get('school-1', 'fs-1', ctx)).rejects.toThrow(NotFoundException);
   });
 });
+
+describe('a fee update that names the version the page read', () => {
+  it.each([[{ description: 'mine' }], [{ amount: 5000 }]])('refuses %j saved from an old version, writing nothing', async (change) => {
+    const { service, ddb } = harness(FEE);
+    await expect(service.update('school-1', 'fs-1', { ...change, expectedVersion: 2 } as any, ctx))
+      .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('saves on the version read, and never stores the field', async () => {
+    const { service, ddb } = harness(FEE);
+    await service.update('school-1', 'fs-1', { description: 'mine', expectedVersion: 3 } as any, ctx);
+    expect(ddb.updateItemWithAudit.mock.calls[0][3]).not.toContain('expectedVersion');
+  });
+});

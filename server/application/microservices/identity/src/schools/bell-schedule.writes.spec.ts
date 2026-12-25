@@ -806,3 +806,21 @@ describe('BellScheduleService.createBellSchedule — blocks (#1763)', () => {
     expect(err.getResponse()).toMatchObject({ code: 'BELL_PERIODS_OVERLAP', meta: { periods: [{ startTime: '10:00' }, { startTime: '10:30' }] } });
   });
 });
+
+describe('a bell update that names the version the page read', () => {
+  it('refuses an old version, writing nothing', async () => {
+    const { svc, ddb } = build({ row: stored('a', { version: 4 }) });
+    await expect(svc.updateBellSchedule(SCHOOL, 'a', { alternateDayName: 'B day', expectedVersion: 3 } as never, ctx))
+      .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('writes on the version read, conditioned on it', async () => {
+    const { svc, ddb } = build({ row: stored('a', { version: 4 }) });
+    await svc.updateBellSchedule(SCHOOL, 'a', { alternateDayName: 'B day', expectedVersion: 4 } as never, ctx);
+    const [, , , , values, condition] = ddb.updateItem.mock.calls[0] as unknown[];
+    expect(condition).toBe('#version = :expectedVersion');
+    expect(values).toMatchObject({ ':expectedVersion': 4 });
+  });
+});

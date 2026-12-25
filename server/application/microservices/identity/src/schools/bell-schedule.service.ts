@@ -51,7 +51,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
-import { localIsoDate } from '@app/common-utils';
+import { localIsoDate, VERSION_CONFLICT, versionConflictOr, versionGuard, withGuard } from '@app/common-utils';
 import { bellScheduleInEffect, uncoveredGrades, withResolvedClassPeriods, type CoverageBell } from './bell-resolution';
 
 const shiftDay = (iso: string, by: number) => {
@@ -394,10 +394,15 @@ export class BellScheduleService {
       client,
       context.tenantId,
       BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
+      updateDto.expectedVersion !== undefined,
     );
 
     if (!entity) {
       throw new NotFoundException('Bell schedule not found');
+    }
+    // A page that says which version it read never writes over a later one.
+    if (updateDto.expectedVersion !== undefined && updateDto.expectedVersion !== (entity.version ?? 0)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
 
     let blocks: CreateBellScheduleDto['classPeriods'] | undefined;
@@ -549,6 +554,13 @@ export class BellScheduleService {
       values[':supersededEnds'] = supersededEndsOf(superseded);
     }
 
+    // A write between the read above and this one is refused too.
+    const guard = updateDto.expectedVersion === undefined ? undefined : versionGuard(entity);
+    if (guard) {
+      names['#version'] = 'version';
+      Object.assign(values, guard.values);
+    }
+
     const expression = `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`;
     let updated: BellSchedule;
     if (superseded.length > 0 || marker) {
@@ -559,7 +571,7 @@ export class BellScheduleService {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: entity.entityKey },
             UpdateExpression: expression,
-            ConditionExpression: 'attribute_exists(entityKey)',
+            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
             ExpressionAttributeValues: values,
             ...(Object.keys(names).length > 0 && { ExpressionAttributeNames: names }),
           },
@@ -580,9 +592,9 @@ export class BellScheduleService {
         BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
         expression,
         values,
-        undefined,
+        guard?.condition,
         Object.keys(names).length > 0 ? names : undefined,
-      );
+      ).catch((err: unknown) => versionConflictOr(err, guard));
     }
 
     this.logger.log(`BellSchedule updated: ${bellScheduleId}`);
@@ -1118,6 +1130,7 @@ export class BellScheduleService {
   private toResponse(entity: BellSchedule): BellScheduleResponseDto {
     return {
       bellScheduleId: entity.bellScheduleId,
+      version: entity.version,
       schoolId: entity.schoolId,
       tenantId: entity.tenantId,
       bellScheduleName: entity.bellScheduleName,
