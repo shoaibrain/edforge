@@ -1447,7 +1447,7 @@ describe('SchoolsService', () => {
       });
     });
 
-    describe('school scope', () => {
+    describe('school check', () => {
       const principal = { ...mockContext, userId: 'user-1', globalRole: 'TenantUser' as GlobalRole };
       const reads = {
         list: () => service.listDepartments('school-123', principal, 50),
@@ -1459,7 +1459,7 @@ describe('SchoolsService', () => {
         mockDynamoDBClient.getItem.mockResolvedValue(mockDepartment);
       });
 
-      it.each(Object.keys(reads))('refuses %s for a caller with a role only at another school', async (read) => {
+      it.each(Object.keys(reads))('%s: caller assigned elsewhere', async (read) => {
         mockRolesService.getUserRoles.mockResolvedValue({ schoolRoles: [{ schoolId: 'school-456' }] });
 
         await expect(reads[read as keyof typeof reads]()).rejects.toThrow(ForbiddenException);
@@ -1467,7 +1467,7 @@ describe('SchoolsService', () => {
         expect(mockDynamoDBClient.getItem).not.toHaveBeenCalled();
       });
 
-      it.each(Object.keys(reads))('answers %s for a caller with a role at the school', async (read) => {
+      it.each(Object.keys(reads))('%s: caller assigned here', async (read) => {
         mockRolesService.getUserRoles.mockResolvedValue({ schoolRoles: [{ schoolId: 'school-123' }] });
 
         await expect(reads[read as keyof typeof reads]()).resolves.toBeDefined();
