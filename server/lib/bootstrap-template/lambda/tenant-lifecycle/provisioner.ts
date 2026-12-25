@@ -23,6 +23,7 @@ import {
 import { SNSClient, CreateTopicCommand, SubscribeCommand, PublishCommand } from '@aws-sdk/client-sns';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import {
   PermanentFailure,
   PROVISION_FAILURE_STATUS,
@@ -43,11 +44,13 @@ const TENANT_STACK_NAME = process.env.TENANT_STACK_NAME ?? 'tenant-template-stac
 const TENANT_API_URL = process.env.TENANT_API_URL ?? '';
 const PROVISIONING_ALERT_TOPIC_ARN = process.env.PROVISIONING_ALERT_TOPIC_ARN ?? '';
 const TENANT_ALERT_TOPIC_PREFIX = process.env.TENANT_ALERT_TOPIC_PREFIX ?? 'edforge-alerts-tenant-';
+const TENANT_SEEDER_FUNCTION_NAME = process.env.TENANT_SEEDER_FUNCTION_NAME ?? '';
 
 const cognito = new CognitoIdentityProviderClient({});
 const sns = new SNSClient({});
 const eventBridge = new EventBridgeClient({});
 const cloudFormation = new CloudFormationClient({});
+const lambda = new LambdaClient({});
 
 interface TenantStackOutputs {
   userPoolId: string;
@@ -135,6 +138,21 @@ async function ensureAlertTopic(tenantId: string, email: string): Promise<string
   return topic.TopicArn;
 }
 
+/**
+ * Runs the seeder and waits for it, so a tenant is never reported as created
+ * without its record and settings. The seeder only creates rows that are
+ * missing, so a second run (this one, or its own event rule) changes nothing.
+ */
+async function seedTenant(success: Record<string, unknown>): Promise<void> {
+  if (!TENANT_SEEDER_FUNCTION_NAME) throw new Error('TENANT_SEEDER_FUNCTION_NAME is not set');
+  const res = await lambda.send(
+    new InvokeCommand({ FunctionName: TENANT_SEEDER_FUNCTION_NAME, Payload: Buffer.from(JSON.stringify({ detail: success })) }),
+  );
+  if (res.FunctionError) {
+    throw new Error(`tenant record and settings were not saved: ${Buffer.from(res.Payload ?? []).toString().slice(0, 300)}`);
+  }
+}
+
 async function putLifecycleEvent(detailType: string, detail: Record<string, unknown>): Promise<void> {
   const res = await eventBridge.send(
     new PutEventsCommand({
@@ -189,23 +207,22 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
     await cognito.send(new AdminAddUserToGroupCommand({ UserPoolId: userPoolId, Username: username, GroupName: tenantId }));
     const alertTopicArn = await ensureAlertTopic(tenantId, email);
 
-    await putLifecycleEvent(
-      SUCCESS_DETAIL_TYPE,
-      provisionSuccessDetail({
-        signupId,
-        tenantRegistrationId,
-        tenantId,
-        tenantName,
-        email,
-        tier: 'BASIC',
-        country: String(detail.country ?? '').trim().toUpperCase(),
-        archetype,
-        tenantTag,
-        prices: detail.prices,
-        alertTopicArn,
-        tenantConfig: { userPoolId, appClientId, apiGatewayUrl: TENANT_API_URL },
-      }),
-    );
+    const success = provisionSuccessDetail({
+      signupId,
+      tenantRegistrationId,
+      tenantId,
+      tenantName,
+      email,
+      tier: 'BASIC',
+      country: String(detail.country ?? '').trim().toUpperCase(),
+      archetype,
+      tenantTag,
+      prices: detail.prices,
+      alertTopicArn,
+      tenantConfig: { userPoolId, appClientId, apiGatewayUrl: TENANT_API_URL },
+    });
+    await seedTenant(success);
+    await putLifecycleEvent(SUCCESS_DETAIL_TYPE, success);
     log('info', 'tenant provisioned', { ...ctx, user, group, archetype, tenantTag, alertTopicArn });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
