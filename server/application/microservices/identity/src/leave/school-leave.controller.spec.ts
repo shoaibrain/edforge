@@ -2,6 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { schoolLeaveQuerySchema } from '@aibrains/shared-types';
 import { SchoolLeaveController, SchoolLeaveQueryDtoZ } from './leave.controller';
+import { LeaveService } from './leave.service';
 
 const tenant = { userId: 'u', tenantId: 't', email: 'e', globalRole: 'User', username: 'e' } as any;
 const req = { headers: { authorization: 'Bearer jwt' } } as any;
@@ -94,5 +95,51 @@ describe('SchoolLeaveController involving=me (R4B-11 cover)', () => {
   it('accepts involving=me and nothing else', () => {
     expect(schoolLeaveQuerySchema.safeParse({ ...range, involving: 'me' }).success).toBe(true);
     expect(schoolLeaveQuerySchema.safeParse({ ...range, involving: 'staff-1' }).success).toBe(false);
+  });
+});
+
+describe('SchoolLeaveController view=cover (acadStaffCoverRead)', () => {
+  const day = { from: '2026-11-16', to: '2026-11-16', view: 'cover' } as any;
+  const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { acadStaffCoverRead: 'on' } }); };
+  const covering = (lead: string[], staff: string[]) => {
+    const built = build(lead, staff);
+    (built.leaveService as any).schoolCover = jest.fn().mockResolvedValue({ items: [], truncated: false });
+    return built;
+  };
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it('is off by default', async () => {
+    const { ctrl, leaveService } = covering([], ['sch']);
+    await expect(ctrl.listSchoolLeave('sch', day, tenant, req)).rejects.toMatchObject({ response: { code: 'STAFF_COVER_READ_DISABLED' } });
+    expect((leaveService as any).schoolCover).not.toHaveBeenCalled();
+  });
+
+  it('gives staff of the school the cover list, and never the full leave', async () => {
+    on();
+    const { ctrl, leaveService } = covering([], ['sch']);
+    await ctrl.listSchoolLeave('sch', day, tenant, req);
+    expect((leaveService as any).schoolCover).toHaveBeenCalledWith('sch', { from: day.from, to: day.to }, expect.objectContaining({ tenantId: 't' }));
+    expect(leaveService.listSchoolLeave).not.toHaveBeenCalled();
+  });
+
+  it('refuses someone with no staff role at the school', async () => {
+    on();
+    const { ctrl, leaveService } = covering([], ['other']);
+    await expect(ctrl.listSchoolLeave('sch', day, tenant, req)).rejects.toBeInstanceOf(ForbiddenException);
+    expect((leaveService as any).schoolCover).not.toHaveBeenCalled();
+  });
+
+  it('spans a week at most', () => {
+    expect(schoolLeaveQuerySchema.safeParse({ from: '2026-11-16', to: '2026-11-22', view: 'cover' }).success).toBe(true);
+    expect(schoolLeaveQuerySchema.safeParse({ from: '2026-11-16', to: '2026-11-23', view: 'cover' }).success).toBe(false);
+  });
+
+  it('reads approved leave only and returns names and dates, nothing about the reason', async () => {
+    const leave = { leaveId: 'l1', staffId: 'a', staffName: 'A', substituteStaffId: 'b', substituteStaffName: 'B', startDate: day.from, endDate: day.to, leaveType: 'sick', reason: 'private', status: 'approved' };
+    const service = Object.create(LeaveService.prototype);
+    service.listSchoolLeave = jest.fn().mockResolvedValue({ items: [leave, { ...leave, leaveId: 'l2', substituteStaffId: undefined }], truncated: false });
+    const out = await service.schoolCover('sch', { from: day.from, to: day.to }, {});
+    expect(service.listSchoolLeave).toHaveBeenCalledWith('sch', { from: day.from, to: day.to, status: 'approved' }, {});
+    expect(out.items).toEqual([{ staffId: 'a', staffName: 'A', substituteStaffId: 'b', substituteStaffName: 'B', startDate: day.from, endDate: day.to }]);
   });
 });

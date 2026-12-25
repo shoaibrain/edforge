@@ -45,6 +45,7 @@ import type { SectionAttendanceTaken } from '../common/entities/section-attendan
 import { meetingsOn } from '../common/school-calendar';
 import { SectionRulesService } from './section-rules.service';
 import { staffOnDate, teachingRoleOnDate } from './section-staff';
+import { gradeOf, sectionLetter } from './class-teachers';
 import { readCoverLinks, type CoverLinkRow } from './cover-offer.entity';
 
 export interface TimetableInputs {
@@ -336,6 +337,9 @@ export class SectionTimetableService {
       throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "The whole school's timetable needs a school-wide role." });
     }
     const offset = wholeSchool ? decodeOffset(query.cursor) : 0;
+    if (query.classOf && !(await academicFlagOn('acadClassDay', context.tenantId))) {
+      throw new NotFoundException({ code: 'CLASS_DAY_DISABLED', message: "A class's day is not turned on for this school", meta: { flag: 'acadClassDay' } });
+    }
 
     let staffId: string | undefined;
     if (query.teacher === 'me' || (query.staffId && !leader)) {
@@ -360,7 +364,7 @@ export class SectionTimetableService {
           return { day: null, noCalendarRow: false };
         },
       ),
-      this.readSections(client, context, query, date, staffId, scope),
+      query.classOf ? this.classRooms(client, context, schoolId, query.classOf, date, leader) : this.readSections(client, context, query, date, staffId, scope),
       query.studentId ? this.studentSectionIds(client, context, schoolId, query.studentId, date, query.academicYearId) : Promise.resolve(undefined),
     ]);
     const day = shift.day;
@@ -377,12 +381,12 @@ export class SectionTimetableService {
       ? { school: true }
       : staffId
         ? { staffId }
-        : { sectionIds: new Set<string>(enrolled ?? (query.sectionId ? [query.sectionId] : [])) };
+        : { sectionIds: new Set<string>(query.classOf ? sections.map((s) => s.sectionId) : enrolled ?? (query.sectionId ? [query.sectionId] : [])) };
     const candidates = !('sectionIds' in subject) || subject.sectionIds.size > 0 ? sections : [];
     if (candidates.length === 0) return { ...base, periods: [], ...(wholeSchool && { teacherLoad: [] }) };
 
     const involvingMe = query.teacher === 'me' || !leader;
-    const leave = portalStudentId ? undefined : await this.identityClient.listApprovedLeave(schoolId, { from: date, to: date, ...(involvingMe && { involving: 'me' as const }) }, context).then(
+    const leave = portalStudentId ? undefined : await this.identityClient.listApprovedLeave(schoolId, { from: date, to: date, ...(involvingMe && (query.classOf ? { view: 'cover' as const } : { involving: 'me' as const })) }, context).then(
       (r) => (r.truncated ? undefined : r.rows),
       (error) => {
         this.logger.warn(`timetable: leave unavailable; cover null (${error instanceof Error ? error.message : String(error)})`);
@@ -402,6 +406,49 @@ export class SectionTimetableService {
     const periods = draft.map((p) => ({ ...p, attendanceTaken: taken ? taken.has(p.sectionId) : null }));
     this.logger.log(`timetable: periods=${periods.length} sections=${candidates.length} bell=${base.bell?.source ?? 'none'} cover=${leave ? 'read' : 'unavailable'}`);
     return { ...base, periods, ...page, ...(leave === undefined && !portalStudentId && { coverUnavailable: true as const }) };
+  }
+
+  /**
+   * The open classrooms of the class `sectionId` belongs to. A class is the classrooms of one
+   * grade, section letter and year; a classroom with no grade stands alone. Outside leadership,
+   * only someone who teaches one of them may read it.
+   */
+  private async classRooms(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    sectionId: string,
+    date: string,
+    leader: boolean,
+  ): Promise<CourseSection[]> {
+    const open = (s: CourseSection) =>
+      (s.entityType ?? 'SECTION') === 'SECTION' && !!s.courseId && s.isActive !== false
+      && !(s.status === 'closed' && (!s.endDate || s.endDate < date));
+    const target = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+    if (!target || !open(target)) throw new NotFoundException('Classroom not found');
+    const all = (await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        'attribute_exists(courseId) AND isActive = :live AND academicYearId = :year',
+        { ':live': true, ':year': target.academicYearId },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    })).filter(open);
+    const grades = await this.courseGrades(client, context, schoolId, [target, ...all.filter((s) => !s.gradeLevel)]);
+    const classKey = (s: CourseSection) => {
+      const grade = gradeOf(s, grades.get(s.sectionId) ?? []);
+      return grade ? `${grade}|${sectionLetter(s.sectionNumber ?? '', grade, s.courseName)}` : s.sectionId;
+    };
+    const key = classKey(target);
+    const rooms = all.filter((s) => classKey(s) === key);
+    if (!leader) {
+      const { staffId } = await this.identityClient.getOwnStaffId(context.userId, context);
+      if (!staffId || !rooms.some((s) => teachingRoleOnDate(s, staffId, date) !== null)) {
+        throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "A class's day is read by its teachers and school leaders." });
+      }
+    }
+    return rooms;
   }
 
   private async readSections(

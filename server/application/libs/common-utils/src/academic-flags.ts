@@ -136,6 +136,7 @@ export const ACADEMIC_FLAGS = {
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
   acadCardExamName: 'academics',
+  acadClassDay: 'academics',
   acadFamilyHomeroomName: 'academics',
   acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
@@ -144,6 +145,7 @@ export const ACADEMIC_FLAGS = {
   acadFirstYearAdminOnly: 'identity',
   acadAttendanceNudge: 'academics',
   acadStaffSelfLeave: 'identity',
+  acadStaffCoverRead: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
   // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.

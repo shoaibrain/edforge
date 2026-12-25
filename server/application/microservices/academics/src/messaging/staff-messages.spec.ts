@@ -40,7 +40,7 @@ function build(opts: { sections?: any[]; settings?: any; existing?: any; scope?:
     isSectionInScope: (s: any, id: string) => s.type === 'school' || (s.sectionIds ?? []).includes(id),
   };
   const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
-  const identity: any = {
+  const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(null),
     getUserRole: jest.fn().mockResolvedValue(opts.staffId ? { role: 'Teacher', staffId: opts.staffId } : { role: 'Teacher' }),
     getOwnStaffId: jest.fn().mockResolvedValue({ staffId: undefined, failed: false }),
   };
@@ -272,3 +272,15 @@ describe('StaffMessagesService reminders (#1601)', () => {
 });
 
 function svc(b: { svc: StaffMessagesService }) { return b.svc; }
+
+describe('a staff message goes to who teaches on the school\'s day', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it('includes a teacher starting today in Nepal while UTC still says yesterday', async () => {
+    flags('on');
+    const { svc, identity } = build({ sections: [section(S1, { staff: [{ staffId: 'st-new', classroomPosition: 'TeacherOfRecord', beginDate: '2026-11-21' }] })] });
+    identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+    const res = await svc.send(send({ sectionIds: [S1], dryRun: true }), ctx, new Date('2026-11-20T19:00:00.000Z'));
+    expect(res.recipients.map((r) => r.staffId)).toEqual(['st-new']);
+  });
+});
