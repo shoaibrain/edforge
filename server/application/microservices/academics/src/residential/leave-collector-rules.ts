@@ -9,6 +9,8 @@ export interface Person { first: string; last: string; relationship?: string }
 export type CollectorCheck = 'listed' | 'not_listed' | 'blocked';
 
 const FILLER = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'sir', 'uncle', 'aunt', 'auntie', 'her', 'his', 'their', 'the', 'and', 'or', 'by', 'with', 'at', 'gate', 'family', 'friend', 'cousin', 'brother', 'sister', 'grandfather', 'grandmother', 'grandpa', 'grandma', 'guardian', 'parent']);
+/** Words written around a name. Only dropped from the pass, never from a record's name. */
+const NOISE = new Set(['driver', 'taxi', 'car', 'bus', 'collect', 'collects', 'collecting', 'collected', 'pick', 'picks', 'pickup', 'up', 'from', 'to', 'him', 'them', 'am', 'pm']);
 const RELATIONS: Record<string, string> = { father: 'father', dad: 'father', daddy: 'father', papa: 'father', mother: 'mother', mum: 'mother', mom: 'mother', mummy: 'mother', mommy: 'mother' };
 
 /** Latin accents are dropped; the vowel signs of other scripts are part of the name and stay. */
@@ -55,7 +57,7 @@ export function checkCollector(written: string, allowed: Person[], blocked: Pers
   const full = (p: Person) => [...nameWords(p.first), ...nameWords(p.last)];
   if (blocked.some((p) => full(p).length > 0 && without(text, full(p)))) return 'blocked';
 
-  const plain = (list: string[]) => list.filter((w) => !FILLER.has(w) && !RELATIONS[w]);
+  const plain = (list: string[]) => list.filter((w) => !FILLER.has(w) && !RELATIONS[w] && !NOISE.has(w) && !/^\d+(am|pm)?$/.test(w));
   const known = allowed.filter((p) => full(p).length > 1);
   // The whole text is one allowed person, in any order ("Miller, Sarah").
   const whole = known.find((p) => without(plain(text), full(p))?.length === 0);
@@ -76,15 +78,17 @@ export function checkCollector(written: string, allowed: Person[], blocked: Pers
     const surnames = nameWords(p.last);
     if (!whole) {
       for (const part of parts.map(plain)) {
+        const isFirst = (w: string) => given.some((f) => near(w, f));
         const isGiven = (w: string) => given.some((f) => firstNear(w, f));
         const isSurname = (w: string) => surnames.some((l) => near(w, l));
         const initial = (w: string) => w.length === 1 && [...given, ...surnames].some((n) => n.startsWith(w));
         const theirs = part.some((w) => isGiven(w) || isSurname(w));
-        // Another surname beside a first name means somebody else.
-        if ((part.some(isGiven) && part.some(isSurname)) || (theirs && part.every((w) => isGiven(w) || isSurname(w) || initial(w)))) return 'blocked';
+        // A first name blocks whatever stands beside it; a longer name that only starts like it ("Samantha") does not.
+        if (part.some(isFirst) || (part.some(isGiven) && part.some(isSurname)) || (theirs && part.every((w) => isGiven(w) || isSurname(w) || initial(w)))) return 'blocked';
       }
     }
     if (p.relationship && unexplained.some((w) => RELATIONS[w] === p.relationship) && !listed.some((a) => a.relationship === p.relationship)) return 'blocked';
   }
-  return listed.length ? 'listed' : 'not_listed';
+  // A second, unknown name on the pass is not on the list.
+  return listed.length && !plain(unexplained).length ? 'listed' : 'not_listed';
 }

@@ -28,7 +28,15 @@ describe('matching the written name', () => {
 
   it.each(['Sarah Miller or Dad', 'Sarah Miller and her father', 'Sarah Miller, John'])('blocks "%s" although one person is listed', (written) => expect(check(written)).toBe('blocked'));
 
-  it.each(['John Baker', 'Johnson Lee', 'Samantha Lee'])('does not take "%s" for another person', (written) => {
+  it.each(['Collected by John', 'John will collect', 'John 5pm', 'John taxi', 'John (driver)', 'Miller driver', 'John Baker'])('blocks "%s"', (written) => expect(check(written)).toBe('blocked'));
+
+  it('passes a listed person who shares a first name, and does not list a pass that also names a stranger', () => {
+    expect(checkCollector('John Baker', [...allowed, { first: 'John', last: 'Baker' }], blocked)).toBe('listed');
+    expect(check('Sarah Miller or Dennis Greene')).toBe('not_listed');
+    expect(check('Sarah Miller at the gate 5pm')).toBe('listed');
+  });
+
+  it.each(['Johnson Lee', 'Samantha Lee'])('does not take "%s" for another person', (written) => {
     expect(checkCollector(written, allowed, [...blocked, { first: 'Sam', last: 'Reed' }])).toBe('not_listed');
   });
 
