@@ -20,6 +20,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext }
 import type { Student } from '../common/entities/student.entity';
 import type { CourseSection } from '../common/entities/course.entity';
 import { staffOnDate, teachingRoleOnDate } from '../sections/section-staff';
+import { studentSectionLetters } from '../sections/student-section-letters';
 import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
 
 export interface StudentLeaveEntity extends BaseEntity {
@@ -341,7 +342,36 @@ export class StudentLeaveService {
       .filter((l) => !seen || seen.has(l.studentId))
       .sort((a, b) => a.fromDate.localeCompare(b.fromDate) || a.leaveId.localeCompare(b.leaveId))
       .map((l) => toDto(l, reasonsFor(l)));
+    if (await academicFlagOn('acadLeaveSheetReads', context.tenantId)) await this.nameStudents(client, query.schoolId, items, context);
     return { items, ...(partial && { partial: true }) };
+  }
+
+  /** #2696 — the name and class of students already in the caller's queue. A failed read leaves them off. */
+  private async nameStudents(client: DynamoDBDocumentClient, schoolId: string, items: StudentLeaveResponseDto[], context: RequestContext): Promise<void> {
+    const ids = [...new Set(items.map((i) => i.studentId))];
+    if (ids.length === 0) return;
+    try {
+      const identity = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
+      const [students, years] = await Promise.all([
+        this.dynamoDb.batchGetItems<Student>(client, ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) }))),
+        this.identityClient.getAcademicYears(schoolId, identity),
+      ]);
+      const year = years.find((y) => y.status === 'active');
+      const letters = year
+        ? await studentSectionLetters(this.dynamoDb, client, context.tenantId, schoolId, ids, year.yearId)
+        : new Map<string, string>();
+      const byId = new Map(students.map((s) => [s.studentId, s]));
+      for (const item of items) {
+        const s = byId.get(item.studentId);
+        if (!s) continue;
+        item.studentName = `${s.firstName} ${s.lastName}`;
+        if (s.currentGradeLevel) item.gradeLevel = s.currentGradeLevel;
+        const letter = letters.get(item.studentId);
+        if (letter) item.sectionLetter = letter;
+      }
+    } catch (error) {
+      this.logger.warn({ action: 'student_leave.names_unavailable', error: error instanceof Error ? error.message : 'unknown' });
+    }
   }
 
   private async assertOn(context: RequestContext): Promise<void> {

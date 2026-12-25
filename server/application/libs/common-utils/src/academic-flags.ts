@@ -143,6 +143,9 @@ export const ACADEMIC_FLAGS = {
   acadFirstYearAdminOnly: 'identity',
   acadAttendanceNudge: 'academics',
   acadStaffSelfLeave: 'identity',
+  // #2696 — Leave sheets: reopen an answered staff request and name cover per period.
+  acadStaffLeaveSheets: 'identity',
+  acadLeaveSheetReads: 'academics',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
   // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.

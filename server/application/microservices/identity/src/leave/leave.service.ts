@@ -11,8 +11,10 @@ import {
   BadRequestException,
   ForbiddenException,
   Optional,
+  ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
@@ -37,6 +39,8 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateLeaveRequestDto,
   LeaveCoverItemDto,
+  ReopenLeaveDto,
+  SetLeaveClassCoverDto,
   UpdateLeaveRequestDto,
   LeaveRequestResponseDto,
   LeaveFilterDto,
@@ -312,7 +316,7 @@ export class LeaveService {
     const { items, truncated } = await this.listSchoolLeave(schoolId, range, context);
     return {
       items: items
-        .filter((l) => l.staffId === me || l.substituteStaffId === me)
+        .filter((l) => l.staffId === me || l.substituteStaffId === me || l.classCover?.some((c) => c.substituteStaffId === me))
         .map((l) => ({
           leaveId: l.leaveId,
           schoolId: l.schoolId,
@@ -326,6 +330,9 @@ export class LeaveService {
           hours: l.hours ?? null,
           status: l.status,
           coverageNotes: l.coverageNotes ?? null,
+          ...(l.classCover?.length && {
+            classCover: l.staffId === me ? l.classCover : l.classCover.filter((c) => c.substituteStaffId === me),
+          }),
         })),
       truncated,
     };
@@ -570,6 +577,113 @@ export class LeaveService {
   }
 
   // ============================================
+  // Reopen and cover per period (#2696)
+  // ============================================
+
+  /** An approved or rejected request goes back to pending; the undone answer is kept in `history`. */
+  async reopenLeaveRequest(
+    staffId: string,
+    leaveId: string,
+    dto: ReopenLeaveDto,
+    context: RequestContext,
+  ): Promise<LeaveRequestResponseDto> {
+    await this.assertLeaveSheetsOn(context);
+    const { client, leave } = await this.requireLeave(staffId, leaveId, context);
+    if (leave.status !== 'approved' && leave.status !== 'rejected') {
+      throw new ConflictException({ code: 'LEAVE_STATUS_CONFLICT', message: `A ${leave.status} request cannot be reopened`, meta: { status: leave.status } });
+    }
+    const now = new Date().toISOString();
+    const decidedBy = leave.status === 'approved' ? leave.approvedBy : leave.updatedBy;
+    const decidedAt = leave.status === 'approved' ? leave.approvedAt : leave.updatedAt;
+    const entry = {
+      action: 'reopened' as const,
+      from: leave.status,
+      at: now,
+      by: context.userId,
+      ...(decidedBy && { decidedBy }),
+      ...(decidedAt && { decidedAt }),
+      ...(leave.rejectionReason && { rejectionReason: leave.rejectionReason }),
+      ...(dto.note && { note: dto.note }),
+    };
+    const updated = await this.writeIfUnchanged(
+      client,
+      context,
+      LeaveKeyBuilder.leave(staffId, leaveId),
+      'SET #status = :status, history = list_append(if_not_exists(history, :empty), :entry), updatedAt = :now, updatedBy = :by, #version = #version + :one REMOVE approvedBy, approvedByName, approvedAt, rejectionReason, noSecondPerson',
+      { ':status': 'pending', ':empty': [], ':entry': [entry], ':now': now, ':by': context.userId, ':one': 1, ':was': leave.status },
+      '#status = :was',
+      { '#status': 'status', '#version': 'version' },
+    );
+    this.logger.log(`Leave reopened: ${leaveId}`);
+    return this.toLeaveResponse(updated);
+  }
+
+  /** Replaces the per-period cover. A period left out falls back to the request's `substituteStaffId`. */
+  async setClassCover(
+    staffId: string,
+    leaveId: string,
+    dto: SetLeaveClassCoverDto,
+    context: RequestContext,
+  ): Promise<LeaveRequestResponseDto> {
+    await this.assertLeaveSheetsOn(context);
+    const { client, leave } = await this.requireLeave(staffId, leaveId, context);
+    if (leave.status !== 'pending' && leave.status !== 'approved') {
+      throw new ConflictException({ code: 'LEAVE_STATUS_CONFLICT', message: `A ${leave.status} request takes no cover`, meta: { status: leave.status } });
+    }
+    const outside = dto.items.find((i) => i.date < leave.startDate.slice(0, 10) || i.date > leave.endDate.slice(0, 10));
+    if (outside) {
+      throw new BadRequestException({ code: 'LEAVE_COVER_DATE_OUTSIDE', message: 'Cover must fall on a day of the leave', meta: { date: outside.date } });
+    }
+    const names = new Map<string, string>();
+    for (const id of new Set(dto.items.map((i) => i.substituteStaffId))) {
+      names.set(id, (await this.resolveSubstitute(client, id, staffId, leave.schoolId, context)).name);
+    }
+    const classCover = dto.items.map((i) => ({ ...i, substituteName: names.get(i.substituteStaffId) }));
+    const updated = await this.writeIfUnchanged(
+      client,
+      context,
+      LeaveKeyBuilder.leave(staffId, leaveId),
+      'SET classCover = :cover, updatedAt = :now, updatedBy = :by, #version = #version + :one',
+      { ':cover': classCover, ':now': new Date().toISOString(), ':by': context.userId, ':one': 1, ':was': leave.status, ':seen': dto.expectedUpdatedAt },
+      '#status = :was AND updatedAt = :seen',
+      { '#status': 'status', '#version': 'version' },
+    );
+    return this.toLeaveResponse(updated);
+  }
+
+  private async assertLeaveSheetsOn(context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn('acadStaffLeaveSheets', context.tenantId))) {
+      throw new NotFoundException({ code: 'LEAVE_SHEETS_DISABLED', message: 'This is not turned on for this school' });
+    }
+  }
+
+  private async requireLeave(staffId: string, leaveId: string, context: RequestContext) {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const leave = await this.dynamoDBClient.getItem<Leave>(client, context.tenantId, LeaveKeyBuilder.leave(staffId, leaveId));
+    if (!leave) throw new NotFoundException('Leave request not found');
+    return { client, leave };
+  }
+
+  private async writeIfUnchanged(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    key: string,
+    update: string,
+    values: Record<string, unknown>,
+    condition: string,
+    names: Record<string, string>,
+  ): Promise<Leave> {
+    try {
+      return await this.dynamoDBClient.updateItem<Leave>(client, context.tenantId, key, update, values, condition, names);
+    } catch (err) {
+      if ((err as { name?: string }).name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({ code: 'LEAVE_CHANGED', message: 'The request changed meanwhile; read it again and retry' });
+      }
+      throw err;
+    }
+  }
+
+  // ============================================
   // Helper Methods
   // ============================================
 
@@ -624,6 +738,8 @@ export class LeaveService {
       substituteStaffId: leave.substituteStaffId,
       substituteStaffName: leave.substituteStaffName,
       coverageNotes: leave.coverageNotes,
+      classCover: leave.classCover,
+      history: leave.history,
       emergencyContact: leave.emergencyContact,
       createdAt: leave.createdAt,
       updatedAt: leave.updatedAt,

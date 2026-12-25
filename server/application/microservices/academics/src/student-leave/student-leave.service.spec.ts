@@ -294,3 +294,27 @@ describe('homeroom teacher name on the guardian leave list', () => {
     expect(await s.list()).toEqual({ items: [] });
   });
 });
+
+describe('the queue names its students (#2696)', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  async function queue(flags: Record<string, string>) {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentLeave: 'on', ...flags } });
+    const built = setup(principalScope, { queueItems: [leaveRow()] });
+    Object.assign(built.identityClient, { getAcademicYears: jest.fn().mockResolvedValue([]) });
+    const batchGetItems = jest.fn().mockResolvedValue([{ studentId: CHILD, firstName: 'Asha', lastName: 'Rai', currentGradeLevel: '6' }]);
+    Object.assign(built.dynamoDb, { batchGetItems });
+    const out = await built.service.queue({ schoolId: SCHOOL, from: '2026-12-01', to: '2026-12-31' }, ctx('Principal'));
+    return { item: out.items[0], batchGetItems };
+  }
+
+  it('adds name and grade while the switch is on', async () => {
+    expect((await queue({ acadLeaveSheetReads: 'on' })).item).toMatchObject({ studentName: 'Asha Rai', gradeLevel: '6' });
+  });
+
+  it('reads no student while it is off', async () => {
+    const { item, batchGetItems } = await queue({});
+    expect(item).not.toHaveProperty('studentName');
+    expect(batchGetItems).not.toHaveBeenCalled();
+  });
+});
