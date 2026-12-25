@@ -71,7 +71,7 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     ]);
     // Inside Kartik: 2026-10-18 (its first day) and 2026-11-16 (its last); outside: 10-16 and 11-16.
     // 2026-10-24 is a Saturday inside the month, off the Sun–Fri school week.
-    const inside = ['2026-10-24', '2026-11-16'];
+    const inside = ['2026-10-18', '2026-10-24', '2026-11-16'];
     await putAll(inside.flatMap((date) => Array.from({ length: 700 }, (_, n) => day(n, date, n === 3 && date === '2026-11-16' ? 'absent' : 'present'))));
     await putAll(['2026-10-17', '2026-11-17'].flatMap((date) => Array.from({ length: 50 }, (_, n) => day(n, date, 'absent'))));
 
@@ -101,12 +101,12 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-07' }, ctx);
     expect(out).toMatchObject({ calendarSystem: 'bikram_sambat', calendarMonth: '2083-07', startDate: '2026-10-18', endDate: '2026-11-16', rowCount: 699 });
     const three = out.rows.find((r) => r.studentId === id(3));
-    // #1675: 2026-10-24 is a Saturday, off the school week, so its records are off-calendar anomalies, not counts.
+    // The month's first and last days count. #1675: 2026-10-24 is a Saturday, off the school week, so its records are off-calendar anomalies, not counts.
     expect(three).toMatchObject({
-      studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 0, absentDays: 1, excusedDays: 0, totalSchoolDays: 1, schoolDays: 26,
-      reportingId: '', reportingGradeLevel: 'PPC', attendedDays: 0, iemisAttendanceDays: 0, expectedRate: 0, markedRate: 0, coveragePct: 3.8,
+      studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 1, absentDays: 1, excusedDays: 0, totalSchoolDays: 2, schoolDays: 26,
+      reportingId: '', reportingGradeLevel: 'PPC', attendedDays: 1, iemisAttendanceDays: 1, expectedRate: 3.8, markedRate: 50, coveragePct: 7.7,
     });
-    expect(out).toMatchObject({ complete: false, anomalies: { offCalendarRecords: 698, orphanRecords: 0, outOfSpanRecords: 1 } });
+    expect(out).toMatchObject({ complete: false, anomalies: { offCalendarRecords: 698, orphanRecords: 0, outOfSpanRecords: 2 } });
     expect(out.rows.find((r) => r.studentId === id(4))).toMatchObject({ reportingId: 'EMIS-4', gradeLevel: '5', reportingGradeLevel: '5' });
     // 699 rows: the 350 odd students have no reporting ID (student 6, even, is the test record and has no row).
     expect(out).toMatchObject({ reportingIdMissingCount: 350, reportingGradeUnmappedCount: 0 });
@@ -115,8 +115,8 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     const lines = auto.file!.content.trimEnd().split('\r\n');
     expect(auto.file!.templateId).toBe('IEMIS_NPL_MONTHLY_ATTENDANCE');
     expect(lines).toHaveLength(700);
-    expect(lines).toContain(`600123,2083-07,EMIS-4,Student 4,5,1,0,26`);
-    expect(out.rows.every((r) => r.totalSchoolDays === 1)).toBe(true);
+    expect(lines).toContain(`600123,2083-07,EMIS-4,Student 4,5,2,0,26`);
+    expect(out.rows.filter((r) => r.totalSchoolDays !== 2).map((r) => r.studentId)).toEqual([id(5)]);
   });
 
   it('ACAD-7.B02: calendar school days from the entry date, no test record, and the classroom day that was not recorded', async () => {

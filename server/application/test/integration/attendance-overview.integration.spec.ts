@@ -53,7 +53,7 @@ describe('attendance overview classroom completion (DynamoDB Local, ACAD-1.B09)'
     { tenantId, entityKey: `SEC_ATTEND_TAKEN#${date}#${id(229)}`, sectionId: id(229), takenBy: 'teacher-1', takenAt: '2026-11-18T03:00:00.000Z' },
   ];
 
-  const noop = new Proxy({}, { get: () => async () => null }); jest.spyOn(require('@nestjs/common').Logger.prototype, 'warn').mockImplementation((m: unknown) => process.stdout.write('WARNED ' + String(m).slice(0, 300) + '\n'));
+  const noop = new Proxy({}, { get: () => async () => null });
   function service(scope: { type: string; schoolId: string; sectionIds?: string[] }) {
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
