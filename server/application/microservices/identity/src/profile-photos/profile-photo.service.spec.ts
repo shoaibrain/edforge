@@ -6,7 +6,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { PROFILE_PHOTO_MAX_BYTES, profilePhotoUploadRequestSchema } from '@aibrains/shared-types';
-import sharp = require('sharp');
+const sharp = require('sharp') as typeof import('sharp').default;
 import { ProfilePhotoService } from './profile-photo.service';
 import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
 import type { RequestContext } from '../common/entities/base.entity';

@@ -41,6 +41,8 @@
  *     onto white before encode.
  *   - **Fail-open contract**: any error (network, non-image response,
  *     Sharp exception, missing libvips) → return the original URL.
+ *     The one exception: a fetched file that is not a PNG or JPEG by its
+ *     first bytes is dropped.
  *     The render still produces a working (but bloated) PDF; the
  *     optimization is best-effort and MUST NOT downgrade "working-but-
  *     bloated" to "broken".
@@ -70,6 +72,12 @@ export const LOGO_MAX_FETCH_BYTES = 20 * 1024 * 1024;
  */
 export const LOGO_MAX_INPUT_PIXELS = 268_402_689;
 
+/** A logo is PNG or JPEG by its first bytes, whatever its name or type says. */
+function isPngOrJpeg(b: Buffer): boolean {
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return true;
+  return b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+}
+
 export interface OptimizeOptions {
   /** Milliseconds to wait for the logo fetch before aborting. Default 3_000. */
   fetchTimeoutMs?: number;
@@ -87,7 +95,8 @@ export class PdfLogoOptimizerService {
    * @param opts    - Optional overrides (fetch timeout).
    * @returns A `data:image/jpeg;base64,...` URI on success. On any
    *          failure, returns the original `logoUrl` unchanged (fail-open).
-   *          Returns `undefined` iff `logoUrl` was `undefined`.
+   *          Returns `undefined` when `logoUrl` was, or when the file is not
+   *          a PNG or JPEG.
    */
   async optimize(
     logoUrl: string | undefined,
@@ -99,7 +108,7 @@ export class PdfLogoOptimizerService {
     // libvips is missing at runtime, this throw is caught below and
     // we fail-open to the original URL; module-top import would fail
     // the entire finance service startup.
-    let sharp: typeof import('sharp');
+    let sharp: typeof import('sharp').default;
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       sharp = require('sharp');
@@ -206,6 +215,12 @@ export class PdfLogoOptimizerService {
         sourceBuffer = Buffer.concat(chunks, received);
       } finally {
         clearTimeout(timeoutHandle);
+      }
+
+      if (!isPngOrJpeg(sourceBuffer)) {
+        // Not handed to sharp, nor to the renderer: the document prints without a logo.
+        this.logger.warn('PdfLogoOptimizerService: the logo is not a PNG or JPEG file; printing without it');
+        return undefined;
       }
 
       // ─── Resize + re-encode ────────────────────────────────────────────

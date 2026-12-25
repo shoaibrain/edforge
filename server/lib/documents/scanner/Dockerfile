@@ -7,7 +7,7 @@ COPY handler.ts scan-core.ts process.ts process-core.ts runtime.ts ./
 # exact pin as the finance layer in scripts/layers/sharp). @aws-sdk/client-s3 must be new enough for
 # PutObject If-Match (conditional writes).
 RUN npm install --no-save --no-audit --no-fund esbuild@0.25.0 @aws-sdk/client-s3@3 \
- && mkdir -p /out/node_modules && cd /out && npm install --no-save --no-audit --no-fund --omit=dev --os=linux --cpu=x64 --libc=glibc sharp@0.33.5 \
+ && mkdir -p /out/node_modules && cd /out && npm install --no-save --no-audit --no-fund --omit=dev --os=linux --cpu=x64 --libc=glibc sharp@0.35.6 \
  && cd /src && npx esbuild runtime.ts --bundle --platform=node --target=node22 --format=cjs --external:sharp --outfile=/out/index.js
 
 # Runtime: Debian's packaged ClamAV. Lambda runs the bundle, which speaks the Runtime API itself.
