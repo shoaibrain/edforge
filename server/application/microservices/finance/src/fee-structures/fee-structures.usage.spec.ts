@@ -108,3 +108,23 @@ describe('FeeStructuresService.usage', () => {
     expect(queryGSI.mock.calls.length).toBeGreaterThan(reads);
   });
 });
+
+describe('FeeStructuresService.getFeeFamilies', () => {
+  it('reads the year by its id, so a fee retired before a rename stays in its replacement family', async () => {
+    const row = { schoolId: SCHOOL, academicYearId: 'year-2083', name: 'Annual', feeType: 'tuition', frequency: 'annual', gradeLevels: [] };
+    const rows = [
+      { ...row, feeStructureId: 'old', academicYear: '2083', amount: 1000, isActive: false },
+      { ...row, feeStructureId: 'new', academicYear: '2083-renamed', amount: 1200, isActive: true },
+    ];
+    const queryGSI = jest.fn(async (...args: unknown[]) => {
+      const field = String(args[5]).split(' = ')[0] as 'academicYear' | 'academicYearId';
+      const wanted = (args[6] as Record<string, string>)[':academicYear'];
+      return { items: rows.filter((r) => r[field] === wanted), hasMore: false };
+    });
+    const service = new FeeStructuresService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, {} as any, {} as any);
+
+    const families = await service.getFeeFamilies(SCHOOL, [rows[1]], ctx);
+
+    expect([...families.get('new')!].sort()).toEqual(['new', 'old']);
+  });
+});
