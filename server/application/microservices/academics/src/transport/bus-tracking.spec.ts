@@ -716,4 +716,16 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
     }, { collectors, timeZone: 'UTC', scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' }, queryByPrefix: { [BusKeys.logPrefix(SCHOOL, '2027-01-05')]: [log()] } });
     expect(await service.forStudent(SCHOOL, STUDENT, ctx)).not.toHaveProperty('today');
   });
+
+  it('the office can board a child at the gate with its switch on, and nothing else', async () => {
+    const atGate = async (gate: boolean, manager: boolean, scans: any[]) => {
+      flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', ...(gate && { acadTransportGateBoarding: 'on' }) });
+      const { service } = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }) }), { collectors, manager, staffId: null });
+      return service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans }, ctx).then((r) => r.results.map((x) => x.code ?? x.result), (e) => e.response.code);
+    };
+    const scans = [drop({ event: 'boarded' }), drop({ handedToCollectorId: GRAN }), drop({ event: 'undo', undoes: 'dropped' })];
+    expect(await atGate(true, true, scans)).toEqual(['recorded', 'TRANSPORT_GATE_BOARDING_ONLY', 'TRANSPORT_GATE_BOARDING_ONLY']);
+    expect(await atGate(false, true, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    expect(await atGate(true, false, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
 });

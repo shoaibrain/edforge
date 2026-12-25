@@ -586,16 +586,23 @@ export class BusTrackingService {
     // With handovers on, taps queued without signal still arrive after the trip has closed.
     const { trip, running, endsAt } = await this.tripFor(client, schoolId, routeId, tripId, handovers, now, context);
     const aidesOn = await academicFlagOn('acadBusAides', context.tenantId);
-    const crew = await this.crewOfTrip(client, trip, aidesOn, context);
+    const crewRole = await this.crewOfTrip(client, trip, aidesOn, context);
+    // At the school gate the transport office may say a child got on, and take that back. Hand-overs stay with the crew.
+    const gate = !crewRole && await academicFlagOn('acadTransportGateBoarding', context.tenantId)
+      && (await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context)).allowed;
+    const crew = crewRole ?? (gate ? 'office' as const : null);
     if (!crew) {
       throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the bus aide, can record its riders', meta: { tripId } });
     }
     const riders = new Map<string, TransportRider | null>();
-    const stops = running && await this.stopTimesOn(context) ? new StopWriter(this, client, trip, context) : null;
+    const stops = running && !gate && await this.stopTimesOn(context) ? new StopWriter(this, client, trip, context) : null;
     const results: BoardingScanResult[] = [];
     for (const scan of body.scans) {
       const refused = (code: string, studentId?: string): BoardingScanResult => ({ mutationId: scan.mutationId, ...(studentId && { studentId }), result: 'refused', code });
-      if (scan.studentId && !aidesOn) { results.push(refused('TRANSPORT_AIDES_DISABLED', scan.studentId)); continue; }
+      if (gate && !(scan.event === 'boarded' || (scan.event === 'undo' && scan.undoes === 'boarded'))) {
+        results.push(refused('TRANSPORT_GATE_BOARDING_ONLY', scan.studentId)); continue;
+      }
+      if (scan.studentId && !aidesOn && !gate) { results.push(refused('TRANSPORT_AIDES_DISABLED', scan.studentId)); continue; }
       const studentId = scan.studentId ?? (scan.code ? parseStudentCardCode(scan.code) : null);
       if (!studentId) { results.push(refused('TRANSPORT_SCAN_CODE_INVALID')); continue; }
       if (!scanTimeUsable(scan.at, trip.startedAt, now) || Date.parse(scan.at) > endsAt) { results.push(refused('TRANSPORT_SCAN_TIME_OUTSIDE_TRIP', studentId)); continue; }
@@ -643,7 +650,7 @@ export class BusTrackingService {
 
   private async writeRide(
     client: DynamoDBDocumentClient, trip: LiveTrip, studentId: string,
-    scan: BoardingScansDto['scans'][number], crew: Crew, handovers: boolean, handover: Pick<Ride, 'handedTo' | 'handedToCollectorId' | 'handedToName' | 'handedStopId'> | undefined, context: RequestContext,
+    scan: BoardingScansDto['scans'][number], crew: Crew | 'office', handovers: boolean, handover: Pick<Ride, 'handedTo' | 'handedToCollectorId' | 'handedToName' | 'handedStopId'> | undefined, context: RequestContext,
   ): Promise<'recorded' | 'kept'> {
     if (scan.event === 'undo') return this.undoRide(client, trip, studentId, scan, crew, context);
     const event = scan.event;
@@ -687,7 +694,7 @@ export class BusTrackingService {
 
   /** Takes back a tap made no later than this undo; a tap made after it stands. */
   private async undoRide(
-    client: DynamoDBDocumentClient, trip: LiveTrip, studentId: string, scan: BoardingScansDto['scans'][number], crew: Crew, context: RequestContext,
+    client: DynamoDBDocumentClient, trip: LiveTrip, studentId: string, scan: BoardingScansDto['scans'][number], crew: Crew | 'office', context: RequestContext,
   ): Promise<'recorded' | 'kept'> {
     const at = new Date(scan.at).toISOString();
     const undoes = scan.undoes!;
