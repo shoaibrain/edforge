@@ -1,4 +1,4 @@
-import sharp = require('sharp');
+const sharp = require('sharp') as typeof import('sharp').default;
 import { preparePhoto, sniffPhotoType, thumbnailKeyOf } from './photo-images';
 
 describe('profile photo images (#1777)', () => {

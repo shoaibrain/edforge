@@ -100,7 +100,9 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   async putItem<T extends Record<string, any>>(
     client: DynamoDBDocumentClient,
     item: T,
-    conditionExpression?: string
+    conditionExpression?: string,
+    conditionNames?: Record<string, string>,
+    conditionValues?: Record<string, unknown>,
   ): Promise<void> {
     const entityType = item.entityType || 'unknown';
     const entityKey = item.entityKey || 'unknown';
@@ -111,6 +113,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
         TableName: this.tableName,
         Item: item,
         ConditionExpression: conditionExpression,
+        ...(conditionNames && { ExpressionAttributeNames: conditionNames }),
+        ...(conditionValues && { ExpressionAttributeValues: conditionValues }),
       }));
       this.logger.debug(`putItem: OK entityType=${entityType} entityKey=${entityKey} ${Date.now() - start}ms`);
     } catch (error: any) {
@@ -552,7 +556,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
    */
   async batchGetItems<T>(
     client: DynamoDBDocumentClient,
-    keys: Array<{ tenantId: string; entityKey: string }>
+    keys: Array<{ tenantId: string; entityKey: string }>,
+    consistent = false,
   ): Promise<T[]> {
     if (keys.length === 0) return [];
 
@@ -580,6 +585,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
             RequestItems: {
               [this.tableName]: {
                 Keys: pending,
+                ...(consistent && { ConsistentRead: true }),
               },
             },
           }));

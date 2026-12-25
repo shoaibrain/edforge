@@ -317,3 +317,4 @@ POST /messages/conversations/:conversationId/close
 # asked for at the guard. FamilyPayerGuard refuses a student who is not a parent and an archived
 # school; the handler admits only bills of the caller's own guardian-linked children (TenantAdmin excepted).
 POST /finance/schools/:schoolId/payments/initiate-multi
+GET /academics/schools/:schoolId/health-alerts   # service returns only students the caller looks after (role, own sections, own riders, own boarders, own children); bus crew hold no students permission

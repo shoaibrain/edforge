@@ -16,6 +16,7 @@ import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery
 import type { MessagePrefsEntity } from '../prefs/message-prefs.service';
 import type { SystemMessageEntity } from '../system/system-messages.service';
 import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from '../absence-access';
+import { loadContactBlock, type ContactBlock } from '../contact-block';
 
 /**
  * #1798 slice 5 — the WhatsApp "next family" tap queue. EdForge never sends a
@@ -122,8 +123,9 @@ export async function whatsappReach(
   tenantId: string,
   studentId: string,
   guardian: Guardian,
+  block: ContactBlock,
 ): Promise<{ digits?: string; blocked?: NonNullable<WhatsappQueueItemDto['blockedReason']> }> {
-  if (guardian.contactRestricted) return { blocked: 'contact_restricted' };
+  if (guardian.contactRestricted || block.login(guardian.userId) || block.number(guardian.phone)) return { blocked: 'contact_restricted' };
   const { digits, reason } = whatsappDigits(guardian.phone);
   if (!digits) return { blocked: reason };
   const consent = await ddb.getItem<MessageConsentEntity>(client, tenantId, EntityKeyBuilder.messageConsent(studentId, guardian.guardianId, 'whatsapp'));
@@ -171,6 +173,7 @@ export class WhatsappQueueService {
     const want = limit ?? 10;
     const own = access.students;
     const items: WhatsappQueueItemDto[] = [];
+    let block: ContactBlock | undefined;
     let startKey: Record<string, unknown> | undefined;
     let scanned = 0;
     do {
@@ -184,7 +187,8 @@ export class WhatsappQueueService {
         if (!message) continue;
         const found = await this.family(client, context.tenantId, row.schoolId, row.party);
         if (own && !(found && own.has(found.student.studentId))) continue;
-        const item = await this.itemFor(client, row, message, context.tenantId, found);
+        block ??= await loadContactBlock(this.ddb, context.tenantId);
+        const item = await this.itemFor(client, row, message, context.tenantId, block, found);
         if (!access.send) delete item.link;
         items.push(item);
       }
@@ -199,6 +203,7 @@ export class WhatsappQueueService {
     row: WhatsappQueueEntity,
     message: SystemMessageEntity,
     tenantId: string,
+    block: ContactBlock,
     known?: { student: Student; guardian: Guardian } | null,
   ): Promise<WhatsappQueueItemDto> {
     const base = { sendId: row.sendId, party: row.party, queuedAt: row.queuedAt, title: message.title };
@@ -206,7 +211,7 @@ export class WhatsappQueueService {
     if (!found) return { ...base, blockedReason: 'guardian_not_found' };
     const { student, guardian } = found;
     const named = { ...base, guardianName: `${guardian.firstName} ${guardian.lastName}`.trim(), studentName: `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim() };
-    const { digits, blocked } = await whatsappReach(this.ddb, client, tenantId, student.studentId, guardian);
+    const { digits, blocked } = await whatsappReach(this.ddb, client, tenantId, student.studentId, guardian, block);
     if (!digits) return { ...named, blockedReason: blocked };
     return { ...named, link: `https://wa.me/${digits}?text=${encodeURIComponent(`${message.title}\n${message.body}`)}` };
   }
@@ -245,7 +250,7 @@ export class WhatsappQueueService {
     if (!row) throw new ConflictException({ code: 'WHATSAPP_NOT_QUEUED', message: 'This family is not on the queue' });
     if (dto.status === 'opened') {
       const message = await this.ddb.getItem<SystemMessageEntity>(client, context.tenantId, EntityKeyBuilder.systemMessage(dto.schoolId, dto.sendId));
-      const item = message ? await this.itemFor(client, row, message, context.tenantId) : undefined;
+      const item = message ? await this.itemFor(client, row, message, context.tenantId, await loadContactBlock(this.ddb, context.tenantId)) : undefined;
       if (!item?.link) throw new ConflictException({ code: 'WHATSAPP_NOT_LINKABLE', message: 'This family cannot be messaged on WhatsApp; skip it instead', meta: { blockedReason: item?.blockedReason } });
     }
     try {

@@ -16,6 +16,7 @@ import { queryEveryPage } from '../common/services/query-pages';
 import { versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
 import {
   RoleAssignment,
+  ROLE_SENIORITY,
   RoleGrant,
   STAFF_SCHOOL_ROLES,
   createRoleAssignment,
@@ -113,8 +114,8 @@ export class RoleSyncService {
     seen: WriteCapture,
   ): Promise<void> {
     try {
-      const schoolRole = staffRoleToSchoolRole(staffRole);
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const schoolRole = await this.seniorStaffRole(client, context.tenantId, schoolId, staffRole, staffId);
 
       const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
         client,
@@ -137,6 +138,49 @@ export class RoleSyncService {
         error.stack,
       );
     }
+  }
+
+  /**
+   * A staff member can hold several active assignments at one school. The role
+   * is the most senior of them, whichever was synced; `staffRole` stands in
+   * when there is no assignment row.
+   */
+  private async seniorStaffRole(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    schoolId: string,
+    staffRole: StaffRole,
+    staffId: string | undefined,
+  ): Promise<SchoolRole> {
+    const active = staffId ? await this.activeAssignments(client, tenantId, schoolId, staffId) : [];
+    const roles = (active.length ? active.map((a) => a.role as StaffRole) : [staffRole]).map(staffRoleToSchoolRole);
+    return roles.sort((a, b) => ROLE_SENIORITY[b] - ROLE_SENIORITY[a] || a.localeCompare(b))[0];
+  }
+
+  private async activeAssignments(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, staffId: string): Promise<StaffAssignment[]> {
+    const rows = await queryEveryPage<StaffAssignment>(
+      this.dynamoDBClient, client, tenantId, `STAFF#${staffId}#ASSIGN#`,
+      'entityType = :entityType', { ':entityType': 'STAFF_ASSIGNMENT' }, 500, true,
+    );
+    return rows.filter((a) => a.schoolId === schoolId && a.assignmentStatus === 'active');
+  }
+
+  /**
+   * One assignment at a school ended. With another still active there, the role
+   * follows what is left; otherwise the staff roles go.
+   */
+  async endStaffAssignmentRole(userId: string, schoolId: string, staffId: string, context: RequestContext): Promise<void> {
+    let remaining: StaffAssignment | undefined;
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const existing = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
+      if (!existing?.isActive) return;
+      [remaining] = await this.activeAssignments(client, context.tenantId, schoolId, staffId);
+    } catch (error: unknown) {
+      this.logger.error(`Could not read remaining assignments for user ${userId} at school ${schoolId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (remaining) await this.syncRoleAssignment(userId, schoolId, remaining.role as StaffRole, context, staffId);
+    else await this.deactivateRoleAssignment(userId, schoolId, 'staff_assignment_ended', context);
   }
 
   /**

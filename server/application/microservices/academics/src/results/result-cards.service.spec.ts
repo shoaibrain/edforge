@@ -354,6 +354,7 @@ describe('ResultCardsService', () => {
         'enroll-1',
         { conduct: 'Excellent' },
         ctx,
+        'school-1',
       );
 
       expect(result.conduct).toBe('Excellent');
@@ -371,14 +372,14 @@ describe('ResultCardsService', () => {
     it('rejects 409 RESULT_LOCKED on published card', async () => {
       mockDynamo.getItem.mockResolvedValue(buildCard({ status: 'published' }));
       await expect(
-        service.updateConduct('card-1', 'enroll-1', { conduct: 'X' }, ctx),
+        service.updateConduct('card-1', 'enroll-1', { conduct: 'X' }, ctx, 'school-1'),
       ).rejects.toThrow(ConflictException);
     });
 
     it('rejects 404 on missing card', async () => {
       mockDynamo.getItem.mockResolvedValue(null);
       await expect(
-        service.updateConduct('card-x', 'enroll-x', { conduct: 'X' }, ctx),
+        service.updateConduct('card-x', 'enroll-x', { conduct: 'X' }, ctx, 'school-1'),
       ).rejects.toThrow(NotFoundException);
     });
   });
@@ -397,6 +398,7 @@ describe('ResultCardsService', () => {
         'enroll-1',
         { classTeacherRemark: 'Great improvement' },
         ctx,
+        'school-1',
       );
 
       expect(result.classTeacherRemark).toBe('Great improvement');
@@ -413,7 +415,7 @@ describe('ResultCardsService', () => {
     it('rejects 409 RESULT_LOCKED on published card', async () => {
       mockDynamo.getItem.mockResolvedValue(buildCard({ status: 'published' }));
       await expect(
-        service.updateRemark('card-1', 'enroll-1', { classTeacherRemark: 'X' }, ctx),
+        service.updateRemark('card-1', 'enroll-1', { classTeacherRemark: 'X' }, ctx, 'school-1'),
       ).rejects.toThrow(ConflictException);
     });
   });
@@ -427,7 +429,7 @@ describe('ResultCardsService', () => {
       mockDynamo.getItem.mockResolvedValue(buildCard({ status: 'draft' }));
       mockDynamo.putItem.mockResolvedValue(undefined);
 
-      const result = await service.publishResultCard('card-1', 'enroll-1', {}, ctx);
+      const result = await service.publishResultCard('card-1', 'enroll-1', {}, ctx, undefined, 'school-1');
 
       expect(result.status).toBe('published');
       expect(result.publishedAt).toBeDefined();
@@ -463,7 +465,7 @@ describe('ResultCardsService', () => {
       mockDynamo.getItem.mockResolvedValue(buildCard({ status: 'draft', isTerminalExam: true }));
       mockDynamo.putItem.mockResolvedValue(undefined);
 
-      await service.publishResultCard('card-1', 'enroll-1', {}, ctx);
+      await service.publishResultCard('card-1', 'enroll-1', {}, ctx, undefined, 'school-1');
 
       expect(mockEvents.publishResultPublished).toHaveBeenCalledWith(
         'tenant-1',
@@ -493,6 +495,8 @@ describe('ResultCardsService', () => {
         'enroll-1',
         { notes: 'Approved by principal' },
         ctx,
+        undefined,
+        'school-1',
       );
 
       const call = mockEvents.publishResultPublished.mock.calls[0];
@@ -502,14 +506,14 @@ describe('ResultCardsService', () => {
     it('rejects 409 RESULT_ALREADY_PUBLISHED on re-publish (NOT 200 no-op)', async () => {
       mockDynamo.getItem.mockResolvedValue(buildCard({ status: 'published' }));
       await expect(
-        service.publishResultCard('card-1', 'enroll-1', {}, ctx),
+        service.publishResultCard('card-1', 'enroll-1', {}, ctx, undefined, 'school-1'),
       ).rejects.toThrow(ConflictException);
     });
 
     it('rejects 404 on missing card', async () => {
       mockDynamo.getItem.mockResolvedValue(null);
       await expect(
-        service.publishResultCard('card-x', 'enroll-x', {}, ctx),
+        service.publishResultCard('card-x', 'enroll-x', {}, ctx, undefined, 'school-1'),
       ).rejects.toThrow(NotFoundException);
     });
   });

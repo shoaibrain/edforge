@@ -139,40 +139,26 @@ describe('PushAdapter sending', () => {
   });
 });
 
-describe('PushAdapter lock-screen payload (acadPushTitleOnly)', () => {
+describe('PushAdapter lock-screen payload', () => {
   const sentPayload = () => JSON.parse((jest.mocked(webPush.encryptPushPayload).mock.calls.at(-1)![1] as Buffer).toString('utf8'));
-  const body = 'Leo Ortiz was marked absent from Grade 4 this morning.';
+  const message = { title: 'A note from school about Leo', body: 'Leo Ortiz was marked absent from Grade 4 this morning.' };
 
-  beforeEach(() => jest.mocked(academicFlagOn).mockClear());
-
-  it('off: the push carries the body as before', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(false);
-    const { adapter } = build({ subs: [sub(fcm(1))], message: { body } });
+  it('carries fixed words, the link and the tag, never the message\'s title or body', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1)), sub(fcm(2))], message });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    expect(academicFlagOn).toHaveBeenCalledWith('acadPushTitleOnly', TENANT);
-    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', body, link: '/transport', category: 'transport', tag: SEND });
+    expect(sentPayload()).toEqual({ title: 'Message from school', link: '/transport', tag: SEND });
   });
 
-  it('on: the push carries the title, the link and the tag, never the body', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(true);
-    const { adapter } = build({ subs: [sub(fcm(1)), sub(fcm(2))], message: { body } });
+  it('says what the sender chose from the fixed list', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { ...message, pushTitle: 'A note from school', link: undefined } });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    const payload = sentPayload();
-    expect(payload).toEqual({ title: 'Bus 4 is late', link: '/transport', tag: SEND });
-    expect(JSON.stringify(payload)).not.toContain('Leo');
+    expect(sentPayload()).toEqual({ title: 'A note from school', tag: SEND });
   });
 
-  it('on, with no link: only the title and the tag', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(true);
-    const { adapter } = build({ subs: [sub(fcm(1))], message: { body, link: undefined } });
+  it('ignores words that are not on the list', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { ...message, pushTitle: 'About Leo' as never } });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', tag: SEND });
-  });
-
-  it('the switch is not read when nothing would be sent', async () => {
-    const { adapter } = build({ subs: [] });
-    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'no_subscription' });
-    expect(academicFlagOn).not.toHaveBeenCalled();
+    expect(JSON.stringify(sentPayload())).not.toContain('Leo');
   });
 });
 
@@ -227,6 +213,19 @@ describe('quiet hours hold the push instead of dropping it (#2370, acadPushQuiet
   it('still honours the push switch and muted kinds before holding', async () => {
     expect(await held({ prefs: { ...quiet, push: false } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
     expect(await held({ prefs: { ...quiet, mutedCategories: ['notice'] } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'category_muted' });
+  });
+
+  it('the held job sends nothing when a sibling record marked this person while it was held', async () => {
+    const h = held({ now: new Date('2026-12-18T00:45:00Z') });
+    const login = PARTY.slice('guardian:'.length);
+    const query = h.ddb.query.getMockImplementation() as unknown as (...a: unknown[]) => Promise<{ items: unknown[] }>;
+    h.ddb.query.mockImplementation((async (...a: unknown[]) => (a[2] === 'STUDENT#'
+      ? { items: [{ guardians: [{ userId: login, contactRestricted: false }] }, { guardians: [{ userId: login, contactRestricted: true }] }] }
+      : query(...a))) as never);
+    const job = new PushHeldHandler(h.ddb as never, h.adapter, () => new Date('2026-12-18T00:45:00Z'));
+    const item = pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, new Date('2026-12-18T00:45:00Z'), LATE);
+    expect(await job.handle(item)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(h.fetchFn).not.toHaveBeenCalled();
   });
 
   it('the held job sends it when the window has ended and records the outcome on the delivery record', async () => {

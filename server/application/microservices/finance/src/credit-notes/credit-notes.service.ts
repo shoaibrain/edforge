@@ -11,6 +11,7 @@ import { CreditNoteEntity, createCreditNoteEntity } from '../common/entities/cre
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { ledgerAuditEntityToDto } from '../common/mappers/ledger-audit.mapper';
 import { ledgerAuditKeyPrefix } from '../common/entities/finance-ledger-audit.builder';
@@ -82,6 +83,14 @@ export class CreditNotesService {
     const student = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
     assertStudentConfirmedInSchool(student, dto.studentId, schoolId);
 
+    const bodyHash = dto.idempotencyKey ? requestHash({ ...dto, idempotencyKey: undefined }) : undefined;
+    const creditNoteId = options.creditNoteId
+      ?? (dto.idempotencyKey ? this.noteIdFor(context, schoolId, dto.idempotencyKey) : undefined);
+    if (bodyHash) {
+      const replayed = await this.replayCreate(client, context, schoolId, creditNoteId!, bodyHash);
+      if (replayed) return replayed;
+    }
+
     const currency = await resolveTenantCurrency(this.identityClient, dto.currency, context);
     const entity = createCreditNoteEntity(
       context.tenantId,
@@ -98,10 +107,12 @@ export class CreditNotesService {
         expiryDate: dto.expiryDate,
       },
       context.userId,
-      options.creditNoteId,
+      creditNoteId,
     );
+    if (bodyHash) entity.bodyHash = bodyHash;
 
-    await this.dynamoDBClient.putItemWithAudit(
+    try {
+      await this.dynamoDBClient.putItemWithAudit(
       client,
       entity,
       buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
@@ -115,7 +126,12 @@ export class CreditNotesService {
         after: { status: entity.status, type: entity.type },
       }, context),
       'attribute_not_exists(entityKey)',
-    );
+      );
+    } catch (err) {
+      const replayed = bodyHash && (await this.replayCreate(client, context, schoolId, creditNoteId!, bodyHash));
+      if (replayed) return replayed;
+      throw err;
+    }
 
     this.auditLogger.log(
       AuditAction.CREDIT_NOTE_CREATED,
@@ -127,6 +143,28 @@ export class CreditNotesService {
     return creditNoteEntityToDto(entity);
   }
 
+  private noteIdFor(context: RequestContext, schoolId: string, key: string): string {
+    const h = requestHash(['credit-note', context.tenantId, schoolId, context.userId, key]);
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  }
+
+  private async replayCreate(client: any, context: RequestContext, schoolId: string, creditNoteId: string, bodyHash: string): Promise<CreditNote | null> {
+    const prior = await this.dynamoDBClient.getItem<CreditNoteEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.creditNote(schoolId, creditNoteId),
+      { consistentRead: true },
+    );
+    if (!prior) return null;
+    if (prior.bodyHash !== bodyHash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key was already used for a different credit note.',
+      });
+    }
+    return creditNoteEntityToDto(prior);
+  }
+
   async list(
     schoolId: string,
     context: RequestContext,
@@ -136,7 +174,7 @@ export class CreditNotesService {
       limit?: number;
       cursor?: string;
     } = {},
-  ): Promise<{ items: CreditNote[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: CreditNote[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
@@ -153,30 +191,28 @@ export class CreditNotesService {
       filterValues[':type'] = options.type;
     }
 
-    const result = await this.dynamoDBClient.queryGSI<CreditNoteEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'CREDIT_NOTE',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      // Expression attribute names to avoid reserved-word collisions
-      filterParts.length > 0
+    const result = await queryGSIMatches<CreditNoteEntity>(this.dynamoDBClient, client, 'GSI1', gsi1pk, {
+      skPrefix: 'CREDIT_NOTE',
+      ...(filterParts.length > 0
         ? {
-            ...(options.status ? { '#st': 'status' } : {}),
-            ...(options.type ? { '#tp': 'type' } : {}),
+            filterExpression: filterParts.join(' AND '),
+            expressionAttributeValues: filterValues,
+            // Expression attribute names to avoid reserved-word collisions
+            expressionAttributeNames: {
+              ...(options.status ? { '#st': 'status' } : {}),
+              ...(options.type ? { '#tp': 'type' } : {}),
+            },
           }
-        : undefined,
-      options.limit || 50,
-      true,
-      decodeCursor(options.cursor),
-    );
+        : {}),
+      limit: options.limit || 50,
+      cursor: options.cursor,
+    });
 
     return {
       items: result.items.map(creditNoteEntityToDto),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 

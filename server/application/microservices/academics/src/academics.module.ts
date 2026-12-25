@@ -48,6 +48,7 @@ import { ClassroomStreamModule } from './stream/stream.module';
 import { PtmModule } from './ptm/ptm.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { TransportModule } from './transport/transport.module';
+import { HealthAlertModule } from './health-alerts/health-alert.module';
 import { LibraryModule } from './library/library.module';
 import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview.module';
 import { DevicesModule } from './devices/devices.module';
@@ -103,6 +104,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     PtmModule,
     GuardianFormsModule,
     TransportModule,
+    HealthAlertModule,
     LibraryModule,
     ExamSetupPreviewModule,
     DevicesModule,

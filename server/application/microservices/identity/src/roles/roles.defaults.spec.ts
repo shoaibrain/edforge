@@ -14,7 +14,7 @@ describe('GET /roles/defaults (CORE-4.B07)', () => {
 
   it('covers every school role, and a caller cannot change the matrix through the response', () => {
     expect(got.roles.map((r) => r.role).sort()).toEqual(
-      ['Accountant', 'Counselor', 'Nurse', 'Parent', 'Principal', 'Staff', 'Student', 'Teacher', 'TransportCrew', 'VicePrincipal'],
+      ['Accountant', 'Counselor', 'Librarian', 'Nurse', 'Parent', 'Principal', 'Staff', 'Student', 'Support', 'Teacher', 'TransportCrew', 'VicePrincipal'],
     );
     got.roles[0].permissions.push('everything:*');
     expect(DEFAULT_ROLE_PERMISSIONS[got.roles[0].role]).not.toContain('everything:*');

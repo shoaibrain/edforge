@@ -1,8 +1,10 @@
 import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
-import { isPublicRoute, SessionRevocationGate, sessionIdForOrigin, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { isPublicRoute, SessionRevocationGate, sessionIdForOrigin, signedInBeforeAccessEnded, userRowKey, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
 import { DynamoDBClientService } from '../services/dynamodb-client.service';
 import { Session } from '../entities/session.entity';
 import { EntityKeyBuilder } from '../entities/base.entity';
+import type { User } from '../entities/user.entity';
 
 /**
  * Session-revocation gate (SR.2; the shared gate since CORE-9.B02).
@@ -11,7 +13,8 @@ import { EntityKeyBuilder } from '../entities/base.entity';
  * revokeAllSessions, revokeAccess) is 401'd on its NEXT identity request,
  * before the access token expires. The row of the authentication (its
  * origin_jti, CORE-8.B08) covers every refreshed token; without one, the
- * row for this exact access token (GSI2) is checked. Untracked tokens pass,
+ * row for this exact access token (GSI2) is checked. The person's
+ * `accessEndedAt` refuses earlier sign-ins that never registered,
  * and a failed lookup passes (`SessionRevocationGate`).
  *
  * Registered as an APP_GUARD, so it runs before the per-controller
@@ -22,6 +25,11 @@ export class IdentitySessionStore implements SessionRevocationStore {
 
   async isRevoked(c: RevocationClaims): Promise<boolean> {
     const client = await this.dynamoDBClient.getClient(c.tenantId, c.bearer);
+    if (await this.sessionRevoked(client, c)) return true;
+    return signedInBeforeAccessEnded(c, await this.dynamoDBClient.getItem<User>(client, c.tenantId, userRowKey(c.userId)));
+  }
+
+  private async sessionRevoked(client: DynamoDBDocumentClient, c: RevocationClaims): Promise<boolean> {
     const origin = c.originJti
       ? await this.dynamoDBClient.getItem<Session>(client, c.tenantId, EntityKeyBuilder.session(sessionIdForOrigin(c.userId, c.originJti)))
       : null;

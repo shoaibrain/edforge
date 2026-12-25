@@ -666,6 +666,7 @@ describe('GradesService', () => {
         'GRADE#student-001#course-001#term-Q1',
         expect.stringContaining('isFinal = :isFinal'),
         expect.objectContaining({ ':isFinal': true }),
+        expect.stringContaining('version'),
       );
     });
 

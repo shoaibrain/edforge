@@ -27,7 +27,7 @@
     "test:identity": "jest microservices/identity",
     "test:academics": "jest microservices/academics",
     "test:abac": "jest --testPathPattern '(permission-matrix|permission.guard|.ownership|data-scope.service|role-users.fixture|roles.service|roles.cross-tenant|jwt-auth.guard|jwt.strategy|staff-read.guard).spec'",
-    "test:integration": "NODE_OPTIONS=--experimental-vm-modules jest --config test/integration/jest.config.js",
+    "test:integration": "NODE_OPTIONS=\"--experimental-vm-modules --max-old-space-size=4096\" jest --config test/integration/jest.config.js",
     "test:e2e": "jest --config jest.e2e.config.js",
     "test:all": "npm run test && npm run test:integration && npm run test:e2e",
     "lint": "eslint microservices libs",
@@ -72,7 +72,7 @@
     "reflect-metadata": "^0.2.1",
     "rimraf": "^5.0.5",
     "rxjs": "^7.8.1",
-    "sharp": "^0.33.5",
+    "sharp": "^0.35.6",
     "uuid": "^9.0.1",
     "zod": "~3.24.4"
   },

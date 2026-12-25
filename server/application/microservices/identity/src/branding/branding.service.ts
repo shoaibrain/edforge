@@ -65,6 +65,22 @@ export const SCHOOL_PAPER_FIELDS = [
 ] as const satisfies ReadonlyArray<keyof UpdateBrandingRequest>;
 const LOGO_TYPE_BY_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml' };
 
+/** Images that make a paper look signed and sealed, left out for everyone else. */
+function withoutPaperAssets(branding: SchoolBrandingDto): SchoolBrandingDto {
+  const rest = { ...branding };
+  delete rest.principalSignatureS3Key;
+  delete rest.sealS3Key;
+  delete rest.letterheadBackgroundS3Key;
+  if (rest.signatories) {
+    rest.signatories = rest.signatories.map((signatory) => {
+      const named = { ...signatory };
+      delete named.signatureS3Key;
+      return named;
+    });
+  }
+  return rest;
+}
+
 @Injectable()
 export class BrandingService {
   private readonly logger = new Logger(BrandingService.name);
@@ -103,9 +119,11 @@ export class BrandingService {
   async getBranding(
     schoolId: string,
     context: RequestContext,
+    { paperAssets = false }: { paperAssets?: boolean } = {},
   ): Promise<BrandingResponse> {
     const school = await this.loadSchool(schoolId, context);
-    const branding = school.branding ?? null;
+    const stored = school.branding ?? null;
+    const branding = stored && !paperAssets ? withoutPaperAssets(stored) : stored;
     // Sprint C.0-followup C.0-fu.2 — mint short-lived signed GET URLs for
     // each present asset so consumers don't need a second presign hop per
     // asset. Raw S3 keys stay on `branding` for backwards-compat. URLs use

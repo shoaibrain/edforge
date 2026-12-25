@@ -344,6 +344,24 @@ export class LeaveService {
     };
   }
 
+  /** Approved leave that names a substitute, as who covers whom and when. */
+  async schoolCover(schoolId: string, range: { from: string; to: string }, context: RequestContext) {
+    const { items, truncated } = await this.listSchoolLeave(schoolId, { ...range, status: 'approved' }, context);
+    return {
+      items: items
+        .filter((l) => l.substituteStaffId)
+        .map((l) => ({
+          staffId: l.staffId,
+          staffName: l.staffName,
+          substituteStaffId: l.substituteStaffId as string,
+          substituteStaffName: l.substituteStaffName ?? null,
+          startDate: l.startDate,
+          endDate: l.endDate,
+        })),
+      truncated,
+    };
+  }
+
   private async callerStaffId(context: RequestContext): Promise<string | undefined> {
     if (!context.email) return undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);

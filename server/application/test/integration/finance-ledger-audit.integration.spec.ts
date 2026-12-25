@@ -179,13 +179,13 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
     const gatewayRegistry = { hasAdapter: jest.fn().mockReturnValue(false) } as any;
     const gatewayConfigs = { getEntity: jest.fn().mockResolvedValue(null) } as any;
     payments = new PaymentsService(ddb, events, sequence, invoices, accounts, gatewayRegistry, gatewayConfigs, identity, logo);
-    refundRequests = new RefundsService(ddb);
+    refundRequests = new RefundsService(ddb, payments, identity);
     fees = new FeeStructuresService(
       ddb,
       events,
       { ...identity, validateSchoolExists: jest.fn().mockResolvedValue(true), getSchoolDetails: jest.fn().mockResolvedValue(null) },
     );
-    discounts = new DiscountRulesService(ddb, events);
+    discounts = new DiscountRulesService(ddb, events, identity);
     auditQuery = new LedgerAuditService(ddb);
   });
 

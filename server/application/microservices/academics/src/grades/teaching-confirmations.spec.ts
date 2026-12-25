@@ -48,6 +48,7 @@ function service(table: GradeTable, policy: Partial<GradingPolicyEntity> | null)
   const scope = {
     resolveScope: async () => ({ type: 'school', schoolId: SCHOOL }),
     isStudentInScope: () => true,
+    checkStudentInScope: async () => true,
     isSectionInScope: () => true,
   };
   return new GradesService(table as never, events as never, policies as never, scope as never, new AcademicAuditService(table as never));

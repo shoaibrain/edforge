@@ -39,6 +39,7 @@ import {
 } from '@aibrains/shared-types';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { RequestContext } from '../common/entities';
+import { CheckedSchool } from '../common/decorators/checked-school.decorator';
 
 interface SectionAttendanceListResponseDto {
   items: SectionAttendanceResponseDto[];
@@ -199,11 +200,12 @@ export class SectionAttendanceController {
     @Query('schoolId') _schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @CheckedSchool() checkedSchoolId?: string,
   ): Promise<SectionAttendanceResponseDto> {
     this.logger.log(`PATCH /academics/section-attendance/${date}/${sectionId}/${studentId} — schoolId=${_schoolId} bodyKeys=${Object.keys(updateDto).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.sectionAttendanceService.updateSectionAttendance(
-      date, sectionId, studentId, updateDto, context,
+      date, sectionId, studentId, updateDto, context, checkedSchoolId,
     );
   }
 

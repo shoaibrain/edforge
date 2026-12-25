@@ -72,6 +72,7 @@ import { transferCertificateConflict, transferCertificateWrite } from './transfe
 import { StudentDuesReader, transferCertificateDues } from './transfer-certificate-dues';
 import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent } from './exit-association';
 import { endStudentSectionAssociations } from '../sections/section-association-end';
+import { schoolDay } from '../common/services/school-day';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -169,6 +170,19 @@ export class EnrollmentService {
   /**
    * Create a new enrollment
    */
+  /**
+   * Enrolling moves the student to the school, so a student who is at another
+   * school needs the caller to hold the same right there. A returning leaver
+   * of this school is allowed, as on re-enrolment.
+   */
+  private async assertMayTakeStudent(student: Student, schoolId: string, scope: DataScope, context: RequestContext): Promise<void> {
+    const home = student.primarySchoolId;
+    if (!home || home === schoolId || context.role === 'TenantAdmin') return;
+    if ((RE_ENROLLABLE_STUDENT_STATUSES as readonly string[]).includes(student.status) && await this.dataScopeService.checkStudentInScope(scope, student.studentId, context)) return;
+    const atHome = await this.identityClient.checkPermission(context.userId, 'enrollment', 'create', home, context);
+    if (!atHome.allowed) throw new NotFoundException('Student not found');
+  }
+
   async createEnrollment(
     createEnrollmentDto: CreateEnrollmentDto,
     context: RequestContext
@@ -193,6 +207,7 @@ export class EnrollmentService {
     if (!student) {
       throw new NotFoundException('Student not found');
     }
+    await this.assertMayTakeStudent(student, createEnrollmentDto.schoolId, scope, context);
 
     // Check for existing active enrollment in the same year
     const existingEnrollment = await this.dynamoDBClient.getItem<Enrollment>(
@@ -261,7 +276,11 @@ export class EnrollmentService {
       updateValues[':gsi1pk'] = GSIKeyBuilder.schoolScope(context.tenantId, createEnrollmentDto.schoolId);
     }
 
-    const expressionAttributeNames: Record<string, string> = {};
+    updateParts.push('#version = if_not_exists(#version, :zero) + :inc');
+    updateValues[':zero'] = 0;
+    updateValues[':inc'] = 1;
+
+    const expressionAttributeNames: Record<string, string> = { '#version': 'version' };
     if (student.status !== 'active') {
       expressionAttributeNames['#status'] = 'status';
     }
@@ -273,7 +292,7 @@ export class EnrollmentService {
       `SET ${updateParts.join(', ')}`,
       updateValues,
       undefined, // conditionExpression
-      Object.keys(expressionAttributeNames).length > 0 ? expressionAttributeNames : undefined,
+      expressionAttributeNames,
     );
 
     this.logger.log(`Enrollment created: ${enrollmentId} for student ${createEnrollmentDto.studentId}, status=${student.status !== 'active' ? 'pending→active' : 'active(unchanged)'}`);
@@ -501,7 +520,7 @@ export class EnrollmentService {
     }
 
     // Ed-Fi: Use entryDate (canonical) with fallback to enrollmentDate (legacy)
-    const entryDate = dto.enrollmentDate || now.split('T')[0];
+    const entryDate = dto.enrollmentDate || (await schoolDay(this.identityClient, context));
 
     // Validate entry date falls within academic year range
     if (entryDate < year.startDate || entryDate > year.endDate) {
@@ -599,7 +618,7 @@ export class EnrollmentService {
   }): Promise<EnrollmentResponseDto> {
     const { studentId, studentName, schoolId, year, gradeLevel, sharedClient, context } = args;
     const now = new Date().toISOString();
-    const today = now.split('T')[0];
+    const today = await schoolDay(this.identityClient, context);
 
     // Entry date defaults to today, clamped into the academic year window.
     // For an import that happens mid-year, today is the right entry date.
@@ -671,8 +690,10 @@ export class EnrollmentService {
       EntityKeyBuilder.student(studentId),
       'SET currentGradeLevel = :gradeLevel, enrollmentDate = :enrollmentDate, ' +
         'primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :active, ' +
-        'updatedAt = :updatedAt, updatedBy = :updatedBy',
+        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
       {
+        ':zero': 0,
+        ':inc': 1,
         ':gradeLevel': gradeLevel,
         ':enrollmentDate': entryDate,
         ':schoolId': schoolId,
@@ -682,7 +703,7 @@ export class EnrollmentService {
         ':updatedBy': context.userId,
       },
       undefined,
-      { '#status': 'status' },
+      { '#status': 'status', '#version': 'version' },
     );
 
     // Fire-and-forget event publishing — same as createEnrollment. No awaits;
@@ -1571,7 +1592,7 @@ export class EnrollmentService {
     }
 
     const now = new Date().toISOString();
-    const today = now.split('T')[0];
+    const today = await schoolDay(this.identityClient, context);
     const exitType = await checkedExitType('enrollment.noShow', body.exitWithdrawTypeDescriptor, 'No show', context.tenantId);
     const notes = body.notes?.trim() ? `Marked as no-show — student never attended. ${body.notes.trim()}` : 'Marked as no-show — student never attended';
 

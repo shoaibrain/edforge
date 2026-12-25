@@ -466,6 +466,19 @@ export class AuthService {
   ): Promise<{ revokedCount: number }> {
     const client = this.dynamoDBClient.getSystemClient();
 
+    // A failed stamp still ends the sessions and signs out; it is rethrown after.
+    let stampError: unknown;
+    await this.dynamoDBClient.updateItem(
+      client,
+      tenantId,
+      EntityKeyBuilder.user(userId),
+      'SET accessEndedAt = :at',
+      { ':at': Math.floor(Date.now() / 1000) },
+      'attribute_exists(entityKey)',
+    ).catch((error: { name?: string }) => {
+      if (error.name !== 'ConditionalCheckFailedException') stampError = error;
+    });
+
     // 1. Find and revoke all active DynamoDB sessions (every page, CORE-9.B01)
     const sessions: Session[] = [];
     let cursor: string | undefined;
@@ -517,6 +530,7 @@ export class AuthService {
     }
 
     this.logger.log(`Revoked ${revokedCount} session(s) for user ${userId}: ${reason}`);
+    if (stampError) throw stampError;
     return { revokedCount };
   }
 

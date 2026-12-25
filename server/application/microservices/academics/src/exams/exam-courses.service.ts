@@ -46,6 +46,7 @@ import { assertPaperSitting } from './paper-sitting';
 import { paperScheduleWarnings, type ExamScheduleWarning, type PaperSitting } from './exam-schedule-warnings';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { acceptsExamCourseMutations, isExamTombstoned } from './exam-state-machine';
+import { isAtCheckedSchool } from '../common/school-boundary';
 
 @Injectable()
 export class ExamCoursesService {
@@ -359,7 +360,7 @@ export class ExamCoursesService {
       context.tenantId,
       entityKey,
     );
-    if (!existing || (schoolId && existing.schoolId !== schoolId)) {
+    if (!existing || !isAtCheckedSchool(existing, schoolId, context)) {
       throw new NotFoundException(`ExamCourse ${examCourseId} not found`);
     }
 
@@ -489,7 +490,7 @@ export class ExamCoursesService {
       context.tenantId,
       entityKey,
     );
-    if (!existing || (schoolId && existing.schoolId !== schoolId)) {
+    if (!existing || !isAtCheckedSchool(existing, schoolId, context)) {
       throw new NotFoundException(`ExamCourse ${examCourseId} not found`);
     }
 

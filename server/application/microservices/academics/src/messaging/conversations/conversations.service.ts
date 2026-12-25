@@ -28,6 +28,7 @@ import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
 import { guardianRecipients, isOpenGuardian, isRestrictedGuardian, studentIsCurrent } from '../family-recipients';
 import type { MessagingSettingsEntity } from '../staff-messages.service';
+import { loadContactBlock } from '../contact-block';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -411,6 +412,10 @@ export class ConversationsService {
     if (who.kind !== 'staff' || !conv.studentId || officeGuardian(conv)) return;
     const addressees = conv.members.filter((m) => !m.readOnly).map((m) => m.party);
     if ((await this.restrictedParties(tenantId, conv.studentId, addressees)).size > 0) throw new ForbiddenException(GUARDIAN_RESTRICTED);
+    const guardians = addressees.filter((p) => p.startsWith('guardian:'));
+    if (guardians.length === 0) return;
+    const block = await loadContactBlock(this.ddb, tenantId);
+    if (guardians.some((p) => block.login(partyOf(p).id))) throw new ForbiddenException(GUARDIAN_RESTRICTED);
   }
 
   private async officeGuardianRestricted(tenantId: string, conv: ConversationEntity): Promise<boolean> {
@@ -723,6 +728,7 @@ export class ConversationsService {
     if (familyParty.kind === 'guardian' && guardianLabel(familyParty.id) === undefined) throw notAllowed();
     // A guardian under a custody or no-contact restriction is never listed, and naming one anyway is refused.
     if (familyParty.kind === 'guardian' && !isOpenGuardian(student, familyParty.id)) throw notAllowed();
+    if (familyParty.kind === 'guardian' && staffCaller && (await loadContactBlock(this.ddb, context.tenantId)).login(familyParty.id)) throw notAllowed();
     const teacherLabel = staffCaller ? await this.staffLabel(teacherId, dto.schoolId, context) : await this.familyStaffLabel(teacherId, dto.schoolId, context);
     if (teacherLabel === undefined) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That teacher is not at this school' });
     const familyLabel = familyParty.kind === 'student' ? studentLabel : guardianLabel(familyParty.id);
@@ -1186,7 +1192,7 @@ export class ConversationsService {
       if (recipients.length === 0) return;
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId, source: 'messages.new', dedupeKey: `${conversationId}:${seq}`, category: 'general', recipients,
-        title: senderLabel.slice(0, 120), body: 'New message', link: `/messages/${conversationId}`, channels: ['push'], ...(studentId ? { studentId } : {}),
+        title: senderLabel.slice(0, 120), pushTitle: 'New message', body: 'New message', link: `/messages/${conversationId}`, channels: ['push'], ...(studentId ? { studentId } : {}),
       });
     } catch (err) {
       this.logger.warn({ action: 'conversations.notify_failed', conversationId, seq, error: err instanceof Error ? err.message : 'unknown' });

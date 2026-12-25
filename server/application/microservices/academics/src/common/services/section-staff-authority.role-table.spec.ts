@@ -82,6 +82,7 @@ class AcademicsTable {
       tenantId: TENANT, entityKey: `SEC_ENROLL#${sectionId}#${STUDENT}`, studentId: STUDENT, sectionId, isActive: true,
       gsi1pk: GSIKeyBuilder.schoolScope(TENANT, SCHOOL), gsi1sk: `SEC_ENROLL#${sectionId}#${STUDENT}`,
     })),
+    ...[STUDENT, NEIGHBOUR].map((studentId) => ({ tenantId: TENANT, entityKey: EntityKeyBuilder.student(studentId), studentId, primarySchoolId: SCHOOL })),
     ...[[OWN, STUDENT], [LEGACY, STUDENT], [OTHER, STUDENT], [OTHER, NEIGHBOUR]].map(([sectionId, studentId]) => ({
       tenantId: TENANT, entityKey: sectionEnrollmentKey(SCHOOL, sectionId, studentId), studentId, sectionId, schoolId: SCHOOL, isActive: true,
     })),

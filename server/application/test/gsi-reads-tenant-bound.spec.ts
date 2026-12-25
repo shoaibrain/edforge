@@ -8,12 +8,15 @@
  * - GSI8, GSI9, GSI10 and GSI13 keys carry no tenant, so every `queryGSI` on
  *   them names the tenant too, unless it is listed with the reason it cannot
  *   cross tenants.
+ * - IAM holds only identity's GSI3 to the tenant, so identity's GSI1 and GSI2
+ *   reads name it as well.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
 const ROOT = path.resolve(__dirname, '..', 'microservices');
 const NO_TENANT_INDEXES = ['GSI8', 'GSI9', 'GSI10', 'GSI13'];
+const IDENTITY_UNBOUND_INDEXES = ['GSI1', 'GSI2'];
 
 /** `file | index` read without a tenant in the call, and why that is safe. */
 export const ALLOWED: Record<string, string> = {
@@ -25,6 +28,10 @@ export const ALLOWED: Record<string, string> = {
     'enforces one-family-per-student at link time; the studentId was read with the caller tenant-scoped client first and the result is only a membership check',
   'academics/src/students/admissions.service.ts | GSI2 | studentId':
     'the lookup only yields keys, and the follow-up getItem is keyed by the caller tenant, so another tenant\'s row is never returned',
+  'identity/src/tenants/tenants.service.ts | GSI1':
+    'finds which tenant owns a subdomain, before there is a caller tenant',
+  'identity/src/leave/leave.service.ts | GSI1':
+    'the rows are filtered by tenantId as they are read',
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -100,6 +107,22 @@ function bareIdReads(file: string, text: string): string[] {
   return hits;
 }
 
+/** Identity reads on an index IAM does not hold to the tenant. A `TOKEN#` key is the caller's own token. */
+function identityReads(file: string, text: string): string[] {
+  if (!file.startsWith('identity/') || file.endsWith('dynamodb-client.service.ts')) return [];
+  const hits: string[] = [];
+  for (const call of queryCalls(text)) {
+    const args = splitArgs(call.replace(/^queryGSI\s*<[\s\S]*?>\s*\(/, 'queryGSI('));
+    const index = /^['"](GSI\d+)['"]$/.exec(args[1] ?? '')?.[1];
+    if (!index || !IDENTITY_UNBOUND_INDEXES.includes(index)) continue;
+    const pk = args[2] ?? '';
+    if (/tenantId|TENANT#/.test(call.replace(/^queryGSI\s*<[\s\S]*?>/, ''))) continue;
+    if (/^`TOKEN#/.test(pk) || (/^\w+$/.test(pk) && assignedFromTenant(text, pk))) continue;
+    hits.push(`${file} | ${index}`);
+  }
+  return hits;
+}
+
 export function untenantedReads(file: string, text: string): string[] {
   const hits: string[] = [];
   for (const call of queryCalls(text)) {
@@ -110,7 +133,7 @@ export function untenantedReads(file: string, text: string): string[] {
       if (new RegExp(`['"]${index}['"]`).test(call) && !names) hits.push(`${file} | ${index}`);
     }
   }
-  return [...hits, ...bareIdReads(file, text)];
+  return [...new Set([...hits, ...identityReads(file, text), ...bareIdReads(file, text)])];
 }
 
 describe('GSI reads on keys with no tenant segment name the tenant (F1, F2, F4)', () => {
@@ -127,6 +150,13 @@ describe('GSI reads on keys with no tenant segment name the tenant (F1, F2, F4)'
 
   it('the allow list holds no stale entries', () => {
     expect(Object.keys(ALLOWED).filter((k) => !hits.includes(k))).toEqual([]);
+  });
+
+  it('flags an identity GSI1 read with no tenant (self-test)', () => {
+    const bad = "const ayPk = `ACADYEAR#${id}`; await ddb.queryGSI<Row>(client, 'GSI1', ayPk);";
+    const good = "await ddb.queryGSI<Row>(client, 'GSI1', pk, undefined, 'eq', 'tenantId = :t', { ':t': context.tenantId });";
+    expect(untenantedReads('identity/src/x.ts', bad)).toEqual(['identity/src/x.ts | GSI1']);
+    expect(untenantedReads('identity/src/x.ts', good)).toEqual([]);
   });
 
   it('flags an email read with no tenant (self-test)', () => {

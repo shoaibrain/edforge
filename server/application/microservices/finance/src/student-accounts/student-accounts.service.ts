@@ -1090,7 +1090,7 @@ export class StudentAccountsService {
     asOf: string,
     note: string | undefined,
     context: RequestContext,
-    options: { confirmExistingHistory?: boolean; today?: string } = {},
+    options: { confirmExistingHistory?: boolean; today?: string; expectedAmount?: number | null } = {},
   ): Promise<{
     account: BillingAccountEntity;
     ledgerEntryId: string | null;
@@ -1197,6 +1197,20 @@ export class StudentAccountsService {
         code: 'BILLING_ACCOUNT_NOT_FOUND',
         message: `BillingAccount ${accountId} not found in school ${schoolId}.`,
       });
+    }
+
+    // A page that says which balance it showed never writes over a later one.
+    const { expectedAmount } = options;
+    if (expectedAmount !== undefined) {
+      const current = account.openingBalance ?? null;
+      const same = expectedAmount === null || current === null ? expectedAmount === current : cmpMoney(expectedAmount, current) === 0;
+      if (!same) {
+        throw new ConflictException({
+          code: 'OPENING_BALANCE_CHANGED',
+          message: 'This previous balance changed after it was read; reload and try again',
+          meta: { accountId, currentAmount: current },
+        });
+      }
     }
 
     const isRevision = account.openingBalance != null;

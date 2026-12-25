@@ -100,6 +100,11 @@ describe('SchoolsService', () => {
       batchWrite: jest.fn().mockResolvedValue(undefined),
     };
     mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
+    // Each Put of a transaction is recorded on putItem, in order.
+    mockDynamoDBClient.getTableName = jest.fn().mockReturnValue('identity');
+    mockDynamoDBClient.transactWrite = jest.fn(async (client: unknown, items: any[]) => {
+      for (const i of items) await mockDynamoDBClient.putItem(client, i.Put.Item);
+    });
 
     mockRolesService = {
       getUserRoles: jest.fn().mockResolvedValue({ userId: 'user-1', globalRole: 'TenantUser', schoolRoles: [] }),
@@ -188,6 +193,11 @@ describe('SchoolsService', () => {
       academicCalendarType: 'semester',
       calendarSystem: 'gregorian',
     };
+
+    beforeEach(() => {
+      // A provisioned tenant always has its METADATA row.
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) => (key === 'METADATA' ? {} : null));
+    });
 
     it('should create a new school successfully', async () => {
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [] }); // No existing school with code
@@ -752,6 +762,25 @@ describe('SchoolsService', () => {
       mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG']));
       await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG'] }, mockContext)).resolves.toBeDefined();
       expect(metric.mock.calls.some(([line]) => String(line).includes('"AcadGradeBandOverlap":1'))).toBe(true);
+    });
+
+    it('refuses a grade list saved from an old version of the school, writing nothing', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...withGrades(['PG']), version: 4 });
+      mockDynamoDBClient.updateItem.mockClear();
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['PG', '1'], expectedVersion: 3 } as any, mockContext))
+        .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('writes on the version read, conditioned on it', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...withGrades(['PG']), version: 4 });
+      mockDynamoDBClient.updateItem.mockClear();
+      await service.updateGradeLevels('school-123', { enabledGradeLevels: ['PG', '1'], expectedVersion: 4 } as any, mockContext);
+      const [, , , , values, condition] = mockDynamoDBClient.updateItem.mock.calls[0];
+      expect(condition).toBe('#version = :expectedVersion');
+      expect(values).toMatchObject({ ':expectedVersion': 4 });
     });
 
     it('off: saves without judging', async () => {
@@ -2050,6 +2079,17 @@ describe('SchoolsService', () => {
         expect.objectContaining({ type: 'academic', isDefault: true }),
         mockContext,
       );
+    });
+
+    it('the default bell starts on the school\'s day, not the UTC one', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+      try {
+        setupCreate('PABSON');
+        await service.createSchool({ ...validCreate, emisSchoolCode: '123456780' }, mockContext);
+        expect((service as any).bellScheduleService.applyPreset.mock.calls[0][1].effectiveDate).toBe('2026-12-16');
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('GENERIC: applyPreset still called (fallback preset)', async () => {

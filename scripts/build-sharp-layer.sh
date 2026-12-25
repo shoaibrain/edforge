@@ -33,12 +33,16 @@ echo "==> installing locked sharp@$PINNED for linux/x64 (glibc) into $OUT"
 npm ci --no-audit --no-fund --ignore-scripts --os=linux --cpu=x64 --libc=glibc >/dev/null
 
 # npm does not record `libc` in lockfiles, so `npm ci` also installs the musl
-# builds; the Lambda runtime is glibc. npm's hidden lockfile differs between npm
-# versions and is not read at runtime. Remove both so the layer is reproducible.
-rm -rf node_modules/@img/sharp-linuxmusl-* node_modules/@img/sharp-libvips-linuxmusl-* node_modules/.package-lock.json
+# builds; the Lambda runtime is glibc. It also installs the WebAssembly fallback
+# (and its runtime), which linux/x64 never loads. npm's hidden lockfile differs
+# between npm versions and is not read at runtime. Remove all so the layer is
+# reproducible.
+rm -rf node_modules/@img/sharp-linuxmusl-* node_modules/@img/sharp-libvips-linuxmusl-* \
+  node_modules/@img/sharp-wasm32 node_modules/@emnapi node_modules/.package-lock.json
 
 IMG="$(cd node_modules/@img && printf '%s\n' * | sort | paste -sd' ' -)"
-[[ "$IMG" == "sharp-libvips-linux-x64 sharp-linux-x64" ]] || { echo "FAIL: unexpected @img packages: $IMG" >&2; exit 1; }
+# `colour` is sharp's own JavaScript dependency; the other two are the linux/x64 binaries.
+[[ "$IMG" == "colour sharp-libvips-linux-x64 sharp-linux-x64" ]] || { echo "FAIL: unexpected @img packages: $IMG" >&2; exit 1; }
 INSTALLED="$(node -p 'require("./node_modules/sharp/package.json").version')"
 [[ "$INSTALLED" == "$PINNED" ]] || { echo "FAIL: installed sharp@$INSTALLED, expected $PINNED" >&2; exit 1; }
 echo "==> ok: sharp@$INSTALLED, $IMG"

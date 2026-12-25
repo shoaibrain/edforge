@@ -12,13 +12,14 @@ import {
   InternalServerErrorException,
   Optional,
 } from '@nestjs/common';
+import { tenantSetupIncomplete } from '../common/errors/tenant-setup-incomplete';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
 import { inEffectOn, uncoveredGrades } from './bell-resolution';
 import type { BellSchedule } from '../common/entities/bell-schedule.entity';
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
-import { flaggedRefusal, academicFlag, localIsoDate } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, localIsoDate, VERSION_CONFLICT, versionConflictOr, versionGuard } from '@app/common-utils';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -152,6 +153,7 @@ import { AuditLogEntry, computeFieldChanges } from '../common/entities/audit.ent
 export function schoolEntityToDto(school: School): SchoolResponseDto {
   return {
     schoolId: school.schoolId,
+    version: school.version,
     schoolCode: school.schoolCode,
     emisSchoolCode: school.emisSchoolCode,
     name: school.name,
@@ -379,7 +381,8 @@ export class SchoolsService {
       context.tenantId,
       EntityKeyBuilder.tenantMetadata(),
     );
-    const archetype = tenantRow?.archetype?.toUpperCase();
+    if (!tenantRow) throw tenantSetupIncomplete();
+    const archetype = tenantRow.archetype?.toUpperCase();
     // GB1.1 — the governance body is the source of regional defaults, not the
     // school's address country. Fail soft to GENERIC for an unrecognized or
     // missing archetype, matching getActivationRequirements: a Cognito-claim
@@ -554,9 +557,6 @@ export class SchoolsService {
       }
     );
 
-    // Create school and default config together
-    await this.dynamoDBClient.putItem(client, school);
-
     // S2.T1: inherit the tenant's default attendance policy. Falls back to
     // undefined (the academics resolver applies the archetype default) when the
     // workspace-settings row hasn't been seeded yet OR the read fails. The school
@@ -597,7 +597,15 @@ export class SchoolsService {
         version: 1,
       }
     );
-    await this.dynamoDBClient.putItem(client, config);
+    // One transaction: a school without its config row cannot be configured, and
+    // a retried create is refused because the school code is already taken.
+    const TableName = this.dynamoDBClient.getTableName();
+    await this.dynamoDBClient.transactWrite(
+      client,
+      [school, config].map((Item) => ({
+        Put: { TableName, Item, ConditionExpression: 'attribute_not_exists(entityKey)' },
+      })),
+    );
 
     // Sprint C.3 — seed the archetype-canonical academic bell-schedule as
     // the school's default. PABSON gets the 7-period Sun-Fri shift,
@@ -612,7 +620,7 @@ export class SchoolsService {
         schoolId,
         {
           type: 'academic',
-          effectiveDate: now.split('T')[0],
+          effectiveDate: localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
           isDefault: true,
         },
         context,
@@ -1035,10 +1043,15 @@ export class SchoolsService {
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
+      updateDto.expectedVersion !== undefined,
     );
 
     if (!school) {
       throw new NotFoundException('School not found');
+    }
+    // A page that says which version it read never writes over a later one.
+    if (updateDto.expectedVersion !== undefined && updateDto.expectedVersion !== (school.version ?? 0)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
 
     // Validate every code against the catalog (Zod refinement also runs
@@ -1094,15 +1107,16 @@ export class SchoolsService {
     names['#updatedBy'] = 'updatedBy';
     names['#version'] = 'version';
 
+    const guard = updateDto.expectedVersion === undefined ? undefined : versionGuard(school);
     const updatedSchool = await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard?.values },
+      guard?.condition,
       names,
-    );
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     this.logger.log(
       `School grade levels updated: ${schoolId} (+${added.length}/-${removed.length})`,

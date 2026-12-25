@@ -416,6 +416,12 @@ export class RequestScopedSchoolCache {
 const TENANT_TIMEZONE_TTL_MS = 5 * 60_000;
 const tenantTimezoneCache = new Map<string, { timeZone: string; at: number }>();
 
+/** Identity adds the signature, seal and letterhead images only for our own services. */
+function paperAssetHeaders(): Record<string, string> {
+  const key = process.env.INTERNAL_API_KEY;
+  return key ? { 'x-internal-api-key': key } : {};
+}
+
 /** Identity's cap on `GET /schools/:schoolId/staff/names`. */
 const STAFF_NAMES_PER_CALL = 50;
 
@@ -1149,7 +1155,7 @@ export class IdentityClientService {
     context: RequestContext,
     email?: string,
     emailVerified?: boolean,
-  ): Promise<{ role: string; roles?: string[]; staffId?: string } | null> {
+  ): Promise<{ role: string; roles?: string[]; staffId?: string; readOnly?: boolean } | null> {
     // Check cache first (avoids repeated Identity Service + staff email lookups)
     const cacheKey = `${userId}:${schoolId}`;
     const cached = this.roleCache.get(cacheKey);
@@ -1164,6 +1170,7 @@ export class IdentityClientService {
     // Step 1: Fetch role from identity service
     let role: string;
     let roles: string[];
+    let readOnly = false;
     try {
       const response = await this.httpClient.get<{
         role: string;
@@ -1173,12 +1180,14 @@ export class IdentityClientService {
         departmentId?: string;
         isActive?: boolean;
         expiresAt?: string;
+        readOnly?: boolean;
       }>(
         `${this.identityServiceUrl}/users/${userId}/roles/${schoolId}`,
         {},
         context,
       );
       role = response.data.role;
+      readOnly = response.data.readOnly === true;
       // Every role held at the school (CORE-4.B09); older responses carry `role` only.
       roles = Array.isArray(response.data.roles) && response.data.roles.includes(role) ? response.data.roles : [role];
       // The single-school role read returns the row whatever its state, so a
@@ -1228,7 +1237,7 @@ export class IdentityClientService {
       }
     }
 
-    const result = { role, roles, staffId };
+    const result = { role, roles, staffId, ...(readOnly && { readOnly }) };
     this.roleCache.set(cacheKey, { data: result, cachedAt: Date.now() });
     return result;
   }
@@ -1304,7 +1313,7 @@ export class IdentityClientService {
   async getBranding(schoolId: string, context: RequestContext): Promise<SchoolBrandingFetchResponse> {
     const response = await this.httpClient.get<SchoolBrandingFetchResponse>(
       `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/branding`,
-      {},
+      { headers: paperAssetHeaders() },
       context,
     );
     return response.data;
@@ -1552,7 +1561,7 @@ export class IdentityClientService {
    */
   async listApprovedLeave(
     schoolId: string,
-    query: { from: string; to: string; involving?: 'me' },
+    query: { from: string; to: string; involving?: 'me'; view?: 'cover' },
     context: RequestContext,
   ): Promise<{ rows: LeaveCoverRow[]; truncated: boolean }> {
     try {
@@ -1561,6 +1570,7 @@ export class IdentityClientService {
         to: query.to,
         status: 'approved',
         ...(query.involving && { involving: query.involving }),
+        ...(query.view && { view: query.view }),
       }).toString();
       const response = await this.httpClient.get<{ items?: unknown[]; truncated?: boolean }>(
         `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/leave?${qs}`,

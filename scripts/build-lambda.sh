@@ -72,6 +72,10 @@ EXTERNALS=(
   --external:aws-sdk
 )
 
+# The PDF engine needs its text layout fixed before it is bundled, whether or not
+# the renderer package was rebuilt.
+node "$REPO_ROOT/packages/pdf-renderer/scripts/patch-text-layout.js"
+
 rm -rf "$OUT" && mkdir -p "$OUT"
 echo "==> esbuild → $OUT/index.js"
 "$ESBUILD" "$ENTRY" \

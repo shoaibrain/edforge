@@ -83,6 +83,13 @@ export interface Student extends BaseEntity {
 
   // Medical
   medicalInfo?: MedicalInfo;
+  /** The nurse's short alert; an empty text means they removed it. Never part of the student response. */
+  healthAlert?: HealthAlert;
+  healthAlertHistory?: HealthAlert[];
+  /** Who last changed `medicalInfo` or `disabilities`, and when; other edits never touch these. */
+  healthDetailsUpdatedAt?: string;
+  healthDetailsUpdatedBy?: string;
+  healthDetailsUpdatedByName?: string;
 
   // Academic
   primarySchoolId: string;
@@ -246,6 +253,13 @@ export interface EmergencyContact {
 /**
  * Medical information
  */
+export interface HealthAlert {
+  text: string;
+  updatedAt: string;
+  updatedBy: string;
+  updatedByName?: string;
+}
+
 export interface MedicalInfo {
   allergies?: string[];
   medications?: string[];

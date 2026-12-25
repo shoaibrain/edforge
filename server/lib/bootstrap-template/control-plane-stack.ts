@@ -1,4 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import { type Construct } from 'constructs';
 import * as path from 'path';
@@ -8,6 +9,7 @@ import { ControlPlaneNag } from '../cdknag/control-plane-nag';
 import { addTemplateTag } from '../utilities/helper-functions';
 import { isProdAccount } from '../utilities/account-guards';
 import * as sbt from '@cdklabs/sbt-aws';
+import { configureOperatorPool, type OperatorMfaMode } from './operator-pool';
 import { StaticSiteDistro } from '../shared-infra/static-site-distro';
 import { EventDlqStack } from '../shared-infra/event-dlq-stack';
 import { TenantSeederLambda } from './tenant-seeder-lambda';
@@ -21,6 +23,7 @@ import { applyLogRetentionToFunctions } from '../utilities/log-retention';
 
 interface ControlPlaneStackProps extends cdk.StackProps {
   systemAdminEmail: string
+  operatorMfa: OperatorMfaMode
   accessLogsBucket: cdk.aws_s3.Bucket
   distro: StaticSiteDistro
   adminSiteUrl: string
@@ -76,6 +79,8 @@ export class ControlPlaneStack extends cdk.Stack {
       const systemAdminPoolCfn = cognitoAuth.userPool.node.defaultChild as cognito.CfnUserPool;
       systemAdminPoolCfn.deletionProtection = 'ACTIVE';
     }
+
+    configureOperatorPool(cognitoAuth, props.operatorMfa);
 
     const controlPlane = new sbt.ControlPlane(this, 'controlplane-sbt', {
       systemAdminEmail: props.systemAdminEmail,
@@ -200,6 +205,10 @@ export class ControlPlaneStack extends cdk.Stack {
           }
         : undefined,
     });
+
+    // The provisioner saves the tenant's record through the seeder before it reports success.
+    this.tenantSeeder.lambda.grantInvoke(this.tenantLifecycle.provisioner);
+    (this.tenantLifecycle.provisioner as lambda.Function).addEnvironment('TENANT_SEEDER_FUNCTION_NAME', this.tenantSeeder.lambda.functionName);
 
     // NOTE: C0a (Cognito PostAuthentication trigger) was originally wired
     // here against the control-plane pool (`cognitoAuth.userPool`), but that

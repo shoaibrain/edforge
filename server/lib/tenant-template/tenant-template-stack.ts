@@ -1,6 +1,7 @@
 import * as cdk from "aws-cdk-lib";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
+import * as destinations from "aws-cdk-lib/aws-lambda-destinations";
 import * as lambdaNodejs from "aws-cdk-lib/aws-lambda-nodejs";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as events from "aws-cdk-lib/aws-events";
@@ -26,6 +27,7 @@ import { FinanceErrorRateAlarm } from "./finance-alarms";
 import { CoreIamAlarm } from "./core-iam-alarm";
 import { CoreReconcile } from "../core-reconcile/core-reconcile";
 import { PlatformHealthCheck } from "../platform-health/platform-health";
+import { OperatorWatch } from "../platform-health/operator-watch";
 import { AcademicReconcile, AcademicReconcileAlarm } from "./academic-reconcile";
 import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
@@ -160,6 +162,11 @@ export class TenantTemplateStack extends cdk.Stack {
     // #1522 B — nightly read-only check of SQS triggers and tables; emails the operator topic, adds no alarm.
     if (process.env.CDK_PARAM_OPERATOR_TOPIC_ARN) {
       new PlatformHealthCheck(this, "PlatformHealthCheck", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+      new OperatorWatch(this, "OperatorWatch", {
+        tier: props.tier,
+        operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN,
+        urls: (process.env.CDK_PARAM_UPTIME_URLS || process.env.CDK_PARAM_CLIENT_APP_URL || "https://edforge.app").split(","),
+      });
     }
 
     // Deploy services configured in service-info.json
@@ -627,6 +634,7 @@ export class TenantTemplateStack extends cdk.Stack {
         }),
       ],
     });
+    TenantTemplateStack.keepFailedEvents(resultBatchLambda, resultBatchDlq);
 
     // One alarm covers Lambda errors (code-level failures: DDB exceptions,
     // OOM, timeout) and DLQ depth (retries exhausted; operator redrives via
@@ -1232,7 +1240,8 @@ export class TenantTemplateStack extends cdk.Stack {
   /**
    * CORE-5.B14 — academics' `GuardianUnlinked` events go to the identity jobs
    * function, which verifies their signature before acting. Retries for two
-   * hours; what still fails lands in a DLQ the jobs DLQ alarm watches.
+   * hours; what cannot be delivered, or fails in the function, lands in a DLQ
+   * the jobs DLQ alarm watches.
    */
   static routeGuardianUnlinked(scope: Construct, eventBusName: string, identityJobsFn: lambda.IFunction, tier: string): { rule: events.Rule; deadLetterQueue: sqs.Queue } {
     const deadLetterQueue = new sqs.Queue(scope, "GuardianUnlinkedDlq", {
@@ -1247,6 +1256,7 @@ export class TenantTemplateStack extends cdk.Stack {
       eventPattern: { source: ["edforge.academics-service"], detailType: ["GuardianUnlinked", "PortalAccessChanged"] },
       targets: [new eventsTargets.LambdaFunction(identityJobsFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
     });
+    TenantTemplateStack.keepFailedEvents(identityJobsFn, deadLetterQueue);
     return { rule, deadLetterQueue };
   }
 
@@ -1264,7 +1274,17 @@ export class TenantTemplateStack extends cdk.Stack {
       eventPattern: { source: ["edforge.identity-service"], detailType: ["UserEmailChanged"] },
       targets: [new eventsTargets.LambdaFunction(academicsWorkerFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
     });
+    TenantTemplateStack.keepFailedEvents(academicsWorkerFn, deadLetterQueue);
     return { rule, deadLetterQueue };
+  }
+
+  /**
+   * A rule's DLQ only receives events EventBridge could not hand to Lambda.
+   * One the function accepts and then fails on is dropped after Lambda's own
+   * retries unless the function names a failure destination.
+   */
+  private static keepFailedEvents(fn: lambda.IFunction, queue: sqs.IQueue): void {
+    fn.configureAsyncInvoke({ onFailure: new destinations.SqsDestination(queue) });
   }
 
   static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string, service: "academics" | "identity" = "academics"): events.Rule {

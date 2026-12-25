@@ -115,7 +115,7 @@ describe('BrandingService', () => {
     it('returns { branding: null } when school has no branding sub-document', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(mockSchoolWithoutBranding);
 
-      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      const result = await service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true });
 
       expect(result).toEqual({ branding: null });
       expect(result.urls).toBeUndefined();
@@ -126,7 +126,7 @@ describe('BrandingService', () => {
     it('throws NotFoundException when school does not exist in tenant partition', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(undefined);
 
-      await expect(service.getBranding(SCHOOL_ID, mockContext)).rejects.toThrow(
+      await expect(service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true })).rejects.toThrow(
         NotFoundException,
       );
     });
@@ -144,7 +144,7 @@ describe('BrandingService', () => {
       };
       mockDynamoDBClient.getItem.mockResolvedValue(schoolWithFullBranding);
 
-      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      const result = await service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true });
 
       // Raw keys preserved (back-compat with C.0.7 clients)
       expect(result.branding?.logoS3Key).toBe(`${tenantKeyPrefix}/logo/uuid.png`);
@@ -167,7 +167,7 @@ describe('BrandingService', () => {
       };
       mockDynamoDBClient.getItem.mockResolvedValue(schoolWithMetadataOnlyBranding);
 
-      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      const result = await service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true });
 
       expect(result.branding).toBeDefined();
       // No `urls: {}` noise — field is absent when no S3 keys to sign
@@ -184,7 +184,7 @@ describe('BrandingService', () => {
       };
       mockDynamoDBClient.getItem.mockResolvedValue(schoolWithLogoOnly);
 
-      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      const result = await service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true });
 
       expect(result.urls?.logo).toBeDefined();
       expect(result.urls?.principalSignature).toBeUndefined();
@@ -217,7 +217,7 @@ describe('BrandingService', () => {
         return Promise.resolve(`https://s3-presigned-get/${key}?sig=mocked`);
       });
 
-      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      const result = await service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true });
 
       // Branding data survives — the raw S3 keys are still on the response
       expect(result.branding?.principalSignatureS3Key).toBe(
@@ -249,7 +249,7 @@ describe('BrandingService', () => {
       );
 
       // The crucial assertion: the call does NOT throw. Pre-fix, this rejected.
-      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      const result = await service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true });
 
       expect(result.branding).toBeDefined();
       expect(result.branding?.logoS3Key).toBe(`${tenantKeyPrefix}/logo/uuid.png`);
@@ -494,7 +494,7 @@ describe('BrandingService', () => {
       mockDynamoDBClient.getItem.mockResolvedValue({ ...mockSchoolWithoutBranding, branding: paper });
       mockS3Presigner.presignGet.mockImplementation((_jwt: string, key: string) =>
         key === examSignKey ? Promise.reject(new Error('boom')) : Promise.resolve(`https://s/${key}`));
-      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      const result = await service.getBranding(SCHOOL_ID, mockContext, { paperAssets: true });
       expect(result.urls).toEqual({ seal: `https://s/${sealKey}` });
     });
 

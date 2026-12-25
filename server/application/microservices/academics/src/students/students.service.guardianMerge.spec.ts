@@ -303,7 +303,7 @@ describe('updateStudent — removing a linked guardian removes its link row (COR
     const [items] = [dynamoDBClient.transactWrite.mock.calls[0][1]];
     expect(items[0].Update).toMatchObject({
       Key: { tenantId: TENANT, entityKey: `STUDENT#${STUDENT_ID}` },
-      ConditionExpression: 'attribute_exists(entityKey)',
+      ConditionExpression: expect.stringMatching(/attribute_exists\(entityKey\).*#version/),
     });
     expect(items[0].Update.ExpressionAttributeValues[':guardians'].map((g: any) => g.guardianId)).toEqual([GUARDIAN_B]);
     expect(items[1]).toEqual({ Delete: { TableName: 'edforge-academics-basic', Key: linkKey(LINKED_USER_ID) } });

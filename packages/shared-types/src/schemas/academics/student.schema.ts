@@ -351,6 +351,8 @@ export const updateStudentSchema = createStudentSchema.partial().omit({
 }).extend({
   /** Required when a TenantAdmin replaces an emisStudentId that is already set; recorded in the academic audit row. */
   emisStudentIdCorrectionReason: z.string().trim().min(1).max(500).optional(),
+  /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
+  expectedVersion: z.number().int().min(0).optional(),
 });
 
 export type UpdateStudentDto = z.infer<typeof updateStudentSchema>;
@@ -360,6 +362,8 @@ export type UpdateStudentDto = z.infer<typeof updateStudentSchema>;
 // ============================================
 
 export const studentResponseSchema = z.object({
+  /** Changes with every write; send it back as `expectedVersion` on an update. */
+  version: z.number().int().optional(),
   studentId: z.string().uuid(),
   schoolId: z.string().uuid(),
   tenantId: z.string(),
@@ -391,6 +395,12 @@ export const studentResponseSchema = z.object({
   emergencyContacts: z.array(emergencyContactSchema).optional(),
   
   // Health
+  /** Keys left out of this copy because the caller may not see them; empty when nothing was. */
+  withheldFields: z.array(z.string()).optional(),
+  /** Update replies only: fields the request sent that the caller may not write, so were not saved. Names, never values. */
+  notSavedFields: z.array(z.string()).optional(),
+  /** When the health details last changed; absent when no such change is on record. */
+  healthDetailsUpdated: z.object({ at: z.string(), byName: z.string().optional() }).optional(),
   medicalInfo: medicalInfoSchema.optional(),
   
   // Programs
@@ -559,13 +569,14 @@ export const studentListItemSchema = studentResponseSchema
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 
 /** Fields POL-13 keeps off a student list for roles without `students:medical` (CORE-2.B00/B03). */
-export const STUDENT_SENSITIVE_LIST_FIELDS = ['medicalInfo', 'disabilities', 'accommodations', 'specialPrograms', 'notes'] as const;
+export const STUDENT_SENSITIVE_LIST_FIELDS = ['medicalInfo', 'healthDetailsUpdated', 'disabilities', 'accommodations', 'specialPrograms', 'notes'] as const;
 
 /**
  * The list item a Teacher (or any role without `students:medical`) receives:
  * the list item without medical, disability, programme and notes fields.
  */
 export const studentListItemLimitedSchema = studentListItemSchema.omit({
+  healthDetailsUpdated: true,
   medicalInfo: true,
   disabilities: true,
   accommodations: true,

@@ -58,6 +58,10 @@ describe('DataScopeService and X-Role-Context (CORE-4.B09)', () => {
     await expect(scope(service({ role: 'Teacher', staffId: 's' }).svc, 'Parent')).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it.each(['Librarian', 'Support'])('a %s has no students in scope', async (role) => {
+    await expect(scope(service({ role }).svc)).resolves.toEqual({ type: 'section', schoolId: SCHOOL, sectionIds: [], studentIds: [], role });
+  });
+
   it('TenantAdmin is not affected by the header', async () => {
     const { svc } = service(teacherParent);
     await expect(runWithRoleContext('Parent', () => svc.resolveScope('u1', SCHOOL, { ...ctx, role: 'TenantAdmin' })))

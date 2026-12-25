@@ -88,6 +88,14 @@ describe('LibraryService', () => {
   }
   const settingsRow = { [LibraryKeys.settings(SCHOOL)]: { loanDays: 7, graceDays: 1, finePerDayNpr: 5, maxOpenLoans: 2, maxFineNpr: 0 } };
   const barcodeRow = { [LibraryKeys.barcode(SCHOOL, 'B1')]: { titleId: TITLE, copyId: COPY } };
+
+  it('a librarian is held to students of this school, like everyone else', async () => {
+    flags({ acadLibrary: 'on' });
+    const { service, scope } = build({}, { inScope: false, scope: { type: 'section', schoolId: SCHOOL, sectionIds: [], studentIds: [], role: 'Librarian' } });
+    const body = { schoolId: SCHOOL, barcode: 'B1', borrowerType: 'student', borrowerId: STUDENT } as never;
+    expect(await code(service.issue(body, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
+    expect(scope.checkStudentInScope).toHaveBeenCalledWith({ type: 'school', schoolId: SCHOOL, role: 'Librarian' }, STUDENT, ctx);
+  });
   const at = (iso: string) => { jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); };
 
   it('everything is refused while acadLibrary is off', async () => {

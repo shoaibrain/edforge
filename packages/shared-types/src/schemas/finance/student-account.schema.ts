@@ -221,6 +221,11 @@ export type StudentAccountSummary = z.infer<typeof studentAccountSummarySchema>;
  *     account already has EdForge invoices or payments
  */
 export const setOpeningBalanceSchema = z.object({
+  /**
+   * The previous balance the page showed, null when it showed none. A balance
+   * changed since then is refused (409 OPENING_BALANCE_CHANGED).
+   */
+  expectedAmount: moneyAmount({ allowZero: true }).nullable().optional(),
   amount: moneyAmount({ allowZero: true }),
   asOf: z.string().date(),
   note: z.string().max(500).optional(),

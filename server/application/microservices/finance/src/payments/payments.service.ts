@@ -13,6 +13,7 @@ import { SequenceService } from '../common/services/sequence.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { renderReceiptToPdfBuffer } from './receipt-pdf.renderer';
+import { creditedAtReceipt } from './receipt-credits';
 import { receiptState, type ReceiptState } from './receipt-state';
 import type {
   ReceiptTemplateConfig,
@@ -82,6 +83,7 @@ import { addOpeningSettlement } from './opening-settlement';
 import { assertSplitStillFits, planMultiBillSplit, type SplitApplication } from './multi-bill-split';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
+import { schoolToday } from '../common/utils/school-today';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -623,6 +625,8 @@ export class PaymentsService {
       client,
       context.tenantId,
       schoolId,
+      undefined,
+      await schoolToday(this.identityClient, context),
     );
     paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
     paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
@@ -1168,6 +1172,8 @@ export class PaymentsService {
       client,
       context.tenantId,
       schoolId,
+      undefined,
+      await schoolToday(this.identityClient, context),
     );
     paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
     paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
@@ -2087,6 +2093,7 @@ export class PaymentsService {
     // the receipt's "Recorded By" line carries a human name, not a UUID.
     const recordedBy = await this.resolveRecordedBy(payment.paidBy, invoice.studentName, context);
 
+    const credited = creditedAtReceipt(invoice, payment);
     const receipt: Receipt = {
       receiptNumber: payment.receiptNumber || `RCP-${paymentId.substring(0, 8)}`,
       paymentId: payment.id,
@@ -2113,6 +2120,7 @@ export class PaymentsService {
       taxTotal: invoice.taxTotal,
       discountTotal: invoice.discountTotal,
       grandTotal: invoice.grandTotal,
+      ...(credited > 0 ? { amountCredited: credited } : {}),
       taxBreakdown: {
         taxableAmount: invoice.subtotal - invoice.discountTotal,
         taxAmount: invoice.taxTotal,
@@ -2940,6 +2948,8 @@ export class PaymentsService {
       client,
       context.tenantId,
       payment.schoolId,
+      undefined,
+      await schoolToday(this.identityClient, context),
     );
 
     // Sprint C2.B.T4 — atomic completion: collapse the four DDB writes
@@ -3170,7 +3180,9 @@ export class PaymentsService {
     }
 
     const now = new Date().toISOString();
-    const receiptNumber = await this.sequenceService.nextReceiptNumber(client, context.tenantId, schoolId);
+    const receiptNumber = await this.sequenceService.nextReceiptNumber(
+      client, context.tenantId, schoolId, undefined, await schoolToday(this.identityClient, context),
+    );
     const tableName = this.dynamoDBClient.getTableName();
     let paymentUpdateExpr =
       'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk';

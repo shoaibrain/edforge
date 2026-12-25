@@ -31,6 +31,7 @@ function build(row: Record<string, unknown> | null = student(), result: Identity
     getItem: jest.fn().mockResolvedValue(row),
     transactWrite: jest.fn().mockResolvedValue(undefined),
     updateItem: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ items: row ? [row] : [] }),
   };
   const jobs = { authorise: jest.fn().mockResolvedValue({ ctx: JOB, client: jobClient }) };
   const identity = { provisionGuardianPortal: jest.fn().mockResolvedValue(result) };
@@ -57,6 +58,15 @@ describe('guardian portal provisioning worker (CORE-5.B08)', () => {
     expect(update.Update.ExpressionAttributeValues[':guardians'][0]).toMatchObject({ userId: 'parent-1', hasPortalAccess: true, linkStatus: 'invited' });
     expect(update.Update.ExpressionAttributeValues[':guardians'][0]).not.toHaveProperty('linkFailureCode');
     expect(put.Put.Item).toMatchObject({ entityKey: `GUARDIAN_LINK#parent-1#s1`, guardianId: G1, linkedBy: 'admin-1' });
+  });
+
+  it('a "no contact" mark added after the invitation was queued, on another child, stops it', async () => {
+    const { provisioner, ddb, identity } = build();
+    ddb.query.mockResolvedValue({ items: [student(), { guardians: [{ email: 'pat@example.test', contactRestricted: true }] }] });
+    await expect(provisioner.handle(item())).resolves.toBe('failed');
+    expect(identity.provisionGuardianPortal).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+    expect(ddb.updateItem.mock.calls[0][4][':guardians'][0]).toMatchObject({ linkStatus: 'failed', linkFailureCode: 'CONTACT_RESTRICTED' });
   });
 
   it('an account that already existed is linked', async () => {

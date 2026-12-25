@@ -29,6 +29,7 @@ function build(stored?: Record<string, unknown>) {
     transactWrite: jest.fn().mockResolvedValue(undefined),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
     query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    getSystemClient: jest.fn().mockReturnValue({}),
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
   };
   const identityClient = {
@@ -70,6 +71,17 @@ describe('guardian portal provisioning (CORE-5.B07)', () => {
   });
 
   describe('createStudent', () => {
+    it('queues no login for a guardian marked "no contact" on another child, and records why', async () => {
+      const { svc, dynamoDBClient, identityClient } = build();
+      dynamoDBClient.query.mockResolvedValue({ items: [{ guardians: [{ email: 'g.one@example.test', contactRestricted: true }] }] });
+      await svc.createStudent(createDto([guardianDto({ guardianId: G1 }), guardianDto({ guardianId: G2, firstName: 'H', email: 'h@example.test' })]), ctx);
+      await flush();
+      const [studentPut, ...outbox] = dynamoDBClient.transactWrite.mock.calls[0][1];
+      expect(outbox.map((o: any) => o.Put.Item.payload.guardianId)).toEqual([G2]);
+      expect(studentPut.Put.Item.guardians[0]).toMatchObject({ linkStatus: 'failed', linkFailureCode: 'CONTACT_RESTRICTED' });
+      expect(identityClient.createParentAccount).not.toHaveBeenCalled();
+    });
+
     it('stores the request as portalIntent; hasPortalAccess stays false until a link', async () => {
       const { svc, dynamoDBClient } = build();
       await svc.createStudent(createDto([guardianDto(), guardianDto({ firstName: 'H', email: 'h@example.test', hasPortalAccess: false })]), ctx);
@@ -138,7 +150,7 @@ describe('guardian portal provisioning (CORE-5.B07)', () => {
       svc.toStudentResponse = jest.fn((s: unknown) => s);
       await svc.updateStudent('student-1', { guardians: payload }, ctx);
       const [update, ...rest] = dynamoDBClient.transactWrite.mock.calls[0][1];
-      expect(update.Update.ConditionExpression).toBe('attribute_exists(entityKey)');
+      expect(update.Update.ConditionExpression).toMatch(/attribute_exists\(entityKey\).*#version/);
       const written = update.Update.ExpressionAttributeValues[':guardians'];
       expect(written[0]).toMatchObject({ guardianId: G1, portalIntent: true, hasPortalAccess: false });
       expect(written[1]).toMatchObject({ firstName: 'New', portalIntent: true, hasPortalAccess: false });

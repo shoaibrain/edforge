@@ -44,6 +44,7 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
     studentId: entity.studentId,
     schoolId: entity.primarySchoolId,  // primarySchoolId -> schoolId
     tenantId: entity.tenantId,
+    version: entity.version,
     firstName: entity.firstName,
     lastName: entity.lastName,
     middleName: entity.middleName,
@@ -71,6 +72,9 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
     // Rows written before the array landed carry only the singular attribute.
     emergencyContacts: mapEmergencyContactsEntityToDto(entity),
     medicalInfo: entity.medicalInfo ? mapMedicalInfoEntityToDto(entity.medicalInfo) : undefined,
+    ...(entity.healthDetailsUpdatedAt && {
+      healthDetailsUpdated: { at: entity.healthDetailsUpdatedAt, ...(entity.healthDetailsUpdatedByName && { byName: entity.healthDetailsUpdatedByName }) },
+    }),
     specialPrograms: entity.specialPrograms,
     accommodations: entity.accommodations,
     ethnicity: entity.ethnicity,
@@ -111,15 +115,16 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
 /**
  * Convert Student entity to StudentListItemDto (D-1 — PII minimization).
  *
- * Identical to studentEntityToDto except guardians are mapped to the slim,
- * PII-free list shape. The full-guardian mapping computed by the spread is
+ * studentEntityToDto without emergency contacts and family names, and with
+ * guardians mapped to the slim, PII-free list shape. The full-guardian mapping computed by the spread is
  * immediately overridden, so guardian email/phone/address never reach the
  * returned object (and thus never the wire). The single-student GET still uses
  * studentEntityToDto (full detail).
  */
 export function studentEntityToListItemDto(entity: Student): StudentListItemDto {
+  const { emergencyContacts: _e, fatherName: _f, motherName: _m, ...record } = studentEntityToDto(entity);
   return {
-    ...studentEntityToDto(entity),
+    ...record,
     guardians: entity.guardians?.map((g) => mapGuardianEntityToListItem(g, entity.guardians!)),
   };
 }
@@ -468,6 +473,14 @@ const DEMOGRAPHIC_FIELDS = [
   'motherTongueDescriptor', 'countryOfBirth', 'belowPovertyLine',
 ] as const;
 const UNDRAWN_GUARDIAN_FIELDS = ['email', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
+
+/** The top-level keys `forStaffReader` takes from this reader's copy. */
+export function staffWithheldFields(reader: { role: string | undefined; fullContact: boolean }): string[] {
+  return [
+    ...(DEMOGRAPHICS_ROLES.has(reader.role ?? '') ? [] : DEMOGRAPHIC_FIELDS),
+    ...(reader.fullContact ? [] : ['scholarshipCategory', 'scholarshipAmountNpr']),
+  ];
+}
 
 export function forStaffReader<T extends StudentResponseDto>(dto: T, reader: { role: string | undefined; fullContact: boolean }): T {
   const out = { ...dto } as Record<string, any>;

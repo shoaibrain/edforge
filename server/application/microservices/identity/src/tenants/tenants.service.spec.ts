@@ -136,7 +136,7 @@ describe('TenantsService', () => {
       }));
       expect(out.featureSwitches).toEqual({
         acadLibrary: true, acadDining: false,
-        acadSchoolPaper: true, acadYearRollover: true, acadGradeBandOverlap: false, acadFirstYearAdminOnly: false, acadStaffSelfLeave: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarFamilyVisibility: false,
+        acadSchoolPaper: true, acadYearRollover: true, acadGradeBandOverlap: false, acadFirstYearAdminOnly: false, acadStaffSelfLeave: false, acadStaffCoverRead: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarFamilyVisibility: false,
       });
     });
 
@@ -148,7 +148,7 @@ describe('TenantsService', () => {
       arrange();
       mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
       const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
-      expect(out.featureSwitches).toEqual({ acadFirstYearAdminOnly: false, acadGradeBandOverlap: false, acadYearRollover: false, acadSchoolPaper: false, acadStaffSelfLeave: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarFamilyVisibility: false });
+      expect(out.featureSwitches).toEqual({ acadFirstYearAdminOnly: false, acadGradeBandOverlap: false, acadYearRollover: false, acadSchoolPaper: false, acadStaffSelfLeave: false, acadStaffCoverRead: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarFamilyVisibility: false });
     });
 
     it('skips the academics call when no base URL is configured', async () => {
@@ -156,7 +156,7 @@ describe('TenantsService', () => {
       mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
       const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
       expect(fetchSpy).not.toHaveBeenCalled();
-      expect(Object.keys(out.featureSwitches ?? {}).sort()).toEqual(['acadCalendarAddEvent', 'acadCalendarEventDetail', 'acadCalendarFamilyVisibility', 'acadCoarseActivity', 'acadFirstYearAdminOnly', 'acadGradeBandOverlap', 'acadSchoolPaper', 'acadStaffAttendanceLeaveCheck', 'acadStaffNamesRead', 'acadStaffSelfLeave', 'acadYearRollover']);
+      expect(Object.keys(out.featureSwitches ?? {}).sort()).toEqual(['acadCalendarAddEvent', 'acadCalendarEventDetail', 'acadCalendarFamilyVisibility', 'acadCoarseActivity', 'acadFirstYearAdminOnly', 'acadGradeBandOverlap', 'acadSchoolPaper', 'acadStaffAttendanceLeaveCheck', 'acadStaffCoverRead', 'acadStaffNamesRead', 'acadStaffSelfLeave', 'acadYearRollover']);
     });
   });
 
@@ -191,6 +191,19 @@ describe('TenantsService', () => {
   });
 
   describe('getWorkspaceSettings — lazy-creation with country', () => {
+    it('saves no default settings while the tenant record is missing, and succeeds once it is there', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      await expect(service.getWorkspaceSettings('tenant-123', mockContext))
+        .rejects.toMatchObject({ response: { errorCode: 'TENANT_SETUP_INCOMPLETE' } });
+      expect(mockDynamoDBClientService.putItem).not.toHaveBeenCalled();
+
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ name: 'New School', country: 'NPL', archetype: 'PABSON' });
+      const settings = await service.getWorkspaceSettings('tenant-123', mockContext);
+      expect(settings.regional.defaultCurrency).toBe('NPR');
+      expect(mockDynamoDBClientService.putItem).toHaveBeenCalledTimes(1);
+    });
+
     it('should create Nepal defaults when tenant has country NPL', async () => {
       // First call: no existing workspace settings
       // Second call: tenant metadata with country

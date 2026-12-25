@@ -36,10 +36,12 @@ const SEND_ID = systemSendId(T, SCHOOL, 'finance.fee_reminder', `${NOTE}:whatsap
 const listed = { [EntityKeyBuilder.systemMessage(SCHOOL, SEND_ID)]: { sendId: SEND_ID } };
 const done = (status: 'opened' | 'skipped') => ({ [EntityKeyBuilder.waDone(SCHOOL, SEND_ID, `family:${STU}`)]: { status, at: '2083-03-14T08:00:00.000Z' } });
 
-function build(opts: { role?: string; student?: unknown; sendStatus?: 'queued' | 'duplicate' | 'disabled'; reminder?: FinanceFeeReminder | null; rows?: Record<string, unknown> } = {}) {
+function build(opts: { others?: unknown[]; role?: string; student?: unknown; sendStatus?: 'queued' | 'duplicate' | 'disabled'; reminder?: FinanceFeeReminder | null; rows?: Record<string, unknown> } = {}) {
   const who = opts.student === undefined ? student([{ userId: G1 }, { userId: G2 }]) : opts.student;
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
+    getSystemClient: () => ({}),
+    query: jest.fn(async () => ({ items: [who, ...(opts.others ?? [])].filter(Boolean), hasMore: false })),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === EntityKeyBuilder.student(STU) ? who : opts.rows?.[key] ?? null)),
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: opts.role ?? 'Accountant' }) };
@@ -96,6 +98,14 @@ describe('FinanceFeeReminderReader', () => {
     const nf = { get: jest.fn().mockRejectedValue(Object.assign(new Error('nf'), { response: { status: 404 } })) };
     await expect(new FinanceFeeReminderReader(nf as never).reminder(SCHOOL, NOTE, ctx)).resolves.toBeNull();
     await expect(new FinanceFeeReminderReader(ok({ ...recorded(), totalPaisa: 1.5 }) as never).reminder(SCHOOL, NOTE, ctx)).rejects.toThrow();
+  });
+});
+
+describe('a guardian marked "no contact" on a sibling only', () => {
+  it('gets neither the in-app message nor the push; the other guardian does', async () => {
+    const { svc, send } = build({ others: [{ studentId: 'sib', guardians: [{ userId: G1, contactRestricted: true }] }] });
+    await svc.deliver(dto(), ctx);
+    expect(send.mock.calls.map((c) => c[1].recipients)).toEqual([[`guardian:${G2}`], [`guardian:${G2}`]]);
   });
 });
 

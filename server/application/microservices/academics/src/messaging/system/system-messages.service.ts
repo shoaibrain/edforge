@@ -8,6 +8,7 @@ import {
   MAX_FANOUT_RECIPIENTS, MessagingQueue, fanoutItem, fanoutTransactPut, isPartyKey,
   type ChannelAdapter, type ChannelOutcome, type DeliveryChannel, type DeliveryTarget,
 } from '../delivery/message-delivery';
+import { loadContactBlock } from '../contact-block';
 
 /**
  * #1798 slice 3 — system messages: one-way notes from the platform or a
@@ -43,6 +44,14 @@ export const SYSTEM_INBOX_PAGE = 50;
 export const SYSTEM_MESSAGE_RETENTION_DAYS = 400;
 const expiresAt = (iso: string, days = SYSTEM_MESSAGE_RETENTION_DAYS) => Math.floor(Date.parse(iso) / 1000) + Math.min(days, SYSTEM_MESSAGE_RETENTION_DAYS) * 86_400;
 
+/**
+ * The words a lock screen may show. A push is read by whoever holds the phone,
+ * so these are fixed words written here: never a name, a figure, or anything a
+ * person typed. A send that names none gets the first one.
+ */
+export const PUSH_TITLES = ['Message from school', 'New message', 'New notice from school', 'A note from school', 'A form is waiting', 'Cover cancelled', 'School bus', 'Bus near your stop'] as const;
+export type PushTitle = (typeof PUSH_TITLES)[number];
+
 export interface SystemMessageInput {
   schoolId: string;
   /** Who sends, e.g. `today.nudge` or `transport.bus_alert`: lower case, dots and underscores. */
@@ -52,8 +61,12 @@ export interface SystemMessageInput {
   category: SystemMessageCategory;
   /** Party keys: `guardian:{userId}`, `student:{studentId}`, `staff:{staffId}`. */
   recipients: string[];
+  /** Parties the caller already left out as "no contact"; recorded on the message with any this service drops. */
+  withheld?: string[];
   title: string;
   body: string;
+  /** What the lock screen says; `title` and `body` are read only after sign-in. */
+  pushTitle?: PushTitle;
   /** An in-app path such as `/transport/routes/{id}`; never another site. */
   link?: string;
   channels?: SystemMessageChannel[];
@@ -84,11 +97,14 @@ export interface SystemMessageEntity {
   category: SystemMessageCategory;
   title: string;
   body: string;
+  pushTitle?: PushTitle;
   link?: string;
   studentId?: string;
   studentFirstName?: string;
   channels: SystemMessageChannel[];
   recipientCount: number;
+  /** Parties not sent to because they are marked "no contact". */
+  withheldNoContact?: string[];
   createdAt: string;
   notBefore?: string;
   /** Set on push sends: the push is never held over quiet hours. */
@@ -195,11 +211,14 @@ export class SystemMessagesService {
     const tenantId = context?.tenantId;
     if (!tenantId) throw new SystemMessageError('SYSTEM_MESSAGE_TENANT_REQUIRED', 'tenantId is required');
     validateSystemMessage(input);
-    const recipients = [...new Set(input.recipients)];
+    let recipients = [...new Set(input.recipients)];
     const sendId = systemSendId(tenantId, input.schoolId, input.source, input.dedupeKey);
     if (!(await academicFlagOn('acadSystemMessages', context.tenantId))) {
       return { status: 'disabled', sendId, recipients: 0 };
     }
+    const open = await this.withoutBlocked(tenantId, recipients);
+    const withheld = [...new Set([...(input.withheld ?? []), ...recipients.filter((r) => !open.includes(r))])];
+    recipients = open;
     const channels: SystemMessageChannel[] = [...new Set<SystemMessageChannel>(input.channels ?? ['in_app'])];
     const notBefore = input.notBefore && input.notBefore > now ? input.notBefore : undefined;
     const pushFields = channels.includes('push') ? await this.pushFields(context, input, notBefore ?? now) : {};
@@ -213,11 +232,13 @@ export class SystemMessagesService {
       category: input.category,
       title: clean(input.title),
       body: clean(input.body),
+      ...(input.pushTitle ? { pushTitle: input.pushTitle } : {}),
       ...(input.link ? { link: input.link } : {}),
       ...(input.studentId ? { studentId: input.studentId } : {}),
       ...(input.studentId && input.studentFirstName && clean(input.studentFirstName) ? { studentFirstName: clean(input.studentFirstName) } : {}),
       channels,
       recipientCount: recipients.length,
+      ...(withheld.length ? { withheldNoContact: withheld } : {}),
       createdAt: now.toISOString(),
       ...(notBefore ? { notBefore: notBefore.toISOString() } : {}),
       ...pushFields,
@@ -228,15 +249,22 @@ export class SystemMessagesService {
     try {
       await this.ddb.transactWrite(this.ddb.getSystemClient(), [
         { Put: { TableName: table, Item: message, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-        fanoutTransactPut(table, item),
+        ...(recipients.length ? [fanoutTransactPut(table, item)] : []),
       ]);
     } catch (err) {
       if (cancelledByCondition(err)) return { status: 'duplicate', sendId, recipients: recipients.length };
       throw err;
     }
-    await this.queue.dispatch(item, now);
-    this.logger.log({ action: 'system_message.queued', source: input.source, category: input.category, sendId, recipients: recipients.length, channels, deferred: !!notBefore });
+    if (recipients.length) await this.queue.dispatch(item, now);
+    this.logger.log({ action: 'system_message.queued', source: input.source, category: input.category, sendId, recipients: recipients.length, withheldNoContact: withheld.length, channels, deferred: !!notBefore });
     return { status: 'queued', sendId, recipients: recipients.length };
+  }
+
+  /** Drops a guardian stopped on any child's record. A failed read throws, so nothing is sent. */
+  private async withoutBlocked(tenantId: string, recipients: string[]): Promise<string[]> {
+    if (!recipients.some((r) => r.startsWith('guardian:'))) return recipients;
+    const block = await loadContactBlock(this.ddb, tenantId);
+    return recipients.filter((r) => !(r.startsWith('guardian:') && block.login(r.slice('guardian:'.length))));
   }
 
   /** How the push of this send treats quiet hours, decided once at send time with the verified tenant. */
