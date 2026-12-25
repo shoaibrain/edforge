@@ -276,7 +276,7 @@ export class AttendanceController {
   /**
    * A day's attendance records.
    * GET /academics/attendance?schoolId=&date=[&status=absent,late][&include=guardianContact]
-   *   [&teacher=me|&sectionId=][&groupId=][&limit=][&cursor=]
+   *   [&teacher=me|&sectionId=][&groupId=][&studentId=][&limit=][&cursor=]
    * Leaders read the school; a teacher's scope keeps them to their students
    * (#1628 R4B-3). Guardian phones are returned, never logged.
    */
@@ -295,9 +295,10 @@ export class AttendanceController {
     @Query('teacher') teacher?: string,
     @Query('sectionId') sectionId?: string,
     @Query('groupId') groupId?: string,
+    @Query('studentId') studentId?: string,
   ): Promise<AttendanceListResponseDto> {
     this.logger.log(
-      `GET /academics/attendance — schoolId=${schoolId} date=${date} limit=${limit || '100'} status=${status || '[all]'} include=${include || '[none]'} teacher=${teacher || '[none]'} sectionId=${sectionId ? '[provided]' : '[none]'} groupId=${groupId ? '[provided]' : '[none]'} cursor=${cursor ? '[provided]' : '[none]'}`,
+      `GET /academics/attendance — schoolId=${schoolId} date=${date} limit=${limit || '100'} status=${status || '[all]'} include=${include || '[none]'} teacher=${teacher || '[none]'} sectionId=${sectionId ? '[provided]' : '[none]'} groupId=${groupId ? '[provided]' : '[none]'} studentId=${studentId ? '[provided]' : '[none]'} cursor=${cursor ? '[provided]' : '[none]'}`,
     );
     const context = this.buildContext(tenant, req);
     const parsedLimit = limit ? parseInt(limit, 10) : undefined;
@@ -312,6 +313,7 @@ export class AttendanceController {
         teacher: (teacher || undefined) as 'me' | undefined,
         sectionId: sectionId || undefined,
         groupId: groupId || undefined,
+        studentId: studentId || undefined,
       },
       context,
     );

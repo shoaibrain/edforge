@@ -247,6 +247,16 @@ describe('EnrollmentBillingService', () => {
     );
   });
 
+  it('writes the enrolled year\'s id on the bill', async () => {
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ academicYearId: baseParams.academicYearId, academicYear: '2083-84' }),
+      mockContext,
+    );
+  });
+
   // --------------------------------------------------------------------------
   // Idempotency via enrollmentId
   // --------------------------------------------------------------------------
