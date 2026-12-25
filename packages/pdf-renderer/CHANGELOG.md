@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 ## [Unreleased]
 
 ### Fixed
+- `<InvoicePdf>`, `<ReceiptPdf>` and `<StatementPdf>`: with `currencyDisplay: 'iso-code'` or `'name'` (the default) no currency printed anywhere. Totals, the total-due block and the tax figures now carry the ISO code (`NPR 4,100.00`). Table rows stay bare.
 - Nepali ID cards, exam cards, seat plans, invigilation rosters and the invoice, receipt and statement signature captions print the school's Nepali name when the school has given one.
 - Page breaks: invoice and receipt closing blocks (notes, thank-you, signature) move together; certificate, grade sheet and transcript signatures and check code stay with the statement; grade sheet and transcript later pages name the student, serial and page; the invigilation roster heading no longer repeats over the duty counts, and a sitting stays under its date and time.
 
