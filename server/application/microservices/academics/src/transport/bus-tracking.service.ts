@@ -739,7 +739,7 @@ export class BusTrackingService {
         TableName: this.table(),
         Key: this.key(context, key),
         UpdateExpression: `SET #u = :at, entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, driverUserId = :driver, #ttl = :ttl REMOVE #f${undoes === 'dropped' ? ', handedTo, handedToCollectorId, handedToName, handedStopId' : ', officeBoarded'}`,
-        ConditionExpression: `(attribute_not_exists(#f) OR #f <= :at) AND (attribute_not_exists(#u) OR #u < :at)${crew === 'office' ? ' AND attribute_exists(officeBoarded)' : ''}`,
+        ConditionExpression: `(attribute_not_exists(#f) OR #f <= :at) AND (attribute_not_exists(#u) OR #u < :at)${crew === 'office' && undoes === 'boarded' ? ' AND attribute_exists(officeBoarded)' : ''}`,
         ExpressionAttributeNames: { '#f': field, '#u': `undone_${field}`, '#ttl': 'ttl' },
         ExpressionAttributeValues: {
           ':at': at, ':type': 'TRANSPORT_RIDE', ':school': trip.schoolId, ':route': trip.routeId, ':trip': trip.tripId,

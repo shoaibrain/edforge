@@ -777,4 +777,15 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
     expect(crew.audit.commit.mock.calls[0][2][0].Update.UpdateExpression).toContain('REMOVE officeBoarded');
     expect(crew.audit.commit.mock.calls[1][2][0].Update).toMatchObject({ UpdateExpression: 'REMOVE officeBoarded' });
   });
+
+  it('the office needs its own mark only to take back a boarding, not a drop', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on' });
+    const closed = rows({ [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300), driverUserId: 'someone' }), [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { boardedAt: secondsAgo(900), droppedAt: secondsAgo(600) } });
+    for (const [undoes, marked] of [['dropped', false], ['boarded', true]] as const) {
+      const office = build(closed, { collectors, timeZone: 'UTC', manager: true, staffId: null });
+      await office.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ event: 'undo', undoes })] }, ctx);
+      const condition: string = office.audit.commit.mock.calls[0][2][0].Update.ConditionExpression;
+      expect(condition.includes('attribute_exists(officeBoarded)')).toBe(marked);
+    }
+  });
 });
