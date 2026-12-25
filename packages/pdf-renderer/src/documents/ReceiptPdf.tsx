@@ -25,7 +25,7 @@ import * as React from 'react';
 import { View, Text, StyleSheet } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
-import { footerTextOf, letterheadOf, principalSignatureOf } from '../core/school-paper';
+import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
@@ -444,57 +444,60 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
           }
         />
 
-        {/* Tax-breakdown — PABSON VAT compliance. Skip when no entries
-            resolve (small schools without PAN/VAT registration). */}
-        {taxEntries.length > 0 && (
-          <View style={styles.metaBlock} wrap={false}>
-            <DualLabel
-              primary={buildPrimary('taxBreakdownTitle', langs)}
-              secondary={buildSecondary('taxBreakdownTitle', langs)}
-            />
-            <KeyValueTable entries={taxEntries} />
-          </View>
-        )}
+        {/* Kept together, so the thank-you never lands on a page by itself. */}
+        <View wrap={false}>
+          {/* Tax-breakdown — PABSON VAT compliance. Skip when no entries
+              resolve (small schools without PAN/VAT registration). */}
+          {taxEntries.length > 0 && (
+            <View style={styles.metaBlock} wrap={false}>
+              <DualLabel
+                primary={buildPrimary('taxBreakdownTitle', langs)}
+                secondary={buildSecondary('taxBreakdownTitle', langs)}
+              />
+              <KeyValueTable entries={taxEntries} />
+            </View>
+          )}
 
-        {data.notes && (
-          <View style={styles.notesBlock} wrap={false}>
-            <DualLabel
-              primary={buildPrimary('notes', langs)}
-              secondary={buildSecondary('notes', langs)}
-            />
-            <Text style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}>
-              {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
-            </Text>
-          </View>
-        )}
-
-        {template.footer.showThankYou && (
-          <View style={styles.thankYouBlock} wrap={false}>
-            <Text
-              style={[styles.thankYouText, { fontFamily: pickFontFamily(buildPrimary('thankYou', langs)) }]}
-            >
-              {buildPrimary('thankYou', langs)}
-            </Text>
-            {isDualLang && (
-              <Text
-                style={[
-                  dualLabelStyles.secondary,
-                  { fontFamily: pickFontFamily(buildSecondary('thankYou', langs) ?? '') },
-                ]}
-              >
-                {buildSecondary('thankYou', langs)}
+          {data.notes && (
+            <View style={styles.notesBlock} wrap={false}>
+              <DualLabel
+                primary={buildPrimary('notes', langs)}
+                secondary={buildSecondary('notes', langs)}
+              />
+              <Text style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}>
+                {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
               </Text>
-            )}
-          </View>
-        )}
+            </View>
+          )}
 
-        {template.footer.showSignatureLine && (
-          <SignatureLine
-            caption={branding.formalName ?? branding.schoolName ?? ''}
-            signatureSrc={principalSignatureOf(branding)}
-            align="right"
-          />
-        )}
+          {template.footer.showThankYou && (
+            <View style={styles.thankYouBlock} wrap={false}>
+              <Text
+                style={[styles.thankYouText, { fontFamily: pickFontFamily(buildPrimary('thankYou', langs)) }]}
+              >
+                {buildPrimary('thankYou', langs)}
+              </Text>
+              {isDualLang && (
+                <Text
+                  style={[
+                    dualLabelStyles.secondary,
+                    { fontFamily: pickFontFamily(buildSecondary('thankYou', langs) ?? '') },
+                  ]}
+                >
+                  {buildSecondary('thankYou', langs)}
+                </Text>
+              )}
+            </View>
+          )}
+
+          {template.footer.showSignatureLine && (
+            <SignatureLine
+              caption={schoolNameIn(branding, langs[0])}
+              signatureSrc={principalSignatureOf(branding)}
+              align="right"
+            />
+          )}
+        </View>
 
         {!hasLetterhead && (
           <BrandedFooter

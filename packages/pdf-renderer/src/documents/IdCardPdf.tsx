@@ -12,7 +12,7 @@ import { Page as RpdfPage, View, Text, Image, StyleSheet, renderToBuffer } from 
 import { Document } from '../primitives/Document';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate } from '../core/format';
-import { principalSignatureOf } from '../core/school-paper';
+import { principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { pickFontFamily, type ImageSource } from '../core/fonts';
 import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS } from '../core/theme';
@@ -91,7 +91,7 @@ type Props = DocumentComponentProps<IdCardDocumentData, PdfTemplateConfig>;
 function Front({ card, data, template, branding, lang, fill }: { card: IdCardData; lang: Lang; fill?: boolean } & Props) {
   const color = template.brandingOverrides?.primaryColor ?? branding.primaryColor ?? DEFAULT_COLORS.primary;
   const logo = template.brandingOverrides?.logoSrc ?? branding.logoSrc;
-  const school = branding.schoolName ?? '';
+  const school = schoolNameIn(branding, lang);
   const rows: Array<[string, string | undefined]> = [
     ...(data.kind === 'staff'
       ? [[label('staffNumber', lang), card.staffNumber], [label('designation', lang), card.designation], [label('department', lang), card.department]] as Array<[string, string | undefined]>
@@ -126,6 +126,7 @@ function Back({ card, data, template, branding, lang, fill }: { card: IdCardData
   const signature = template.brandingOverrides?.principalSignatureSrc ?? principalSignatureOf(branding);
   const guardian = [card.guardianName, card.guardianPhone].filter(Boolean).join(', ');
   const signatory = data.signatoryTitle ?? label('principal', lang);
+  const school = schoolNameIn(branding, lang);
   return (
     <View style={fill ? [styles.card, styles.fill] : styles.card} wrap={false}>
       <View style={styles.back}>
@@ -136,7 +137,7 @@ function Back({ card, data, template, branding, lang, fill }: { card: IdCardData
           </>
         )}
         <Text style={[styles.backTitle, { marginTop: 6 }, font(label('ifFound', lang))]}>{label('ifFound', lang)}</Text>
-        {branding.schoolName && <Text style={[styles.backText, font(branding.schoolName)]}>{toPrintable(branding.schoolName)}</Text>}
+        {school && <Text style={[styles.backText, font(school)]}>{toPrintable(school)}</Text>}
         {address.map((line) => <Text key={line} style={[styles.backText, font(line)]}>{toPrintable(line)}</Text>)}
         {branding.phone && <Text style={[styles.backText, font(branding.phone)]}>{toPrintable(branding.phone)}</Text>}
         <View style={styles.spacer} />
