@@ -24,6 +24,7 @@ import { footerTextOf, letterheadOf } from '../core/school-paper';
 import { SignatureBlock } from '../components/SignatureBlock';
 import { VerifyQr } from '../components/VerifyQr';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
+import { closingFitsOnePage } from '../core/measure';
 import { signatoriesFor } from './CertificatePdf';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
 
@@ -115,6 +116,7 @@ const styles = StyleSheet.create({
   totalText: { fontSize: DEFAULT_FONT_SIZE.md, fontWeight: 'bold', color: DEFAULT_COLORS.text },
   statement: { marginTop: DEFAULT_SPACING.md, fontSize: DEFAULT_FONT_SIZE.sm, lineHeight: 1.4, color: DEFAULT_COLORS.text },
   verify: { marginTop: DEFAULT_SPACING.md, alignItems: 'flex-start' },
+  continued: { position: 'absolute', top: 16, fontSize: DEFAULT_FONT_SIZE.xs, color: DEFAULT_COLORS.textMuted },
 });
 
 type CellStyle = (typeof styles)[keyof typeof styles];
@@ -200,10 +202,20 @@ function Paper({
   const statement = data.statement ?? (ne ? template.statementNe ?? template.statement : template.statement ?? template.statementNe) ?? label('statement', lang);
   const duplicate = data.duplicateNumber !== undefined ? label('duplicate', lang, { n: data.duplicateNumber }) : undefined;
 
+  const closingWords = [data.remarks ? `${label('remarks', lang)}: ${data.remarks}` : '', statement].filter(Boolean);
+
   return (
     <Document title={`${title} ${data.serialNumber}`} subject={title}>
       <Page size={template.pageSize} orientation={template.orientation} margins={template.margins} typeface={typeface}>
         {duplicate && <Watermark text={duplicate} fontSize={64} />}
+        {/* A loose second page still says whose sheet it is. */}
+        <Text
+          fixed
+          style={[styles.continued, { right: `${template.margins.right}mm` }, font(s.name)]}
+          render={({ pageNumber, totalPages }) =>
+            pageNumber > 1 ? `${toPrintable(s.name)} · ${data.serialNumber} · ${pageNumber} / ${totalPages}` : ''
+          }
+        />
         <BrandedHeader branding={letterhead.branding} config={letterhead.config} />
         <View style={styles.titleBlock}>
           <Text style={[styles.title, font(title)]}>{toPrintable(title)}</Text>
@@ -223,15 +235,19 @@ function Paper({
           ))}
         </View>
         {children}
-        {data.remarks && <Text style={[styles.statement, font(data.remarks)]}>{`${label('remarks', lang)}: ${toPrintable(data.remarks)}`}</Text>}
-        <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
-        <SignatureBlock
-          signatories={signatoriesFor(branding, template, data.signatoryName)}
-          sealSrc={template.showSeal === false ? undefined : branding.sealSrc}
-          script={letterhead.config.script}
-          typeface={typeface}
-        />
-        {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+        <View wrap={!closingFitsOnePage(template, closingWords, DEFAULT_FONT_SIZE.sm, 1.4)}>
+          {data.remarks && <Text style={[styles.statement, font(data.remarks)]}>{`${label('remarks', lang)}: ${toPrintable(data.remarks)}`}</Text>}
+          <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
+          <View wrap={false}>
+            <SignatureBlock
+              signatories={signatoriesFor(branding, template, data.signatoryName)}
+              sealSrc={template.showSeal === false ? undefined : branding.sealSrc}
+              script={letterhead.config.script}
+              typeface={typeface}
+            />
+            {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+          </View>
+        </View>
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>
     </Document>

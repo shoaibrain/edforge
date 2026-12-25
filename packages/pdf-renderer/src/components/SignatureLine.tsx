@@ -55,7 +55,7 @@ export const SignatureLine: React.FC<SignatureLineProps> = ({
   align = 'left',
 }) => {
   return (
-    <View style={[styles.container, { width, alignSelf: align === 'right' ? 'flex-end' : 'flex-start' }]}>
+    <View style={[styles.container, { width, alignSelf: align === 'right' ? 'flex-end' : 'flex-start' }]} wrap={false}>
       {signatureSrc && <Image style={styles.signature} src={signatureSrc} />}
       <View style={styles.line} />
       <Text style={[styles.caption, { fontFamily: pickFontFamily(caption) }]}>{caption}</Text>
