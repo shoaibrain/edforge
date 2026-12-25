@@ -53,7 +53,6 @@ import {
 } from '../common/search/finance-search';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
-import { schoolToday } from '../common/utils/school-today';
 import { billingPeriodKeyOf, billsPeriod, claimPeriodKeyOf, normaliseBillingPeriod, type PeriodRangeOf } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
 import { dueDateFromFees } from '../common/utils/due-date.util';
@@ -3188,17 +3187,14 @@ export class InvoicesService {
     } catch { /* use schoolId as fallback */ }
 
     // 8. Generate invoice number
-    const today = await this.schoolToday(context);
     const invoiceNumber = await this.sequenceService.nextInvoiceNumber(
       client,
       context.tenantId,
       schoolId,
-      undefined,
-      today,
     );
 
     const now = new Date().toISOString();
-    const issuedDate = dto.issuedDate || today;
+    const issuedDate = dto.issuedDate || now.split('T')[0];
     const shouldAutoIssue = dto.autoIssue === true;
 
     // 8a. Resolve tenant currency (Sprint C2.T1).
@@ -7215,7 +7211,7 @@ export class InvoicesService {
     );
 
     const now = new Date().toISOString();
-    const issuedDate = dto.issuedDate || (await this.schoolToday(context));
+    const issuedDate = dto.issuedDate || now.split('T')[0];
 
     // 5. Worker creates DRAFTS only (operator decision 1).
     const entity = createInvoiceEntity(
@@ -7723,7 +7719,7 @@ export class InvoicesService {
   /** Every invoice row for the student (GSI2, read to exhaustion). */
   /** FIN-AG.17 — today in the tenant's timezone (UTC when it is unknown; never throws). */
   async schoolToday(context: RequestContext): Promise<string> {
-    return schoolToday(this.identityClient, context);
+    return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
   }
 
   /** The student index spans schools, so only the billing school's invoices count. */

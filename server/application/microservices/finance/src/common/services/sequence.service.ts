@@ -92,10 +92,9 @@ export class SequenceService {
     tenantId: string,
     schoolId: string,
     schoolPrefix?: string,
-    day?: string,
   ): Promise<string> {
     const prefix = schoolPrefix || schoolId.substring(0, 3).toUpperCase();
-    const yyMM = this.getYYMM(day);
+    const yyMM = this.getYYMM();
     const sequenceType = `INVOICE#${yyMM}`;
     const seq = await this.incrementSequence(client, tenantId, schoolId, sequenceType);
     return `INV-${prefix}-${yyMM}-${String(seq).padStart(4, '0')}`;
@@ -106,10 +105,9 @@ export class SequenceService {
     tenantId: string,
     schoolId: string,
     schoolPrefix?: string,
-    day?: string,
   ): Promise<string> {
     const prefix = schoolPrefix || schoolId.substring(0, 3).toUpperCase();
-    const yyMM = this.getYYMM(day);
+    const yyMM = this.getYYMM();
     const sequenceType = `RECEIPT#${yyMM}`;
     const seq = await this.incrementSequence(client, tenantId, schoolId, sequenceType);
     return `RCP-${prefix}-${yyMM}-${String(seq).padStart(4, '0')}`;
@@ -288,8 +286,8 @@ export class SequenceService {
    * every number under the month it reserved in (F-10.5): otherwise the
    * later numbers carried the new month, whose own counter issues them again.
    */
-  currentYYMM(day?: string): string {
-    return this.getYYMM(day);
+  currentYYMM(): string {
+    return this.getYYMM();
   }
 
   /**
@@ -332,8 +330,10 @@ export class SequenceService {
     return (result.Attributes as any).currentValue as number;
   }
 
-  /** `day` is the school's day (YYYY-MM-DD); without one the month is UTC's. */
-  private getYYMM(day: string = new Date().toISOString()): string {
-    return `${day.slice(2, 4)}${day.slice(5, 7)}`;
+  private getYYMM(): string {
+    const now = new Date();
+    const yy = String(now.getUTCFullYear()).slice(-2);
+    const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+    return `${yy}${mm}`;
   }
 }

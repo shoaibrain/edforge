@@ -82,7 +82,6 @@ import { addOpeningSettlement } from './opening-settlement';
 import { assertSplitStillFits, planMultiBillSplit, type SplitApplication } from './multi-bill-split';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
-import { schoolToday } from '../common/utils/school-today';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -624,8 +623,6 @@ export class PaymentsService {
       client,
       context.tenantId,
       schoolId,
-      undefined,
-      await schoolToday(this.identityClient, context),
     );
     paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
     paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
@@ -1171,8 +1168,6 @@ export class PaymentsService {
       client,
       context.tenantId,
       schoolId,
-      undefined,
-      await schoolToday(this.identityClient, context),
     );
     paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
     paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
@@ -2945,8 +2940,6 @@ export class PaymentsService {
       client,
       context.tenantId,
       payment.schoolId,
-      undefined,
-      await schoolToday(this.identityClient, context),
     );
 
     // Sprint C2.B.T4 — atomic completion: collapse the four DDB writes
@@ -3177,9 +3170,7 @@ export class PaymentsService {
     }
 
     const now = new Date().toISOString();
-    const receiptNumber = await this.sequenceService.nextReceiptNumber(
-      client, context.tenantId, schoolId, undefined, await schoolToday(this.identityClient, context),
-    );
+    const receiptNumber = await this.sequenceService.nextReceiptNumber(client, context.tenantId, schoolId);
     const tableName = this.dynamoDBClient.getTableName();
     let paymentUpdateExpr =
       'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk';

@@ -31,8 +31,7 @@ import { resolveGatewayConfig } from '../../payment-gateways/payment-gateways.se
 
 import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
 import type { GatewayVerifyResult } from '../../payment-gateways/adapters/gateway-adapter.interface';
-import { isLambdaRuntime, localIsoDate } from '@app/common-utils';
-import { isValidTimeZone } from '../utils/local-date.util';
+import { isLambdaRuntime } from '@app/common-utils';
 
 /** Payments pending longer than this are considered abandoned (30 min) */
 const STALE_THRESHOLD_MS = 30 * 60 * 1000;
@@ -320,16 +319,10 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     const now = new Date().toISOString();
 
-    // No user token here: the zone is the one stored in the finance table.
-    const zone = await this.dynamoDBClient
-      .getItem<{ timeZone?: string }>(client, payment.tenantId, EntityKeyBuilder.tenantTimezone())
-      .catch(() => null);
     const receiptNumber = await this.sequenceService.nextReceiptNumber(
       client,
       payment.tenantId,
       payment.schoolId,
-      undefined,
-      localIsoDate(isValidTimeZone(zone?.timeZone) ? zone!.timeZone! : null),
     );
 
     let updateExpr = 'SET #status = :completed, paidAt = :now, receiptNumber = :receipt, gsi1sk = :gsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, updatedAt = :now, #v = #v + :one, metadata.sweepReconciled = :sweepFlag';
