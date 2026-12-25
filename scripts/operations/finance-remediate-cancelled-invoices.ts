@@ -61,6 +61,17 @@
  *                   to write; without, lists what it would undo).
  *   --actor <id>    The operator id stamped on audit rows (default
  *                   `remediation-fin-9-1`).
+ *   --invoice <n>   Invoice number or id; repeatable. Only these are changed
+ *                   (or undone); the rest are listed as `untouched`. A value
+ *                   that matches nothing to change stops the run, and so does
+ *                   a number that more than one invoice carries.
+ *   --school <id>   Which school the --invoice numbers belong to.
+ *   --record <file> A new JSON file holding, per transaction, the values
+ *                   before and after, the ledger lines and the outcome. It is
+ *                   written before the first write (outcome `pending`) and
+ *                   again at the end. Use it on the dry run and on --apply.
+ *
+ * Any other argument stops the run.
  *
  * Output: CSV on stdout, summary on stderr. It carries tenant, invoice and
  * account ids: tee it to ${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys} and
@@ -68,6 +79,7 @@
  * reach 0 or a write lost its condition, 1 = runtime failure.
  */
 
+import { writeFileSync } from 'node:fs';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, TransactWriteCommand, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
@@ -101,6 +113,9 @@ export interface Args {
   apply: boolean;
   undo: boolean;
   actor: string;
+  invoices?: string[];
+  school?: string;
+  record?: string;
 }
 
 /** Shared by the Sprint 9 data scripts: one tenant, Query only, dry run unless --apply. */
@@ -122,9 +137,33 @@ export function parseTenantArgs(argv: string[]): Omit<Args, 'undo' | 'actor'> & 
   return { table, region, tenant, apply: argv.includes('--apply'), get };
 }
 
+const VALUE_FLAGS = new Set(['--table', '--region', '--tenant', '--actor', '--invoice', '--school', '--record']);
+const SWITCHES = new Set(['--apply', '--undo']);
+
+/** A mistyped `--invoice` would otherwise be skipped, leaving the run on every invoice. */
+function assertKnown(argv: string[]): void {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (VALUE_FLAGS.has(argv[i])) i += 1;
+    else if (!SWITCHES.has(argv[i])) throw new Error(`Unknown argument: ${argv[i]}`);
+  }
+}
+
 export function parseArgs(argv: string[]): Args {
   const { get, ...base } = parseTenantArgs(argv);
-  return { ...base, undo: argv.includes('--undo'), actor: get('--actor') ?? 'remediation-fin-9-1' };
+  const invoices = argv.flatMap((a, i) => {
+    if (a !== '--invoice') return [];
+    const v = argv[i + 1];
+    if (!v || v.startsWith('--')) throw new Error('Missing value for --invoice');
+    return [v];
+  });
+  assertKnown(argv);
+  const record = get('--record');
+  const school = get('--school');
+  if (school && !invoices.length) throw new Error('--school only says which school an --invoice means');
+  return {
+    ...base, undo: argv.includes('--undo'), actor: get('--actor') ?? 'remediation-fin-9-1',
+    ...(invoices.length ? { invoices } : {}), ...(school ? { school } : {}), ...(record ? { record } : {}),
+  };
 }
 
 export interface Rows {
@@ -255,6 +294,33 @@ export function planRemediation(rows: Rows, violations: Violation[] = reconcileR
     if (!targeted.has(violationId(v)) && !untouched.includes(v)) untouched.push(v);
   }
   return { fixes, untouched };
+}
+
+const isNamed = (inv: InvoiceRow, names: string[], school?: string) =>
+  (!school || inv.schoolId === school) && (names.includes(inv.invoiceId) || names.includes(inv.invoiceNumber ?? ''));
+
+/** Invoice numbers are per school, and a run covers the whole tenant. */
+function assertUnambiguous(names: string[], all: InvoiceRow[], school?: string): void {
+  for (const name of names) {
+    const matches = all.filter((i) => isNamed(i, [name], school));
+    if (matches.length > 1) {
+      const which = matches.map((i) => `${i.invoiceId} (school ${i.schoolId})`).join(', ');
+      throw new Error(`--invoice ${name} matches ${matches.length} invoices: ${which}. Add --school or pass the invoice id`);
+    }
+  }
+}
+
+function assertAllFound(names: string[], found: InvoiceRow[], school?: string): void {
+  const missing = names.filter((n) => !found.some((i) => isNamed(i, [n], school)));
+  if (missing.length) throw new Error(`--invoice matches nothing to change: ${missing.join(', ')}`);
+}
+
+/** The plan cut down to the named invoices; the others' violations become `untouched`. */
+export function selectFixes(plan: Plan, violations: Violation[], names: string[], school?: string): Plan {
+  assertAllFound(names, plan.fixes.map((f) => f.invoice), school);
+  const fixes = plan.fixes.filter((f) => isNamed(f.invoice, names, school));
+  const targeted = new Set(fixes.map(targetOf));
+  return { fixes, untouched: violations.filter((v) => !targeted.has(violationId(v))) };
 }
 
 /** The plan applied to a copy of the rows, as the writes would leave them. */
@@ -529,6 +595,53 @@ async function write(doc: Pick<DynamoDBDocumentClient, 'send'>, items: Tx): Prom
   }
 }
 
+export interface TxRecord {
+  outcome: Outcome | 'pending';
+  invoices: { invoiceId: string; invoiceNumber?: string; status: string; amountDueBefore: number; amountDueAfter: number; versionBefore: unknown }[];
+  account?: { accountId: string; balanceBefore: number; balanceAfter: number; versionBefore: number; totalPaid: unknown };
+  ledgerEntries: Row[];
+}
+
+function txRecord(invoices: (InvoiceRow & Row)[], account: (AccountRow & Row) | undefined, items: Tx): TxRecord {
+  const updates = items.flatMap((i) => (i.Update ? [i.Update] : []));
+  const bal = updates.map((u) => u.ExpressionAttributeValues!).find((v) => ':bal' in v);
+  return {
+    outcome: 'pending',
+    invoices: invoices.map((inv) => ({
+      invoiceId: inv.invoiceId,
+      invoiceNumber: inv.invoiceNumber,
+      status: inv.status,
+      amountDueBefore: inv.amountDue,
+      amountDueAfter: updates.find((u) => u.Key!.entityKey === inv.entityKey)!.ExpressionAttributeValues![':due'] as number,
+      versionBefore: inv.version,
+    })),
+    ...(bal && account
+      ? { account: { accountId: account.accountId, balanceBefore: bal[':prevBal'] as number, balanceAfter: bal[':bal'] as number, versionBefore: bal[':version'] as number, totalPaid: account.totalPaid } }
+      : {}),
+    ledgerEntries: items.flatMap((i) => {
+      const item = i.Put?.Item as Row | undefined;
+      if (item?.entityType !== 'LEDGER_ENTRY') return [];
+      const { entryId, entryType, referenceId, description, debit, credit, balance, date } = item;
+      return [{ entryId, entryType, referenceId, description, debit, credit, balance, date }];
+    }),
+  };
+}
+
+/** Holds no names: ids, invoice numbers and figures only. */
+function recordWriter(args: Args, at: string, untouched: Violation[], transactions: TxRecord[]) {
+  let flag = 'wx';
+  return () => {
+    if (!args.record) return;
+    writeFileSync(args.record, JSON.stringify({
+      task: args.undo ? UNDO_TASK : TASK, table: args.table, tenant: args.tenant, at, apply: args.apply,
+      howToUndo: args.undo ? 'run without --undo to remediate again' : 'run with --undo (add --apply to write); it restores amountDue and balance with compensating ledger entries',
+      transactions,
+      untouched: untouched.map((v) => ({ check: v.check, invoiceId: v.invoiceId, accountId: v.accountId, expected: v.expected, actual: v.actual })),
+    }, null, 2), { flag, mode: 0o600 });
+    flag = 'w';
+  };
+}
+
 export interface RunResult {
   counts: Record<Outcome, number>;
   verification?: Verification;
@@ -545,34 +658,60 @@ export async function run(
   const counts: Record<Outcome, number> = { would_write: 0, written: 0, skipped_changed: 0, untouched: 0, plan_refused: 0 };
   const now = clock().toISOString();
   const ctx: Ctx = { table: args.table, actor: { userId: args.actor }, now, date: now.slice(0, 10) };
+  if (args.invoices) assertUnambiguous(args.invoices, rows.invoices, args.school);
   out(CSV_HEADER);
 
   if (args.undo) {
-    for (const tx of buildUndoTransactions(planUndo(rows), ctx)) {
-      const outcome = args.apply ? await write(doc, tx.items) : 'would_write';
-      for (const u of tx.undos) {
-        counts[outcome] += 1;
-        out(csv(['undo', u.note.kind, '', u.invoice.tenantId, u.invoice.invoiceId, u.invoice.invoiceNumber, u.invoice.status,
-          u.account?.accountId, u.note.amount, u.invoice.amountDue, u.note.previousAmountDue, outcome]));
+    let undos = planUndo(rows);
+    if (args.invoices) {
+      assertAllFound(args.invoices, undos.map((u) => u.invoice), args.school);
+      undos = undos.filter((u) => isNamed(u.invoice, args.invoices!, args.school));
+    }
+    const txs = buildUndoTransactions(undos, ctx);
+    const records = txs.map((t) => txRecord(t.undos.map((u) => u.invoice), t.undos[0].account, t.items));
+    const save = recordWriter(args, now, [], records);
+    save();
+    try {
+      for (const [i, tx] of txs.entries()) {
+        const outcome = args.apply ? await write(doc, tx.items) : 'would_write';
+        records[i].outcome = outcome;
+        for (const u of tx.undos) {
+          counts[outcome] += 1;
+          out(csv(['undo', u.note.kind, '', u.invoice.tenantId, u.invoice.invoiceId, u.invoice.invoiceNumber, u.invoice.status,
+            u.account?.accountId, u.note.amount, u.invoice.amountDue, u.note.previousAmountDue, outcome]));
+        }
       }
+    } finally {
+      save();
     }
     return { counts, exitCode: counts.skipped_changed > 0 ? 2 : 0 };
   }
 
-  const plan = planRemediation(rows);
+  const violations = reconcileRows(rows);
+  const full = planRemediation(rows, violations);
+  const plan = args.invoices ? selectFixes(full, violations, args.invoices, args.school) : full;
   const verification = verifyPlan(rows, plan);
   for (const v of plan.untouched) {
     counts.untouched += 1;
     out(csv(['remediate', '', v.check, v.tenantId, v.invoiceId, '', '', v.accountId, round2(v.actual - v.expected), '', '', 'untouched']));
   }
   const refused = !verification.ok;
-  for (const tx of buildTransactions(plan.fixes, ctx)) {
-    const outcome: Outcome = refused ? 'plan_refused' : args.apply ? await write(doc, tx.items) : 'would_write';
-    for (const f of tx.fixes) {
-      counts[outcome] += 1;
-      out(csv(['remediate', f.kind, f.check, f.invoice.tenantId, f.invoice.invoiceId, f.invoice.invoiceNumber, f.invoice.status,
-        f.account?.accountId, f.amount, f.previousAmountDue, f.newAmountDue, outcome]));
+  const txs = buildTransactions(plan.fixes, ctx);
+  const records = txs.map((t) => txRecord(t.fixes.map((f) => f.invoice), t.fixes[0].account, t.items));
+  const save = recordWriter(args, now, plan.untouched, records);
+  save();
+  try {
+    for (const [i, tx] of txs.entries()) {
+      const outcome: Outcome = refused ? 'plan_refused' : args.apply ? await write(doc, tx.items) : 'would_write';
+      records[i].outcome = outcome;
+      for (const f of tx.fixes) {
+        counts[outcome] += 1;
+        out(csv(['remediate', f.kind, f.check, f.invoice.tenantId, f.invoice.invoiceId, f.invoice.invoiceNumber, f.invoice.status,
+          f.account?.accountId, f.amount, f.previousAmountDue, f.newAmountDue, outcome]));
+      }
     }
+  } finally {
+    save();
   }
   return { counts, verification, exitCode: refused || counts.skipped_changed > 0 ? 2 : 0 };
 }

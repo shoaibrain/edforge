@@ -19,11 +19,13 @@ import {
   updateInvoiceSchema,
   createChargeAdjustmentSchema,
   initiatePaymentSchema,
+  initiateMultiPaymentSchema,
   recordManualPaymentSchema,
   voidPaymentSchema,
   setChequeClearanceSchema,
   createRefundWithModeSchema,
   saveGatewayConfigSchema,
+  saveCounterMethodsSchema,
   createRefundRequestSchema,
   createCollectionNoteSchema,
   approveRefundSchema,
@@ -64,6 +66,7 @@ export class CreateChargeAdjustmentDtoZ extends createZodDto(createChargeAdjustm
 
 // Payment DTOs
 export class InitiatePaymentDtoZ extends createZodDto(initiatePaymentSchema) {}
+export class InitiateMultiPaymentDtoZ extends createZodDto(initiateMultiPaymentSchema) {}
 export class RecordManualPaymentDtoZ extends createZodDto(recordManualPaymentSchema) {}
 export class VoidPaymentDtoZ extends createZodDto(voidPaymentSchema) {}
 export class SetChequeClearanceDtoZ extends createZodDto(setChequeClearanceSchema) {}
@@ -88,6 +91,7 @@ export class UpdateDiscountRuleDtoZ extends createZodDto(updateDiscountRuleSchem
 
 // Payment Gateway DTOs
 export class SaveGatewayConfigDtoZ extends createZodDto(saveGatewayConfigSchema) {}
+export class SaveCounterMethodsDtoZ extends createZodDto(saveCounterMethodsSchema) {}
 
 // Pilot Onboarding Hardening Sprint PD.1.5 — opening-balance PUT body
 export class SetOpeningBalanceDtoZ extends createZodDto(setOpeningBalanceSchema) {}

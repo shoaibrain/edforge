@@ -246,14 +246,9 @@ export class CourseRulesService {
       const session = await this.identityClient.getAcademicSession(schoolId, sessionId, {
         userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId,
       });
-      // A count without this session's offerings would look complete, so refuse instead.
-      if (!session) {
-        throw new NotFoundException({
-          code: 'ACADEMIC_SESSION_NOT_FOUND',
-          message: `Academic session ${sessionId} not found`,
-        });
-      }
-      sessionYear.set(sessionId, session.academicYearId);
+      // Left out rather than refused: one stale offering must not fail the whole school's summary.
+      if (!session) this.logger.warn(`course usage: academic session ${sessionId} not found; its offerings are left out`);
+      sessionYear.set(sessionId, session?.academicYearId);
     }));
 
     const enrolled = new Set(yearEnrollments.filter((e) => isEnrolled(e.status)).map((e) => e.studentId));

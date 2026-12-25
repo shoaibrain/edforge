@@ -19,6 +19,11 @@ const summary = {
   paymentsByGateway: { cash: 2 },
   paymentsByGatewayAmount: { cash: 400 },
   byGradeLevel: [{ gradeLevel: '6', invoiceCount: 2, totalInvoiced: 1500, totalCollected: 400, outstanding: 1100 }],
+  bySection: [
+    { gradeLevel: '6', section: 'A', invoiceCount: 1, totalInvoiced: 1000, totalCollected: 400, outstanding: 600 },
+    { gradeLevel: '6', section: null, invoiceCount: 1, totalInvoiced: 500, totalCollected: 0, outstanding: 500 },
+  ],
+  bySectionYear: { academicYearId: 'y1', academicYear: '2083-84' },
   byFeeType: [{ feeType: 'tuition', invoiceCount: 2, totalAmount: 1500, collectedAmount: 400 }],
   agingReport: [
     {
