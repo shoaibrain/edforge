@@ -124,6 +124,7 @@ export const invoiceResponseSchema = z.object({
   schoolId: uuidSchema,
   schoolName: z.string(),
   academicYear: z.string(),
+  academicYearId: z.string().optional(),
   billingPeriod: z.string().optional(),
   lineItems: z.array(invoiceLineItemSchema),
   subtotal: z.number(),

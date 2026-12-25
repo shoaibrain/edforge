@@ -841,7 +841,9 @@ function pushYearFilter(
     values[`:academicYear${i}`] = label;
     return `:academicYear${i}`;
   });
-  parts.push(`academicYear IN (${keys.join(', ')})`);
+  // A bill's own year id decides; only a bill without one goes by its label.
+  const list = keys.join(', ');
+  parts.push(`(academicYearId IN (${list}) OR (attribute_not_exists(academicYearId) AND academicYear IN (${list})))`);
 }
 
 /**
@@ -1769,7 +1771,7 @@ export class InvoicesService {
    * what is stored is not changed. A label no year has is traced through the
    * bill's fees.
    */
-  async inCurrentYearNames<T extends { academicYear?: string; lineItems?: Array<{ feeStructureId?: string }> }>(
+  async inCurrentYearNames<T extends { academicYear?: string; academicYearId?: string; lineItems?: Array<{ feeStructureId?: string }> }>(
     schoolId: string,
     invoices: T[],
     context: RequestContext,
@@ -1778,14 +1780,15 @@ export class InvoicesService {
     if (!years?.length) return invoices;
     const named = (label: string) => years.find(y => y.yearId === label || sameYear(y.name, label))
       ?? years.find(y => !!y.shortName && sameYear(y.shortName, label));
+    const own = (inv: T) => (inv.academicYearId ? years.find(y => y.yearId === inv.academicYearId) : undefined);
     const feeIdsOf = (inv: T) => (inv.lineItems ?? []).map(li => li.feeStructureId).filter((id): id is string => !!id);
-    const unknown = invoices.filter(inv => !!inv.academicYear && !named(inv.academicYear));
+    const unknown = invoices.filter(inv => !!inv.academicYear && !own(inv) && !named(inv.academicYear));
     const ids = [...new Set(unknown.flatMap(feeIdsOf))];
     const fees = ids.length ? await this.feeStructuresService.getByIds(schoolId, ids, context) : [];
     const yearOfFee = new Map(fees.map(f => [f.feeStructureId, f.academicYearId]));
     return invoices.map(inv => {
       if (!inv.academicYear) return inv;
-      let year = named(inv.academicYear);
+      let year = own(inv) ?? named(inv.academicYear);
       if (!year) {
         const bound = new Set(feeIdsOf(inv).map(id => yearOfFee.get(id)).filter(Boolean));
         year = bound.size === 1 ? years.find(y => bound.has(y.yearId)) : undefined;

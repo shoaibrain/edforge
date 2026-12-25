@@ -1,3 +1,4 @@
+import { invoiceEntityToDto } from '../common/mappers/invoice.mapper';
 /**
  * InvoicesService — the server decides what each student is billed.
  *
@@ -1647,7 +1648,24 @@ describe('older bills show under the name their year has now', () => {
     await h.service.list(SCHOOL_ID, ctx, { academicYear: YEAR.name, academicYearLabels: [YEAR.name, '2083'] });
 
     const call = h.dynamoDBClient.queryGSI.mock.calls.find((c: any[]) => String(c[5]).includes('academicYear'))!;
-    expect(call[5]).toContain('academicYear IN (:academicYear0, :academicYear1)');
+    expect(call[5]).toContain(
+      '(academicYearId IN (:academicYear0, :academicYear1) OR (attribute_not_exists(academicYearId) AND academicYear IN (:academicYear0, :academicYear1)))',
+    );
     expect(call[6]).toMatchObject({ ':academicYear0': YEAR.name, ':academicYear1': '2083' });
+  });
+
+  it("names a bill by its own year id, even when another year has taken its stored name", async () => {
+    const h = setup();
+    h.identityClient.getAcademicYears.mockResolvedValue([YEAR, { yearId: 'ay-2084', name: '2083' }]);
+
+    const [shownBill] = await h.service.inCurrentYearNames(SCHOOL_ID, [{ academicYear: '2083', academicYearId: YEAR.yearId }], ctx);
+
+    expect(shownBill.academicYear).toBe(YEAR.name);
+  });
+
+  it('the list answer carries the year id the name is read from', () => {
+    const entity = { invoiceId: 'i', academicYear: '2083', academicYearId: YEAR.yearId, lineItems: [], status: 'draft' };
+
+    expect(invoiceEntityToDto(entity as any).academicYearId).toBe(YEAR.yearId);
   });
 });
