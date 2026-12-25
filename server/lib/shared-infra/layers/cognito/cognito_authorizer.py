@@ -57,6 +57,8 @@ def _fetch_jwks(user_pool_id):
 
 
 TRUSTED_SET_MISSING_METRIC = 'AuthorizerTrustedSetMissing'
+# A pool whose parameters name two different tenants: its tokens are refused.
+CONFLICTING_TENANT = object()
 TRUSTED_SET_MISSING_REASONS = ('trusted identity providers unavailable', 'trusted identity providers empty')
 
 
@@ -87,7 +89,9 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
 
     The expected issuers and audiences come from the SSM path named by
     `idpDetails.trustedIdpParameterPath`: one parameter per tenant-template
-    stack, each `{"userPoolId": ..., "appClientId": ...}`. With
+    stack, each `{"userPoolId": ..., "appClientId": ...}`, plus `"tenantId"` for
+    a pool of one tenant's own: a token from such a pool must claim that tenant,
+    in either mode. With
     `idpDetails.issuerCheck` = `enforce`, a token whose issuer or audience is
     not one of them is refused before any key is fetched; with `warn` it is
     logged and counted (metric AuthorizerIssuerMismatch) and validated as before.
@@ -100,6 +104,7 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
         self._fetch_keys = fetch_keys or _fetch_jwks
         self._now = now
         self._trusted = None
+        self._tenants = {}
         self._trusted_at = 0.0
         self._failed_at = None
 
@@ -110,6 +115,7 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
 
     def _load_trusted(self, path):
         trusted = {}
+        tenants = {}
         token = None
         while True:
             kwargs = {'Path': path, 'Recursive': True}
@@ -124,9 +130,15 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
                     logger.warning('Ignoring malformed trusted IdP parameter {}'.format(p.get('Name')))
                     continue
                 trusted.setdefault(pool, set()).add(client)
+                tenant = value.get('tenantId')
+                if isinstance(tenant, str) and tenant.strip():
+                    if tenants.get(pool, tenant.strip()) != tenant.strip():
+                        tenants[pool] = CONFLICTING_TENANT
+                    else:
+                        tenants[pool] = tenant.strip()
             token = page.get('NextToken')
             if not token:
-                return trusted
+                return trusted, tenants
 
     def trusted_clients(self, path):
         """Pool id -> expected app client ids; None when no usable set is held.
@@ -140,7 +152,7 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
             return self._trusted
         if self._failed_at is None or now - self._failed_at >= FAILURE_BACKOFF_SECONDS:
             try:
-                self._trusted = self._load_trusted(path)
+                self._trusted, self._tenants = self._load_trusted(path)
                 self._trusted_at = now
                 self._failed_at = None
                 return self._trusted
@@ -197,6 +209,23 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
             if claims is False:
                 return False
             claims = dict(claims)
+            # The signature was checked against this pool's own keys, so the pool is
+            # proven whatever the issuer check said; its pin applies in warn mode too.
+            pinned = self._tenants.get(user_pool_id)
+            if pinned is not None and claims.get('custom:tenantId') != pinned:
+                # A pool of one tenant's own (#1785): its issuer names the tenant,
+                # so a token claiming another tenant is refused in either mode.
+                logger.warning('Token tenant does not match its pool, mode {}'.format(mode))
+                _emit_metric('AuthorizerIssuerMismatch', mode, 'tenant not of this pool')
+                return False
+            claimed = claims.get('custom:tenantId')
+            own_pools = [p for p, t in self._tenants.items() if t == claimed] if claimed else []
+            if own_pools and user_pool_id not in own_pools:
+                # A tenant with a pool of its own signs in only there: its users'
+                # old shared-pool accounts must not keep working after the move.
+                logger.warning('Token for a tenant with its own pool came from another pool, mode {}'.format(mode))
+                _emit_metric('AuthorizerIssuerMismatch', mode, 'tenant has its own pool')
+                return False
             claims[ISSUER_TRUSTED_KEY] = reason is None
             return claims
 
