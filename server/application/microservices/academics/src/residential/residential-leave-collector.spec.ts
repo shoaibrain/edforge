@@ -21,6 +21,22 @@ describe('matching the written name', () => {
     'Jon Miller', 'John Miler', 'Johnn', 'Sarah and John Miller', 'Sarah Miller and John', 'her father', 'Dad', 'Uncle John',
   ])('blocks "%s"', (written) => expect(check(written)).toBe('blocked'));
 
+  it.each([
+    ['John Michael', 'Miller', 'John Miller'], ['John Michael', 'Miller', 'John'], ['John Michael', 'Miller', 'Michael'],
+    ['Mr Victor', 'Hale', 'Victor Hale'], ['Luis', 'Garcia Lopez', 'L. Garcia'], ['Luis', 'Garcia Lopez', 'Mr Garcia'], ['Luis', 'Garcia Lopez', 'Luis Lopez'],
+  ])('blocks %s %s written as "%s"', (first, last, written) => expect(checkCollector(written, allowed, [{ first, last }])).toBe('blocked'));
+
+  it.each(['Sarah Miller or Dad', 'Sarah Miller and her father', 'Sarah Miller, John'])('blocks "%s" although one person is listed', (written) => expect(check(written)).toBe('blocked'));
+
+  it.each(['John Baker', 'Johnson Lee', 'Samantha Lee'])('does not take "%s" for another person', (written) => {
+    expect(checkCollector(written, allowed, [...blocked, { first: 'Sam', last: 'Reed' }])).toBe('not_listed');
+  });
+
+  it('tells apart names that differ only by a vowel sign, and reads the listed name in either order', () => {
+    expect(checkCollector('रमा थापा', [{ first: 'राम', last: 'थापा' }], [])).toBe('not_listed');
+    expect(check('Miller, Sarah')).toBe('listed');
+  });
+
   it('knows the allowed person by full name, a shared surname included', () => {
     expect(check('Sarah Miller')).toBe('listed');
     expect(check('Sarah Miller, mother')).toBe('listed');
@@ -80,5 +96,32 @@ describe('on a leave of absence', () => {
     const leave = await t.leaves.create(SCHOOL, dto('Sarah Miller'), ctx);
     await t.leaves.decide(SCHOOL, leave.leaveId, { decision: 'approve' }, ctx);
     expect(await code(t.leaves.markOut(SCHOOL, leave.leaveId, { collectedBy: 'Mr Hale' }, ctx))).toBe('RESIDENTIAL_COLLECTOR_BLOCKED');
+  });
+
+  const added = (over: object) => ({ tenantId: 't', entityKey: CollectorKeys.collector(SCHOOL, S1, 'c1'), name: 'Dennis Greene', status: 'active', isActive: true, addedBy: { userId: 'u-mother' }, ...over });
+
+  it.each([
+    ['is no longer active', { isActive: false }],
+    ['is for another day', { validOn: ['2026-12-01'] }],
+    ['was added by a guardian now restricted', { addedBy: { userId: 'u-father' } }],
+  ])('does not list an added collector who %s', async (_why, over) => {
+    const t = await resident([mother, { ...father, userId: 'u-father' }]);
+    t.ddb.rows.set(CollectorKeys.collector(SCHOOL, S1, 'c1'), added(over));
+    expect((await t.leaves.create(SCHOOL, dto('Dennis Greene'), ctx)).collectorCheck).toBe('not_listed');
+  });
+
+  it('lists an added collector for that day, and not a guardian who may not collect', async () => {
+    const t = await resident([guardian('Sarah', 'Miller', 'mother', { canPickup: false })]);
+    t.ddb.rows.set(CollectorKeys.collector(SCHOOL, S1, 'c1'), added({ validOn: ['2026-11-28'] }));
+    const first = await t.leaves.create(SCHOOL, dto('Dennis Greene'), ctx);
+    expect(first.collectorCheck).toBe('listed');
+    await t.leaves.cancel(SCHOOL, first.leaveId, {}, ctx);
+    expect((await t.leaves.create(SCHOOL, dto('Sarah Miller'), ctx)).collectorCheck).toBe('not_listed');
+  });
+
+  it('blocks the guardian a never-hand-to entry points at, under the record name', async () => {
+    const t = await resident([mother, guardian('Robert', 'Hale', 'other')]);
+    t.ddb.rows.set(CollectorKeys.neverHandTo(SCHOOL, S1, 'n1'), { tenantId: 't', entityKey: CollectorKeys.neverHandTo(SCHOOL, S1, 'n1'), name: 'Bobby', contactId: 'g-Robert', isActive: true });
+    expect(await code(t.leaves.create(SCHOOL, dto('Robert Hale'), ctx))).toBe('RESIDENTIAL_COLLECTOR_BLOCKED');
   });
 });

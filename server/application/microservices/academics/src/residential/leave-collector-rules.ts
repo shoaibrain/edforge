@@ -1,10 +1,9 @@
 /**
  * Whether the name written on a leave pass may collect the student. The name is
- * free text, so a blocked person is matched generously (a first name or a
- * surname alone, an initial, a one-letter slip) and an allowed one strictly
+ * free text, so a blocked person is matched generously (any one of their names,
+ * alone or together, an initial, a one-letter slip) and an allowed one strictly
  * (the full name).
  */
-import { normaliseName } from '../collectors/collectors.service';
 
 export interface Person { first: string; last: string; relationship?: string }
 export type CollectorCheck = 'listed' | 'not_listed' | 'blocked';
@@ -12,7 +11,18 @@ export type CollectorCheck = 'listed' | 'not_listed' | 'blocked';
 const FILLER = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'sir', 'uncle', 'aunt', 'auntie', 'her', 'his', 'their', 'the', 'and', 'or', 'by', 'with', 'at', 'gate', 'family', 'friend', 'cousin', 'brother', 'sister', 'grandfather', 'grandmother', 'grandpa', 'grandma', 'guardian', 'parent']);
 const RELATIONS: Record<string, string> = { father: 'father', dad: 'father', daddy: 'father', papa: 'father', mother: 'mother', mum: 'mother', mom: 'mother', mummy: 'mother', mommy: 'mother' };
 
-const words = (text: string): string[] => normaliseName(text.replace(/[,;/&.+()-]/g, ' ')).split(' ').filter(Boolean);
+/** Latin accents are dropped; the vowel signs of other scripts are part of the name and stay. */
+const words = (text: string): string[] => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/['’]/g, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').split(' ').filter(Boolean);
+
+/** A record's name without any title typed into it. */
+const nameWords = (name: string): string[] => {
+  const all = words(name);
+  const bare = all.filter((w) => !FILLER.has(w));
+  return bare.length ? bare : all;
+};
+
+const SEPARATORS = /[,;/&+]|\b(?:and|or)\b/i;
 
 /** Equal, or one letter added, dropped, changed or swapped with its neighbour. */
 function near(a: string, b: string): boolean {
@@ -42,26 +52,39 @@ function without(text: string[], wanted: string[]): string[] | null {
 
 export function checkCollector(written: string, allowed: Person[], blocked: Person[]): CollectorCheck {
   const text = words(written);
-  const full = (p: Person) => [...words(p.first), ...words(p.last)];
+  const full = (p: Person) => [...nameWords(p.first), ...nameWords(p.last)];
   if (blocked.some((p) => full(p).length > 0 && without(text, full(p)))) return 'blocked';
 
-  let rest = text;
-  let listed = false;
-  for (const p of allowed) {
-    const name = full(p);
-    const left = name.length > 1 ? without(rest, name) : null;
-    if (left) { rest = left; listed = true; }
-  }
-  const others = rest.filter((w) => !FILLER.has(w) && !RELATIONS[w]);
+  const plain = (list: string[]) => list.filter((w) => !FILLER.has(w) && !RELATIONS[w]);
+  const known = allowed.filter((p) => full(p).length > 1);
+  // The whole text is one allowed person, in any order ("Miller, Sarah").
+  const whole = known.find((p) => without(plain(text), full(p))?.length === 0);
+  const listed: Person[] = whole ? [whole] : [];
+  // Otherwise each part between commas, "and" or "or" is read as one person.
+  const parts = written.split(SEPARATORS).map((part) => {
+    let rest = words(part);
+    for (const p of known) {
+      const left = without(rest, full(p));
+      if (left) { rest = left; listed.push(p); }
+    }
+    return rest;
+  });
+  const unexplained = whole ? text.filter((w) => !full(whole).includes(w)) : parts.flat();
 
   for (const p of blocked) {
-    const first = words(p.first);
-    const last = words(p.last);
-    const hasFirst = first.length > 0 && first.every((f) => others.some((w) => firstNear(w, f)));
-    const hasLast = last.length > 0 && last.every((l) => others.some((w) => near(w, l)));
-    const onlyTheirs = others.every((w) => last.some((l) => near(w, l)) || (w.length === 1 && first.some((f) => f.startsWith(w))));
-    if (hasFirst || (hasLast && onlyTheirs)) return 'blocked';
-    if (!listed && !others.length && p.relationship && text.some((w) => RELATIONS[w] === p.relationship)) return 'blocked';
+    const given = nameWords(p.first);
+    const surnames = nameWords(p.last);
+    if (!whole) {
+      for (const part of parts.map(plain)) {
+        const isGiven = (w: string) => given.some((f) => firstNear(w, f));
+        const isSurname = (w: string) => surnames.some((l) => near(w, l));
+        const initial = (w: string) => w.length === 1 && [...given, ...surnames].some((n) => n.startsWith(w));
+        const theirs = part.some((w) => isGiven(w) || isSurname(w));
+        // Another surname beside a first name means somebody else.
+        if ((part.some(isGiven) && part.some(isSurname)) || (theirs && part.every((w) => isGiven(w) || isSurname(w) || initial(w)))) return 'blocked';
+      }
+    }
+    if (p.relationship && unexplained.some((w) => RELATIONS[w] === p.relationship) && !listed.some((a) => a.relationship === p.relationship)) return 'blocked';
   }
-  return listed ? 'listed' : 'not_listed';
+  return listed.length ? 'listed' : 'not_listed';
 }
