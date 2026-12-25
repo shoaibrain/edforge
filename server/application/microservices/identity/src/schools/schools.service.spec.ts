@@ -2071,6 +2071,17 @@ describe('SchoolsService', () => {
       );
     });
 
+    it('the default bell starts on the school\'s day, not the UTC one', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+      try {
+        setupCreate('PABSON');
+        await service.createSchool({ ...validCreate, emisSchoolCode: '123456780' }, mockContext);
+        expect((service as any).bellScheduleService.applyPreset.mock.calls[0][1].effectiveDate).toBe('2026-12-16');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('GENERIC: applyPreset still called (fallback preset)', async () => {
       setupCreate('GENERIC');
       await service.createSchool({ ...validCreate, address: { country: 'USA' } }, mockContext);
