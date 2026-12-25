@@ -66,6 +66,13 @@ describe('leave sheets (#2696)', () => {
     expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 
+  it.each(['rejected', 'cancelled'])('reopens when the other request for those days is %s', async (status) => {
+    const turnedDown = leave({ status: 'rejected' });
+    const { svc, ddb } = build(turnedDown, [turnedDown, leave({ leaveId: 'l2', status })]);
+    await svc.reopenLeaveRequest('absent', 'l1', {}, ctx);
+    expect(ddb.updateItem).toHaveBeenCalled();
+  });
+
   it.each(['pending', 'cancelled'])('does not reopen a %s request', async (status) => {
     const { svc, ddb } = build(leave({ status }));
     await expect(svc.reopenLeaveRequest('absent', 'l1', {}, ctx)).rejects.toMatchObject(code('LEAVE_STATUS_CONFLICT'));
