@@ -17,6 +17,13 @@ export const gradeLevelBreakdownSchema = z.object({
 
 export type GradeLevelBreakdown = z.infer<typeof gradeLevelBreakdownSchema>;
 
+/** #2365 — one class section of one grade; `section: null` holds what has no section that year. */
+export const sectionBreakdownSchema = gradeLevelBreakdownSchema.extend({
+  section: z.string().nullable(),
+});
+
+export type SectionBreakdown = z.infer<typeof sectionBreakdownSchema>;
+
 export const feeTypeBreakdownSchema = z.object({
   feeType: z.string(),
   invoiceCount: z.number().int(),
@@ -199,6 +206,10 @@ export const dashboardSummarySchema = z.object({
   paymentsByGateway: z.record(z.number()),
   paymentsByGatewayAmount: z.record(z.number()).optional(),
   byGradeLevel: z.array(gradeLevelBreakdownSchema),
+  // #2365: `byGradeLevel` split by class section, same invoices, exact to the
+  // cent; absent with flag `finOwedBySection` off or the sections unreadable.
+  bySection: z.array(sectionBreakdownSchema).optional(),
+  bySectionYear: z.object({ academicYearId: z.string(), academicYear: z.string() }).optional(),
   byFeeType: z.array(feeTypeBreakdownSchema),
   agingReport: z.array(agingBucketSchema),
   agingDueNext7Days: dueSoonBucketSchema.optional(),

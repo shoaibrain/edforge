@@ -35,6 +35,9 @@ import { identityReader } from './common/services/job-runner';
 import { ResultCardsService } from './results/result-cards.service';
 import { WhatsappQueueAdapter } from './messaging/whatsapp/whatsapp-queue.service';
 import { vapidKeyStore } from './messaging/push/vapid-keys';
+import { S3Client } from '@aws-sdk/client-s3';
+import { COLLECTOR_PHOTO_CHECK, CollectorPhotoRetention } from './collectors/collector-photo-retention';
+import { AcademicAuditService } from './common/services/academic-audit.service';
 import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
 
 /**
@@ -221,6 +224,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     app.get(SystemMessagesService, { strict: false }),
   );
   const paperExpiry = new PaperExpiryWarningHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const collectorPhotos = new CollectorPhotoRetention(ddb, app.get(AcademicAuditService, { strict: false }), new S3Client({}));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -274,6 +278,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // #2381 — an exam's results publish at the time set for them.
     [PUBLISH_SCHEDULED_RESULTS]: async (item) => {
       await scheduledResults.handle(item);
+    },
+    // #2431 — a collector's photo is deleted 30 days after it stops being needed.
+    [COLLECTOR_PHOTO_CHECK]: async (item) => {
+      await collectorPhotos.handle(item);
     },
   };
 }

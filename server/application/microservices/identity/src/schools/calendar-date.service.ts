@@ -21,6 +21,7 @@ import {
   CalendarDate,
   CalendarDateKeyBuilder,
   createCalendarDateEntity,
+  type CalendarEvent,
   generateCalendarDatesForRange,
   calculateCalendarSummary,
   isWeekend as isWeekendDate,
@@ -34,6 +35,7 @@ import {
   resolveViewerScopeFromDynamoDB,
   type FamilyViewerScope,
 } from '../common/utils/calendar-audience';
+import { assertMayHide, hasHiddenEvent, hiddenFromFamilies, keepFamilyMarks } from '../common/utils/calendar-family-marks';
 import { assertValidHolidaySeedProvenance } from '../common/utils/holiday-seed-provenance';
 import { AcademicYearsService } from '../academic-years/academic-years.service';
 import { AcademicSessionService } from './academic-session.service';
@@ -135,11 +137,11 @@ export class CalendarDateService {
           await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId),
         );
 
-    const calendarDate = createCalendarDateEntity(context.tenantId, schoolId, {
+    const entityFor = (before?: CalendarEvent[]) => createCalendarDateEntity(context.tenantId, schoolId, {
       date: createDto.date,
       academicYearId,
       calendarId: createDto.calendarId,
-      calendarEvents: validatedEvents,
+      calendarEvents: keepFamilyMarks(before, validatedEvents),
       isInstructionalDay: createDto.isInstructionalDay,
       isHoliday: createDto.isHoliday ?? false,
       isWeekend: resolvedIsWeekend,
@@ -156,7 +158,31 @@ export class CalendarDateService {
       version: 1,
     });
 
-    await this.dynamoDBClient.putItem(client, calendarDate);
+    // The stored day is read only when it can matter: the request hides an
+    // event, or the date already has a row whose marks must be kept.
+    const readStored = async () => (await this.dynamoDBClient.getItem<CalendarDate>(
+      client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, createDto.date),
+    ))?.calendarEvents;
+    const overwrite = async () => {
+      const before = await readStored();
+      await assertMayHide(context, before, validatedEvents);
+      const entity = entityFor(before);
+      await this.dynamoDBClient.putItem(client, entity);
+      return entity;
+    };
+
+    let calendarDate: CalendarDate;
+    if (hasHiddenEvent(validatedEvents as CalendarEvent[])) {
+      calendarDate = await overwrite();
+    } else {
+      calendarDate = entityFor();
+      try {
+        await this.dynamoDBClient.putItem(client, calendarDate, 'attribute_not_exists(entityKey)');
+      } catch (error) {
+        if ((error as Error).name !== 'ConditionalCheckFailedException') throw error;
+        calendarDate = await overwrite();
+      }
+    }
 
     await this.auditedWrite.emit(context, {
       schoolId,
@@ -412,10 +438,12 @@ export class CalendarDateService {
     const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
 
     if (updateDto.calendarEvents) {
-      const validatedEvents = updateDto.calendarEvents.map((ev) => ({
+      const sent = updateDto.calendarEvents.map((ev) => ({
         ...ev,
         ...(ev.source ? { source: assertValidHolidaySeedProvenance(ev.source) } : {}),
       }));
+      await assertMayHide(context, existing.calendarEvents, sent);
+      const validatedEvents = keepFamilyMarks(existing.calendarEvents, sent);
       updates.push('calendarEvents = :calendarEvents');
       values[':calendarEvents'] = validatedEvents;
       changes.push({
@@ -542,14 +570,23 @@ export class CalendarDateService {
     const dayNames = await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId);
     const now = new Date().toISOString();
 
+    const stored = new Map<string, CalendarEvent[] | undefined>();
+    for (let i = 0; i < dates.length; i += 25) {
+      await Promise.all(dates.slice(i, i + 25).map(async ({ date }) => {
+        const row = await this.dynamoDBClient.getItem<CalendarDate>(client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, date));
+        stored.set(date, row?.calendarEvents);
+      }));
+    }
+    for (const item of dates) await assertMayHide(context, stored.get(item.date), item.calendarEvents);
+
     const validatedDates = dates.map((item) => createCalendarDateEntity(context.tenantId, schoolId, {
       date: item.date,
       academicYearId,
       calendarId: item.calendarId,
-      calendarEvents: item.calendarEvents.map((ev) => ({
+      calendarEvents: keepFamilyMarks(stored.get(item.date), item.calendarEvents.map((ev) => ({
         ...ev,
         ...(ev.source ? { source: assertValidHolidaySeedProvenance(ev.source) } : {}),
-      })),
+      }))),
       isInstructionalDay: item.isInstructionalDay,
       isHoliday: item.isHoliday ?? false,
       isWeekend: item.isWeekend !== undefined ? item.isWeekend : isWeekendDate(item.date, dayNames),
@@ -610,6 +647,15 @@ export class CalendarDateService {
       : undefined;
 
     const dates = bulkCalendarDates(dto);
+    const events = dto.updates.calendarEvents;
+    if (hasHiddenEvent(events as CalendarEvent[] | undefined)) {
+      // Refuse the whole request up front: a refusal inside the loop would only count as skipped.
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      for (const date of dates) {
+        const row = await this.dynamoDBClient.getItem<CalendarDate>(client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, date));
+        await assertMayHide(context, row?.calendarEvents, events);
+      }
+    }
     const weekDay = this.weekDaySeeder(schoolId, context);
     let updatedCount = 0;
 
@@ -846,6 +892,9 @@ export class CalendarDateService {
       ad.schoolDays,
     );
 
+    // Both modes rewrite days: keep what was hidden from families on them.
+    const hiddenDays = (await this.yearDates(schoolId, yearId, context)).filter((row) => hasHiddenEvent(row.calendarEvents));
+
     // 3. Snapshot existing rows so we can either fully replace (Danger Zone)
     //    or merge — preserving operator-touched rows.
     let preservedDates = new Set<string>();
@@ -897,6 +946,11 @@ export class CalendarDateService {
       );
     }
 
+    for (const old of hiddenDays) {
+      const next = calendarDates.find((cd) => cd.date === old.date);
+      if (next) next.calendarEvents = keepFamilyMarks(old.calendarEvents, next.calendarEvents, { renames: false });
+    }
+
     // 5. Set calendarId on each generated date
     calendarDates.forEach(cd => {
       cd.calendarId = calendar.calendarId;
@@ -931,6 +985,8 @@ export class CalendarDateService {
                 examEndDate: term.examEndDate,
               },
               context,
+              // The rows that carried the mark may just have been regenerated.
+              ...(hiddenDays.some((d) => d.calendarEvents.some((e) => e.sourceTermId === term.termId && hiddenFromFamilies(e))) ? [{ hidden: true }] as const : []),
             );
           }
         }

@@ -1,6 +1,6 @@
 import { bsToGregorian } from '@aibrains/shared-types';
-import { loadPilotFixture } from '@edforge/pilot-fixtures';
-import { bsDaysBetween, nonInstructionalKind, type BsDay } from './bs-days';
+import { loadPilotFixture, shiftProfileForDate } from '@edforge/pilot-fixtures';
+import { bsDayOf, bsDaysBetween, classificationOn, instructionalDayCount, nonInstructionalKind, type BsDay } from './bs-days';
 
 describe('bsDaysBetween', () => {
   it('walks past 2083/06/31, which the fixtures package\'s own calendar rejects', () => {
@@ -43,5 +43,38 @@ describe('nonInstructionalKind', () => {
     ['an ordinary school day', day('2083/07/10'), null],
   ])('%s', (_label, on, kind) => {
     expect(nonInstructionalKind(fixture, on)).toBe(kind);
+  });
+});
+
+describe('either side of 2083/07/01, where the two calendars part', () => {
+  const fixture = {
+    metadata: { schoolDays: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri'] },
+    holidaysConsolidated: { blocks: [], singleDayHolidays: [{ bsDate: '2083/07/02' }] },
+    calendar: { kartik: { events: [{ bsDate: '2083/07/03', eventType: 'exam_window' }] } },
+  } as never;
+
+  it.each([
+    ['2083/06/30', '2026-10-16', 'fri', 'regular'],
+    ['2083/06/31', '2026-10-17', 'sat', 'weekend'],
+    ['2083/07/01', '2026-10-18', 'sun', 'regular'],
+    ['2083/07/02', '2026-10-19', 'mon', 'holiday'],
+    ['2083/07/03', '2026-10-20', 'tue', 'exam_day'],
+  ])('%s is %s, a %s: %s', (bsDate, adDate, weekday, classification) => {
+    expect(bsDayOf(bsDate)).toEqual({ bsDate, adDate, weekday });
+    expect(classificationOn(fixture, bsDate)).toBe(classification);
+  });
+
+  it('counts the school days of a range that spans it, exam days included', () => {
+    expect(instructionalDayCount(fixture, '2083/06/30', '2083/07/03')).toBe(3);
+  });
+});
+
+describe('classificationOn', () => {
+  it('agrees with the loader on every pilot day before the calendars part', () => {
+    const fixture = loadPilotFixture('pabson-saraswati-bs-2083');
+    const days = bsDaysBetween(fixture.academicStructure.startBsDate, '2083/06/30');
+    const ours = days.map((d) => [d.bsDate, classificationOn(fixture, d.bsDate)]);
+    expect(ours).toEqual(days.map((d) => [d.bsDate, shiftProfileForDate(fixture, d.bsDate).classification]));
+    expect(new Set(ours.map(([, c]) => c))).toContain('vacation');
   });
 });

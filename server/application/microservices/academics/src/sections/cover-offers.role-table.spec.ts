@@ -50,7 +50,7 @@ function serviceOn(h: ReturnType<typeof createAccessHarness>) {
       }],
     }),
   };
-  const service = new CoverOffersService(table as never, identity as never, { invalidateScope: () => undefined } as never, timetable as never, new AcademicAuditService(table as never));
+  const service = new CoverOffersService(table as never, identity as never, { invalidateScope: () => undefined } as never, timetable as never, new AcademicAuditService(table as never), { send: async () => ({ status: 'disabled' }) } as never);
   return { service, rows };
 }
 

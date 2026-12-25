@@ -139,6 +139,10 @@ export const FinanceErrors = {
   GATEWAY_AMOUNT_MISMATCH: 'GATEWAY_AMOUNT_MISMATCH',
   GATEWAY_CONFIG_INVALID: 'GATEWAY_CONFIG_INVALID',
   GATEWAY_CREDENTIALS_MISSING: 'GATEWAY_CREDENTIALS_MISSING',
+  // #2358 — a counter payment by a method the school switched off.
+  COUNTER_METHOD_DISABLED: 'COUNTER_METHOD_DISABLED',
+  // #2358 — a school payment setting only TenantAdmin, Principal or Accountant changes.
+  FINANCE_SETTINGS_EDITOR_REQUIRED: 'FINANCE_SETTINGS_EDITOR_REQUIRED',
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
@@ -232,6 +236,10 @@ export const FinanceErrors = {
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_EXCEEDS_REFUNDABLE: 'REFUND_REQUEST_EXCEEDS_REFUNDABLE',
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
+  /** #655 — a direct refund is refused while a refund request is open on the payment. */
+  REFUND_REQUEST_OPEN: 'REFUND_REQUEST_OPEN',
+  /** #655 — completing would pay again: a refund after the request was raised names no request. */
+  REFUND_REQUEST_UNTIED_REFUND: 'REFUND_REQUEST_UNTIED_REFUND',
   // #2363 — one bill on a refund request asks more than that bill can still give back.
   REFUND_REQUEST_BILL_EXCEEDS: 'REFUND_REQUEST_BILL_EXCEEDS',
   // #2363 — a refund request names one bill (invoiceId + amount) or several (bills + returnMethod), never a mix.
@@ -326,6 +334,7 @@ export const FinanceErrors = {
   BILLED_TWICE_ROLE_REQUIRED: 'BILLED_TWICE_ROLE_REQUIRED',
   // #2362 — the invoices named are not one fee repeated for one student on live invoices.
   BILLED_TWICE_NOT_A_PAIR: 'BILLED_TWICE_NOT_A_PAIR',
+  BILLED_TWICE_REQUEST_WAITING: 'BILLED_TWICE_REQUEST_WAITING',
 
   // #2357 (finMoneyApprovals) — money that lowers what a family owes or
   // reverses a payment. `params.kind` names the kind.

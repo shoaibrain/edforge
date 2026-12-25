@@ -241,6 +241,10 @@ export const systemInboxItemSchema = z.object({
   body: z.string(),
   /** An in-app path such as `/transport/routes/{id}`. */
   link: z.string().optional(),
+  /** The student the message is about, when it is about one and the reader is linked to them (acadInboxStudent). */
+  studentId: z.string().optional(),
+  /** That student's first name, with `studentId`. */
+  studentFirstName: z.string().optional(),
   deliveredAt: isoDateSchema,
   readAt: isoDateSchema.optional(),
 });
@@ -461,6 +465,25 @@ export const conversationMessagesQuerySchema = z.object({
 });
 export type ConversationMessagesQueryDto = z.infer<typeof conversationMessagesQuerySchema>;
 
+/** #2424 — mute or unmute one conversation for the caller. Setting the value it already has is a no-op. */
+export const muteConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+  muted: z.boolean(),
+});
+export type MuteConversationDto = z.infer<typeof muteConversationSchema>;
+
+/** #2424 — leave a staff-only group conversation. */
+export const leaveConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+});
+export type LeaveConversationDto = z.infer<typeof leaveConversationSchema>;
+
+export const leaveConversationResultSchema = z.object({
+  left: z.literal(true),
+  conversationId: z.string().uuid(),
+});
+export type LeaveConversationResultDto = z.infer<typeof leaveConversationResultSchema>;
+
 export const conversationMemberSchema = z.object({
   party: conversationPartySchema,
   /** A display name captured when the party joined. */
@@ -518,6 +541,8 @@ export const conversationSummarySchema = z.object({
   /** Messages the caller has not read. */
   unread: z.number().int(),
   createdAt: isoDateSchema,
+  /** #2424 — the caller muted this conversation: no push, still counted unread. Absent when not muted. */
+  muted: z.boolean().optional(),
   /** A family conversation with the school office, for office staff (#2371). */
   office: conversationOfficeSchema.optional(),
 });
@@ -538,6 +563,8 @@ export const conversationMessageSchema = z.object({
   /** For a reply sent as the school office: the staff member who wrote it. Shown to staff only, never to families. */
   sentBy: conversationPartySchema.optional(),
   attachments: z.array(messageAttachmentSchema).optional(),
+  /** #2424 — a system line rather than something a person wrote: `left` is "<name> left", sent as the one who left. */
+  event: z.enum(['left']).optional(),
   sentAt: isoDateSchema,
 });
 export type ConversationMessageDto = z.infer<typeof conversationMessageSchema>;

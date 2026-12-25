@@ -77,7 +77,7 @@ describe('BusAlertsService', () => {
     await service.rideRecorded(client, ctx, trip(), KID, 'boarded', '2027-01-05T01:30:00.000Z');
     const [sentCtx, input] = messages.send.mock.calls[0];
     expect(sentCtx).toBe(ctx);
-    expect(input).toMatchObject({ schoolId: SCHOOL, source: 'transport.bus_alert', category: 'transport', dedupeKey: `${TRIP}:${KID}:boarded`, recipients: ['guardian:mum'], title: 'On the bus', body: 'Asha got on Route A at 07:15.', channels: ['in_app'], retentionDays: 90 });
+    expect(input).toMatchObject({ schoolId: SCHOOL, source: 'transport.bus_alert', category: 'transport', dedupeKey: `${TRIP}:${KID}:boarded`, recipients: ['guardian:mum'], title: 'On the bus', body: 'Asha got on Route A at 07:15.', channels: ['in_app'], retentionDays: 90, studentId: KID, studentFirstName: 'Asha' });
     expect(JSON.stringify(input)).not.toMatch(/latitude|28\.9/);
     await service.rideRecorded(client, ctx, trip(), KID, 'dropped', '2027-01-05T01:30:00.000Z');
     expect(messages.send.mock.calls[1][1]).toMatchObject({ dedupeKey: `${TRIP}:${KID}:dropped`, title: 'Off the bus' });
@@ -124,6 +124,7 @@ describe('BusAlertsService', () => {
     expect(input.ExpressionAttributeValues[':stop']).toBe('chowk');
     expect(messages.send).toHaveBeenCalledTimes(1);
     expect(messages.send.mock.calls[0][1]).toMatchObject({ dedupeKey: `${TRIP}:chowk:near`, recipients: ['guardian:mum'], title: 'Bus near your stop', body: 'Route A is close to Bhanu Chowk.' });
+    expect(messages.send.mock.calls[0][1]).not.toHaveProperty('studentId');
 
     const home = build(rows, { riders });
     await home.service.fixKept(home.client, ctx, trip({ direction: 'from_school' }), { latitude: 28.9605, longitude: 80.18, recordedAt: '' });

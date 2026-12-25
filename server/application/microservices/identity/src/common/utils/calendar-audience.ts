@@ -99,7 +99,7 @@ export function isStaffOnlyBlockEventType(childEventType?: string): boolean {
  * Filter a CalendarDate's events for a Parent/Student portal viewer (BE-PERM-0).
  *
  * Rules:
- * - Events with `audience === 'faculty'` are always hidden from families.
+ * - Events with `familiesSee: false` or `audience === 'faculty'` are always hidden from families.
  * - Staff-only event types (`teacher_only`, `in_service`) are hidden unless
  *   explicitly targeted to `'all'`, `'community'`, `'parents'`, or `'students'`.
  * - Events with `audience === 'parents'` require a Parent viewer.
@@ -111,6 +111,9 @@ export function filterCalendarEventsForFamily(
   scope: FamilyViewerScope,
 ): CalendarEvent[] {
   return events.filter((event) => {
+    if (event.familiesSee === false) {
+      return false;
+    }
     const audience = event.audience;
     if (audience === 'faculty') {
       return false;
