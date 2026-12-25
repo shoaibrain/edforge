@@ -10,6 +10,7 @@ import type { FamilyLeaveAgreementDto, FamilyResidentialLeaveDto, FamilyResident
 import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { ResidentialLeaveService } from './residential-leave.service';
@@ -27,6 +28,7 @@ export class ResidentialFamilyService {
     private readonly dataScope: DataScopeService,
     private readonly residential: ResidentialService,
     private readonly leaves: ResidentialLeaveService,
+    private readonly identity: IdentityClientService,
   ) {}
 
   async room(schoolId: string, studentId: string, context: RequestContext): Promise<StudentRoomResponse> {
@@ -61,7 +63,7 @@ export class ResidentialFamilyService {
   }
 
   async ask(schoolId: string, studentId: string, dto: FamilyResidentialLeaveDto, context: RequestContext): Promise<FamilyResidentialPass> {
-    const { client, caller } = await this.family(schoolId, studentId, context);
+    const { client, caller } = await this.familyWrite(schoolId, studentId, context);
     if (Date.parse(dto.expectedReturn) <= Date.now()) {
       throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_PAST', message: 'The return is already past' });
     }
@@ -70,7 +72,7 @@ export class ResidentialFamilyService {
   }
 
   async agree(schoolId: string, studentId: string, leaveId: string, dto: FamilyLeaveAgreementDto, context: RequestContext): Promise<FamilyResidentialPass> {
-    const { client, caller } = await this.family(schoolId, studentId, context);
+    const { client, caller } = await this.familyWrite(schoolId, studentId, context);
     if (caller !== 'guardian') {
       throw new ForbiddenException({ code: 'RESIDENTIAL_GUARDIAN_ONLY', message: 'Only a guardian agrees to a pass' });
     }
@@ -78,8 +80,18 @@ export class ResidentialFamilyService {
   }
 
   async withdraw(schoolId: string, studentId: string, leaveId: string, context: RequestContext): Promise<FamilyResidentialPass> {
-    const { client } = await this.family(schoolId, studentId, context);
-    return pass(await this.leaves.withdrawAsFamily(client, schoolId, studentId, leaveId, context));
+    const { client, caller } = await this.familyWrite(schoolId, studentId, context);
+    return pass(await this.leaves.withdrawAsFamily(client, schoolId, studentId, leaveId, caller, context));
+  }
+
+  /** These routes ask for a read permission, so the guard does not refuse an archived school for them. */
+  private async familyWrite(schoolId: string, studentId: string, context: RequestContext): Promise<{ client: Client; caller: Caller }> {
+    const who = await this.family(schoolId, studentId, context);
+    const result = await this.identity.checkPermission(context.userId, 'students', 'edit', schoolId, context);
+    if (result.reason === 'SCHOOL_ARCHIVED') {
+      throw new ConflictException({ code: 'SCHOOL_ARCHIVED', message: 'This school is archived and read-only. A TenantAdmin can unarchive it.' });
+    }
+    return who;
   }
 
   private async family(schoolId: string, studentId: string, context: RequestContext): Promise<{ client: Client; caller: Caller }> {
