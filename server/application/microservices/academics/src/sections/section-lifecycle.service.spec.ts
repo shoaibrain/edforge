@@ -50,6 +50,13 @@ describe('close a classroom (ACAD-3.B06)', () => {
       .toEqual([['SECTION_STUDENT_DROPPED', 'section_closed'], ['SECTION_STUDENT_DROPPED', 'section_closed']]);
   });
 
+  it('with no last day, closes on the school day', async () => {
+    const { db, enrollment, service } = setup({ [SECTION]: section() });
+    enrollment.today.mockResolvedValue('2026-01-02');
+    await service.close('s1', 'school-1', { reason: 'end_of_year', endRemaining: true }, ctx);
+    expect(db.transactWrite.mock.calls[0][1][0].Update.ExpressionAttributeValues[':endDate']).toBe('2026-01-02');
+  });
+
   it('ends at most 40 students per transaction', async () => {
     const roster = Array.from({ length: 85 }, (_, i) => member(`s${i}`));
     const { db, service } = setup({ [SECTION]: section({ currentEnrollment: 85 }) }, roster);

@@ -502,7 +502,8 @@ export class NoticesService {
         return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
       }, 100);
       for (const e of rows) {
-        const began = (e.beginDate ?? e.enrolledAt)?.slice(0, 10);
+        // With no start date the association began when it was written, so it has begun.
+        const began = e.beginDate?.slice(0, 10);
         if (e.schoolId === schoolId && (!began || began <= today)) reach.sectionIds.add(e.sectionId);
       }
     }

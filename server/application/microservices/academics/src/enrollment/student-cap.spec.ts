@@ -91,3 +91,16 @@ describe('a new enrollment with no date starts on the school\'s day', () => {
     expect(JSON.stringify((svc as any).dynamoDBClient.putItem.mock.calls)).toContain('"entryDate":"2026-12-16"');
   });
 });
+
+describe('an enrollment entered with no date starts on the school\'s day', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('for one student', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const { svc } = build(leaver, {});
+    (svc as any).identityClient.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+    const built = jest.spyOn(svc, 'buildEnrollment');
+    await svc.createEnrollment({ studentId: 's1', schoolId: SCHOOL, academicYearId: YEAR, gradeLevel: '6' } as never, ctx).catch(() => undefined);
+    expect(JSON.stringify(await built.mock.results[0]?.value)).toContain('"entryDate":"2026-12-16"');
+  });
+});

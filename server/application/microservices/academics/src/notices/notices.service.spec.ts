@@ -434,3 +434,13 @@ describe('NoticesService (#1779)', () => {
     });
   });
 });
+
+describe('family reach uses the school\'s day', () => {
+  it('reaches a classroom that starts on the school day, before UTC gets there', async () => {
+    const { service, dynamoDb, peopleTags } = setup({ type: 'student', schoolId: SCHOOL, studentIds: [CHILD] } as never);
+    peopleTags.schoolToday.mockResolvedValue('2999-01-02');
+    dynamoDb.queryGSI.mockResolvedValue({ items: [{ sectionId: 'sec-new', schoolId: SCHOOL, beginDate: '2999-01-02' }] });
+    const reach = await (service as any).familyReach({}, [CHILD], SCHOOL, { tenantId: 't', userId: 'u', jwtToken: 'j' }, new Date().toISOString());
+    expect([...reach.sectionIds]).toEqual(['sec-new']);
+  });
+});
