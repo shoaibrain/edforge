@@ -38,9 +38,10 @@ export const backSafeItem = (tenantId: string, payload: BackSafePayload, now: Da
   newOutboxItem<BackSafePayload>(tenantId, RESIDENTIAL_BACK_SAFE, payload, now, `back-safe:${payload.leaveId}`);
 
 /** Unrestricted guardians; a login with any restricted entry is left out. */
-function family(student: Student, schoolId: string): string[] {
+function family(student: Student): string[] {
   const barred = new Set((student.guardians ?? []).filter((g) => g.contactRestricted).map((g) => `guardian:${g.userId}`));
-  return guardianRecipients(student, schoolId).filter((r) => !barred.has(r));
+  // A boarder may have their main school elsewhere, so no school filter: the bus alerts' rule.
+  return guardianRecipients(student).filter((r) => !barred.has(r));
 }
 
 interface Pass { studentId: string; residenceId: string; status: string; expectedReturn: string; lateNoticeAt?: string; familyLateNoticeAt?: string; lateNoticeTo?: string[]; familyLateNoticeTo?: string[] }
@@ -101,7 +102,7 @@ export class ResidentialLateBackHandler {
     const told = [...(pass.lateNoticeTo ?? []), ...(pass.familyLateNoticeTo ?? [])];
     if (!told.length) return 'skipped';
     const student = await this.student(item.tenantId, pass.studentId);
-    const guardians = student ? family(student, p.schoolId) : [];
+    const guardians = student ? family(student) : [];
     const recipients = [...new Set(told.filter((r) => !r.startsWith('guardian:') || guardians.includes(r)))];
     if (!recipients.length) return 'skipped';
     const name = student?.firstName ?? 'A boarder';
@@ -125,7 +126,7 @@ export class ResidentialLateBackHandler {
     ]);
     const recipients = stage === 'warden'
       ? (residence?.wardenStaffIds ?? []).map((id) => `staff:${id}`)
-      : student ? family(student, schoolId) : [];
+      : student ? family(student) : [];
     return { name: student?.firstName ?? 'A boarder', recipients };
   }
 

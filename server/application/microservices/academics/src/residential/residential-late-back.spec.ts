@@ -149,6 +149,14 @@ describe('not back from a pass', () => {
     expect(t.items()).toHaveLength(2);
   });
 
+  it('reaches the family of a boarder whose own school is another', async () => {
+    const t = await out();
+    const key = `STUDENT#${S1}`;
+    t.ddb.rows.set(key, { ...t.ddb.rows.get(key), currentSchoolId: 'another-school' });
+    await t.run('family', soon(3.5));
+    expect(t.told()[0].recipients).toEqual(['guardian:g1']);
+  });
+
   it('keys each check to its pass, stage and return', () => {
     expect(lateBackItems('t', { schoolId: SCHOOL, leaveId: 'l1', expectedReturn: soon(1) }).map((i) => i.entityKey.includes('late-back:l1:'))).toEqual([true, true]);
   });
