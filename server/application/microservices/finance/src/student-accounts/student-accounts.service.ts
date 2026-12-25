@@ -91,6 +91,8 @@ export interface StudentAccountListOptions {
   familyId?: string;
   onAgreement?: boolean;
   neverPaid?: boolean;
+  /** Every matching account in one answer, for a server read that needs them all; no query parameter sets it. */
+  unpaged?: boolean;
 }
 
 const VIEW_SORTS = new Set<string>(['owed', 'name', 'lastPayment', 'followUp']);
@@ -551,8 +553,8 @@ export class StudentAccountsService {
     if (byFollowUp) sorted.sort((a, b) => (followUps.get(b.account.studentId)?.score ?? 0) - (followUps.get(a.account.studentId)?.score ?? 0));
     const limit = Math.min(VIEW_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.limit ?? VIEW_PAGE_SIZE)) || VIEW_PAGE_SIZE));
     const offset = Math.max(0, parseInt(Buffer.from(options.cursor ?? '', 'base64url').toString(), 10) || 0);
-    const page = sorted.slice(offset, offset + limit);
-    const hasMore = offset + limit < sorted.length;
+    const page = options.unpaged ? sorted : sorted.slice(offset, offset + limit);
+    const hasMore = !options.unpaged && offset + limit < sorted.length;
     const items = page.map((f) => ({
       ...f.account,
       overdueAmount: f.overdue,
