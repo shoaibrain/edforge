@@ -51,13 +51,13 @@ const roleRow = (userId: string, ...roles: string[]) => ({
 });
 
 describe.each(ROUTES)('adding calendar events through the real guards: $name (#2425)', (route) => {
-  it.each(['Principal', 'VicePrincipal', 'Accountant'])('lets %s through', async (role) => {
+  it.each(['Principal', 'VicePrincipal', 'Accountant', 'Teacher', 'Nurse'])('lets %s through', async (role) => {
     const g = guards(roleRow('u', role));
     await expect(g.readOnly.canActivate(context(route, 'u', 'TenantUser'))).resolves.toBe(true);
     await expect(g.permission.canActivate(context(route, 'u', 'TenantUser'))).resolves.toBe(true);
   });
 
-  it.each(['Teacher', 'Staff', 'Counselor', 'Nurse', 'TransportCrew', 'Student', 'Parent'])('refuses %s', async (role) => {
+  it.each(['Staff', 'Counselor', 'TransportCrew', 'Student', 'Parent'])('refuses %s', async (role) => {
     const g = guards(roleRow('u', role));
     await expect(g.permission.canActivate(context(route, 'u', 'TenantUser'))).rejects.toBeInstanceOf(ForbiddenException);
   });
