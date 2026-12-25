@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Academics transport handovers: `notAtStop` and `staysOnBus` scan events, `handedToCollectorId`, `waitedSeconds`, the empty-bus check, and the matching ride and trip fields.
 - Academics transport: `bus` (label, colour, plate) on the student bus view; `vehicle.plate` and `vehicle.busColour` on my-trips; `notRiding` and `otherCollector` declared on my-trips riders. A running trip on my-trips now carries the same stop, delay and help fields as the live read, with `helpPhone`.
 - Academics transport: plan change `kind: 'otherCollector'` with `collectorId`; `otherCollector` on the student bus view, route riders and my-trips riders, and `notRiding` on my-trips riders (#2432).
 - Academics: cover offers take `action: 'release'` (cancel an accepted cover), with optional `version`; the offer answers `released` and `substituteNotified`.
