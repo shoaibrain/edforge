@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Fixed
+- ID cards with a long school name, staff designation or department no longer print one line over another; the photo box gives up the height instead.
+- Grade sheet parent names and invigilation roster columns keep a gap from the next column.
+
 ## [0.15.0] — prepared 2026-12-18 (publish is an owner action)
 
 ### Added
