@@ -38,6 +38,7 @@ import {
   type PdfBranding,
   type PdfLocaleSettings,
 } from '@aibrains/pdf-renderer';
+import { localIsoDate } from '@app/common-utils';
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type {
@@ -77,6 +78,8 @@ export interface RenderReceiptInput {
   templateConfig: ReceiptTemplateConfig;
   /** BCP-47 locale for `formatCurrency`. */
   locale: string;
+  /** The school's IANA zone, for the days printed on the receipt; absent = UTC. */
+  timeZone?: string | null;
   /**
    * Operator-facing school roll number (primary student identifier on the
    * receipt). Sourced from academics via IdentityClient.getStudentInfo —
@@ -264,7 +267,15 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
   // collapse to the allocated sum (a payment receipt reports money
   // received — per-invoice tax/discount detail stays on each invoice).
   const multiAllocated = allocationRows.reduce((s, b) => s + b.amount, 0);
-  const stateNote = input.state ? receiptStateNote(input.state, formatAmount) : undefined;
+  // A date entered by hand is already a day; a recorded instant is read on the school's clock.
+  const schoolDay = (at: string) => (at.includes('T') ? localIsoDate(input.timeZone, new Date(at)) : at);
+  const stateNote = input.state
+    ? receiptStateNote({
+      ...input.state,
+      ...(input.state.voidedAt ? { voidedAt: schoolDay(input.state.voidedAt) } : {}),
+      ...(input.state.refundedAt ? { refundedAt: schoolDay(input.state.refundedAt) } : {}),
+    }, formatAmount)
+    : undefined;
   // #1484 — fee-line discounts given with this payment; not money received.
   const discountsNote = payment.discounts && payment.discounts.length > 0
     ? ['Discounts given with this payment (not money received):',
@@ -277,7 +288,7 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
 
   const data: ReceiptDocumentData = {
     receiptNumber: payment.receiptNumber ?? `RCP-${payment.paymentId.substring(0, 8)}`,
-    paidDate: payment.paidAt ?? payment.createdAt,
+    paidDate: schoolDay(payment.paidAt ?? payment.createdAt),
     invoiceNumber: !isMultiTarget ? invoice.invoiceNumber : receiptInvoiceLabel(multiTargetBreakdown, locale),
     transactionId: payment.gatewayTransactionId ?? payment.paymentId,
     paymentMethod: gatewayDisplayName(payment.gateway),

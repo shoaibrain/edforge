@@ -2373,6 +2373,7 @@ export class PaymentsService {
       .then((result) => ({ result, ms: Date.now() - templateStart }));
 
     const schoolNamePromise = this.currentSchoolName(schoolId, context);
+    const timeZonePromise = Promise.resolve(this.identityClient.getTenantTimezone?.(context)).catch(() => null);
 
     const [invoiceTimed, brandingTimed, templateTimed, currentSchoolName] = await Promise.all([
       invoicePromise,
@@ -2443,6 +2444,7 @@ export class PaymentsService {
       urls: urlsWithOptimizedLogo,
       templateConfig,
       locale: resolvePrimaryLocale(templateConfig.labelLanguages),
+      timeZone: await timeZonePromise,
       studentNumber: student?.studentNumber,
       emisStudentId: student?.emisStudentId,
       ...(sources.kind === 'allocation'

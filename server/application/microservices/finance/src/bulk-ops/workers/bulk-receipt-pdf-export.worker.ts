@@ -291,6 +291,7 @@ export class BulkReceiptPdfExportWorker {
       // Locale resolved from template's labelLanguages (mirror of
       // invoices.service.ts:654). 'ne' first → ne-NP; else en-US.
       const locale = resolvePrimaryLocale(templateConfig.labelLanguages);
+      const timeZone = await Promise.resolve(this.identityClient.getTenantTimezone?.(context)).catch(() => null);
 
       // FB-0.2 — current school name resolved ONCE per job; every rendered
       // receipt prefers it over the invoice's stored at-issuance snapshot.
@@ -484,6 +485,7 @@ export class BulkReceiptPdfExportWorker {
                   urls: brandingWithOptimizedLogo.urls,
                   templateConfig,
                   locale,
+                  timeZone,
                   ...(sources.kind === 'allocation'
                     ? {
                         multiTargetBreakdown: sources.invoiceRows,

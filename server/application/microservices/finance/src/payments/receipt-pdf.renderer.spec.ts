@@ -572,4 +572,22 @@ describe('who the printed receipt names', () => {
     expect(data({ metadata: { payerName: 'Made-up Payer' } }).notes).toContain('Paid by: Made-up Payer');
     expect(data({ metadata: {} }).notes ?? '').not.toContain('Paid by');
   });
+
+  const onDay = (overrides: Partial<PaymentEntity>, timeZone: string, extra: object = {}) =>
+    buildReceiptDocumentData({
+      payment: fixturePayment(overrides), invoice: fixtureInvoice(), branding: null, urls: undefined,
+      templateConfig: pabsonReceiptTemplate(), locale: 'en-US', timeZone, ...extra,
+    });
+
+  it("dates the receipt and its void note on the school's day", () => {
+    // 20:00 UTC on the 20th is already the 21st in Kathmandu.
+    const paidAt = '2026-03-20T20:00:00Z';
+    const voided = onDay({ paidAt }, 'Asia/Kathmandu', { state: { status: 'cancelled', voidedAt: paidAt } });
+    expect(voided.paidDate).toBe('2026-03-21');
+    expect(voided.notes).toContain('Voided on 2026-03-21');
+  });
+
+  it('keeps a back-dated payment on the date that was entered', () => {
+    expect(onDay({ paidAt: '2026-03-20' }, 'America/Chicago').paidDate).toBe('2026-03-20');
+  });
 });
