@@ -1980,14 +1980,16 @@ export class StudentsService {
       client,
       context.tenantId,
       EntityKeyBuilder.student(studentId),
-      'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy',
+      'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
       {
+        ':zero': 0,
+        ':inc': 1,
         ':status': 'inactive',
         ':updatedAt': new Date().toISOString(),
         ':updatedBy': context.userId,
       },
       undefined,
-      { '#status': 'status' }
+      { '#status': 'status', '#version': 'version' }
     );
 
     this.logger.log(`Student deleted (soft): ${studentId}`);
