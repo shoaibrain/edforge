@@ -7,11 +7,30 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Health room: `temperatureC` on a visit.
+- Academics transport: `landmark` on a route stop.
+
+## [0.130.0] — prepared 2026-12-25 (publish is an owner action)
+
+Contracts for backend release 4. No export is removed. Every new feature is behind a switch that is off unless a school has it on.
+
+### Changed
+- `inquiryListResponseSchema` gains list paging (#2584). Page through it rather than reading `items` as the whole list.
+- Transport plan change is now a union of `notRiding` and `otherCollector`. Exhaustive switches on `kind` must handle both.
+- Cover offer actions gain `release`. Exhaustive switches on the action must handle it.
+
+### Added
+- Academics: collectors and never-hand-to (`collectors.schema`, #2431); health room visits and medicine (`health-room.schema`, #2384); counselor watch list (`watch-list.schema`); muting a conversation, leaving a staff group and conversation recipients; guardian form reminders; correcting a class section's start date; `subjectPassed`.
+- Academics transport: stop-reached events, stop times and unaccounted riders (#2436).
+- Finance: counter payment method switches (#2358); one online payment for several bills (#2366); credit note history; section breakdown on the dashboard.
+- Smaller optional fields on attendance, classroom stream, device, incident, notice, people tags, promotion, student, billing agreement, discount rule, fee structure, invoice, money request, refund, calendar date and staff access contracts.
+- Academics transport: `bus` (label, colour, plate) on the student bus view; `vehicle.plate` and `vehicle.busColour` on my-trips; `notRiding` and `otherCollector` declared on my-trips riders. A running trip on my-trips now carries the same stop, delay and help fields as the live read, with `helpPhone`.
 - Academics transport: plan change `kind: 'otherCollector'` with `collectorId`; `otherCollector` on the student bus view, route riders and my-trips riders, and `notRiding` on my-trips riders (#2432).
 - Academics: cover offers take `action: 'release'` (cancel an accepted cover), with optional `version`; the offer answers `released` and `substituteNotified`.
 - Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
 - Identity: optional `familiesSee` on a calendar event (`calendarEventSchema`). `false` hides the event from parents and students; absent reads as before.
 - Academics transport: `crew.busLabel` on the student bus view; `driverFirstName` and `aideFirstName` per trip and `today` on the my-trips response.
+- Academics: optional `studentId` on the day attendance list query (`attendanceListQuerySchema`).
 
 ## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
 

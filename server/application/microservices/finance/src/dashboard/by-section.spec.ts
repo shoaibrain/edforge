@@ -1,3 +1,4 @@
+import { addLate, lateRows, type LateTally } from './by-section';
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 import { DashboardService } from './dashboard.service';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -94,6 +95,22 @@ describe('dashboard bySection (#2365)', () => {
       { gradeLevel: '3', section: 'B', invoiceCount: 1, totalInvoiced: 200, totalCollected: 200, outstanding: 0 },
       { gradeLevel: '3', section: null, invoiceCount: 1, totalInvoiced: 30.2, totalCollected: 0, outstanding: 30.2 },
       { gradeLevel: '4', section: 'A', invoiceCount: 1, totalInvoiced: 10, totalCollected: 0, outstanding: 10 },
+    ]);
+  });
+
+  it('names who is past due in each section, leaving out bills not yet due, paid or still drafts', async () => {
+    const past = '2020-01-01';
+    const { svc } = service([
+      inv({ invoiceId: 'late', studentId: 's1', studentName: 'Ada', amountDue: 40.5, dueDate: past }),
+      inv({ invoiceId: 'not-due', studentId: 's2', studentName: 'Ben', dueDate: '2099-01-01' }),
+      inv({ invoiceId: 'paid', studentId: 's3', studentName: 'Cy', status: 'paid', amountPaid: 100, amountDue: 0, dueDate: past }),
+      inv({ invoiceId: 'draft', studentId: 's4', studentName: 'Di', status: 'draft', dueDate: past }),
+    ], new Map([['s1', 'A'], ['s2', 'A'], ['s3', 'A'], ['s4', 'A']]));
+
+    const res = await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' });
+
+    expect(res.lateBySection).toEqual([
+      { gradeLevel: '3', section: 'A', students: [{ studentId: 's1', studentName: 'Ada', amountDue: 40.5 }] },
     ]);
   });
 
@@ -196,4 +213,18 @@ describe('dashboard bySection (#2365)', () => {
       }
     }
   }, 120_000);
+});
+
+describe('late students per section', () => {
+  it('sums each student once, most owed first', () => {
+    const map: LateTally = new Map();
+    addLate(map, '9', 'A', { studentId: 's1', studentName: 'Ada', paisa: 500 });
+    addLate(map, '9', 'A', { studentId: 's2', studentName: 'Ben', paisa: 900 });
+    addLate(map, '9', 'A', { studentId: 's1', studentName: 'Ada', paisa: 700 });
+
+    expect(lateRows(map)).toEqual([{ gradeLevel: '9', section: 'A', students: [
+      { studentId: 's1', studentName: 'Ada', amountDue: 12 },
+      { studentId: 's2', studentName: 'Ben', amountDue: 9 },
+    ] }]);
+  });
 });

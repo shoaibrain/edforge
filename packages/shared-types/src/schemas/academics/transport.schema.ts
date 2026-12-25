@@ -35,6 +35,8 @@ export const updateVehicleSchema = z.object({
 export const routeStopSchema = z.object({
   stopId: z.string().regex(/^[a-z0-9-]{1,40}$/, 'lower-case letters, digits and dashes'),
   name: z.string().trim().min(1).max(80),
+  /** What a stand-in driver looks for at this stop ("by the cell tower"). */
+  landmark: z.string().trim().min(1).max(120).optional(),
   pickupTime: clock.optional(),
   dropTime: clock.optional(),
   latitude: z.number().min(-90).max(90).optional(),
@@ -555,6 +557,8 @@ export const studentBusViewSchema = z.object({
     /** The bus's own name ("Bus 2"); the stand-in bus's on a stand-in trip. */
     busLabel: z.string().optional(),
   }).nullable().optional(),
+  /** The route's usual bus, also with no trip running; null when the route has none. On a stand-in trip, `crew` names the bus that is running. */
+  bus: z.object({ label: z.string(), busColour: z.string().optional(), plate: z.string().optional() }).nullable().optional(),
   /** #2432, with `acadTransportPlanChanges` on: the family's not-riding notices for today and later. */
   notRiding: z.array(notRidingEntrySchema).optional(),
   otherCollector: z.array(otherCollectorEntrySchema).optional(),
@@ -568,7 +572,7 @@ export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
 export const myTripSchema = z.object({
   routeId: z.string(),
   routeName: z.string(),
-  vehicle: z.object({ vehicleId: z.string(), label: z.string() }).nullable(),
+  vehicle: z.object({ vehicleId: z.string(), label: z.string(), busColour: z.string().optional(), plate: z.string().optional() }).nullable(),
   crewRole: z.enum(['driver', 'aide']),
   /** First names only; absent when the school's staff names cannot be read. */
   driverFirstName: z.string().optional(),
@@ -584,6 +588,9 @@ export const myTripSchema = z.object({
     photoVersion: z.string().optional(),
     pickupStopId: z.string(),
     dropStopId: z.string(),
+    /** #2432, with `acadTransportPlanChanges` on: today's trips the family says the child is not riding, and who else collects them. */
+    notRiding: z.array(notRidingEntrySchema).optional(),
+    otherCollector: z.array(otherCollectorEntrySchema).optional(),
   })),
   trip: tripViewSchema.nullable(),
   /** On the running trip only: when each rider got on and off, tagged with that trip's id and direction. */

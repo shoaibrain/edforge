@@ -205,6 +205,23 @@ export function analyzeSource(source: string, service: string, controllerLabel: 
           }
         }
 
+        // Routes declared on a base class are not read here, so such a controller fails until listed.
+        if (node.heritageClauses?.some((h) => h.token === ts.SyntaxKind.ExtendsKeyword)) {
+          const name = node.name?.text ?? controllerLabel;
+          routes.push({
+            service,
+            controller: controllerLabel,
+            method: 'INHERITED',
+            routePath: name,
+            guards: classGuards,
+            authzDecorators: [],
+            classification: 'authn-only',
+            note: 'controller extends a class; its inherited routes are not checked. Declare the routes on the controller',
+            ownership: false,
+            key: `INHERITED ${name}`,
+          });
+        }
+
         for (const member of node.members) {
           if (!ts.isMethodDeclaration(member)) continue;
           const decs = decoratorsOf(member);
@@ -250,15 +267,16 @@ export function analyzeSource(source: string, service: string, controllerLabel: 
 // File discovery
 // ============================================================
 
-function findControllerFiles(dir: string): string[] {
+/** Every source file: a `@Controller` class counts whatever its file is called. */
+function findSourceFiles(dir: string): string[] {
   const out: string[] = [];
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (['node_modules', 'dist', '__tests__'].includes(entry.name)) continue;
-      out.push(...findControllerFiles(full));
-    } else if (entry.isFile() && entry.name.endsWith('.controller.ts') && !entry.name.endsWith('.spec.ts')) {
+      out.push(...findSourceFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith('.ts') && !/\.(spec|test|d)\.ts$/.test(entry.name)) {
       out.push(full);
     }
   }
@@ -269,7 +287,7 @@ function analyzeAll(): RouteCoverage[] {
   const routes: RouteCoverage[] = [];
   for (const dir of SERVICE_DIRS) {
     const service = path.basename(path.dirname(dir));
-    for (const file of findControllerFiles(dir)) {
+    for (const file of findSourceFiles(dir)) {
       const source = fs.readFileSync(file, 'utf8');
       routes.push(...analyzeSource(source, service, path.basename(file)));
     }
@@ -284,6 +302,17 @@ function readKeys(file: string): string[] {
     .split('\n')
     .map((l) => l.replace(/#.*$/, '').trim())
     .filter((l) => l.length > 0);
+}
+
+/**
+ * The lists excuse a route by "METHOD /path", so a second handler on a listed
+ * path would be excused with the first. Returns the keys that need splitting.
+ */
+export function sharedReviewKeys(routes: RouteCoverage[]): string[] {
+  const count = new Map<string, number>();
+  for (const r of routes) count.set(r.key, (count.get(r.key) ?? 0) + 1);
+  const review = routes.filter((r) => r.classification === 'authn-only' || r.classification === 'public');
+  return [...new Set(review.map((r) => r.key).filter((k) => count.get(k)! > 1))];
 }
 
 /** Union of intentional allowlist + the known-baseline (pending authz triage). */
@@ -614,6 +643,17 @@ function selfTest(): number {
     ['role outcome: family tier gives Parent own, Staff deny', financeRoleOutcome('family', view, 'Parent', grants, match) === 'own' && financeRoleOutcome('family', view, 'Staff', grants, match) === 'deny'],
     ['role outcome: permission tier follows the grant', financeRoleOutcome('permission', view, 'Staff', grants, match) === 'allow' && financeRoleOutcome('permission', view, 'Teacher', grants, match) === 'deny'],
   );
+  const inherited = analyzeSource(
+    `@Controller('demo') export class ChildController extends Base {}`, 'demo', 'child.ts');
+  const twice = analyzeSource(
+    `@Controller('demo') @UseGuards(JwtAuthGuard) export class TwiceController {
+       @Get() open() {}
+       @Get() @UseGuards(PermissionGuard) @RequirePermission({ resource: 'students', action: 'view' }) closed() {}
+     }`, 'demo', 'twice.ts');
+  checks.push(
+    ['a controller that extends a class is flagged', inherited.some((r) => r.key === 'INHERITED ChildController')],
+    ['a listed path with a second handler is flagged', sharedReviewKeys(twice).join() === 'GET /demo'],
+  );
   let ok = true;
   for (const [name, pass] of checks) {
     console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}`);
@@ -672,9 +712,12 @@ function main(): number {
       `authn-only ${counts['authn-only'] ?? 0}, public ${counts.public ?? 0}`,
   );
 
+  const shared = sharedReviewKeys(routes);
+  for (const key of shared) console.error(`✗ two handlers share ${key}, so one list entry would excuse both`);
+
   if (unallowlisted.length === 0) {
     console.log(`✓ Every authn-only/public route is allowlisted (${allowlist.size} entries).`);
-    return matrixProblems.length === 0 ? 0 : 1;
+    return matrixProblems.length === 0 && shared.length === 0 ? 0 : 1;
   }
 
   console.error(`\n✗ ${unallowlisted.length} route(s) lack resource authorization and are NOT allowlisted:\n`);

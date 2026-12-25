@@ -65,6 +65,8 @@ import type {
   InvoiceAdjustment,
   InitiatePaymentRequest,
   InitiatePaymentResponse,
+  InitiateMultiPaymentRequest,
+  InitiateMultiPaymentResponse,
   VerifyPaymentResponse,
 } from '@aibrains/shared-types';
 import {
@@ -77,6 +79,7 @@ import {
 import { paidPerInvoice, refundWouldStrandMoney, refundedFromInvoice } from './payment-shape';
 import { resolvePaymentTargets, targetSummary, type PaymentTargetLoaders } from './payment-targets';
 import { addOpeningSettlement } from './opening-settlement';
+import { assertSplitStillFits, planMultiBillSplit, type SplitApplication } from './multi-bill-split';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
@@ -1405,17 +1408,24 @@ export class PaymentsService {
   async resolveSessionContext(
     sessionId: string,
     context: RequestContext,
-  ): Promise<{ schoolId: string; studentId: string }> {
+  ): Promise<{ schoolId: string; studentId: string; studentIds?: string[] }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const sessionMapping = await this.dynamoDBClient.getItem<{
       paymentId: string;
       schoolId: string;
       invoiceId: string;
       studentId?: string;
+      studentIds?: string[];
     }>(client, context.tenantId, EntityKeyBuilder.paymentSession(sessionId));
 
     if (!sessionMapping) {
       throw new NotFoundException(`Payment session ${sessionId} not found`);
+    }
+
+    // #2366 — a several-bill session names every student its bills belong to;
+    // the caller must own all of them.
+    if (sessionMapping.studentIds && sessionMapping.studentIds.length > 0) {
+      return { schoolId: sessionMapping.schoolId, studentId: sessionMapping.studentIds[0], studentIds: sessionMapping.studentIds };
     }
 
     // studentId is stored on session entity for new sessions.
@@ -2349,7 +2359,8 @@ export class PaymentsService {
       schoolNamePromise,
     ]);
     const sources = invoiceTimed.result;
-    const invoice = sources.invoice;
+    const invoice = sources.invoice
+      && ((await this.invoicesService.inCurrentYearNames?.(schoolId, [sources.invoice], context))?.[0] ?? sources.invoice);
     const brandingResult = brandingTimed.result;
     const templateResponse = templateTimed.result;
     const tAfterFanout1 = Date.now();
@@ -2619,6 +2630,141 @@ export class PaymentsService {
   }
 
   /**
+   * #2366 — start one gateway payment for several bills. Every bill is read
+   * now and must be open, at this school, in one currency and owe at least
+   * its chosen amount; the chosen amounts sum to the payment to the paisa.
+   * Writes one pending payment carrying the split as `applications` (nothing
+   * is applied until the gateway confirms) and its session row. Retries are
+   * replayed by the route's Idempotency-Key; ownership of every bill's
+   * student is checked by the controller.
+   */
+  async initiateMultiPayment(
+    schoolId: string,
+    dto: InitiateMultiPaymentRequest,
+    context: RequestContext,
+  ): Promise<InitiateMultiPaymentResponse> {
+    this.assertGatewayAvailable(dto.gateway);
+    const gatewayConfig = await this.gatewayConfigService.getEntity(schoolId, dto.gateway, context);
+    if (!gatewayConfig.isEnabled) {
+      throw new BadRequestException({ code: FinanceErrors.GATEWAY_NOT_ENABLED, message: `Gateway '${dto.gateway}' is not enabled for this school` });
+    }
+
+    const invoices = await Promise.all(
+      dto.applications.map((a) => this.invoicesService.getEntity(schoolId, a.invoiceId, context)),
+    );
+    const applications = planMultiBillSplit(dto.amount, invoices, dto.applications);
+
+    const currencies = [...new Set(invoices.map((inv) => inv.currency))];
+    if (currencies.length > 1) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_CURRENCY_MISMATCH,
+        message: `The bills carry mixed currencies (${currencies.join(', ')}); a payment settles one currency.`,
+        params: { currencies },
+      });
+    }
+    if (dto.currency && dto.currency !== currencies[0]) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_CURRENCY_MISMATCH,
+        message: `Payment currency (${dto.currency}) does not match invoice currency (${currencies[0]})`,
+        params: { paymentCurrency: dto.currency, invoiceCurrency: currencies[0] },
+      });
+    }
+
+    const byId = new Map(invoices.map((inv) => [inv.invoiceId, inv]));
+    const studentIds = [...new Set(applications.map((a) => byId.get(a.invoiceId)!.studentId))];
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sessionId = uuid();
+    const paymentEntity = createPaymentEntity(
+      context.tenantId,
+      schoolId,
+      {
+        invoiceId: null,
+        studentAccountId: null,
+        studentId: null,
+        amount: dto.amount,
+        currency: currencies[0],
+        gateway: dto.gateway,
+        gatewaySessionId: sessionId,
+        paidBy: context.userId,
+        applications,
+      },
+      context.userId,
+    );
+    paymentEntity.metadata = { returnUrl: dto.returnUrl, cancelUrl: dto.cancelUrl };
+
+    const now = new Date().toISOString();
+    const tableName = this.dynamoDBClient.getTableName();
+    await this.dynamoDBClient.transactWrite(client, [
+      { Put: { TableName: tableName, Item: paymentEntity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      {
+        Put: {
+          TableName: tableName,
+          Item: {
+            tenantId: context.tenantId,
+            entityKey: EntityKeyBuilder.paymentSession(sessionId),
+            entityType: 'PAYMENT_SESSION',
+            paymentId: paymentEntity.paymentId,
+            schoolId,
+            invoiceIds: applications.map((a) => a.invoiceId),
+            studentIds,
+            ttl: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+            createdAt: now,
+            createdBy: context.userId,
+            updatedAt: now,
+            updatedBy: context.userId,
+            version: 1,
+          },
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      },
+    ]);
+
+    this.logger.log({
+      action: 'payment.initiated',
+      schoolId,
+      multiBill: true,
+      paymentId: paymentEntity.paymentId,
+      gateway: dto.gateway,
+      amount: dto.amount,
+      applications: applications.map((a) => ({ invoiceId: a.invoiceId, amount: a.amount })),
+      sessionId,
+    });
+
+    const adapter = this.gatewayRegistry.getAdapter(dto.gateway);
+    const adapterResult = await adapter.initiatePayment(
+      {
+        transactionId: sessionId,
+        amount: dto.amount,
+        taxAmount: 0,
+        successUrl: dto.returnUrl,
+        failureUrl: dto.cancelUrl,
+        productName: `Payment for ${applications.length} invoices`,
+      },
+      gatewayConfig,
+    );
+    if (adapterResult.gatewaySessionId && adapterResult.gatewaySessionId !== sessionId) {
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        paymentEntity.entityKey,
+        'SET metadata.gatewayPidx = :pidx',
+        { ':pidx': adapterResult.gatewaySessionId },
+      );
+    }
+
+    return {
+      paymentSessionId: sessionId,
+      redirectUrl: adapterResult.redirectUrl,
+      expiresAt: adapterResult.expiresAt || new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      method: adapterResult.method,
+      ...(adapterResult.formData ? { formData: adapterResult.formData } : {}),
+      paymentId: paymentEntity.paymentId,
+      amount: dto.amount,
+      applications,
+    };
+  }
+
+  /**
    * Verify a payment after gateway callback redirect.
    * Calls the gateway adapter to verify, then marks completed or failed.
    */
@@ -2660,16 +2806,9 @@ export class PaymentsService {
         existingStatus: payment.status,
       });
       const paymentDto = paymentEntityToDto(payment);
-      const invoice = await this.invoicesService.get(payment.schoolId, payment.invoiceId, context);
       return {
         payment: paymentDto,
-        invoice: {
-          id: invoice.id,
-          invoiceNumber: invoice.invoiceNumber,
-          status: invoice.status,
-          amountDue: invoice.amountDue,
-          grandTotal: invoice.grandTotal,
-        },
+        ...(await this.verifyInvoiceSummaries(payment, context)),
         receipt: payment.status === 'completed'
           ? await this.getReceipt(payment.schoolId, payment.paymentId, context)
           : null,
@@ -2706,16 +2845,9 @@ export class PaymentsService {
     } else if (verifyResult.status === 'pending') {
       // Still pending at gateway — return current state without updating
       const paymentDto = paymentEntityToDto(payment);
-      const invoice = await this.invoicesService.get(payment.schoolId, payment.invoiceId, context);
       return {
         payment: paymentDto,
-        invoice: {
-          id: invoice.id,
-          invoiceNumber: invoice.invoiceNumber,
-          status: invoice.status,
-          amountDue: invoice.amountDue,
-          grandTotal: invoice.grandTotal,
-        },
+        ...(await this.verifyInvoiceSummaries(payment, context)),
         receipt: null,
         status: 'failed', // report as failed for now; frontend can retry
       };
@@ -2741,6 +2873,9 @@ export class PaymentsService {
     gatewayTransactionId: string | undefined,
     context: RequestContext,
   ): Promise<VerifyPaymentResponse> {
+    if (!payment.invoiceId && payment.gatewaySessionId && (payment.applications?.length ?? 0) > 1) {
+      return this.completeMultiPayment(payment, gatewayTransactionId, context);
+    }
     // EPIC-FB FB-4.4 — gateway payments are single-invoice by construction
     // (initiatePayment always stamps invoiceId + studentId; multi-target
     // exists only on the manual path, which never lands here as 'pending').
@@ -2932,6 +3067,196 @@ export class PaymentsService {
   }
 
   /**
+   * #2366 — the gateway confirmed a several-bill payment. Every bill takes
+   * exactly its share of `applications`; the payment, each bill, each
+   * student's ledger lines and account, and an audit row per student commit
+   * in one transaction. A bill that now owes less than its share (paid or
+   * changed meanwhile) refuses the whole completion with 409 and writes
+   * nothing: the payment stays pending for finance staff, as a single-bill
+   * payment does when its bill is no longer open. A concurrent completion
+   * (callback retry) loses the version check and answers the stored result.
+   */
+  private async completeMultiPayment(
+    payment: PaymentEntity,
+    gatewayTransactionId: string | undefined,
+    context: RequestContext,
+  ): Promise<VerifyPaymentResponse> {
+    const schoolId = payment.schoolId;
+    const applications = (payment.applications ?? []).filter(
+      (a): a is SplitApplication => a.targetType === 'invoice',
+    );
+    if (applications.length !== (payment.applications ?? []).length || cmpMoney(sumMoney(applications, (a) => a.amount), payment.amount) !== 0) {
+      throw new ConflictException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message: `Payment ${payment.paymentId} does not split into invoices that sum to its amount.`,
+      });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    const invoices = await Promise.all(applications.map((a) => this.invoicesService.getEntity(schoolId, a.invoiceId, context)));
+    try {
+      assertSplitStillFits(applications, invoices);
+    } catch (err) {
+      this.logger.warn({
+        action: 'payment.multi_complete_refused_bill_changed',
+        schoolId,
+        paymentId: payment.paymentId,
+        gateway: payment.gateway,
+        amount: payment.amount,
+      });
+      throw err;
+    }
+    const invoiceById = new Map(invoices.map((inv) => [inv.invoiceId, inv]));
+    const orderedStudentIds = [...new Set(applications.map((a) => invoiceById.get(a.invoiceId)!.studentId))];
+    const accounts = await Promise.all(
+      orderedStudentIds.map((studentId) =>
+        this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, EntityKeyBuilder.billingAccount(schoolId, studentId)),
+      ),
+    );
+    for (const [i, studentId] of orderedStudentIds.entries()) {
+      if (!accounts[i]) {
+        throw new NotFoundException({
+          code: FinanceErrors.ACCOUNT_NOT_FOUND,
+          message: `Billing account for student ${studentId} at school ${schoolId} not found`,
+        });
+      }
+    }
+
+    const now = new Date().toISOString();
+    const receiptNumber = await this.sequenceService.nextReceiptNumber(client, context.tenantId, schoolId);
+    const tableName = this.dynamoDBClient.getTableName();
+    let paymentUpdateExpr =
+      'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk';
+    const paymentExprValues: Record<string, unknown> = {
+      ':newStatus': 'completed',
+      ':pending': 'pending',
+      ':now': now,
+      ':receipt': receiptNumber,
+      ':gsi3pk': GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId),
+      ':gsi3sk': GSIKeyBuilder.receiptNumber(receiptNumber),
+      ':one': 1,
+      ':currentVersion': payment.version,
+      ':newGsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `completed#${now}`),
+    };
+    if (gatewayTransactionId) {
+      paymentUpdateExpr += ', gatewayTransactionId = :gtxId';
+      paymentExprValues[':gtxId'] = gatewayTransactionId;
+    }
+    const transactItems: Parameters<DynamoDBClientService['transactWrite']>[1] = [
+      {
+        Update: {
+          TableName: tableName,
+          Key: { tenantId: payment.tenantId, entityKey: payment.entityKey },
+          UpdateExpression: paymentUpdateExpr,
+          ExpressionAttributeValues: paymentExprValues,
+          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          ConditionExpression: '#v = :currentVersion AND #status = :pending',
+        },
+      },
+    ];
+    for (const app of applications) {
+      transactItems.push(this.invoicesService.buildApplyPaymentTransactItem(invoiceById.get(app.invoiceId)!, app.amount, context).item);
+    }
+    const ledgerEntryIds: string[] = [];
+    for (const [i, studentId] of orderedStudentIds.entries()) {
+      const composite = await this.studentAccountsService.buildCompositeLedgerTransactItems(
+        accounts[i]!,
+        applications
+          .filter((a) => invoiceById.get(a.invoiceId)!.studentId === studentId)
+          .map((a) => ({
+            entryType: 'payment' as const,
+            referenceId: payment.paymentId,
+            description: `Payment ${receiptNumber} via ${gatewayDisplayName(payment.gateway)} · invoice ${invoiceById.get(a.invoiceId)!.invoiceNumber}`,
+            debit: 0,
+            credit: a.amount,
+          })),
+        context,
+      );
+      transactItems.push(...composite.items);
+      ledgerEntryIds.push(...composite.ledgerEntries.map((le) => le.entryId));
+    }
+    for (const studentId of orderedStudentIds) {
+      const own = applications.filter((a) => invoiceById.get(a.invoiceId)!.studentId === studentId);
+      transactItems.push(buildAuditPut(tableName, context.tenantId, {
+        action: 'payment.completed',
+        subjectType: 'PAYMENT',
+        subjectId: payment.paymentId,
+        schoolId,
+        studentId,
+        amount: sumMoney(own, (a) => a.amount),
+        refs: { invoiceIds: own.map((a) => a.invoiceId), receiptNumber, gatewayTransactionId },
+        before: { status: payment.status },
+        after: { status: 'completed', gateway: payment.gateway, paymentAmount: payment.amount },
+      }, context));
+    }
+    this.assertTransactItemLimit(transactItems.length, 'This payment');
+
+    try {
+      await this.dynamoDBClient.transactWrite(client, transactItems);
+    } catch (err: any) {
+      if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
+      const current = await this.dynamoDBClient.getItem<PaymentEntity>(client, context.tenantId, payment.entityKey);
+      if (current && current.status !== 'pending') {
+        return {
+          payment: paymentEntityToDto(current),
+          ...(await this.verifyInvoiceSummaries(current, context)),
+          receipt: current.status === 'completed' ? await this.getReceipt(schoolId, current.paymentId, context) : null,
+          status: current.status as 'completed' | 'failed' | 'cancelled',
+        };
+      }
+      const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+      this.logger.warn({
+        action: 'payment.multi_complete_transaction_cancelled',
+        schoolId,
+        paymentId: payment.paymentId,
+        detail: reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', '),
+      });
+      throw new ConflictException({
+        code: FinanceErrors.CONCURRENT_UPDATE,
+        message: 'Payment completion rolled back due to concurrent modification. Please retry.',
+      });
+    }
+
+    this.logger.log({
+      action: 'payment.completed',
+      multiBill: true,
+      paymentId: payment.paymentId,
+      schoolId,
+      amount: payment.amount,
+      gateway: payment.gateway,
+      receiptNumber,
+      gatewayTransactionId,
+      applications: applications.map((a) => ({ invoiceId: a.invoiceId, amount: a.amount })),
+      ledgerEntryIds,
+    });
+    this.eventsService.publishPaymentCompleted(
+      context.tenantId,
+      schoolId,
+      payment.paymentId,
+      null,
+      payment.amount,
+      payment.gateway,
+    ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
+
+    const completed: PaymentEntity = {
+      ...payment,
+      status: 'completed',
+      paidAt: now,
+      receiptNumber,
+      version: payment.version + 1,
+      ...(gatewayTransactionId ? { gatewayTransactionId } : {}),
+      gsi1sk: GSIKeyBuilder.entitySort('PAYMENT', `completed#${now}`),
+      updatedAt: now,
+    };
+    return {
+      payment: paymentEntityToDto(completed),
+      ...(await this.verifyInvoiceSummaries(completed, context)),
+      receipt: await this.getReceipt(schoolId, payment.paymentId, context),
+      status: 'completed',
+    };
+  }
+
+  /**
    * Mark a pending payment as failed.
    */
   private async failPayment(
@@ -2959,20 +3284,42 @@ export class PaymentsService {
     );
 
     const paymentDto = paymentEntityToDto({ ...payment, status: 'failed' });
-    const invoice = await this.invoicesService.get(payment.schoolId, payment.invoiceId, context);
 
     return {
       payment: paymentDto,
-      invoice: {
-        id: invoice.id,
-        invoiceNumber: invoice.invoiceNumber,
-        status: invoice.status,
-        amountDue: invoice.amountDue,
-        grandTotal: invoice.grandTotal,
-      },
+      ...(await this.verifyInvoiceSummaries(payment, context)),
       receipt: null,
       status: 'failed',
     };
+  }
+
+  /**
+   * The bill figures a verify answer carries. A several-bill payment (#2366)
+   * answers one entry per bill in `applications` order, `invoice` being the
+   * first; a single-bill payment answers `invoice` alone, as before.
+   */
+  private async verifyInvoiceSummaries(
+    payment: PaymentEntity,
+    context: RequestContext,
+  ): Promise<Pick<VerifyPaymentResponse, 'invoice' | 'invoices'>> {
+    const summary = (invoice: { id: string; invoiceNumber: string; status: string; amountDue: number; grandTotal: number }) => ({
+      id: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      status: invoice.status,
+      amountDue: invoice.amountDue,
+      grandTotal: invoice.grandTotal,
+    });
+    if (payment.invoiceId) {
+      return { invoice: summary(await this.invoicesService.get(payment.schoolId, payment.invoiceId, context)) };
+    }
+    const invoiceIds = (payment.applications ?? [])
+      .filter((a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice')
+      .map((a) => a.invoiceId);
+    if (invoiceIds.length === 0) {
+      throw new NotFoundException(`Payment ${payment.paymentId} names no invoice`);
+    }
+    const invoices = (await Promise.all(invoiceIds.map((id) => this.invoicesService.get(payment.schoolId, id, context)))).map(summary);
+    return { invoice: invoices[0], invoices };
   }
 
   async voidPayment(

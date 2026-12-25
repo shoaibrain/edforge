@@ -78,7 +78,7 @@ function setup() {
   return { service, store, audit, actions, systemMessages };
 }
 
-const log = { why: 'injury' as const, whyNote: NOTE, done: ['cleaned_bandaged' as const], then: 'back_to_class' as const };
+const log = { why: 'injury' as const, whyNote: NOTE, temperatureC: 38.4, done: ['cleaned_bandaged' as const], then: 'back_to_class' as const };
 const arrive = { schoolId: SCHOOL, studentId: ASHA };
 const code = (c: string) => ({ response: { code: c } });
 
@@ -122,7 +122,7 @@ describe('HealthRoomService (#2384)', () => {
   it.each(['Nurse'])('%s writes a visit and reads all of it', async (role) => {
     const { service, actions } = setup();
     const made = await service.create({ ...arrive, ...log }, ctx(role));
-    expect(made).toMatchObject({ studentName: 'Asha Rivera', status: 'back_in_class', why: 'injury', whyNote: NOTE, done: ['cleaned_bandaged'], recordedBy: { name: 'Grace Holloway' } });
+    expect(made).toMatchObject({ studentName: 'Asha Rivera', status: 'back_in_class', why: 'injury', whyNote: NOTE, temperatureC: 38.4, done: ['cleaned_bandaged'], recordedBy: { name: 'Grace Holloway' } });
     const day = await service.day({ schoolId: SCHOOL }, ctx(role));
     expect(day).toMatchObject({ view: 'full', totalToday: 1, open: [] });
     expect(day.earlier[0]).toMatchObject({ visitId: made.visitId, why: 'injury', whyNote: NOTE });

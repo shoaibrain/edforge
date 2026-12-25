@@ -17,6 +17,10 @@ import { SystemMessagesService } from './system/system-messages.service';
 import { SystemInboxService } from './system/system-inbox.service';
 import { SystemInboxController } from './system/system-inbox.controller';
 import { SystemMessagesFlagGuard } from './system/system-messages-flag.guard';
+import { BillingMessagesController } from './billing-messages/billing-messages.controller';
+import { BillingMessagesService } from './billing-messages/billing-messages.service';
+import { FinanceBillingMessageReader } from './billing-messages/finance-billing-message-reader';
+import { BillingMessagesFlagGuard } from './billing-messages/billing-messages-flag.guard';
 import { MessagePrefsService } from './prefs/message-prefs.service';
 import { MessagePrefsController } from './prefs/message-prefs.controller';
 import { MessagePrefsFlagGuard } from './prefs/message-prefs-flag.guard';
@@ -39,8 +43,8 @@ import { FinanceFeeReminderReader } from './fee-reminders/finance-fee-reminder-r
 /** ACAD-S9 (#1251) — messaging. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [MessagesController, GuardianMessagesController, SystemInboxController, MessagePrefsController, ConversationsController, WhatsappQueueController, TestSinkController, FeeRemindersController],
-  providers: [TenantMetadataReaderService, WhatsappQueueService, WhatsappQueueFlagGuard, { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() }, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard, FeeReminderDeliveryService, FeeRemindersFlagGuard, FinanceFeeReminderReader],
+  controllers: [MessagesController, GuardianMessagesController, SystemInboxController, MessagePrefsController, ConversationsController, WhatsappQueueController, TestSinkController, FeeRemindersController, BillingMessagesController],
+  providers: [TenantMetadataReaderService, WhatsappQueueService, WhatsappQueueFlagGuard, { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() }, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard, FeeReminderDeliveryService, FeeRemindersFlagGuard, FinanceFeeReminderReader, BillingMessagesService, FinanceBillingMessageReader, BillingMessagesFlagGuard],
   // #1798 — other modules (Today nudges, bus alerts) send through it.
   exports: [SystemMessagesService],
 })

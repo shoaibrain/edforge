@@ -73,5 +73,7 @@ export const studentLeaveListSchema = z.object({
   items: z.array(studentLeaveResponseSchema),
   /** True when the queue read stopped at its page cap; narrow the dates. */
   partial: z.boolean().optional(),
+  /** On the per-student list, to a guardian only; absent when the school has it off or no one teacher is the homeroom teacher. */
+  homeroomTeacherName: z.string().optional(),
 });
 export type StudentLeaveListDto = z.infer<typeof studentLeaveListSchema>;

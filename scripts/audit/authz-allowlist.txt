@@ -226,6 +226,20 @@ GET /academics/school-documents/expiring       # catalog read in the service; fi
 GET /messages/system/inbox
 POST /messages/system/read
 
+# ── Invoice and receipt messages (#2360): finance sends and reads them here ────
+# BillingMessagesService resolves the caller's role at the school (body or
+# query) through DataScopeService: the send allows TenantAdmin, Principal and
+# Accountant only (a message about money is a money job: the vice principal
+# gets 403, RULES 9); the delivery read allows finance staff (those three and
+# VicePrincipal; 403 otherwise). The send carries ids
+# only (unknown fields 400); the number, amount and date are read from
+# finance's recorded send under the caller's token (404 when finance has none
+# waiting), and the student must belong to that school (404). The
+# delivery read answers only finance sends of that school. Flag
+# acadBillingMessages hides both (404).
+POST /messages/billing-documents
+GET /messages/billing-documents/delivery
+
 # ── Fee reminder delivery (#2359): finance asks for a recorded reminder by id ──
 # FeeReminderDeliveryService resolves the caller's role at the body's school
 # through DataScopeService and allows TenantAdmin, Principal and Accountant
@@ -302,3 +316,9 @@ POST /messages/conversations/:conversationId/close
 GET /schools/:schoolId/access-choices
 # Staff sign-in (#who-can-do-what): TenantAdmin or a principal (SignInGiverGuard); which person a principal may give one to is the school's answer, checked in StaffAccountService.
 POST /staff/:staffId/account
+
+
+# #2366 several-bill online payment: any guardian may pay, whatever their role, so no permission is
+# asked for at the guard. FamilyPayerGuard refuses a student who is not a parent and an archived
+# school; the handler admits only bills of the caller's own guardian-linked children (TenantAdmin excepted).
+POST /finance/schools/:schoolId/payments/initiate-multi

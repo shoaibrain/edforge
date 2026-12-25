@@ -51,6 +51,7 @@ export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOp
     schoolId: entity.schoolId,
     schoolName: options?.currentSchoolName || entity.schoolName,
     academicYear: entity.academicYear,
+    academicYearId: entity.academicYearId,
     billingPeriod: entity.billingPeriod,
     lineItems: (entity.lineItems ?? []).map(li => ({
       id: li.id,
