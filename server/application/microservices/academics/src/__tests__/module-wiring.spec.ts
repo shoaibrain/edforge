@@ -105,10 +105,13 @@ import { CardCheckService } from '../issued-documents/card-check.service';
 import { ExamProgressService } from '../exams/exam-progress.service';
 import { StaffIdCardsService } from '../issued-documents/staff-id-cards.service';
 import { StudentLeaveModule } from '../student-leave/student-leave.module';
+import { CollectorsModule } from '../collectors/collectors.module';
+import { CollectorsService } from '../collectors/collectors.service';
+import { ResidentialWardensService } from '../residential/residential-wardens.service';
+import { CollectorsController, GateCollectorsController } from '../collectors/collectors.controller';
 import { IncidentsModule } from '../incidents/incidents.module';
 import { IncidentsService } from '../incidents/incidents.service';
 import { HealthRoomModule } from '../health-room/health-room.module';
-import { ResidentialWardensService } from '../residential/residential-wardens.service';
 import { RESIDENCE_WARDEN_AUTHORITY } from '../common/decorators/residence-warden-access.decorator';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
@@ -315,6 +318,9 @@ const consumerModules = [
   // #1778 — student leave requests; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: StudentLeaveModule, name: 'StudentLeaveModule' },
+  // #2431 — collectors and never-hand-to; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: CollectorsModule, name: 'CollectorsModule' },
   // #2419 — incidents; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: IncidentsModule, name: 'IncidentsModule' },
@@ -458,6 +464,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'RecordDocumentsModule' &&
         m.name !== 'IssuedDocumentsModule' &&
         m.name !== 'StudentLeaveModule' &&
+        m.name !== 'CollectorsModule' &&
         m.name !== 'IncidentsModule' &&
         m.name !== 'HealthRoomModule' &&
         m.name !== 'ResidentialModule' &&
@@ -1064,6 +1071,17 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
         else expect(providers).toContain(dep);
       }
+    });
+
+    it('CollectorsModule provides every dependency of the collectors service, its photo storage and both controllers (#2431)', () => {
+      const providers = getModuleProviders(CollectorsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', CollectorsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, ResidentialWardensService, AcademicAuditService, DocumentObjectStorage]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
+      expect(Reflect.getMetadata('controllers', CollectorsModule)).toEqual([CollectorsController, GateCollectorsController]);
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {
