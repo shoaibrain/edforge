@@ -1050,6 +1050,18 @@ export function periodClaimPeriod(billingPeriodKey: string, enrollmentInvoice: b
   return year ? `${billingPeriodKey}@${year}` : billingPeriodKey;
 }
 
+/**
+ * The period part of a yearly fee's claim: an annual or one-time fee is billed
+ * once a year, whatever the bill's period. Upper case, so that no normalised
+ * period label can equal it.
+ */
+export function yearlyClaimPeriod(fee: { academicYearId?: string }, academicYear?: string): string | undefined {
+  const year = fee.academicYearId ?? (academicYear ? normaliseBillingPeriod(academicYear) : '');
+  return year ? `YEARLY@${year}` : undefined;
+}
+
+const isYearly = (fee: { frequency?: string }) => fee.frequency === 'annual' || fee.frequency === 'one_time';
+
 /** What an overridden draft issue writes in its issuing transaction (FIN-AG.6/AG.12). */
 interface DraftIssueBypass {
   /** The `overridden` agreement audit row and the queryable bypass row. */
@@ -2112,6 +2124,8 @@ export class InvoicesService {
       context: RequestContext;
       /** The billed fees' families; a claim is per family, not per id. */
       families?: FeeFamilies;
+      /** The fees billed, to claim each annual or one-time one for its year. */
+      feeStructures?: ReadonlyArray<{ feeStructureId: string; frequency?: string; academicYearId?: string }>;
     },
   ): Promise<void> {
     const { agreementPlan, bypassMarker, context } = write;
@@ -2147,6 +2161,19 @@ export class InvoicesService {
         );
         if (!claimed.has(key)) claimed.set(key, feeStructureId);
       }
+    }
+    // A yearly fee is claimed for the year too: two requests under different
+    // periods, or none, would otherwise each pass the read-then-write guard.
+    // Not the fees an agreement replaces: it prices one over several bills.
+    const yearly = new Map((write.feeStructures ?? []).filter(isYearly).map(fee => [fee.feeStructureId, fee]));
+    for (const li of entity.lineItems ?? []) {
+      const fee = li.isCustom || li.agreementId ? undefined : yearly.get(li.feeStructureId);
+      const period = fee && yearlyClaimPeriod(fee, entity.academicYear);
+      if (!period) continue;
+      const key = EntityKeyBuilder.invoicePeriodClaim(
+        entity.schoolId, entity.studentId, periodClaimFeeId(li.feeStructureId, write.families), period,
+      );
+      if (!claimed.has(key)) claimed.set(key, li.feeStructureId);
     }
     const periodClaimKeys = [...claimed.keys()];
     if (periodClaimKeys.length > 0) entity.periodClaimKeys = periodClaimKeys;
@@ -2316,7 +2343,7 @@ export class InvoicesService {
       const periodHit = periodClaimKeys.findIndex((_, i) => reasons[periodClaimStart + i]?.Code === 'ConditionalCheckFailed');
       if (periodHit >= 0) {
         const message =
-          `An invoice for this billing period is already being written for this student and fee; nothing was written. `
+          `This student and fee are already billed, or being billed, for this period or year; nothing was written. `
           + `Refresh to see it.`;
         throw new ConflictException({ code: 'DUPLICATE_PERIOD', message, feeStructureIds: [claimed.get(periodClaimKeys[periodHit])!] });
       }
@@ -3253,7 +3280,8 @@ export class InvoicesService {
       agreementPlan,
       bypassMarker,
       context,
-      families: entity.billingPeriodKey ? await families() : undefined,
+      families: entity.billingPeriodKey || plannedFees.some(isYearly) ? await families() : undefined,
+      feeStructures: plannedFees,
     });
 
     this.eventsService.publishInvoiceGenerated(
@@ -3299,9 +3327,12 @@ export class InvoicesService {
     const period = periodClaimPeriod(periodKey, claim.enrollmentInvoice, claim.academicYear);
     await Promise.all(
       feeStructures.map(async (fee) => {
-        const key = EntityKeyBuilder.invoicePeriodClaim(schoolId, studentId, periodClaimFeeId(fee.feeStructureId, families), period);
-        const row = await this.dynamoDBClient.getItem(client, context.tenantId, key, { consistentRead: true });
-        if (row) claimed.add(fee.feeStructureId);
+        const yearPeriod = isYearly(fee) ? yearlyClaimPeriod(fee, claim.academicYear) : undefined;
+        for (const part of yearPeriod ? [period, yearPeriod] : [period]) {
+          const key = EntityKeyBuilder.invoicePeriodClaim(schoolId, studentId, periodClaimFeeId(fee.feeStructureId, families), part);
+          const row = await this.dynamoDBClient.getItem(client, context.tenantId, key, { consistentRead: true });
+          if (row) claimed.add(fee.feeStructureId);
+        }
       }),
     );
     return claimed;
@@ -7267,9 +7298,10 @@ export class InvoicesService {
       agreementPlan,
       bypassMarker,
       context,
-      families: families ?? (entity.billingPeriodKey
+      families: families ?? (entity.billingPeriodKey || feeStructures.some(isYearly)
         ? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context)
         : undefined),
+      feeStructures,
     });
 
     this.eventsService

@@ -87,6 +87,13 @@ export class PaymentsController {
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<Payment> {
+    // Without a key a resend cannot be told from a second payment of the same amount.
+    if (!dto.idempotencyKey) {
+      throw new BadRequestException({
+        code: 'IDEMPOTENCY_KEY_REQUIRED',
+        message: 'idempotencyKey is required, so that a payment sent twice is recorded once.',
+      });
+    }
     const context = buildRequestContext(tenant, req, schoolId);
 
     return this.paymentsService.recordManualPayment(schoolId, dto, context);

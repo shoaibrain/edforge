@@ -10,6 +10,7 @@ import * as React from 'react';
 import { Page as RpdfPage, View, Text, StyleSheet, renderToBuffer } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
+import { schoolNameIn } from '../core/school-paper';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -66,7 +67,7 @@ export function roomClasses(room: SeatPlanRoom): Array<{ className: string; coun
 }
 
 function Heading({ data, template, branding, lang, title }: Props & { lang: Lang; title: string }) {
-  const school = branding.schoolName ?? '';
+  const school = schoolNameIn(branding, lang);
   const dateFormat = template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat';
   const sub = [data.examName, data.date && `${label('date', lang)}: ${formatDate(data.date, dateFormat)}`].filter(Boolean).join(' · ');
   return (
