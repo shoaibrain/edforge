@@ -589,6 +589,12 @@ export class FeeStructuresService {
     return { items, truncated: true };
   }
 
+  /** Every year label the fees bound to this year carry, retired fees included. */
+  async yearLabels(schoolId: string, yearId: string, context: RequestContext): Promise<string[]> {
+    const fees = await this.readCatalogForYear(schoolId, yearId, false, context, 'academicYearId');
+    return [...new Set(fees.map(f => f.academicYear).filter(Boolean))] as string[];
+  }
+
   /** Agreements live on the school's today; undefined when they could not be read. */
   private async readLiveAgreements(
     schoolId: string,

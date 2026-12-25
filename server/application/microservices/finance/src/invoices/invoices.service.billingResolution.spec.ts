@@ -1609,3 +1609,45 @@ describe('a bill takes the year id, and the name the year has now', () => {
     expect(h.written()[0]).toMatchObject({ academicYear: '2083', academicYearId: 'ay-2083' });
   });
 });
+
+describe('older bills show under the name their year has now', () => {
+  const YEAR = { yearId: 'ay-2083', name: '2083-academic-year', shortName: 'Y83' };
+  const setup = () => {
+    const h = harness({ catalog: [{ ...ALL_FEES['fs-kit'], academicYearId: YEAR.yearId }] });
+    h.identityClient.getAcademicYears.mockResolvedValue([YEAR, { yearId: 'ay-2082', name: '2082' }]);
+    return h;
+  };
+  const bill = (academicYear: string, feeStructureId = 'fs-kit') => ({ academicYear, lineItems: [{ feeStructureId }] });
+  const shown = async (stored: { academicYear: string; lineItems: Array<{ feeStructureId: string }> }) =>
+    (await setup().service.inCurrentYearNames(SCHOOL_ID, [stored], ctx))[0].academicYear;
+
+  it.each([
+    ['the year id', 'ay-2083'],
+    ['the short name', 'Y83'],
+    ['the name from before the rename, traced through its fee', '2083'],
+  ])('a bill holding %s', async (_what, stored) => {
+    expect(await shown(bill(stored))).toBe(YEAR.name);
+  });
+
+  it("keeps another year's name, and a label nothing traces", async () => {
+    expect(await shown(bill('2082'))).toBe('2082');
+    expect(await shown(bill('1999', 'no-such-fee'))).toBe('1999');
+  });
+
+  it('filters by every label the year is stored under, not another year', async () => {
+    const h = setup();
+    (h.feeStructuresService as any).yearLabels = jest.fn().mockResolvedValue(['2083', '2082']);
+
+    expect(await h.service.yearLabels(SCHOOL_ID, YEAR.name, ctx)).toEqual([YEAR.name, YEAR.yearId, 'Y83', '2083']);
+  });
+
+  it('the list reads all of those labels', async () => {
+    const h = setup();
+
+    await h.service.list(SCHOOL_ID, ctx, { academicYear: YEAR.name, academicYearLabels: [YEAR.name, '2083'] });
+
+    const call = h.dynamoDBClient.queryGSI.mock.calls.find((c: any[]) => String(c[5]).includes('academicYear'))!;
+    expect(call[5]).toContain('academicYear IN (:academicYear0, :academicYear1)');
+    expect(call[6]).toMatchObject({ ':academicYear0': YEAR.name, ':academicYear1': '2083' });
+  });
+});
