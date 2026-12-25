@@ -86,6 +86,7 @@ export * from './approvals-inbox.schema';
 export * from './guardian-form.schema';
 export * from './section-copy-year.schema';
 export * from './section-add-class.schema';
+export * from './class-fix.schema';
 export * from './library.schema';
 export * from './lesson-log.schema';
 export * from './cover-offer.schema';
