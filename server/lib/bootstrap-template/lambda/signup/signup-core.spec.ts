@@ -100,8 +100,9 @@ describe('createSignup: before the e-mail is verified', () => {
     await createSignup(input, s.deps);
     const lock = s.transactions().find((i: any) => i.Put.Item.pk.startsWith('LOCK#email#')).Put;
     const now = Math.floor(NOW.getTime() / 1000);
-    expect(lock.Item.ttl).toBe(now + 24 * 3600);
-    expect(lock.ConditionExpression).toBe('attribute_not_exists(pk) OR #ttl < :now');
+    expect(lock.Item.holdUntil).toBe(now + 24 * 3600);
+    expect(lock.Item.ttl).toBe(now + 7 * 24 * 3600);
+    expect(lock.ConditionExpression).toBe('attribute_not_exists(pk) OR #ttl < :now OR holdUntil < :now');
     expect(lock.ExpressionAttributeValues).toEqual({ ':now': now });
   });
 
@@ -124,7 +125,7 @@ describe('verifyEmail', () => {
     expect(reqUpdate.UpdateExpression).toContain('gsi1sk = :sk');
     expect(reqUpdate.ExpressionAttributeValues[':sk']).toBe('2026-12-17T08:00:00.000Z#sid-1');
     expect(reqUpdate.UpdateExpression).toContain('REMOVE #ttl');
-    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#email#') && i.Update.UpdateExpression === 'REMOVE #ttl' && i.Update.ConditionExpression === 'signupId = :id' && i.Update.ExpressionAttributeValues[':id'] === 'sid-1')).toBe(true);
+    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#email#') && i.Update.UpdateExpression === 'REMOVE #ttl, holdUntil' && i.Update.ConditionExpression === 'signupId = :id' && i.Update.ExpressionAttributeValues[':id'] === 'sid-1')).toBe(true);
     expect(s.emitted).toEqual([{ signupId: 'sid-1', tenantName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON' }]);
   });
 
@@ -155,12 +156,10 @@ describe('verifyEmail', () => {
     await expect(verifyEmail('sid-1', 'tok-1', rightToken.deps)).resolves.toEqual({ status: 'approved' });
   });
 
-  it('maps a taken IEMIS code and a full trial cap to their own errors, emitting nothing', async () => {
+  it('maps a taken IEMIS code to its own error, emitting nothing', async () => {
     const taken = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, 'ConditionalCheckFailed', undefined, undefined]); } });
     await expect(verifyEmail('sid-1', 'tok-1', taken.deps)).rejects.toMatchObject({ code: 'SCHOOL_TAKEN' });
-    const full = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, undefined, 'ConditionalCheckFailed']); } });
-    await expect(verifyEmail('sid-1', 'tok-1', full.deps)).rejects.toMatchObject({ code: 'AT_CAPACITY' });
-    expect(taken.emitted.concat(full.emitted)).toEqual([]);
+    expect(taken.emitted).toEqual([]);
   });
 
   it('a concurrent verify returns the row\'s real status, not a guess', async () => {
@@ -354,5 +353,42 @@ describe('resendVerification', () => {
     const s = setup(verifyResponses(pendingReq({ tokenHash: hash('tok-2') })));
     await expect(verifyEmail('sid-1', 'tok-1', s.deps)).rejects.toMatchObject({ code: 'EXPIRED' });
     expect(s.transactions()).toEqual([]);
+  });
+});
+
+describe('a full trial cap', () => {
+  const full = () => {
+    let n = 0;
+    return { TransactWriteCommand: () => { if (n++ === 0) throw canceled([undefined, undefined, undefined, 'ConditionalCheckFailed']); return {}; } };
+  };
+
+  it('puts a PABSON school on the waiting list without its IEMIS lock or a slot, emitting nothing', async () => {
+    const s = setup({ ...verifyResponses(pendingReq()), ...full() });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'pending_approval' });
+    const second = s.sent.filter((c) => c.constructor.name === 'TransactWriteCommand')[1].input.TransactItems;
+    expect(second.map((i: any) => i.Update.Key.pk)).toEqual(['SIGNUP#sid-1', expect.stringMatching(/^LOCK#email#/)]);
+    expect(second[0].Update.ExpressionAttributeValues[':next']).toBe('pending_approval');
+    expect(s.emitted).toEqual([]);
+  });
+
+  it('takes the IEMIS lock when the owner approves a waiting PABSON school', async () => {
+    const s = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'pending_approval', verifiedAt: 'x' }) }) });
+    await approveSignup('sid-1', s.deps, 'owner');
+    expect(s.transactions().some((i: any) => i.Update?.Key.pk === 'LOCK#emis#12345')).toBe(true);
+    const taken = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'pending_approval', verifiedAt: 'x' }) }), TransactWriteCommand: () => { throw canceled([undefined, undefined, undefined, 'ConditionalCheckFailed']); } });
+    await expect(approveSignup('sid-1', taken.deps, 'owner')).rejects.toMatchObject({ code: 'SCHOOL_TAKEN' });
+  });
+
+  it('refuses the link of a sign-up whose e-mail lock a newer one holds', async () => {
+    const s = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, 'ConditionalCheckFailed']); } });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).rejects.toMatchObject({ code: 'EXPIRED' });
+  });
+
+  it('answers the same for a known and a new address', async () => {
+    const caps = { GetCommand: () => ({ Item: { trialCap: 1, trials: 1 } }) };
+    const fresh = setup(caps);
+    const known = setup({ ...caps, TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed']); } });
+    await expect(createSignup(input, fresh.deps)).resolves.toEqual({ accepted: true, trialsFull: true });
+    await expect(createSignup(input, known.deps)).resolves.toEqual({ accepted: true, trialsFull: true });
   });
 });

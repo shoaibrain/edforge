@@ -38,7 +38,7 @@ export function buildApiHandler(deps: SignupDeps) {
       };
       const { trialsFull } = await createSignup(input, deps);
       // The request is saved and the mail sent either way; 503 tells the page no trial slot is free right now.
-      if (trialsFull) return json(503, { error: 'AT_CAPACITY', message: 'We are at capacity right now, your place is saved' });
+      if (trialsFull) return json(503, { error: 'AT_CAPACITY', message: 'We are at capacity right now; confirm your e-mail to keep your place' });
       return json(202, { accepted: true });
     } catch (e) {
       return failure(e);
@@ -75,9 +75,20 @@ async function verifyCaptcha(token: string, ip: string): Promise<boolean> {
   return ((await res.json()) as { success?: boolean }).success === true;
 }
 
-/** The school name is what the person typed, so it is flattened to one line before it goes into a header. */
+/**
+ * The school name is what a stranger typed and it is mailed to whatever address they gave, so it goes into the header
+ * as one short line with nothing a mail client would turn into a link or an address.
+ */
 export function verificationSubject(schoolName: string): string {
-  return `Confirm ${schoolName.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()}`;
+  const name = schoolName
+    .normalize('NFKC')
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+    .replace(/[@/\\]+/g, ' ')
+    .replace(/(?<=[\p{L}\p{N}-])[.\u3002](?=[\p{L}\p{N}])/gu, '. ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+  const short = Array.from(name).slice(0, 80).join('').trim();
+  return short ? `Confirm ${short}` : 'Confirm your EdForge sign-up';
 }
 
 async function sendVerification(email: string, signupId: string, token: string, schoolName: string): Promise<void> {
