@@ -152,7 +152,7 @@ describe('not back from a pass', () => {
   it('reaches the family of a boarder whose own school is another', async () => {
     const t = await out();
     const key = `STUDENT#${S1}`;
-    t.ddb.rows.set(key, { ...t.ddb.rows.get(key), currentSchoolId: 'another-school' });
+    t.ddb.rows.set(key, { ...t.ddb.rows.get(key), primarySchoolId: 'another-school', currentSchoolId: 'another-school' });
     await t.run('family', soon(3.5));
     expect(t.told()[0].recipients).toEqual(['guardian:g1']);
   });
@@ -162,6 +162,24 @@ describe('not back from a pass', () => {
     const key = `STUDENT#${S1}`;
     t.ddb.rows.set(key, { ...t.ddb.rows.get(key), guardians: [{ userId: 'g1' }, { userId: 'g1', contactRestricted: true }] });
     expect(await t.run('family', soon(3.5))).toBe('skipped');
+  });
+
+  it('adds to those already told, so an earlier one still hears the all-clear', async () => {
+    const t = await out();
+    await t.run('warden', soon(2.1));
+    const key = [...t.ddb.rows.keys()].find((k) => k.startsWith('RES_LEAVE#'))!;
+    const first = t.ddb.rows.get(key)!.lateNoticeTo as string[];
+    t.ddb.rows.set(key, { ...t.ddb.rows.get(key), lateNoticeTo: ['staff:earlier'] });
+    await t.run('warden', soon(2.2));
+    expect(t.ddb.rows.get(key)!.lateNoticeTo).toEqual(['staff:earlier', ...first]);
+  });
+
+  it('stamps only while the pass is still out and due when the check expected', async () => {
+    const t = await out();
+    await t.run('warden', soon(2.1));
+    const call = t.ddb.updateItem.mock.calls.at(-1)!;
+    expect(call[5]).toBe('#s = :out AND expectedReturn = :due');
+    expect(call[4]).toHaveProperty(':due');
   });
 
   it('keys each check to its pass, stage and return', () => {

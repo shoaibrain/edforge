@@ -78,10 +78,12 @@ export class ResidentialLateBackHandler {
     // Stamped first, so a return recorded meanwhile is refused and re-read, and "back safely" is not lost.
     const field = p.stage === 'warden' ? 'lateNoticeAt' : 'familyLateNoticeAt';
     const at = this.now().toISOString();
+    // Added to, not replaced: whoever an earlier check told still hears the all-clear.
+    const to = [...new Set([...((p.stage === 'warden' ? pass.lateNoticeTo : pass.familyLateNoticeTo) ?? []), ...recipients])];
     try {
       await this.ddb.updateItem(this.ddb.getSystemClient(), item.tenantId, `RES_LEAVE#${p.schoolId}#${p.leaveId}`,
         `SET ${field} = :at, ${field.replace('At', 'To')} = :to, updatedAt = :at`,
-        { ':at': at, ':to': recipients, ':out': 'out', ':due': p.expectedReturn }, '#s = :out AND expectedReturn = :due', { '#s': 'status' });
+        { ':at': at, ':to': to, ':out': 'out', ':due': p.expectedReturn }, '#s = :out AND expectedReturn = :due', { '#s': 'status' });
     } catch (err) {
       if ((err as Error).name === 'ConditionalCheckFailedException') return 'skipped';
       throw err;
