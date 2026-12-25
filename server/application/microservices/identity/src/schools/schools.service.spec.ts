@@ -754,6 +754,25 @@ describe('SchoolsService', () => {
       expect(metric.mock.calls.some(([line]) => String(line).includes('"AcadGradeBandOverlap":1'))).toBe(true);
     });
 
+    it('refuses a grade list saved from an old version of the school, writing nothing', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...withGrades(['PG']), version: 4 });
+      mockDynamoDBClient.updateItem.mockClear();
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['PG', '1'], expectedVersion: 3 } as any, mockContext))
+        .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('writes on the version read, conditioned on it', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...withGrades(['PG']), version: 4 });
+      mockDynamoDBClient.updateItem.mockClear();
+      await service.updateGradeLevels('school-123', { enabledGradeLevels: ['PG', '1'], expectedVersion: 4 } as any, mockContext);
+      const [, , , , values, condition] = mockDynamoDBClient.updateItem.mock.calls[0];
+      expect(condition).toBe('#version = :expectedVersion');
+      expect(values).toMatchObject({ ':expectedVersion': 4 });
+    });
+
     it('off: saves without judging', async () => {
       setMode();
       mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG']));
