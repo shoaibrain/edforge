@@ -135,6 +135,7 @@ export const ACADEMIC_FLAGS = {
   acadWatchList: 'academics',
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
+  acadClassDay: 'academics',
   acadFamilyHomeroomName: 'academics',
   acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
@@ -146,6 +147,7 @@ export const ACADEMIC_FLAGS = {
   // #2696 — Leave sheets: reopen an answered staff request and name cover per period.
   acadStaffLeaveSheets: 'identity',
   acadLeaveSheetReads: 'academics',
+  acadStaffCoverRead: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
   // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.

@@ -286,6 +286,8 @@ export const updateStaffSchema = createStaffSchema.partial().omit({
   primarySchoolId: true, // Use assignment endpoints
 }).extend({
   employmentStatus: employmentStatusSchema.optional(),
+  /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
+  expectedVersion: z.number().int().min(0).optional(),
   terminationDate: dateSchema.optional(),
   terminationReason: z.string().max(255).optional(),
   status: staffStatusSchema.optional(),
@@ -298,6 +300,8 @@ export type UpdateStaffDto = z.infer<typeof updateStaffSchema>;
 // ============================================
 
 export const staffResponseSchema = z.object({
+  /** Changes with every write; send it back as `expectedVersion` on an update. */
+  version: z.number().int().optional(),
   // Identifiers
   staffId: z.string().uuid(),
   staffUniqueId: z.string(),
