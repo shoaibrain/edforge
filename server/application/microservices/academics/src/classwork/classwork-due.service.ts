@@ -36,7 +36,7 @@ export class ClassworkDueService {
     if (scope.type !== 'student') {
       throw new ForbiddenException({ code: 'CLASSWORK_DUE_FAMILY_ONLY', message: 'This list is for students and their guardians' });
     }
-    const guardian = (scope.role ?? context.role) === 'Parent';
+    const guardian = scope.role !== 'Student';
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const today = localIsoDate(await this.identityClient.getTenantTimezone(context));
     const items: ClassworkDueItemDto[] = [];

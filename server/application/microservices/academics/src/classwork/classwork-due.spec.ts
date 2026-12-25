@@ -31,7 +31,8 @@ function setup(scope: Record<string, unknown>, guardians: unknown[] = [{ userId:
     db as never, { resolveScope: jest.fn().mockResolvedValue(scope) } as never,
     { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') } as never, childTeachers as never,
   );
-  const due = (role: string, from = '2026-12-01', to = '2026-12-31') => service.due(SCHOOL, from, to, ctx(role));
+  // The sign-in's global role is never Parent or Student: the school role comes from the scope.
+  const due = (_role: string, from = '2026-12-01', to = '2026-12-31') => service.due(SCHOOL, from, to, ctx('TenantUser'));
   return { due, db, childTeachers };
 }
 const parent = { type: 'student', role: 'Parent', studentIds: ['kid-1'] };
