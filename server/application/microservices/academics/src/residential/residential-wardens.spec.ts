@@ -70,6 +70,7 @@ describe('wardens', () => {
     expect((await t.leaves.markOut(SCHOOL, t.mineLeave.leaveId, {}, ctx)).status).toBe('out');
     expect((await t.leaves.markReturned(SCHOOL, t.mineLeave.leaveId, {}, ctx)).status).toBe('returned');
     expect(await code(t.leaves.markOut(SCHOOL, t.otherLeave.leaveId, {}, ctx))).toBe('NOT_YOUR_RESIDENCE');
+    expect(await code(t.leaves.extend(SCHOOL, t.otherLeave.leaveId, { expectedReturn: '2099-01-01T00:00:00.000Z' }, ctx))).toBe('NOT_YOUR_RESIDENCE');
     expect(await code(t.leaves.decide(SCHOOL, t.otherLeave.leaveId, { decision: 'reject' }, ctx))).toBe('RESIDENTIAL_FORBIDDEN');
     expect(await code(t.svc.createResidence(SCHOOL, { name: 'Annex' }, ctx))).toBe('RESIDENTIAL_FORBIDDEN');
     expect(await code(t.svc.end(SCHOOL, (await t.svc.listResidencies(SCHOOL, { status: 'active' } as any, ctx))[0].residencyId, { endDate: t.today } as any, ctx))).toBe('RESIDENTIAL_FORBIDDEN');

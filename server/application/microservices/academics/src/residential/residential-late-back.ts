@@ -37,7 +37,13 @@ export function lateBackItems(tenantId: string, pass: { schoolId: string; leaveI
 export const backSafeItem = (tenantId: string, payload: BackSafePayload, now: Date = new Date()): OutboxItem<BackSafePayload> =>
   newOutboxItem<BackSafePayload>(tenantId, RESIDENTIAL_BACK_SAFE, payload, now, `back-safe:${payload.leaveId}`);
 
-interface Pass { studentId: string; residenceId: string; status: string; expectedReturn: string; lateNoticeAt?: string; familyLateNoticeAt?: string }
+/** Unrestricted guardians; a login with any restricted entry is left out. */
+function family(student: Student, schoolId: string): string[] {
+  const barred = new Set((student.guardians ?? []).filter((g) => g.contactRestricted).map((g) => `guardian:${g.userId}`));
+  return guardianRecipients(student, schoolId).filter((r) => !barred.has(r));
+}
+
+interface Pass { studentId: string; residenceId: string; status: string; expectedReturn: string; lateNoticeAt?: string; familyLateNoticeAt?: string; lateNoticeTo?: string[]; familyLateNoticeTo?: string[] }
 
 export class ResidentialLateBackHandler {
   private readonly logger = new Logger(ResidentialLateBackHandler.name);
@@ -63,12 +69,18 @@ export class ResidentialLateBackHandler {
       this.logger.warn({ action: 'residential.late_back.no_recipients', leaveId: p.leaveId, stage: p.stage });
       return 'skipped';
     }
+    // Nothing would go out, so the pass must not read as told.
+    if (!(await academicFlagOn('acadSystemMessages', item.tenantId))) {
+      this.logger.error({ action: 'residential.late_back.messages_off', leaveId: p.leaveId, stage: p.stage });
+      return 'skipped';
+    }
     // Stamped first, so a return recorded meanwhile is refused and re-read, and "back safely" is not lost.
     const field = p.stage === 'warden' ? 'lateNoticeAt' : 'familyLateNoticeAt';
     const at = this.now().toISOString();
     try {
       await this.ddb.updateItem(this.ddb.getSystemClient(), item.tenantId, `RES_LEAVE#${p.schoolId}#${p.leaveId}`,
-        `SET ${field} = :at, updatedAt = :at`, { ':at': at, ':out': 'out' }, '#s = :out', { '#s': 'status' });
+        `SET ${field} = :at, ${field.replace('At', 'To')} = :to, updatedAt = :at`,
+        { ':at': at, ':to': recipients, ':out': 'out', ':due': p.expectedReturn }, '#s = :out AND expectedReturn = :due', { '#s': 'status' });
     } catch (err) {
       if ((err as Error).name === 'ConditionalCheckFailedException') return 'skipped';
       throw err;
@@ -85,11 +97,14 @@ export class ResidentialLateBackHandler {
     if (!(await academicFlagOn('acadResidentialLateBack', item.tenantId))) return 'skipped';
     const pass = await this.pass(item.tenantId, p.schoolId, p.leaveId);
     if (!pass || pass.status !== 'returned') return 'skipped';
-    const stages = [...(pass.lateNoticeAt ? ['warden' as const] : []), ...(pass.familyLateNoticeAt ? ['family' as const] : [])];
-    const told = await Promise.all(stages.map((stage) => this.who(item.tenantId, p.schoolId!, pass, stage)));
-    const recipients = told.flatMap((t) => t.recipients);
+    // Those who were told, whoever keeps the residence now, less any guardian since restricted or unlinked.
+    const told = [...(pass.lateNoticeTo ?? []), ...(pass.familyLateNoticeTo ?? [])];
+    if (!told.length) return 'skipped';
+    const student = await this.student(item.tenantId, pass.studentId);
+    const guardians = student ? family(student, p.schoolId) : [];
+    const recipients = [...new Set(told.filter((r) => !r.startsWith('guardian:') || guardians.includes(r)))];
     if (!recipients.length) return 'skipped';
-    const name = told[0].name;
+    const name = student?.firstName ?? 'A boarder';
     await this.send(item.tenantId, p.schoolId, BACK_SAFE_SOURCE, p.leaveId, recipients, `${name} is back safely`, `${name} has been recorded as back at the residence.`);
     return 'told';
   }
@@ -98,15 +113,19 @@ export class ResidentialLateBackHandler {
     return this.ddb.getItem<Pass>(this.ddb.getSystemClient(), tenantId, `RES_LEAVE#${schoolId}#${leaveId}`);
   }
 
+  private student(tenantId: string, studentId: string): Promise<Student | null> {
+    return this.ddb.getItem<Student>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.student(studentId));
+  }
+
   private async who(tenantId: string, schoolId: string, pass: Pass, stage: 'warden' | 'family'): Promise<{ name: string; recipients: string[] }> {
     const client = this.ddb.getSystemClient();
     const [student, residence] = await Promise.all([
-      this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(pass.studentId)),
+      this.student(tenantId, pass.studentId),
       this.ddb.getItem<{ wardenStaffIds?: string[] }>(client, tenantId, `RESIDENCE#${schoolId}#${pass.residenceId}`),
     ]);
     const recipients = stage === 'warden'
       ? (residence?.wardenStaffIds ?? []).map((id) => `staff:${id}`)
-      : student ? guardianRecipients(student, schoolId) : [];
+      : student ? family(student, schoolId) : [];
     return { name: student?.firstName ?? 'A boarder', recipients };
   }
 
@@ -114,8 +133,8 @@ export class ResidentialLateBackHandler {
     const sent = await this.messages.send({ tenantId }, {
       schoolId, source, dedupeKey, category: 'reminder', recipients,
       title: title.slice(0, 120), body: body.slice(0, 1000),
-      // A safety alert: the push is not held over quiet hours.
-      timeCritical: true, channels: ['in_app', 'push'],
+      // A safety alert: the push goes through quiet hours and a muted category.
+      safetyAlert: true, timeCritical: true, channels: ['in_app', 'push'],
     });
     this.logger.log({ action: `${source}.sent`, dedupeKey, status: sent.status });
   }

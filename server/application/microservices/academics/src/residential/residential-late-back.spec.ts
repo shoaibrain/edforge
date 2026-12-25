@@ -3,7 +3,7 @@ import { SCHOOL, S1, ROOM_A, build, code, ctx, flags, setUp } from './residentia
 
 const COLLECTOR = 'dddddddd-0000-4000-8000-000000000001';
 const soon = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
-const on = () => flags({ acadResidential: 'on', acadResidentialLateBack: 'on', acadCollectors: 'on' });
+const on = () => flags({ acadResidential: 'on', acadResidentialLateBack: 'on', acadCollectors: 'on', acadSystemMessages: 'on' });
 
 async function rig() {
   const t = build();
@@ -60,7 +60,7 @@ describe('not back from a pass', () => {
     const run = (stage: string, at: string) => handler(at).handle(items().find((r) => r.payload.stage === stage));
     const safe = () => handler(soon(4)).backSafe([...t.ddb.rows.values()].find((r) => r.kind === 'RESIDENTIAL_BACK_SAFE'));
     const told = () => messages.send.mock.calls.map((c) => c[1]);
-    return { ...t, made, items, run, safe, told };
+    return { ...t, made, items, run, safe, told, messages, residenceKey };
   }
 
   it('tells the warden at the due time and the unrestricted guardian an hour later, through quiet hours', async () => {
@@ -95,6 +95,58 @@ describe('not back from a pass', () => {
     await t.leaves.extend(SCHOOL, t.made.leaveId, { expectedReturn: soon(8) }, ctx);
     expect(await t.run('warden', soon(2.1))).toBe('skipped');
     expect(t.items()).toHaveLength(4);
+  });
+
+  it('tells nobody and stamps nothing while messages are off, or its own switch is', async () => {
+    const t = await out();
+    const key = `RES_LEAVE#${SCHOOL}#${t.made.leaveId}`;
+    for (const off of [{ acadResidential: 'on', acadResidentialLateBack: 'on' }, { acadResidential: 'on', acadSystemMessages: 'on' }]) {
+      flags(off);
+      expect(await t.run('warden', soon(2.1))).toBe('skipped');
+    }
+    expect(t.messages.send).not.toHaveBeenCalled();
+    expect(t.ddb.rows.get(key)).not.toHaveProperty('lateNoticeAt');
+  });
+
+  it('keys each stage apart, and leaves a failed stamp to be retried', async () => {
+    const t = await out();
+    await t.run('warden', soon(2.1));
+    await t.run('family', soon(3.5));
+    expect(new Set(t.told().map((m) => m.dedupeKey)).size).toBe(2);
+    const again = await out();
+    again.ddb.updateItem.mockRejectedValueOnce(new Error('throttled'));
+    await expect(again.run('warden', soon(2.1))).rejects.toThrow('throttled');
+    expect(again.messages.send).not.toHaveBeenCalled();
+  });
+
+  it('says back safely to whoever was told, not to whoever keeps the residence now', async () => {
+    const t = await out();
+    await t.run('warden', soon(2.1));
+    t.ddb.rows.set(t.residenceKey, { ...t.ddb.rows.get(t.residenceKey), wardenStaffIds: ['w2'] });
+    await t.leaves.markReturned(SCHOOL, t.made.leaveId, {}, ctx);
+    await t.safe();
+    expect(t.told()[1].recipients).toEqual(['staff:w1']);
+    expect(t.told()[1].safetyAlert).toBe(true);
+  });
+
+  it('reaches a guardian who alone was told, and not one restricted since', async () => {
+    const t = await out();
+    await t.run('family', soon(3.5));
+    await t.leaves.markReturned(SCHOOL, t.made.leaveId, {}, ctx);
+    await t.safe();
+    expect(t.told()[1].recipients).toEqual(['guardian:g1']);
+    const key = `STUDENT#${S1}`;
+    t.ddb.rows.set(key, { ...t.ddb.rows.get(key), guardians: [{ userId: 'g1', contactRestricted: true }] });
+    expect(await t.safe()).toBe('skipped');
+  });
+
+  it('refuses an extension read before another change to the pass', async () => {
+    const t = await out();
+    const key = `RES_LEAVE#${SCHOOL}#${t.made.leaveId}`;
+    const realGet = t.ddb.getItem.getMockImplementation()!;
+    t.ddb.getItem.mockImplementation(async (c: unknown, tenant: string, k: string) => (k === key ? { ...(await realGet(c, tenant, k)), updatedAt: 'old' } : realGet(c, tenant, k)));
+    expect(await code(t.leaves.extend(SCHOOL, t.made.leaveId, { expectedReturn: soon(8) }, ctx))).not.toBe('ok');
+    expect(t.items()).toHaveLength(2);
   });
 
   it('keys each check to its pass, stage and return', () => {
