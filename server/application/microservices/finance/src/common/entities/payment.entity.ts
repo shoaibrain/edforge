@@ -37,6 +37,8 @@ export interface RefundData {
   refundRequestId?: string;
   /** #2363 — the bills a refund named and what each got back; absent when it named none. */
   legs?: Array<{ invoiceId: string; amount: number }>;
+  /** #2672 — how a direct refund went back; a request keeps its own. */
+  returnMethod?: 'cash' | 'bank_transfer' | 'original_method';
 }
 
 /**

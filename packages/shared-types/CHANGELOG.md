@@ -6,8 +6,12 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.131.0] — prepared 2026-12-25 (publish is an owner action)
+
 ### Added
 - Academics transport handovers: `notAtStop` and `staysOnBus` scan events, `handedToCollectorId`, `waitedSeconds`, the empty-bus check, and the matching ride and trip fields.
+- Health room: `setHealthRoomSchema`, `place` on a visit, `readings` and `removeReadingAt`, `room` on the day view.
+- Academics: the dashboard overview response (`dashboardOverviewSchema`, `DashboardOverviewDto` and its parts).
 - Health room: `temperatureC` on a visit.
 - Academics transport: `landmark` on a route stop.
 

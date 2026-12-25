@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
@@ -9,7 +9,7 @@ import { HealthRoomService } from './health-room.service';
 import { HealthMedicineService } from './health-medicine.service';
 import {
   AcknowledgeHealthVisitDto, CreateHealthVisitDto, HealthDayQueryDto, HealthFamilyQueryDto, HealthPresenceQueryDto, HealthSchoolQueryDto,
-  UpdateHealthVisitDto, VoidHealthVisitDto,
+  UpdateHealthVisitDto, VoidHealthVisitDto, SetHealthRoomDto, setHealthRoomSchema, type HealthRoomSetup,
   CreateFamilyMedicineOrderDto, CreateMedicineOrderDto, EndMedicineOrderDto, GiveDoseDto, VoidDoseDto,
   createFamilyMedicineOrderSchema, createMedicineOrderSchema, endMedicineOrderSchema, giveDoseSchema, voidDoseSchema,
   type FamilyMedicine, type GivenDose, type MedicineDue, type MedicineOrder,
@@ -59,6 +59,14 @@ export class HealthRoomController {
   @Get('family')
   async familyList(@Query() q: HealthFamilyQueryDto, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ items: FamilyHealthVisit[] }> {
     return this.healthRoom.familyList(q.studentId, contextOf(tenant, req));
+  }
+
+  @Put('room')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'health-records', action: 'edit' })
+  @StrictBody(setHealthRoomSchema, 'health_room.setRoom')
+  async setRoom(@Body() dto: SetHealthRoomDto, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<HealthRoomSetup> {
+    return this.healthRoom.setRoom(dto, contextOf(tenant, req));
   }
 
   @Post('visits')

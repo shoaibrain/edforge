@@ -139,3 +139,21 @@ describe('PATCH /staff/:staffId — corrections a TenantAdmin can make (#1575 RR
     expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 });
+
+describe('PATCH /staff/:staffId with the version the page read', () => {
+  it('refuses an old version, writing nothing', async () => {
+    const { svc, ddb } = build();
+    await expect(svc.updateStaff(STAFF, { firstName: 'Asmita', expectedVersion: 2 } as never, ctx))
+      .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('writes on the version read, conditioned on it', async () => {
+    const { svc, ddb } = build();
+    await svc.updateStaff(STAFF, { firstName: 'Asmita', expectedVersion: 3 } as never, ctx);
+    const [, , , expr, values, condition] = ddb.updateItem.mock.calls[0] as unknown[];
+    expect(expr).not.toContain('expectedVersion =');
+    expect(condition).toBe('#version = :expectedVersion');
+    expect(values).toMatchObject({ ':expectedVersion': 3 });
+  });
+});

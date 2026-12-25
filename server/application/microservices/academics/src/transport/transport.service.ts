@@ -499,9 +499,12 @@ export class TransportService {
   private studentRouteItem(context: RequestContext, studentId: string, routeId: string | null): TransactItem {
     return { Update: {
       TableName: this.table(), Key: this.key(context, EntityKeyBuilder.student(studentId)),
-      UpdateExpression: routeId ? 'SET transportRouteId = :route' : 'REMOVE transportRouteId',
+      UpdateExpression: routeId
+        ? 'SET transportRouteId = :route, #version = if_not_exists(#version, :zero) + :inc'
+        : 'SET #version = if_not_exists(#version, :zero) + :inc REMOVE transportRouteId',
       ConditionExpression: 'attribute_exists(entityKey)',
-      ...(routeId && { ExpressionAttributeValues: { ':route': routeId } }),
+      ExpressionAttributeNames: { '#version': 'version' },
+      ExpressionAttributeValues: { ':zero': 0, ':inc': 1, ...(routeId && { ':route': routeId }) },
     } };
   }
 
