@@ -84,6 +84,7 @@ import { assertSplitStillFits, planMultiBillSplit, type SplitApplication } from 
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
 import { schoolToday } from '../common/utils/school-today';
+import { schoolDayOfStored } from '../common/utils/school-days';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -1595,7 +1596,7 @@ export class PaymentsService {
       cursor = read.lastEvaluatedKey ? JSON.parse(Buffer.from(read.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
     } while (cursor);
     const newest = rows
-      .filter((p) => (p.status === 'completed' || p.status === 'partially_refunded') && localIsoDate(timeZone, new Date(p.paidAt || p.createdAt)) === day)
+      .filter((p) => (p.status === 'completed' || p.status === 'partially_refunded') && schoolDayOfStored(p.paidAt || p.createdAt, timeZone) === day)
       .sort((a, b) => (b.paidAt || b.createdAt).localeCompare(a.paidAt || a.createdAt))
       .slice(0, limit);
     const targets = await this.resolveTargets(schoolId, newest, context);
@@ -3430,9 +3431,9 @@ export class PaymentsService {
    */
   async isPastDayClose(client: any, schoolId: string, payment: PaymentEntity, context: RequestContext): Promise<boolean> {
     const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
-    const at = new Date(payment.paidAt || payment.createdAt);
-    if (Number.isNaN(at.getTime())) return true;
-    const day = localIsoDate(timeZone, at);
+    const taken = payment.paidAt || payment.createdAt;
+    if (Number.isNaN(Date.parse(taken))) return true;
+    const day = schoolDayOfStored(taken, timeZone);
     if (day < localIsoDate(timeZone)) return true;
     if (!payment.createdBy) return false;
     const close = await this.dynamoDBClient.getItem(client, context.tenantId, drawerCloseKey(schoolId, day, payment.createdBy));
