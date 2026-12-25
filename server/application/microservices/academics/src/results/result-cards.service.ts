@@ -32,7 +32,7 @@ import {
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
-import { trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage } from '@app/common-utils';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Exam } from '../common/entities/exam.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -111,7 +111,7 @@ export class ResultCardsService {
     }
 
     const [positioned] = await withPositions(this.dynamoDBClient, client, context.tenantId, [entity]);
-    return resultCardEntityToDto(positioned!);
+    return (await this.withExamNames(client, context, [resultCardEntityToDto(positioned!)]))[0]!;
   }
 
   /**
@@ -199,11 +199,19 @@ export class ResultCardsService {
     }
 
     return {
-      items: (await withPositions(this.dynamoDBClient, client, context.tenantId, result.items.filter((e) => e.isActive)))
-        .map((e) => resultCardEntityToDto(e)),
+      items: await this.withExamNames(client, context, (await withPositions(this.dynamoDBClient, client, context.tenantId, result.items.filter((e) => e.isActive)))
+        .map((e) => resultCardEntityToDto(e))),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  private async withExamNames(client: DynamoDBDocumentClient, context: RequestContext, cards: ResultCardResponseDto[]): Promise<ResultCardResponseDto[]> {
+    if (!cards.length || !(await academicFlagOn('acadCardExamName', context.tenantId))) return cards;
+    const keys = new Set(cards.map((c) => EntityKeyBuilder.exam(c.schoolId, c.examId)));
+    const exams = await this.dynamoDBClient.batchGetItems<Exam>(client, [...keys].map((entityKey) => ({ tenantId: context.tenantId, entityKey })));
+    const names = new Map(exams.map((e) => [e.examId, e.examName]));
+    return cards.map((c) => (names.get(c.examId) ? { ...c, examName: names.get(c.examId) } : c));
   }
 
   /** One student's cards at the school, in the school index's order, paged by offset. */
@@ -230,8 +238,8 @@ export class ResultCardsService {
     const to = from + limit;
     const hasMore = to < matching.length;
     return {
-      items: (await withPositions(this.dynamoDBClient, client, context.tenantId, matching.slice(from, to)))
-        .map((e) => resultCardEntityToDto(e)),
+      items: await this.withExamNames(client, context, (await withPositions(this.dynamoDBClient, client, context.tenantId, matching.slice(from, to)))
+        .map((e) => resultCardEntityToDto(e))),
       lastEvaluatedKey: hasMore ? encodeKey({ offset: to }) : undefined,
       hasMore,
     };

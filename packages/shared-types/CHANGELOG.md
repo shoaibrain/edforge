@@ -11,6 +11,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ### Added
 - Academics: the dashboard overview response (`dashboardOverviewSchema`, `DashboardOverviewDto` and its parts).
 - Health room: `temperatureC` on a visit.
+- `resultCardResponseSchema`: `examName`.
 - Academics transport: `landmark` on a route stop.
 
 ## [0.130.0] — prepared 2026-12-25 (publish is an owner action)
