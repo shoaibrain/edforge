@@ -134,3 +134,80 @@ describe('#2573 — ids that pass', () => {
     expect(s.db.updateItem).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('#2573 — class periods named inside meetings', () => {
+  const meetings = (...ids: string[]) => ids.map((classPeriodId, i) => ({ dayOfWeek: i + 1, classPeriodId }));
+  const knowsAllBut = (s: ReturnType<typeof setup>, gone: string) =>
+    s.identity.getClassPeriod.mockImplementation(async (_school: string, id: string) => (id === gone ? null : { classPeriodName: 'First' }));
+
+  const create = (s: ReturnType<typeof setup>, ids: string[]) =>
+    s.service.createSection({ ...createDto, meetings: meetings(...ids) } as any, context);
+  const update = (s: ReturnType<typeof setup>, ids: string[]) =>
+    s.service.updateSection('section-1', 'school-1', { meetings: meetings(...ids) } as any, context);
+
+  it('create: one unknown meeting period is a 404 and nothing is written', async () => {
+    const s = setup();
+    knowsAllBut(s, 'period-gone');
+
+    const error = await create(s, ['period-1', 'period-gone']).catch((e) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect(error.getResponse()).toMatchObject({ code: 'CLASS_PERIOD_NOT_FOUND' });
+    expect(s.db.putItem).not.toHaveBeenCalled();
+    expect(s.events.publishSectionCreated).not.toHaveBeenCalled();
+  });
+
+  it('update: one unknown meeting period is a 404 and nothing is written', async () => {
+    const s = setup();
+    knowsAllBut(s, 'period-gone');
+
+    const error = await update(s, ['period-old', 'period-gone']).catch((e) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect(error.getResponse()).toMatchObject({ code: 'CLASS_PERIOD_NOT_FOUND' });
+    expect(s.db.updateItem).not.toHaveBeenCalled();
+    expect(s.events.publishSectionUpdated).not.toHaveBeenCalled();
+  });
+
+  it('create: a failed lookup passes through and nothing is written', async () => {
+    const s = setup();
+    const outage = new ServiceUnavailableException('Identity service is unreachable.');
+    s.identity.getClassPeriod.mockRejectedValue(outage);
+
+    await expect(create(s, ['period-1'])).rejects.toBe(outage);
+    expect(s.db.putItem).not.toHaveBeenCalled();
+  });
+
+  it('update: a failed lookup passes through and nothing is written', async () => {
+    const s = setup();
+    const outage = new ServiceUnavailableException('Identity service is unreachable.');
+    s.identity.getClassPeriod.mockRejectedValue(outage);
+
+    await expect(update(s, ['period-1'])).rejects.toBe(outage);
+    expect(s.db.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('create: each period is looked up once, the top-level one included', async () => {
+    const s = setup();
+
+    await s.service.createSection(
+      { ...createDto, classPeriodId: 'period-1', meetings: meetings('period-1', 'period-2', 'period-2') } as any, context);
+
+    expect(s.identity.getClassPeriod.mock.calls.map((c) => c[1]).sort()).toEqual(['period-1', 'period-2']);
+    expect(s.db.putItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('update: periods the section already has are not looked up again', async () => {
+    const s = setup();
+    s.identity.getClassPeriod.mockResolvedValue(null);
+    s.db.getItem.mockImplementation(async (_client: unknown, _tenant: string, key: string) =>
+      key.includes('SECTION')
+        ? { ...storedSection, meetings: meetings('period-old', 'period-kept') }
+        : { courseId: 'course-1', courseCode: 'M1', courseName: 'Maths', isActive: true });
+
+    await update(s, ['period-kept', 'period-old']);
+
+    expect(s.identity.getClassPeriod).not.toHaveBeenCalled();
+    expect(s.db.updateItem).toHaveBeenCalledTimes(1);
+  });
+});

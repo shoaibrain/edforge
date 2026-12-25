@@ -151,6 +151,8 @@ function payments(roles: string[], paidDay = TODAY, drawerClosed = false, gatewa
       if (key.startsWith('DRAWER_CLOSE#')) return drawerClosed && key === `DRAWER_CLOSE#${S}#${paidDay}#cashier-1` ? { entityKey: key } : null;
       return null;
     }),
+
+    queryGSI: jest.fn(async () => ({ items: [], hasMore: false })),
   };
   const service = Object.create(PaymentsService.prototype) as PaymentsService;
   Object.assign(service, { dynamoDBClient: ddb, identityClient: identity(roles), logger: new Logger('t') });

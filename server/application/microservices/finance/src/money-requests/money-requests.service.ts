@@ -206,6 +206,21 @@ export class MoneyRequestsService {
     });
   }
 
+  /** The void requests not yet decided for any of these invoices. */
+  async openVoidRequests(schoolId: string, invoiceIds: string[], context: RequestContext): Promise<MoneyRequestEntity[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const pages = await Promise.all(
+      [...OPEN].map((status) =>
+        queryGSIMatches<MoneyRequestEntity>(this.dynamoDBClient, client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), {
+          skPrefix: `MONEY_REQUEST#${status}#`,
+          match: (r) => r.entityType === 'MONEY_REQUEST' && r.schoolId === schoolId && r.kind === 'invoice_void' && invoiceIds.includes(r.targetId!),
+          limit: invoiceIds.length,
+        }),
+      ),
+    );
+    return pages.flatMap((p) => p.items);
+  }
+
   // ---------------------------------------------------------------------------
 
   /**

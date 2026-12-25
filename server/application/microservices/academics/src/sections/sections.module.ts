@@ -18,6 +18,7 @@ import { SectionAttentionService } from './section-attention.service';
 import { SectionCopyYearService } from './section-copy-year.service';
 import { CoverOffersController } from './cover-offers.controller';
 import { CoverOffersService } from './cover-offers.service';
+import { MessagingModule } from '../messaging/messaging.module';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -31,7 +32,7 @@ import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
 
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, MessagingModule],
   controllers: [SectionsController, CoverOffersController],
   providers: [
     SectionsService,

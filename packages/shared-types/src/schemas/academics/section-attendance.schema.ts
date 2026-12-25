@@ -33,6 +33,8 @@ export const createSectionAttendanceSchema = z.object({
   durationMinutes: z.number().int().min(0).max(600).optional(),
   excuseType: excuseTypeSchema.optional(),
   excuseReason: z.string().max(500).optional(),
+  /** #2554: a late or tardy mark that is excused. Omitted: a late mark keeps what it has. */
+  excused: z.boolean().optional(),
   notes: z.string().max(500).optional(),
   parentNotified: z.boolean().default(false),
   parentNotifiedAt: isoDateSchema.optional(),
@@ -55,6 +57,8 @@ export const updateSectionAttendanceSchema = z.object({
   durationMinutes: z.number().int().min(0).max(600).optional(),
   excuseType: excuseTypeSchema.optional(),
   excuseReason: z.string().max(500).optional(),
+  /** #2554: a late or tardy mark that is excused. Omitted: a late mark keeps what it has. */
+  excused: z.boolean().optional(),
   notes: z.string().max(500).optional(),
   parentNotified: z.boolean().optional(),
   parentNotifiedAt: isoDateSchema.optional(),
@@ -123,6 +127,8 @@ export const sectionAttendanceResponseSchema = z.object({
   // Excuse
   excuseType: excuseTypeSchema.optional(),
   excuseReason: z.string().optional(),
+  /** #2554: present, and true, only on an excused late. */
+  excused: z.boolean().optional(),
   notes: z.string().optional(),
 
   // Communication
@@ -190,6 +196,8 @@ export const bulkSectionAttendanceRecordSchema = z.object({
   // `entity.reason`). Mirrors the single-record schema above.
   excuseType: excuseTypeSchema.optional(),
   excuseReason: z.string().max(500).optional(),
+  /** #2554: a late or tardy mark that is excused. Omitted: a late mark keeps what it has. */
+  excused: z.boolean().optional(),
   notes: z.string().max(200).optional(),
   /** ATT-S1.03 (#1659): the row's version as loaded; 0 when the roll call showed no mark. Omitted: last write wins. */
   expectedVersion: z.number().int().min(0).optional(),
