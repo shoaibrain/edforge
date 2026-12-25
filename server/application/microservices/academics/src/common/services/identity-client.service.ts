@@ -1013,6 +1013,24 @@ export class IdentityClientService {
     }
   }
 
+  /** Names of named staff who are current at the school; empty when it cannot be read (`acadStaffNamesRead` off included). */
+  async staffNamesAtSchool(schoolId: string, staffIds: string[], context: RequestContext): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    try {
+      for (let i = 0; i < staffIds.length; i += 50) {
+        const response = await this.httpClient.get<{ items: Array<{ staffId: string; name: string }> }>(
+          `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/staff/names?ids=${staffIds.slice(i, i + 50).map(encodeURIComponent).join(',')}`,
+          {},
+          context,
+        );
+        for (const item of response.data?.items ?? []) out.set(item.staffId, item.name);
+      }
+    } catch (error) {
+      this.logger.warn(`staffNamesAtSchool: lookup failed: ${(error as Error).message}`);
+    }
+    return out;
+  }
+
   /** The staff member, or null when there is none (404). Other failures throw. */
   async getStaffIfExists(staffId: string, context: RequestContext): Promise<StaffResponse | null> {
     try {

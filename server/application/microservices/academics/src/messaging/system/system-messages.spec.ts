@@ -3,6 +3,7 @@
  * message row and one fan-out item per send, idempotency per source, the
  * in-app inbox row and the inbox read.
  */
+import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import { MESSAGE_FANOUT, processDeliveryChunk, type DeliveryChunkMessage } from '../delivery/message-delivery';
 import {
   SYSTEM_BODY_MAX, SYSTEM_MESSAGE_RETENTION_DAYS, SystemInboxAdapter, SystemMessageError, SystemMessagesService, systemSendId, validateSystemMessage,
@@ -96,6 +97,13 @@ describe('validateSystemMessage', () => {
 
 it('accepts a family: recipient on whatsapp alone', () => {
   expect(() => validateSystemMessage(input({ recipients: [`family:${SCHOOL}`], channels: ['whatsapp'] }))).not.toThrow();
+});
+
+it('checks the student fields', () => {
+  expect(code(() => validateSystemMessage(input({ studentId: 'stu-1', studentFirstName: 'Asha' })))).toBe('ok');
+  expect(code(() => validateSystemMessage(input({ studentId: 'STUDENT#x' })))).toBe('SYSTEM_MESSAGE_STUDENT_INVALID');
+  expect(code(() => validateSystemMessage(input({ studentFirstName: 'Asha' })))).toBe('SYSTEM_MESSAGE_STUDENT_NAME_INVALID');
+  expect(code(() => validateSystemMessage(input({ studentId: 'stu-1', studentFirstName: 'x'.repeat(61) })))).toBe('SYSTEM_MESSAGE_STUDENT_NAME_INVALID');
 });
 
 describe('SystemMessagesService.send', () => {
@@ -236,6 +244,53 @@ describe('in-app delivery and the inbox', () => {
     const inboxRow = [...rows.values()].find((r) => r.entityType === 'SYS_INBOX' && r.sendId === first.sendId && r.party === G(1))!;
     expect(inboxRow.ttl).toBe(Math.floor(Date.parse('2026-12-17T10:01:00.000Z') / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400);
     expect(marker.outcomes.push).toMatchObject({ status: 'skipped', reason: 'channel_unavailable' });
+  });
+
+  it('copies the first open onto the delivery marker (#2360)', async () => {
+    const { svc, ddb, rows } = build();
+    flags('on');
+    const sent = await svc.send({ tenantId: TENANT }, input(), NOW);
+    const clock = new Date('2026-12-17T10:01:00.000Z');
+    await processDeliveryChunk(ddb, { version: 1, jobType: 'messaging_chunk', tenantId: TENANT, schoolId: SCHOOL, sendRef: `send:${sent.sendId}`, chunk: 0, recipients: [G(1)], channels: ['in_app'] },
+      { in_app: new SystemInboxAdapter(ddb, () => clock, 0) }, () => clock);
+    const item = (await svc.inbox(TENANT, G(1), SCHOOL)).items[0];
+    const marker = rows.get(`MSG_DELIVERY#${SCHOOL}#send:${sent.sendId}#${G(1)}`)!;
+    expect(marker.readAt).toBeUndefined();
+    expect(await svc.markRead(TENANT, G(1), SCHOOL, item.sendId, item.deliveredAt, new Date('2026-12-17T11:00:00.000Z'))).toBe(true);
+    expect(await svc.markRead(TENANT, G(1), SCHOOL, item.sendId, item.deliveredAt, new Date('2026-12-17T12:00:00.000Z'))).toBe(true);
+    expect(marker.readAt).toBe('2026-12-17T11:00:00.000Z');
+  });
+
+  it('a read still counts when the marker is missing or its write fails (#2360)', async () => {
+    const { svc, ddb, rows } = build();
+    flags('on');
+    const sent = await svc.send({ tenantId: TENANT }, input(), NOW);
+    const at = '2026-12-17T10:01:00.000Z';
+    const key = EntityKeyBuilder.systemInbox(G(1), SCHOOL, at, sent.sendId);
+    rows.set(key, { tenantId: TENANT, entityKey: key, sendId: sent.sendId });
+    expect(await svc.markRead(TENANT, G(1), SCHOOL, sent.sendId, at)).toBe(true);
+    ddb.updateItem.mockImplementationOnce(async () => ({})).mockRejectedValueOnce(new Error('throttled'));
+    expect(await svc.markRead(TENANT, G(1), SCHOOL, sent.sendId, at)).toBe(true);
+  });
+
+  it('keeps the student on the message row and returns it only to a reader linked to that student', async () => {
+    const { svc, ddb, rows } = build();
+    flags('on');
+    const sent = await svc.send({ tenantId: TENANT }, input({ studentId: 'stu-1', studentFirstName: ' Asha ' }), NOW);
+    const plain = await svc.send({ tenantId: TENANT }, input({ dedupeKey: 'route-1:near' }), NOW);
+    expect(rows.get(`SYS_MSG#${SCHOOL}#${sent.sendId}`)).toMatchObject({ studentId: 'stu-1', studentFirstName: 'Asha' });
+    expect(rows.get(`SYS_MSG#${SCHOOL}#${plain.sendId}`)).not.toHaveProperty('studentId');
+    const adapter = new SystemInboxAdapter(ddb, () => NOW, 0);
+    for (const id of [sent.sendId, plain.sendId]) {
+      await processDeliveryChunk(ddb, { version: 1, jobType: 'messaging_chunk', tenantId: TENANT, schoolId: SCHOOL, sendRef: `send:${id}`, chunk: 0, recipients: [G(1)], channels: ['in_app'] }, { in_app: adapter }, () => NOW);
+    }
+    const about = (items: Array<{ sendId: string }>) => items.find((i) => i.sendId === sent.sendId);
+    expect(about((await svc.inbox(TENANT, G(1), SCHOOL, undefined, new Set(['stu-1']))).items)).toMatchObject({ studentId: 'stu-1', studentFirstName: 'Asha' });
+    const other = about((await svc.inbox(TENANT, G(1), SCHOOL, undefined, new Set(['stu-2']))).items)!;
+    expect(other).not.toHaveProperty('studentId');
+    expect(other).not.toHaveProperty('studentFirstName');
+    expect(about((await svc.inbox(TENANT, G(1), SCHOOL)).items)).not.toHaveProperty('studentId');
+    expect((await svc.inbox(TENANT, G(1), SCHOOL, undefined, new Set(['stu-1']))).items.find((i) => i.sendId === plain.sendId)).not.toHaveProperty('studentId');
   });
 
   it('refuses a cursor from another inbox', async () => {

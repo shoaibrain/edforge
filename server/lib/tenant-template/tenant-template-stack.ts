@@ -344,6 +344,8 @@ export class TenantTemplateStack extends cdk.Stack {
               additionalPolicyJson: TenantTemplateStack.renderAdditionalPolicy(info, identityProvider),
               additionalPolicyId: `${info.name}WorkerAdditionalPolicy`,
             });
+            TenantTemplateStack.grantCollectorPhotoPurge(worker.role, this.account, this.region);
+            worker.fn.addEnvironment("DOCUMENTS_BUCKET", `edforge-documents-${this.account}-${this.region}`);
             jobs.queue.grantConsumeMessages(worker.role);
             serviceErrorFunctions.academicsworker = worker.fn;
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true, enabled: true }));
@@ -1000,6 +1002,18 @@ export class TenantTemplateStack extends cdk.Stack {
     }));
     info.environment = info.environment || {};
     info.environment.DOCUMENTS_BUCKET = bucket;
+  }
+
+  /**
+   * #2431 — the academics worker deletes collector photos after 30 days. The
+   * bucket is versioned, so it lists and deletes versions; both are limited to
+   * the `collector/` folders, so no student, staff or school file is in reach.
+   */
+  static grantCollectorPhotoPurge(role: iam.IRole, account: string, region: string): void {
+    const bucket = `arn:aws:s3:::edforge-documents-${account}-${region}`;
+    const folder = 'tenants/*/documents/*/collector/*';
+    role.addToPrincipalPolicy(new iam.PolicyStatement({ effect: iam.Effect.ALLOW, actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'], resources: [`${bucket}/${folder}`] }));
+    role.addToPrincipalPolicy(new iam.PolicyStatement({ effect: iam.Effect.ALLOW, actions: ['s3:ListBucketVersions'], resources: [bucket], conditions: { StringLike: { 's3:prefix': folder } } }));
   }
 
   /**

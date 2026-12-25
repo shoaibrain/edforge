@@ -172,6 +172,7 @@ export const transportRiderSchema = z.object({
   days: z.array(z.number().int()).optional(),
   /** #2432, with `acadTransportPlanChanges` on: the trips today the family said the child is not riding. */
   notRiding: z.array(z.lazy(() => notRidingEntrySchema)).optional(),
+  otherCollector: z.array(z.lazy(() => otherCollectorEntrySchema)).optional(),
 });
 export type TransportRiderDto = z.infer<typeof transportRiderSchema>;
 
@@ -193,19 +194,29 @@ export const PLAN_CHANGE_MAX_DAYS_AHEAD = 30;
 /**
  * `POST /academics/transport/students/{studentId}/plan-changes`: the child is
  * not riding on these trips. Directions use the trip words (`to_school` is the
- * morning trip, `from_school` the afternoon one). Only `notRiding` for now;
- * "someone else collects" follows the collectors list (#2431).
+ * morning trip, `from_school` the afternoon one). `otherCollector` says someone
+ * else collects the child: afternoon only, naming a collector (#2431) who may
+ * collect on every date. It does not say the child is not riding.
  */
 export const createPlanChangeSchema = z.object({
   schoolId: uuid,
   /** One per change, sent again with every retry: a repeat returns the same change. */
   mutationId: uuid,
-  kind: z.literal('notRiding'),
+  kind: z.enum(['notRiding', 'otherCollector']),
+  /** With `otherCollector` only. */
+  collectorId: uuid.optional(),
   directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)).min(1).max(2)
     .refine((d) => new Set(d).size === d.length, 'Each direction once'),
   dates: z.array(isoDate).min(1).max(PLAN_CHANGE_MAX_DATES)
     .refine((d) => new Set(d).size === d.length, 'Each date once'),
-}).strict();
+}).strict().superRefine((c, ctx) => {
+  if (c.kind === 'otherCollector' ? !c.collectorId : !!c.collectorId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['collectorId'], message: 'A collector goes with otherCollector, and only with it' });
+  }
+  if (c.kind === 'otherCollector' && c.directions.some((d) => d !== 'from_school')) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['directions'], message: 'Someone else collects after school only' });
+  }
+});
 export type CreatePlanChangeDto = z.infer<typeof createPlanChangeSchema>;
 
 /** Who said it, as the crew and the family see it ("Mother said not riding"); never contact details. */
@@ -219,7 +230,8 @@ export const planChangeResponseSchema = z.object({
   changeId: z.string(),
   studentId: z.string(),
   routeId: z.string(),
-  kind: z.literal('notRiding'),
+  kind: z.enum(['notRiding', 'otherCollector']),
+  collectorId: z.string().optional(),
   directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)),
   dates: z.array(z.string()),
   by: planChangeAuthorSchema,
@@ -235,6 +247,17 @@ export const notRidingEntrySchema = z.object({
   by: planChangeAuthorSchema,
 });
 export type NotRidingEntryDto = z.infer<typeof notRidingEntrySchema>;
+
+/** Someone else collects the child that day; named only while they may still collect. */
+export const otherCollectorEntrySchema = z.object({
+  changeId: z.string(),
+  date: z.string(),
+  collectorId: z.string(),
+  name: z.string(),
+  relationship: z.string(),
+  by: planChangeAuthorSchema,
+});
+export type OtherCollectorEntryDto = z.infer<typeof otherCollectorEntrySchema>;
 
 export const busSchoolQuerySchema = z.object({ schoolId: uuid });
 
@@ -287,6 +310,74 @@ export const boardingScansSchema = z.object({
   scans: z.array(boardingScanSchema).min(1).max(BOARDING_SCAN_MAX),
 }).strict();
 
+/**
+ * #2436 — the driver's phone says when the bus reached or left a stop
+ * (acadTransportStopTimes). Only the stop and the time are kept, never a
+ * position. The earliest `reached` and the latest `left` of a stop win, so a
+ * resent queue changes nothing.
+ */
+export const tripStopEventSchema = z.object({
+  stopId: routeStopSchema.shape.stopId,
+  kind: z.enum(['reached', 'left']),
+  at: z.string().datetime({ offset: true }),
+  /** One per event, sent again with every retry of the queued event. */
+  mutationId: uuid,
+}).strict();
+
+export const TRIP_STOP_EVENT_MAX = 60;
+
+export const tripStopEventsSchema = z.object({
+  schoolId: uuid,
+  events: z.array(tripStopEventSchema).min(1).max(TRIP_STOP_EVENT_MAX),
+}).strict();
+export type TripStopEventsDto = z.infer<typeof tripStopEventsSchema>;
+
+export const tripStopEventResultSchema = z.object({
+  mutationId: z.string(),
+  stopId: z.string(),
+  /** `kept`: an earlier reach (or a later leave) of the stop was already held. */
+  result: z.enum(['recorded', 'kept', 'refused']),
+  code: z.string().optional(),
+});
+export const tripStopEventsResponseSchema = z.object({ results: z.array(tripStopEventResultSchema) });
+export type TripStopEventsResponseDto = z.infer<typeof tripStopEventsResponseSchema>;
+
+export const stopTimesQuerySchema = z.object({
+  schoolId: uuid,
+  direction: z.enum(BUS_TRIP_DIRECTIONS),
+}).strict();
+export type StopTimesQueryDto = z.infer<typeof stopTimesQuerySchema>;
+
+/**
+ * `GET /academics/transport/routes/{routeId}/stop-times`: per stop, the median
+ * minutes from the trip's start to the bus reaching it (or leaving it, when
+ * only that was sent), over the route's last 20 trips in that direction, not
+ * counting the one running. `spreadMinutes` is how much the stop varies: the
+ * interquartile range (75th minus 25th percentile) of those minutes, rounded
+ * to whole minutes. `trips` is how many of those trips reached the stop.
+ */
+export const stopTimesResponseSchema = z.object({
+  items: z.array(z.object({
+    stopId: z.string(),
+    medianMinutesFromStart: z.number(),
+    spreadMinutes: z.number().int(),
+    trips: z.number().int(),
+  })),
+});
+export type StopTimesResponseDto = z.infer<typeof stopTimesResponseSchema>;
+
+/**
+ * `GET /academics/transport/routes/{routeId}/trips/{tripId}/unaccounted`: the
+ * riders who got on and were never marked off, while the ride rows last. A
+ * trip the server closed (endedBy 'server') is never an empty-bus check, so
+ * its riders stay here. `running` is whether the trip is still on the road.
+ */
+export const unaccountedRidersResponseSchema = z.object({
+  tripId: z.string(),
+  running: z.boolean(),
+  items: z.array(z.object({ studentId: z.string(), boardedAt: z.string() })),
+});
+export type UnaccountedRidersResponseDto = z.infer<typeof unaccountedRidersResponseSchema>;
 // ---- Trip events, stand-in bus and help phone (#2435, flag `acadTransportTripEvents`) ----
 
 export const TRIP_DELAY_MAX_MINUTES = 180;
@@ -401,6 +492,28 @@ export const tripViewSchema = z.object({
   }).optional(),
   /** No usable fix in the last two minutes. */
   stale: z.boolean(),
+  /** #2436, with acadTransportStopTimes on: when the bus reached and left each stop it has passed on this trip. */
+  /**
+   * Every stop of the route, in the order this trip passes them (as drawn on
+   * a to_school trip, reversed on from_school). expectedAt is the trip's start
+   * plus the stop's learned median, or null until three trips are learned.
+   */
+  stops: z.array(z.object({
+    stopId: z.string(), reachedAt: z.string().optional(), leftAt: z.string().optional(), expectedAt: z.string().nullable(),
+  })).optional(),
+  /** #2436: the first stop after the furthest one passed; null once every stop is passed. */
+  nextStopId: z.string().nullable().optional(),
+  /**
+   * #2436: minutes the bus is off its usual pace at the last stop it
+   * reached: the minutes since the trip started, less that stop's learned
+   * median. Positive when late, negative when early. On a morning trip, once
+   * the bus reaches school, this is how late it arrived. Absent until the
+   * route has three learned trips. Measured from the trip's start, so a late
+   * start is not counted.
+   */
+  lateMinutes: z.number().int().optional(),
+  /** #2436: metres in a straight line from the latest fix to the next stop, worked out on read and never stored. Absent without both points. */
+  distanceToNextM: z.number().int().nonnegative().optional(),
   /** The driver's latest delay report on this trip. */
   delay: z.object({ minutes: z.number().int(), reason: z.string().optional(), at: z.string() }).optional(),
   /** The driver asked the school for help on this trip. */
@@ -439,9 +552,14 @@ export const studentBusViewSchema = z.object({
     aideFirstName: z.string().optional(),
     plate: z.string().optional(),
     busColour: z.string().optional(),
+    /** The bus's own name ("Bus 2"); the stand-in bus's on a stand-in trip. */
+    busLabel: z.string().optional(),
   }).nullable().optional(),
+  /** The route's usual bus, also with no trip running; null when the route has none. On a stand-in trip, `crew` names the bus that is running. */
+  bus: z.object({ label: z.string(), busColour: z.string().optional(), plate: z.string().optional() }).nullable().optional(),
   /** #2432, with `acadTransportPlanChanges` on: the family's not-riding notices for today and later. */
   notRiding: z.array(notRidingEntrySchema).optional(),
+  otherCollector: z.array(otherCollectorEntrySchema).optional(),
 });
 export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
 
@@ -452,8 +570,11 @@ export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
 export const myTripSchema = z.object({
   routeId: z.string(),
   routeName: z.string(),
-  vehicle: z.object({ vehicleId: z.string(), label: z.string() }).nullable(),
+  vehicle: z.object({ vehicleId: z.string(), label: z.string(), busColour: z.string().optional(), plate: z.string().optional() }).nullable(),
   crewRole: z.enum(['driver', 'aide']),
+  /** First names only; absent when the school's staff names cannot be read. */
+  driverFirstName: z.string().optional(),
+  aideFirstName: z.string().optional(),
   stops: z.array(routeStopSchema),
   riders: z.array(z.object({
     studentId: z.string(),
@@ -465,6 +586,9 @@ export const myTripSchema = z.object({
     photoVersion: z.string().optional(),
     pickupStopId: z.string(),
     dropStopId: z.string(),
+    /** #2432, with `acadTransportPlanChanges` on: today's trips the family says the child is not riding, and who else collects them. */
+    notRiding: z.array(notRidingEntrySchema).optional(),
+    otherCollector: z.array(otherCollectorEntrySchema).optional(),
   })),
   trip: tripViewSchema.nullable(),
   /** On the running trip only: when each rider got on and off, tagged with that trip's id and direction. */
@@ -477,5 +601,16 @@ export const myTripSchema = z.object({
   })),
 });
 export type MyTripDto = z.infer<typeof myTripSchema>;
-export const myTripsResponseSchema = z.object({ items: z.array(myTripSchema) });
+export const myTripsResponseSchema = z.object({
+  items: z.array(myTripSchema),
+  /** The school's day, so a closed day can say so; absent when the calendar cannot be read. */
+  today: z.object({
+    date: isoDate,
+    isSchoolDay: z.boolean(),
+    reason: z.string().optional(),
+    name: z.string().optional(),
+    /** When closed: the next school day within 60 days. */
+    nextSchoolDate: isoDate.optional(),
+  }).optional(),
+});
 export type MyTripsResponseDto = z.infer<typeof myTripsResponseSchema>;

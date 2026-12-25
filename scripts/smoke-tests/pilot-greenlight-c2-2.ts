@@ -6,7 +6,8 @@
  *
  *   Sample 30 dates across the AY — 10 regular + 10 exam-window +
  *   10 weekend/holiday — and for each:
- *     1. Compute classification via fixture's `shiftProfileForDate`
+ *     1. Compute classification from the fixture's data
+ *        via ./lib/bs-days' `classificationOn` (today's calendar)
  *     2. HTTP GET /schools/:id/shift-profile?date=<AD>
  *     3. Assert: backend.classification === fixture.classification
  *
@@ -33,10 +34,9 @@ import { requireApiBase } from './lib/api-base';
 import * as fs from 'fs';
 import axios from 'axios';
 
+import { bsDayOf, classificationOn } from './lib/bs-days';
 import {
   loadPilotFixture,
-  shiftProfileForDate,
-  bsDayOfWeek,
   type PilotFixture,
   type DayClassification,
 } from '@edforge/pilot-fixtures';
@@ -155,15 +155,15 @@ function bucketAllDates(fixture: PilotFixture): {
   let d = startD;
   while (true) {
     const bsDate = `${year}/${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}`;
-    const profile = shiftProfileForDate(fixture, bsDate);
+    const classification = classificationOn(fixture, bsDate);
     const sample: SampledDate = {
       bsDate,
       adDate: bsToAd(bsDate),
-      expected: profile.classification,
+      expected: classification,
       bucket:
-        profile.classification === 'regular'
+        classification === 'regular'
           ? 'regular'
-          : profile.classification === 'exam_day'
+          : classification === 'exam_day'
             ? 'exam'
             : 'off',
     };
@@ -282,9 +282,7 @@ async function main(): Promise<void> {
     console.log('');
     console.log('── 3. Mismatch diagnostic ─────────────────');
     for (const m of mismatches) {
-      const dow = bsDayOfWeek(
-        ...(m.sample.bsDate.split('/').map(Number) as [number, number, number]),
-      );
+      const dow = bsDayOf(m.sample.bsDate).weekday;
       if (m.actual === null) {
         console.log(
           `   ${m.sample.adDate} (${m.sample.bsDate}, ${dow}): ` +

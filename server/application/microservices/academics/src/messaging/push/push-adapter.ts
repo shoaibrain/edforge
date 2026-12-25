@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { newOutboxItem, type OutboxItem } from '@app/common-utils';
+import { academicFlagOn, newOutboxItem, type OutboxItem } from '@app/common-utils';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery/message-delivery';
@@ -81,14 +81,14 @@ export class PushAdapter implements ChannelAdapter {
     if (prefs && prefs.push === false) return { status: 'skipped', reason: 'push_off' };
 
     const sendId = target.sendRef.slice('send:'.length);
-    const message = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
-    if (!message) return { status: 'skipped', reason: 'message_missing' };
-    if (prefs?.mutedCategories?.includes(message.category)) return { status: 'skipped', reason: 'category_muted' };
-    if (message.staleAfter && this.now().getTime() >= Date.parse(message.staleAfter)) return { status: 'skipped', reason: 'stale' };
+    const item = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
+    if (!item) return { status: 'skipped', reason: 'message_missing' };
+    if (prefs?.mutedCategories?.includes(item.category)) return { status: 'skipped', reason: 'category_muted' };
+    if (item.staleAfter && this.now().getTime() >= Date.parse(item.staleAfter)) return { status: 'skipped', reason: 'stale' };
     if (inQuietHours(prefs?.quietHours, prefs?.timeZone, this.now())) {
-      const timeCritical = message.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(message.category);
-      if (!(message.quietHold && timeCritical)) {
-        const end = message.quietHold && holds < MAX_HOLDS ? quietHoursEnd(prefs?.quietHours, prefs?.timeZone, this.now()) : undefined;
+      const timeCritical = item.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(item.category);
+      if (!(item.quietHold && timeCritical)) {
+        const end = item.quietHold && holds < MAX_HOLDS ? quietHoursEnd(prefs?.quietHours, prefs?.timeZone, this.now()) : undefined;
         if (!end) return { status: 'skipped', reason: 'quiet_hours' };
         await this.hold(client, target, end, holds + 1);
         return { status: 'skipped', reason: 'quiet_hours_held' };
@@ -98,7 +98,7 @@ export class PushAdapter implements ChannelAdapter {
     const subs = await this.ddb.query<PushSubscriptionEntity>(client, target.tenantId, EntityKeyBuilder.pushSubscriptionPrefix(target.party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 5);
     if (await testSinkActive('acadTestSinkPush', target.tenantId, () => this.tenantTag(target.tenantId))) {
       await this.ddb.putItem(client, testSinkRow(target.tenantId, {
-        channel: 'push', to: target.party, template: message.category, ref: message.sendId, subject: message.title, devices: subs.items.length,
+        channel: 'push', to: target.party, template: item.category, ref: item.sendId, subject: item.title, devices: subs.items.length,
       }, this.now()));
       return { status: 'sent' };
     }
@@ -107,13 +107,18 @@ export class PushAdapter implements ChannelAdapter {
     const keys = await this.keys.get();
     if (!keys) return { status: 'skipped', reason: 'push_not_configured' };
 
-    const payload = Buffer.from(JSON.stringify({
-      title: message.title,
-      body: message.body.length > BODY_MAX ? `${message.body.slice(0, BODY_MAX - 1)}…` : message.body,
-      ...(message.link ? { link: message.link } : {}),
-      category: message.category,
-      tag: message.sendId,
-    }));
+    // A lock screen is public: with acadPushTitleOnly the push carries the title, the link and the collapse tag, never the body.
+    const payload = Buffer.from(JSON.stringify(
+      (await academicFlagOn('acadPushTitleOnly', item.tenantId))
+        ? { title: item.title, ...(item.link ? { link: item.link } : {}), tag: item.sendId }
+        : {
+            title: item.title,
+            body: item.body.length > BODY_MAX ? `${item.body.slice(0, BODY_MAX - 1)}…` : item.body,
+            ...(item.link ? { link: item.link } : {}),
+            category: item.category,
+            tag: item.sendId,
+          },
+    ));
 
     let sent = 0;
     let lastFailure = 'push_failed';

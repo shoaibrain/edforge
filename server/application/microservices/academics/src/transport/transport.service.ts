@@ -13,8 +13,9 @@ import { dayBefore } from '../residential/residential-fees.service';
 import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
 import { tripEventsOn } from './trip-events-gate';
 import { BUS_TRIP_DIRECTIONS } from '@aibrains/shared-types';
-import type { AssignTransportDto, BusTripDirection, CreateRouteDto, CreateVehicleDto, NotRidingEntryDto, RouteStop, TransportRidersQueryDto, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
-import { notRidingOnRoute } from './plan-changes.service';
+import type { AssignTransportDto, BusTripDirection, CreateRouteDto, CreateVehicleDto, NotRidingEntryDto, OtherCollectorEntryDto, RouteStop, TransportRidersQueryDto, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
+import { collectorNameReaders, notRidingOnRoute, otherCollectorsOnRoute } from './plan-changes.service';
+import { CollectorsService } from '../collectors/collectors.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -93,6 +94,7 @@ export class TransportService {
     private readonly identityClient: IdentityClientService,
     private readonly financeFees: FinanceFeeReader,
     private readonly fees: TransportFeesService,
+    private readonly collectors: CollectorsService,
   ) {}
 
   // ── vehicles ────────────────────────────────────────────────────────────
@@ -223,16 +225,20 @@ export class TransportService {
   }
 
   /** The route's riders, ordered by pickup stop then student; a teacher sees only their own students. */
-  async riders(schoolId: string, routeId: string, context: RequestContext, query: Omit<TransportRidersQueryDto, 'schoolId'> = {}): Promise<{ route: TransportRoute; items: Array<TransportRider & { notRiding?: NotRidingEntryDto[] }> }> {
+  async riders(schoolId: string, routeId: string, context: RequestContext, query: Omit<TransportRidersQueryDto, 'schoolId'> = {}): Promise<{ route: TransportRoute; items: Array<TransportRider & { notRiding?: NotRidingEntryDto[]; otherCollector?: OtherCollectorEntryDto[] }> }> {
     const client = await this.open(context);
     const days = await this.riderDaysOn(context);
     if ((query.direction || query.date) && !days) throw riderDaysDisabled();
-    const [route, riders, visible, notRiding] = await Promise.all([
+    const [route, riders, visible, notRiding, otherCollector] = await Promise.all([
       this.loadRoute(client, schoolId, routeId, context),
       this.roster(client, schoolId, routeId, context),
       this.visibleStudents(schoolId, context),
-      this.notRidingToday(client, schoolId, routeId, context),
+      this.notRidingOn(client, schoolId, routeId, context, query.date),
+      this.otherCollectorsOn(client, schoolId, routeId, context, query.date),
     ]);
+    const named = otherCollector?.size
+      ? await collectorNameReaders(this.dataScope, this.identityClient, this.dynamoDb, client, schoolId, [...otherCollector.keys()], context)
+      : new Set<string>();
     const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
     const weekday = query.date ? new Date(`${query.date}T00:00:00Z`).getUTCDay() : undefined;
     return {
@@ -241,16 +247,39 @@ export class TransportService {
         && (!query.direction || !r.directions || r.directions.includes(query.direction))
         && (weekday === undefined || !r.days || r.days.includes(weekday)))
         .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId))
-        .map((r) => (notRiding ? { ...r, notRiding: notRiding.get(r.studentId) ?? [] } : r)),
+        .map((r) => ({
+          ...r,
+          ...(notRiding && { notRiding: notRiding.get(r.studentId) ?? [] }),
+          ...(named.has(r.studentId) && otherCollector?.has(r.studentId) && { otherCollector: otherCollector.get(r.studentId) }),
+        })),
     };
   }
 
-  /** #2432 — today's not-riding trips on the route; left out while the switch is off or the school's day cannot be told. */
-  private async notRidingToday(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<Map<string, NotRidingEntryDto[]> | null> {
+  /**
+   * #2432 — the not-riding trips on the route on `date`, or on the school's today when none is given;
+   * left out while the switch is off, or when today is asked for and the school's day cannot be told.
+   */
+  private async notRidingOn(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext, date?: string): Promise<Map<string, NotRidingEntryDto[]> | null> {
     if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
-    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
-    if (!timeZone) return null;
-    return notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, routeId, localIsoDate(timeZone));
+    let day = date;
+    if (!day) {
+      const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+      if (!timeZone) return null;
+      day = localIsoDate(timeZone);
+    }
+    return notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, routeId, day);
+  }
+
+  /** #2432 — who else collects a rider on `date`, or today; off and without a day as for not-riding. */
+  private async otherCollectorsOn(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext, date?: string): Promise<Map<string, OtherCollectorEntryDto[]> | null> {
+    if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
+    let day = date;
+    if (!day) {
+      const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+      if (!timeZone) return null;
+      day = localIsoDate(timeZone);
+    }
+    return otherCollectorsOnRoute(this.dynamoDb, client, this.collectors, schoolId, routeId, day, context);
   }
 
   // ── assignments ─────────────────────────────────────────────────────────

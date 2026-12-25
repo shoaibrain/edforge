@@ -65,6 +65,10 @@ export interface SystemMessageInput {
   staleAfter?: Date;
   /** Keep the message this many days instead of the default; the inbox shows nothing once it is gone. */
   retentionDays?: number;
+  /** The one student the message is about, when the sender knows it (a child's own bus ride). Never for an audience send. */
+  studentId?: string;
+  /** That student's first (or preferred) name, so a family with two children can tell notes apart. */
+  studentFirstName?: string;
 }
 
 export type SystemSendStatus = 'queued' | 'duplicate' | 'disabled';
@@ -81,6 +85,8 @@ export interface SystemMessageEntity {
   title: string;
   body: string;
   link?: string;
+  studentId?: string;
+  studentFirstName?: string;
   channels: SystemMessageChannel[];
   recipientCount: number;
   createdAt: string;
@@ -112,6 +118,9 @@ export interface SystemInboxItem {
   title: string;
   body: string;
   link?: string;
+  /** Only with acadInboxStudent on, and only a student the reader is linked to. */
+  studentId?: string;
+  studentFirstName?: string;
   deliveredAt: string;
   readAt?: string;
 }
@@ -127,6 +136,8 @@ const SOURCE_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,3}$/;
 const LINK_RE = /^\/(?!\/)[A-Za-z0-9\-._~/?=&%#]{0,300}$/;
 const ALLOWED_PARTIES = /^(guardian|student|staff|family):/;
 const SEND_ID_RE = /^[0-9a-f]{32}$/;
+const STUDENT_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+export const SYSTEM_STUDENT_NAME_MAX = 60;
 
 /** The send's id: the same (tenant, school, source, dedupeKey) always gives the same id. */
 export function systemSendId(tenantId: string, schoolId: string, source: string, dedupeKey: string): string {
@@ -150,6 +161,10 @@ export function validateSystemMessage(input: SystemMessageInput): void {
   if (!title || title.length > SYSTEM_TITLE_MAX) bad('SYSTEM_MESSAGE_TITLE_INVALID', `title is required, at most ${SYSTEM_TITLE_MAX} characters`);
   if (!body || body.length > SYSTEM_BODY_MAX) bad('SYSTEM_MESSAGE_BODY_INVALID', `body is required, at most ${SYSTEM_BODY_MAX} characters`);
   if (input.link !== undefined && !LINK_RE.test(input.link)) bad('SYSTEM_MESSAGE_LINK_INVALID', 'link must be an in-app path starting with a single /');
+  if (input.studentId !== undefined && !STUDENT_ID_RE.test(input.studentId)) bad('SYSTEM_MESSAGE_STUDENT_INVALID', 'studentId must be a student id');
+  if (input.studentFirstName !== undefined && (input.studentId === undefined || clean(input.studentFirstName).length > SYSTEM_STUDENT_NAME_MAX)) {
+    bad('SYSTEM_MESSAGE_STUDENT_NAME_INVALID', `studentFirstName goes with a studentId, at most ${SYSTEM_STUDENT_NAME_MAX} characters`);
+  }
   const recipients = input.recipients ?? [];
   if (recipients.length === 0) bad('SYSTEM_MESSAGE_NO_RECIPIENTS', 'at least one recipient');
   if (new Set(recipients).size > MAX_FANOUT_RECIPIENTS) bad('SYSTEM_MESSAGE_TOO_MANY_RECIPIENTS', `at most ${MAX_FANOUT_RECIPIENTS} recipients`);
@@ -199,6 +214,8 @@ export class SystemMessagesService {
       title: clean(input.title),
       body: clean(input.body),
       ...(input.link ? { link: input.link } : {}),
+      ...(input.studentId ? { studentId: input.studentId } : {}),
+      ...(input.studentId && input.studentFirstName && clean(input.studentFirstName) ? { studentFirstName: clean(input.studentFirstName) } : {}),
       channels,
       recipientCount: recipients.length,
       createdAt: now.toISOString(),
@@ -231,8 +248,11 @@ export class SystemMessagesService {
     return { timeCritical, ...(staleAfter ? { staleAfter: staleAfter.toISOString() } : {}), ...(quietHold ? { quietHold: true as const } : {}) };
   }
 
-  /** One person's system messages at a school, newest first. */
-  async inbox(tenantId: string, party: string, schoolId: string, cursor?: string): Promise<{ items: SystemInboxItem[]; cursor?: string }> {
+  /**
+   * One person's system messages at a school, newest first. A message's
+   * student is returned only when `linkedStudents` is given and holds it.
+   */
+  async inbox(tenantId: string, party: string, schoolId: string, cursor?: string, linkedStudents?: ReadonlySet<string>): Promise<{ items: SystemInboxItem[]; cursor?: string }> {
     const client = this.ddb.getSystemClient();
     const prefix = EntityKeyBuilder.systemInboxPrefix(party, schoolId);
     const start = decodeKey(cursor);
@@ -246,7 +266,8 @@ export class SystemMessagesService {
     for (const row of page.items) {
       const m = messages.get(row.sendId);
       if (!m) continue;
-      items.push({ sendId: m.sendId, category: m.category, title: m.title, body: m.body, ...(m.link ? { link: m.link } : {}), deliveredAt: row.deliveredAt, ...(row.readAt ? { readAt: row.readAt } : {}) });
+      const student = m.studentId && linkedStudents?.has(m.studentId) ? { studentId: m.studentId, ...(m.studentFirstName ? { studentFirstName: m.studentFirstName } : {}) } : {};
+      items.push({ sendId: m.sendId, category: m.category, title: m.title, body: m.body, ...(m.link ? { link: m.link } : {}), ...student, deliveredAt: row.deliveredAt, ...(row.readAt ? { readAt: row.readAt } : {}) });
     }
     return { items, ...(page.hasMore && page.lastEvaluatedKey ? { cursor: page.lastEvaluatedKey } : {}) };
   }
@@ -257,10 +278,29 @@ export class SystemMessagesService {
     try {
       await this.ddb.updateItem(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.systemInbox(party, schoolId, deliveredAt, sendId),
         'SET readAt = if_not_exists(readAt, :at)', { ':at': now.toISOString() }, 'attribute_exists(entityKey)');
-      return true;
     } catch (err) {
       if ((err as { name?: string } | null)?.name === 'ConditionalCheckFailedException') return false;
       throw err;
+    }
+    await this.stampMarkerRead(tenantId, party, schoolId, sendId, now);
+    return true;
+  }
+
+  /**
+   * #2360 — copies the first open onto the person's delivery marker, so a
+   * delivery read finds it without the inbox row's time. Not behind a
+   * switch: only the delivery read (acadBillingMessages) shows it, and opens
+   * made before that switch goes on are then known too. Best-effort: the
+   * inbox row stays the record of the read.
+   */
+  private async stampMarkerRead(tenantId: string, party: string, schoolId: string, sendId: string, now: Date): Promise<void> {
+    try {
+      await this.ddb.updateItem(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.messageDelivery(schoolId, `send:${sendId}`, party),
+        'SET readAt = if_not_exists(readAt, :at)', { ':at': now.toISOString() }, 'attribute_exists(entityKey)');
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') {
+        this.logger.warn({ action: 'system_message.read_marker_failed', error: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 }

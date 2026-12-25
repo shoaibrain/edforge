@@ -76,6 +76,8 @@ export function changeStamp(event: CalendarEvent, detail?: Pick<CalendarEventDet
     au: event.audience ?? null,
     g: event.gradeLevelScope ? [...event.gradeLevelScope].sort() : null,
     c: event.category ?? null,
+    // Added only when hidden, so stamps already seen stay as they were.
+    ...(event.familiesSee === false && { f: false }),
     l: detail?.location ?? null,
     r: detail?.responsibleStaffIds ? [...detail.responsibleStaffIds].sort() : null,
     h: detail?.expectedHeadcount ?? null,
@@ -119,6 +121,7 @@ export const addCalendarEventSchema = z
     location: z.string().trim().min(1).max(120).optional(),
     notes: z.string().trim().min(1).max(1000).optional(),
     audience: z.enum(['whole_school', 'staff']),
+    familiesSee: z.boolean().optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
@@ -126,6 +129,7 @@ export const addCalendarEventSchema = z
     if (!v.isAllDay && (!v.startTime || !v.endTime)) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'A timed event needs a start and an end' });
     if (v.startTime && v.endTime && v.endTime <= v.startTime) ctx.addIssue({ code: 'custom', path: ['endTime'], message: 'It ends before it starts' });
     if (v.kind === 'staff_meeting' && v.audience !== 'staff') ctx.addIssue({ code: 'custom', path: ['audience'], message: 'A staff meeting is for staff only' });
+    if (v.audience === 'staff' && v.familiesSee) ctx.addIssue({ code: 'custom', path: ['familiesSee'], message: 'An event for staff is not shown to families' });
     if (v.kind === 'fees' && v.audience !== 'whole_school') ctx.addIssue({ code: 'custom', path: ['audience'], message: 'A fee date is for the whole school' });
   });
 export type AddCalendarEventDto = z.infer<typeof addCalendarEventSchema>;
@@ -139,6 +143,8 @@ export interface CalendarEventItemDto {
   endTime?: string;
   audience?: CalendarEvent['audience'];
   category?: CalendarEvent['category'];
+  /** Present, as `false`, only on an event hidden from families. */
+  familiesSee?: boolean;
   gradeLevelScope?: string[];
   blockId?: string;
   blockName?: string;
@@ -284,6 +290,7 @@ export function toEventItem(
     ...(event.endTime && { endTime: event.endTime }),
     ...(event.audience && { audience: event.audience }),
     ...(event.category && { category: event.category }),
+    ...(event.familiesSee === false && { familiesSee: false }),
     ...(event.gradeLevelScope && { gradeLevelScope: event.gradeLevelScope }),
     ...(day.blockId && { blockId: day.blockId }),
     ...(day.blockName && { blockName: day.blockName }),

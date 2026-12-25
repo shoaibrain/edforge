@@ -157,7 +157,7 @@ describe('review M3: invoices that stored the year id are in the year', () => {
 
   it('another year\'s id is not', async () => {
     FEES['fs-adm'] = ADMISSION;
-    const { svc, put } = makeService({ schoolId: SCHOOL_ID });
+    const { svc, put } = makeService({ schoolId: SCHOOL_ID }, [], [YEAR, { yearId: 'ay-prev', name: '2081-82' }]);
     jest.spyOn(svc as any, 'scanStudentInvoices').mockResolvedValue([{ ...legacyEnrollmentInvoice, academicYear: 'ay-prev' }]);
     await svc.generate(SCHOOL_ID, dto({ feeStructureIds: ['fs-adm'], billingPeriod: 'First Term' }), ctx);
     expect(put().lineItems[0].feeStructureId).toBe('fs-adm');

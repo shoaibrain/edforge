@@ -62,6 +62,8 @@ export interface SectionAttendance extends BaseEntity {
   // Notes
   note?: string;
   reason?: string;  // For absences/excuses
+  /** #2554: stored only as `true`, on a late or tardy mark. */
+  excused?: boolean;
 
   /** #1722: teacher, periods and bell on the date when first saved; absent on older rows. */
   recordedContext?: SectionAttendanceRecordedContext;

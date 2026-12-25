@@ -226,6 +226,20 @@ GET /academics/school-documents/expiring       # catalog read in the service; fi
 GET /messages/system/inbox
 POST /messages/system/read
 
+# ── Invoice and receipt messages (#2360): finance sends and reads them here ────
+# BillingMessagesService resolves the caller's role at the school (body or
+# query) through DataScopeService: the send allows TenantAdmin, Principal and
+# Accountant only (a message about money is a money job: the vice principal
+# gets 403, RULES 9); the delivery read allows finance staff (those three and
+# VicePrincipal; 403 otherwise). The send carries ids
+# only (unknown fields 400); the number, amount and date are read from
+# finance's recorded send under the caller's token (404 when finance has none
+# waiting), and the student must belong to that school (404). The
+# delivery read answers only finance sends of that school. Flag
+# acadBillingMessages hides both (404).
+POST /messages/billing-documents
+GET /messages/billing-documents/delivery
+
 # ── Fee reminder delivery (#2359): finance asks for a recorded reminder by id ──
 # FeeReminderDeliveryService resolves the caller's role at the body's school
 # through DataScopeService and allows TenantAdmin, Principal and Accountant
@@ -244,6 +258,20 @@ POST /messages/fee-reminders
 # acadIncidents hides both (404).
 GET /academics/incidents/family
 POST /academics/incidents/:incidentId/acknowledge
+
+# ── Health room: a teacher's presence list and a family's own notices (#2384) ──
+# Neither role holds a `health-records` permission. HealthRoomService.presence()
+# resolves scope at the named school and admits a teacher only for a section
+# they teach; it answers student ids and times, never why. family() admits only
+# a guardian row on the child with the caller's userId, no contact restriction
+# and a live GUARDIAN_LINK; anything else is 404. Flag acadHealthRoom hides all.
+GET /academics/health-room/presence
+GET /academics/health-room/family
+POST /academics/health-room/visits/:visitId/acknowledge
+# A family's own child's medicine: same family() check as above.
+GET /academics/health-room/family/medicine
+POST /academics/health-room/family/medicine
+POST /academics/health-room/family/medicine/:orderId/end
 
 # ── The caller's own message settings and push devices (#1798) ─────────────────
 # The party is resolved from the verified token and the role the request acts
@@ -265,6 +293,9 @@ POST /messages/conversations
 GET /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/read
+# Mute and leave (#2424): the caller's own member row only (404 for non-members); leave is staff groups only; flag acadConversationMute off = 409.
+POST /messages/conversations/:conversationId/mute
+POST /messages/conversations/:conversationId/leave
 # Recipients: who the caller may start a conversation with, from the caller's own staff or family record at that school; flag acadConversationRecipients off = 404.
 GET /messages/conversations/recipients
 # Attachments (#1798 M6): members only (404 otherwise); a send must name files the sender announced; flag acadMessageAttachments off = 409.

@@ -75,6 +75,8 @@ export interface CalendarEvent {
   gradeLevelScope?: string[];
   category?: CalendarEventCategory;
   audience?: CalendarEventAudience;
+  /** ext:SchoolEvent. Stored only when `false`: parents and students never get the event. */
+  familiesSee?: boolean;
 
   // Sprint S1 — auto-sync provenance (server-set only, never operator-set)
   sourceTermId?: string;
