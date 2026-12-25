@@ -191,6 +191,8 @@ export interface StudentBusView {
   /** On the running trip: when the child got on and off, from the driver's card scans. */
   ride: { boardedAt?: string; droppedAt?: string } | null;
   crew?: { driverFirstName?: string; aideFirstName?: string; plate?: string; busColour?: string; busLabel?: string } | null;
+  /** The route's usual bus, whether or not a trip is running; null when the route has none. */
+  bus: { label: string; busColour?: string; plate?: string } | null;
   /** #2432, with `acadTransportPlanChanges` on: the trips from today on the child is not riding. */
   notRiding?: NotRidingEntryDto[];
   otherCollector?: OtherCollectorEntryDto[];
@@ -722,7 +724,10 @@ export class BusTrackingService {
     const ride = running
       ? await this.dynamoDb.getItem<Ride>(client, context.tenantId, BusKeys.ride(schoolId, running.tripId, studentId), true)
       : null;
-    const plans = await this.plans(client, schoolId, studentId, context);
+    const [plans, vehicle] = await Promise.all([
+      this.plans(client, schoolId, studentId, context),
+      route.vehicleId ? this.dynamoDb.getItem<TransportVehicle>(client, context.tenantId, TransportKeys.vehicle(schoolId, route.vehicleId), true) : null,
+    ]);
     return {
       studentId, routeId: route.routeId, routeName: route.name,
       pickupStopId: assignment.pickupStopId, dropStopId: assignment.dropStopId, stops: route.stops,
@@ -730,6 +735,7 @@ export class BusTrackingService {
       trip: live ? (await this.views(client, [live], context, now, { events, help: scope.type === 'school' }))[0] : null,
       ride: ride ? { ...(ride.boardedAt && { boardedAt: ride.boardedAt }), ...(ride.droppedAt && { droppedAt: ride.droppedAt }) } : null,
       ...(events && { crew: live?.crew ? { ...live.crew } : null }),
+      bus: vehicle ? { label: vehicle.label, ...busLook(vehicle) } : null,
       ...plans,
     };
   }
@@ -780,12 +786,19 @@ export class BusTrackingService {
       crewIds.length ? this.identityClient.staffNamesAtSchool(schoolId, crewIds, context) : new Map<string, string>(),
       this.today(schoolId, context),
     ]);
+    const runningTrips = loaded.flatMap((l) => (l.running ? [l.running] : []));
+    const events = await academicFlagOn('acadTransportTripEvents', context.tenantId);
+    const [views, helpPhone] = await Promise.all([
+      this.views(client, runningTrips, context, now, { events, help: true }),
+      events && runningTrips.length ? this.helpPhone(client, schoolId, context) : undefined,
+    ]);
+    const tripByRoute = new Map(views.map((v) => [v.routeId, { ...v, ...(helpPhone && { helpPhone }) }]));
     return {
       items: loaded.map(({ route, vehicle, crewRole, riders, running, rides, notRiding, otherCollector }) => {
         const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
         return {
           routeId: route.routeId, routeName: route.name,
-          vehicle: vehicle ? { vehicleId: vehicle.vehicleId, label: vehicle.label } : null,
+          vehicle: vehicle ? { vehicleId: vehicle.vehicleId, label: vehicle.label, ...busLook(vehicle) } : null,
           crewRole, ...crewNames(names, route.driverStaffId ?? vehicle?.driverStaffId, route.aideStaffId ?? vehicle?.aideStaffId), stops: route.stops,
           riders: [...riders]
             .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId))
@@ -802,7 +815,7 @@ export class BusTrackingService {
                 ...(otherCollector?.has(r.studentId) && { otherCollector: otherCollector.get(r.studentId) }),
               };
             }),
-          trip: running ? view(running, now) : null,
+          trip: tripByRoute.get(route.routeId) ?? null,
           rides: rides.map((r) => ({
             tripId: r.tripId, direction: r.direction, studentId: r.studentId,
             ...(r.boardedAt && { boardedAt: r.boardedAt }), ...(r.droppedAt && { droppedAt: r.droppedAt }),
@@ -1124,6 +1137,11 @@ function view(t: LiveTrip, now: Date, opts: { events: boolean; help: boolean } =
       standIn: t.standIn ? { ...t.standIn } : null,
     }),
   };
+}
+
+/** What a person looks for at the kerb. */
+function busLook(v: TransportVehicle): { busColour?: string; plate?: string } {
+  return { ...(v.busColour && { busColour: v.busColour }), ...(v.registrationNumber && { plate: v.registrationNumber }) };
 }
 
 /** The epoch second DynamoDB TTL removes a trip's row at, once it closes by `closeBy`. */
