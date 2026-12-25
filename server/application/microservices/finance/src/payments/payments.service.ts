@@ -409,6 +409,9 @@ export class PaymentsService {
     // FIN-3.3 — after the replay check, so a retry of an accepted payment
     // still replays across the school's midnight.
     await this.assertPaidDateNotInFuture(dto.paidDate, context);
+    if (await financeFlagOn('finCounterMethods', context.tenantId)) {
+      await this.gatewayConfigService.assertCounterMethodAllowed(schoolId, dto.gateway, context);
+    }
     await this.assertCounterDiscountsAllowed(schoolId, dto, context);
 
     if (dto.applications) {

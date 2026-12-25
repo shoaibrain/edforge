@@ -25,6 +25,7 @@ import {
   setChequeClearanceSchema,
   createRefundWithModeSchema,
   saveGatewayConfigSchema,
+  saveCounterMethodsSchema,
   createRefundRequestSchema,
   createCollectionNoteSchema,
   approveRefundSchema,
@@ -90,6 +91,7 @@ export class UpdateDiscountRuleDtoZ extends createZodDto(updateDiscountRuleSchem
 
 // Payment Gateway DTOs
 export class SaveGatewayConfigDtoZ extends createZodDto(saveGatewayConfigSchema) {}
+export class SaveCounterMethodsDtoZ extends createZodDto(saveCounterMethodsSchema) {}
 
 // Pilot Onboarding Hardening Sprint PD.1.5 — opening-balance PUT body
 export class SetOpeningBalanceDtoZ extends createZodDto(setOpeningBalanceSchema) {}
