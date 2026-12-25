@@ -201,6 +201,33 @@ describe('doubled, retried and half-finished money writes (DynamoDB Local)', () 
     });
   });
 
+  describe('runs that stop halfway', () => {
+    /** Lets `good` transactions through, then fails every one after. */
+    const stopAfter = (good: number) => {
+      const real = ddb.transactWrite.bind(ddb);
+      let writes = 0;
+      return jest.spyOn(ddb, 'transactWrite').mockImplementation(async (...args: Parameters<typeof real>) => {
+        if (++writes > good) throw new Error('the process stopped');
+        return real(...args);
+      });
+    };
+
+    it('issuing is finished by issuing again, and nobody is charged twice', async () => {
+      const ids = [newStudent(), newStudent(), newStudent(), newStudent()];
+      const made = await run(ids, 'Term 1');
+      const spy = stopAfter(2);
+      const first = await invoices.bulkIssue(SCHOOL, made.invoiceIds, admin);
+      spy.mockRestore();
+      expect(first.issued).toBeLessThan(4);
+      for (const s of ids) await books(s);
+      await invoices.bulkIssue(SCHOOL, made.invoiceIds, admin);
+      for (const s of ids) {
+        expect((await account(s)).balance).toBe(10_000);
+        await books(s);
+      }
+    });
+  });
+
   describe('enrolment', () => {
     const enrol = (studentId: string) => enrolments.handleEnrollment({
       tenantId: TENANT, schoolId: SCHOOL, studentId, gradeLevel: '5', academicYearId: YEAR_ID, enrollmentId: `made-up-${studentId}`,
