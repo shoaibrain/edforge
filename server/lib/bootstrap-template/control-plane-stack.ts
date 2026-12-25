@@ -8,6 +8,7 @@ import { ControlPlaneNag } from '../cdknag/control-plane-nag';
 import { addTemplateTag } from '../utilities/helper-functions';
 import { isProdAccount } from '../utilities/account-guards';
 import * as sbt from '@cdklabs/sbt-aws';
+import { hardenOperatorPool } from './operator-pool';
 import { StaticSiteDistro } from '../shared-infra/static-site-distro';
 import { EventDlqStack } from '../shared-infra/event-dlq-stack';
 import { TenantSeederLambda } from './tenant-seeder-lambda';
@@ -76,6 +77,8 @@ export class ControlPlaneStack extends cdk.Stack {
       const systemAdminPoolCfn = cognitoAuth.userPool.node.defaultChild as cognito.CfnUserPool;
       systemAdminPoolCfn.deletionProtection = 'ACTIVE';
     }
+
+    hardenOperatorPool(cognitoAuth);
 
     const controlPlane = new sbt.ControlPlane(this, 'controlplane-sbt', {
       systemAdminEmail: props.systemAdminEmail,
