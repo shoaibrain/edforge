@@ -8,7 +8,9 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
 import { resolvePrimaryLocale } from '../common/services/pdf-locale.util';
 import { renderStatementToPdfBuffer } from './statement-pdf.renderer';
 import type { StatementTemplateConfig } from '@aibrains/pdf-renderer';
-import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import type { PaymentEntity } from '../common/entities/payment.entity';
+import { schoolDayOfStored } from '../common/utils/school-days';
 import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
@@ -62,6 +64,9 @@ function firstOfMonth(date: string): string {
  * document that reports — while the original invoices remain the things
  * that are actually owed and actually get paid.
  */
+/** A payment's own line and the discount given with it; both are referenced by the payment's id. */
+const isMoneyIn = (e: LedgerEntryEntity) => e.entryType === 'payment' || e.entryType === 'discount';
+
 @Injectable()
 export class StatementsService {
   private readonly logger = new Logger(StatementsService.name);
@@ -72,6 +77,22 @@ export class StatementsService {
     private readonly identityClient: IdentityClientService,
     private readonly pdfLogoOptimizer: PdfLogoOptimizerService,
   ) {}
+
+  /** The school's day each payment on these lines was received, by payment id. */
+  private async receivedDays(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    entries: LedgerEntryEntity[],
+    timeZone: string | null,
+    context: RequestContext,
+  ): Promise<Map<string, string>> {
+    const ids = [...new Set(entries.filter(isMoneyIn).map((e) => e.referenceId))];
+    const payments = await this.dynamoDBClient.batchGetItems<PaymentEntity>(
+      client,
+      ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.payment(schoolId, id) })),
+    );
+    return new Map(payments.filter((p) => p.paidAt).map((p) => [p.paymentId, schoolDayOfStored(p.paidAt!, timeZone)]));
+  }
 
   /**
    * Build a statement for `[from, to]` (inclusive).
@@ -118,7 +139,8 @@ export class StatementsService {
     }
 
     const generatedAt = new Date();
-    const today = localIsoDate(await this.identityClient.getTenantTimezone(context), generatedAt);
+    const timeZone = await this.identityClient.getTenantTimezone(context);
+    const today = localIsoDate(timeZone, generatedAt);
     const to = options.to ?? today;
     const from = options.from ?? firstOfMonth(to);
     if (from > to) {
@@ -165,12 +187,16 @@ export class StatementsService {
       );
     }
 
+    const received = await this.receivedDays(client, schoolId, entries, timeZone, context);
     let running = previousBalance;
     const lines: StatementLine[] = inWriteOrder(entries, previousBalance).map((e) => {
       running = round2(running + e.debit - e.credit);
       return {
         date: e.date,
         ...(e.effectiveDate ? { effectiveDate: e.effectiveDate } : {}),
+        ...(isMoneyIn(e) && received.has(e.referenceId) && received.get(e.referenceId) !== e.date
+          ? { receivedDate: received.get(e.referenceId) }
+          : {}),
         entryType: e.entryType,
         referenceId: e.referenceId,
         description: e.description,
