@@ -30,7 +30,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
-import { letterBandFor, numericBands, subjectPassed, type LetterGradeEntryDto } from '@aibrains/shared-types';
+import { letterBandFor, notGradedFloor, numericBands, subjectPassed, type LetterGradeEntryDto } from '@aibrains/shared-types';
 import { Exam } from '../common/entities/exam.entity';
 import { ExamCourse } from '../common/entities/exam-course.entity';
 import { ExamScore } from '../common/entities/exam-score.entity';
@@ -198,13 +198,18 @@ function buildCourseScore(
     : score.rawScore >= ec.passingMarks;
 
   const percentage = ec.maxMarks > 0 ? (score.rawScore / ec.maxMarks) * 100 : 0;
-  const letter = deriveLetterForPercentage(percentage, letterGrades);
+  // Where NG has a range (`notGradedFloor`), a failed part is NG too, and an
+  // NG paper never counts as passed, whatever its pass mark says.
+  const ng = notGradedFloor(letterGrades);
+  const banded = deriveLetterForPercentage(percentage, letterGrades);
+  const notGraded = !!ng && (banded.letter === ng.letter || (!!components?.length && !subjectPass));
+  const letter = notGraded ? ng : banded;
 
   return {
     ...subjectIdentity,
     rawScore: score.rawScore,
     components,
-    pass: subjectPass,
+    pass: subjectPass && !notGraded,
     grade: letter.letter,
     gpa: letter.gpaPoints,
     isPassing: letter.isPassing,
