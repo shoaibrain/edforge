@@ -551,6 +551,10 @@ export const studentListItemSchema = studentResponseSchema
     guardianPhone: z.string().optional(),
     /** Set when `guardianPhone` is masked. */
     guardianPhoneMasked: z.literal(true).optional(),
+    /** Whose `guardianPhone` it is: that guardian's full name. Sent only with the phone. */
+    guardianName: z.string().optional(),
+    /** That guardian's relationship to the student. Sent only with the phone. */
+    guardianRelationship: guardianRelationshipSchema.optional(),
   });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 
