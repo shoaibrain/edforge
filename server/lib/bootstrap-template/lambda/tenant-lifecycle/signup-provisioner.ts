@@ -57,7 +57,7 @@ export interface CreateTenantBody {
   tenantName: string;
   tier: 'BASIC';
   email: string;
-  country: string;
+  country?: string;
   archetype: string;
   tenantTag: 'production' | typeof TEST_SIGNUP_TAG;
   useFederation: 'false';
@@ -112,13 +112,12 @@ export function buildCreateTenantBody(signupId: string, row: SignupRow, testEmai
   const country = String(row.country ?? '').trim().toUpperCase();
   if (!email) throw new PermanentFailure('sign-up has no contact email');
   if (!tenantName) throw new PermanentFailure('sign-up has no school name');
-  if (!country) throw new PermanentFailure('sign-up has no country');
   return {
     signupId,
     tenantName,
     tier: 'BASIC',
     email,
-    country,
+    ...(country ? { country } : {}),
     archetype: normalizeArchetype(row.archetype),
     tenantTag: isTestSignupEmail(email, testEmails) ? TEST_SIGNUP_TAG : 'production',
     useFederation: 'false',

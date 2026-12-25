@@ -27,8 +27,9 @@ export type SignupStatus = 'pending_verify' | 'pending_approval' | 'approved' | 
 export interface SignupInput {
   schoolName: string;
   email: string;
-  country: string;
-  archetype: Archetype;
+  country?: string;
+  /** Defaults to GENERIC. */
+  archetype?: Archetype;
   emisSchoolCode?: string;
   captchaToken: string;
   ip: string;
@@ -62,7 +63,7 @@ export interface SignupApprovedDetail {
   signupId: string;
   tenantName: string;
   email: string;
-  country: string;
+  country?: string;
   archetype: Archetype;
 }
 
@@ -74,13 +75,13 @@ export interface SignupDeps {
   newToken(): string;
   verifyCaptcha(token: string, ip: string): Promise<boolean>;
   isDisposableDomain(domain: string): boolean;
-  sendVerification(email: string, signupId: string, token: string): Promise<void>;
+  sendVerification(email: string, signupId: string, token: string, schoolName: string): Promise<void>;
   emitApproved(detail: SignupApprovedDetail): Promise<void>;
   log?(message: string): void;
 }
 
 export class SignupError extends Error {
-  constructor(public readonly code: 'INVALID' | 'CAPTCHA' | 'RATE_LIMITED' | 'INVALID_TOKEN' | 'EXPIRED' | 'SCHOOL_TAKEN' | 'AT_CAPACITY' | 'NOT_FOUND', message: string) {
+  constructor(public readonly code: 'INVALID' | 'CAPTCHA' | 'RATE_LIMITED' | 'INVALID_TOKEN' | 'EXPIRED' | 'SCHOOL_TAKEN' | 'AT_CAPACITY' | 'NOT_FOUND', message: string, public readonly retryAfterSeconds?: number) {
     super(message);
   }
 }
@@ -91,26 +92,28 @@ export const normalizeEmail = (e: string) => e.trim().toLowerCase();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMIS = /^[A-Z0-9-]{3,20}$/;
 
-function validate(input: SignupInput, deps: SignupDeps): { email: string; emis?: string; termsVersion: string } {
+function validate(input: SignupInput, deps: SignupDeps): { email: string; country?: string; archetype: Archetype; emis?: string; termsVersion: string } {
   const email = normalizeEmail(input.email ?? '');
   if (!EMAIL.test(email) || email.length > 254) throw new SignupError('INVALID', 'A valid e-mail is required');
   if (deps.isDisposableDomain(email.split('@')[1])) throw new SignupError('INVALID', 'Use your school e-mail address');
   const name = (input.schoolName ?? '').trim();
   if (name.length < 2 || name.length > 120) throw new SignupError('INVALID', 'School name is required');
-  if (!/^[A-Z]{3}$/.test(input.country ?? '')) throw new SignupError('INVALID', 'Country must be an ISO 3166 alpha-3 code');
-  if (input.archetype !== 'PABSON' && input.archetype !== 'GENERIC') throw new SignupError('INVALID', 'Unknown school type');
+  const country = input.country || undefined;
+  if (country && !/^[A-Z]{3}$/.test(country)) throw new SignupError('INVALID', 'Country must be an ISO 3166 alpha-3 code');
+  const archetype = input.archetype || 'GENERIC';
+  if (archetype !== 'PABSON' && archetype !== 'GENERIC') throw new SignupError('INVALID', 'Unknown school type');
   // The lock key is the school's identity: one canonical form, or ab-123 and AB-123 would be two schools.
-  const emis = input.archetype === 'PABSON' ? (input.emisSchoolCode ?? '').trim().toUpperCase() : undefined;
-  if (input.archetype === 'PABSON' && !EMIS.test(emis ?? '')) {
+  const emis = archetype === 'PABSON' ? (input.emisSchoolCode ?? '').trim().toUpperCase() : undefined;
+  if (archetype === 'PABSON' && !EMIS.test(emis ?? '')) {
     throw new SignupError('INVALID', 'The school IEMIS code is required');
   }
   if (input.acceptTerms !== true) throw new SignupError('INVALID', 'Accept the terms to sign up');
   const termsVersion = String(input.termsVersion ?? '');
   if (!ACCEPTED_TERMS_VERSIONS.includes(termsVersion)) throw new SignupError('INVALID', 'These terms are out of date; reload the page');
-  return { email, emis, termsVersion };
+  return { email, country, archetype, emis, termsVersion };
 }
 
-async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): Promise<void> {
+async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number, windowSeconds: number): Promise<void> {
   try {
     await deps.ddb.send(new UpdateCommand({
       TableName: deps.table,
@@ -121,22 +124,25 @@ async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): P
       ExpressionAttributeValues: { ':one': 1, ':limit': limit, ':ttl': ttl },
     }));
   } catch (e) {
-    if ((e as { name?: string }).name === 'ConditionalCheckFailedException') throw new SignupError('RATE_LIMITED', 'Too many sign-up attempts, try again later');
+    if ((e as { name?: string }).name === 'ConditionalCheckFailedException') {
+      const retryAfter = windowSeconds - (epoch(deps.now()) % windowSeconds);
+      throw new SignupError('RATE_LIMITED', 'Too many sign-up attempts, try again later', retryAfter);
+    }
     throw e;
   }
 }
 
 /** Always answers the same way for a repeated e-mail, so the form cannot be used to find registered addresses. */
 export async function createSignup(input: SignupInput, deps: SignupDeps): Promise<{ accepted: true }> {
-  const { email, emis, termsVersion } = validate(input, deps);
+  const { email, country, archetype, emis, termsVersion } = validate(input, deps);
   if (!(await deps.verifyCaptcha(input.captchaToken, input.ip))) throw new SignupError('CAPTCHA', 'Could not verify you are human');
 
   const now = deps.now();
   const day = now.toISOString().slice(0, 10);
   const hour = now.toISOString().slice(0, 13);
   const emailHash = sha256(email);
-  await bump(deps, `RATE#ip#${sha256(input.ip)}#${hour}`, IP_LIMIT_PER_HOUR, epoch(now) + 2 * HOUR);
-  await bump(deps, `RATE#email#${emailHash}#${day}`, EMAIL_LIMIT_PER_DAY, epoch(now) + 48 * HOUR);
+  await bump(deps, `RATE#ip#${sha256(input.ip)}#${hour}`, IP_LIMIT_PER_HOUR, epoch(now) + 2 * HOUR, HOUR);
+  await bump(deps, `RATE#email#${emailHash}#${day}`, EMAIL_LIMIT_PER_DAY, epoch(now) + 48 * HOUR, 24 * HOUR);
 
   const signupId = deps.newId();
   const token = deps.newToken();
@@ -151,7 +157,7 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
           Item: { pk: `LOCK#email#${emailHash}`, sk: 'LOCK', signupId, ttl: epoch(now) + VERIFY_TTL_HOURS * HOUR } } },
         { Put: { TableName: deps.table, Item: {
           pk: `SIGNUP#${signupId}`, sk: 'REQUEST', status: 'pending_verify', gsi1pk: 'SIGNUP#pending_verify', gsi1sk: `${createdAt}#${signupId}`,
-          schoolName: input.schoolName.trim(), contactEmail: email, country: input.country, archetype: input.archetype,
+          schoolName: input.schoolName.trim(), contactEmail: email, ...(country ? { country } : {}), archetype,
           ...(emis ? { emisSchoolCode: emis } : {}), createdAt,
           termsVersion, termsAcceptedAt: createdAt, termsIpPrefix: ipPrefix(input.ip),
           ttl: epoch(now) + 30 * 24 * HOUR,
@@ -163,7 +169,7 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
     if ((e as { name?: string }).name === 'TransactionCanceledException') return { accepted: true };
     throw e;
   }
-  await deps.sendVerification(email, signupId, token);
+  await deps.sendVerification(email, signupId, token, input.schoolName.trim());
   return { accepted: true };
 }
 
@@ -251,7 +257,7 @@ export interface PendingSignup {
   signupId: string;
   schoolName: string;
   contactEmail: string;
-  country: string;
+  country?: string;
   archetype: string;
   createdAt?: string;
   verifiedAt?: string;

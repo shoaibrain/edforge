@@ -33,7 +33,7 @@ describe('createSignup: before the e-mail is verified', () => {
     expect(keys.every((k: string) => /^(RATE#|LOCK#email#|SIGNUP#)/.test(k))).toBe(true);
     expect(keys.some((k: string) => /LOCK#emis|PLATFORM#|^[0-9a-f-]{36}$/.test(k))).toBe(false);
     expect(s.emitted).toEqual([]);
-    expect(s.verifications).toEqual([['head@school.edu.np', 'sid-1', 'tok-1']]);
+    expect(s.verifications).toEqual([['head@school.edu.np', 'sid-1', 'tok-1', 'Saraswati School']]);
     const req = s.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item;
     expect(req.status).toBe('pending_verify');
     expect(req.tenantId).toBeUndefined();
@@ -72,10 +72,20 @@ describe('createSignup: before the e-mail is verified', () => {
     expect(ipPrefix('unknown')).toBe('unknown');
   });
 
+  it('needs only a school name and e-mail: GENERIC, with no country stored', async () => {
+    const s = setup();
+    const { country: _c, archetype: _a, emisSchoolCode: _e, ...minimal } = input;
+    await createSignup(minimal, s.deps);
+    const req = s.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item;
+    expect(req.archetype).toBe('GENERIC');
+    expect('country' in req).toBe(false);
+    expect('emisSchoolCode' in req).toBe(false);
+  });
+
   it('refuses over the per-IP or per-e-mail limit', async () => {
     const lost = Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
     const s = setup({ UpdateCommand: () => { throw lost; } });
-    await expect(createSignup(input, s.deps)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    await expect(createSignup(input, s.deps)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfterSeconds: 3600 });
     expect(s.transactions()).toEqual([]);
   });
 

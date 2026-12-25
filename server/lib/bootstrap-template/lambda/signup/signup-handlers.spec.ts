@@ -1,4 +1,4 @@
-import { buildApiHandler } from './signup-api';
+import { buildApiHandler, verificationSubject } from './signup-api';
 import { buildVerifyHandler } from './signup-verify';
 import { buildWorkerHandler } from './signup-worker';
 import { SignupDeps } from './signup-core';
@@ -35,11 +35,19 @@ describe('public sign-up handler', () => {
     expect((await buildApiHandler(deps().d)({ body: '{not json' })).statusCode).toBe(400);
     expect((await buildApiHandler(deps().d)({ body: 'x'.repeat(5000) })).statusCode).toBe(400);
     const limited = deps({ UpdateCommand: () => { throw Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' }); } });
-    expect((await buildApiHandler(limited.d)(body(good))).statusCode).toBe(429);
+    const tooMany = await buildApiHandler(limited.d)(body(good));
+    expect(tooMany.statusCode).toBe(429);
+    expect(JSON.parse(tooMany.body).retryAfterSeconds).toBe(3600);
     const boom = deps({ UpdateCommand: () => { throw new Error('secret table name edforge-platform-basic'); } });
     const res = await buildApiHandler(boom.d)(body(good));
     expect(res.statusCode).toBe(500);
     expect(res.body).not.toMatch(/edforge-platform|secret/);
+  });
+});
+
+describe('verification subject', () => {
+  it('names the school on one line', () => {
+    expect(verificationSubject('Alder Ridge\r\nBcc: x\tSchool')).toBe('Confirm Alder Ridge Bcc: x School');
   });
 });
 

@@ -23,8 +23,8 @@ export function buildApiHandler(deps: SignupDeps) {
       const input: SignupInput = {
         schoolName: String(b.schoolName ?? ''),
         email: String(b.email ?? ''),
-        country: String(b.country ?? ''),
-        archetype: b.archetype as SignupInput['archetype'],
+        country: b.country === undefined || b.country === null ? undefined : String(b.country),
+        archetype: (b.archetype ?? undefined) as SignupInput['archetype'],
         emisSchoolCode: b.emisSchoolCode === undefined ? undefined : String(b.emisSchoolCode),
         captchaToken: String(b.captchaToken ?? ''),
         ip: event.requestContext?.http?.sourceIp ?? 'unknown',
@@ -68,14 +68,19 @@ async function verifyCaptcha(token: string, ip: string): Promise<boolean> {
   return ((await res.json()) as { success?: boolean }).success === true;
 }
 
-async function sendVerification(email: string, signupId: string, token: string): Promise<void> {
+/** The school name is what the person typed, so it is flattened to one line before it goes into a header. */
+export function verificationSubject(schoolName: string): string {
+  return `Confirm ${schoolName.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()}`;
+}
+
+async function sendVerification(email: string, signupId: string, token: string, schoolName: string): Promise<void> {
   const link = `${process.env.VERIFY_URL_BASE}?id=${encodeURIComponent(signupId)}&token=${encodeURIComponent(token)}`;
   const ses = await import('@aws-sdk/client-sesv2');
   await new ses.SESv2Client({}).send(new ses.SendEmailCommand({
     FromEmailAddress: process.env.SES_FROM,
     Destination: { ToAddresses: [email] },
     Content: { Simple: {
-      Subject: { Data: 'Confirm your EdForge sign-up' },
+      Subject: { Data: verificationSubject(schoolName), Charset: 'UTF-8' },
       Body: { Text: { Data: `Confirm your e-mail to continue setting up your school on EdForge:\n\n${link}\n\nThe link works for 24 hours. If you did not sign up, ignore this message.` } },
     } },
   }));
