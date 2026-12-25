@@ -13,6 +13,7 @@ import { SequenceService } from '../common/services/sequence.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { renderReceiptToPdfBuffer } from './receipt-pdf.renderer';
+import { creditedAtReceipt } from './receipt-credits';
 import { receiptState, type ReceiptState } from './receipt-state';
 import type {
   ReceiptTemplateConfig,
@@ -2092,6 +2093,7 @@ export class PaymentsService {
     // the receipt's "Recorded By" line carries a human name, not a UUID.
     const recordedBy = await this.resolveRecordedBy(payment.paidBy, invoice.studentName, context);
 
+    const credited = creditedAtReceipt(invoice, payment);
     const receipt: Receipt = {
       receiptNumber: payment.receiptNumber || `RCP-${paymentId.substring(0, 8)}`,
       paymentId: payment.id,
@@ -2118,6 +2120,7 @@ export class PaymentsService {
       taxTotal: invoice.taxTotal,
       discountTotal: invoice.discountTotal,
       grandTotal: invoice.grandTotal,
+      ...(credited > 0 ? { amountCredited: credited } : {}),
       taxBreakdown: {
         taxableAmount: invoice.subtotal - invoice.discountTotal,
         taxAmount: invoice.taxTotal,

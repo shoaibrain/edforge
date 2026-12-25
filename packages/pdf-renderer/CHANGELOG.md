@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ### Fixed
 - Nepali words ending in ई or ऐ lost their last glyph or two on every paper (राई printed as राइ). The build fixes the fault in `@react-pdf/textkit` (`scripts/patch-text-layout.js`); an install from npm does not carry the fix, which only the renderer's own build and the service bundles apply.
+- Nepali ID cards, exam cards, seat plans, invigilation rosters and the invoice, receipt and statement signature captions print the school's Nepali name when the school has given one.
+- Page breaks: invoice and receipt closing blocks (notes, thank-you, signature) move together; certificate, grade sheet and transcript signatures and check code stay with the statement; grade sheet and transcript later pages name the student, serial and page; the invigilation roster heading no longer repeats over the duty counts, and a sitting stays under its date and time.
 
 ## [0.15.0] — prepared 2026-12-18 (publish is an owner action)
 

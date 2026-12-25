@@ -82,6 +82,14 @@ export class CreditNotesService {
     const student = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
     assertStudentConfirmedInSchool(student, dto.studentId, schoolId);
 
+    const bodyHash = dto.idempotencyKey ? requestHash({ ...dto, idempotencyKey: undefined }) : undefined;
+    const creditNoteId = options.creditNoteId
+      ?? (dto.idempotencyKey ? this.noteIdFor(context, schoolId, dto.idempotencyKey) : undefined);
+    if (bodyHash) {
+      const replayed = await this.replayCreate(client, context, schoolId, creditNoteId!, bodyHash);
+      if (replayed) return replayed;
+    }
+
     const currency = await resolveTenantCurrency(this.identityClient, dto.currency, context);
     const entity = createCreditNoteEntity(
       context.tenantId,
@@ -98,10 +106,12 @@ export class CreditNotesService {
         expiryDate: dto.expiryDate,
       },
       context.userId,
-      options.creditNoteId,
+      creditNoteId,
     );
+    if (bodyHash) entity.bodyHash = bodyHash;
 
-    await this.dynamoDBClient.putItemWithAudit(
+    try {
+      await this.dynamoDBClient.putItemWithAudit(
       client,
       entity,
       buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
@@ -115,7 +125,12 @@ export class CreditNotesService {
         after: { status: entity.status, type: entity.type },
       }, context),
       'attribute_not_exists(entityKey)',
-    );
+      );
+    } catch (err) {
+      const replayed = bodyHash && (await this.replayCreate(client, context, schoolId, creditNoteId!, bodyHash));
+      if (replayed) return replayed;
+      throw err;
+    }
 
     this.auditLogger.log(
       AuditAction.CREDIT_NOTE_CREATED,
@@ -125,6 +140,28 @@ export class CreditNotesService {
     );
 
     return creditNoteEntityToDto(entity);
+  }
+
+  private noteIdFor(context: RequestContext, schoolId: string, key: string): string {
+    const h = requestHash(['credit-note', context.tenantId, schoolId, context.userId, key]);
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  }
+
+  private async replayCreate(client: any, context: RequestContext, schoolId: string, creditNoteId: string, bodyHash: string): Promise<CreditNote | null> {
+    const prior = await this.dynamoDBClient.getItem<CreditNoteEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.creditNote(schoolId, creditNoteId),
+      { consistentRead: true },
+    );
+    if (!prior) return null;
+    if (prior.bodyHash !== bodyHash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key was already used for a different credit note.',
+      });
+    }
+    return creditNoteEntityToDto(prior);
   }
 
   async list(

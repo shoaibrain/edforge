@@ -426,6 +426,7 @@ export class HealthRoomService {
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId: row.schoolId, source: SOURCE, dedupeKey: row.visitId, category: 'notice', recipients,
         title: `A note from school about ${student?.preferredName || student?.firstName || 'your child'}`.slice(0, 120),
+        pushTitle: 'A note from school',
         body: 'Open the app to read it.',
         link: `/health-room/${row.visitId}?studentId=${row.studentId}`,
         channels: ['in_app', 'push'],

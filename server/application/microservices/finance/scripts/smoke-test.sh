@@ -155,7 +155,8 @@ if [ -n "$INVOICE_ID" ]; then
     \"invoiceId\": \"${INVOICE_ID}\",
     \"gateway\": \"cash\",
     \"amount\": ${GRAND_TOTAL},
-    \"notes\": \"Smoke test payment\"
+    \"notes\": \"Smoke test payment\",
+    \"idempotencyKey\": \"$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)\"
   }")
   PAYMENT_ID=$(echo "$PAYMENT_RESPONSE" | jq -r '.id')
   assert_not_empty "Payment recorded" ".id" "$PAYMENT_RESPONSE"
