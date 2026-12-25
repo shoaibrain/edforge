@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Fixed
+- Nepali words ending in ई or ऐ lost their last glyph or two on every paper (राई printed as राइ). The build fixes the fault in `@react-pdf/textkit` (`scripts/patch-text-layout.js`); an install from npm does not carry the fix, which only the renderer's own build and the service bundles apply.
+
 ## [0.15.0] — prepared 2026-12-18 (publish is an owner action)
 
 ### Added
