@@ -1313,6 +1313,16 @@ describe('renaming the academic year never lets a yearly fee be billed twice', (
     expect(preview.blockers).toEqual([]);
   });
 
+  // Enrollment bills written before the year's name was stored carry its id.
+  it.each([['2083'], [RENAMED]])('a bill holding the year id blocks the annual fee, the year named %s', async (name) => {
+    const h = harness({ invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-id', academicYear: 'ay-2083', fees: ['fs-kit'] })] } });
+    h.identityClient.getAcademicYears.mockResolvedValue([{ yearId: 'ay-2083', name }]);
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, academicYear: name, feeStructureIds: ['fs-kit'] }), ctx);
+
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-id' })]);
+  });
+
   it('a bulk run skips the student as a duplicate', async () => {
     const h = renamed(billedBeforeRename());
     const selection = { selectionMode: 'students' as const, studentIds: [S2], feeStructureIds: ['fs-kit'], academicYear: RENAMED };
