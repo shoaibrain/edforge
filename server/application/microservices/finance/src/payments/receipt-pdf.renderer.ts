@@ -111,8 +111,8 @@ export interface RenderReceiptInput {
  *   - `payment.receiptNumber || synthesized fallback` → ReceiptDocumentData.receiptNumber
  *   - `payment.gateway → gatewayDisplayName(...)` → paymentMethod
  *   - `payment.gatewayTransactionId ?? payment.paymentId` → transactionId
- *   - `payment.paidBy ?? invoice.studentName` → paidBy (fallback to student
- *     name for cash payments where paidBy was not captured at recording)
+ *   - `payment.paidBy` → paidBy, the recorder's name; never the student's
+ *   - `payment.metadata.payerName` → a "Paid by" note, when recorded
  *   - `invoice.lineItems` → ReceiptDocumentData.lineItems (project the
  *     subset of fields ReceiptDocumentData needs)
  *   - `invoice` totals → same totals on ReceiptDocumentData
@@ -270,7 +270,9 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     ? ['Discounts given with this payment (not money received):',
       ...payment.discounts.map(d => `${d.description}: -${formatAmount(d.reduction)} (${d.reason})`)].join('\n')
     : undefined;
-  const notes = [stateNote, applicationsNote, discountsNote].filter(Boolean).join('\n') || undefined;
+  const payerName = typeof payment.metadata?.payerName === 'string' ? payment.metadata.payerName.trim() : '';
+  const payerNote = payerName ? `Paid by: ${payerName}` : undefined;
+  const notes = [stateNote, payerNote, applicationsNote, discountsNote].filter(Boolean).join('\n') || undefined;
   const multiStudentNames = [...new Set(allocationRows.map(b => b.studentName))].filter(Boolean).join(', ');
 
   const data: ReceiptDocumentData = {
@@ -279,8 +281,8 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     invoiceNumber: !isMultiTarget ? invoice.invoiceNumber : receiptInvoiceLabel(multiTargetBreakdown, locale),
     transactionId: payment.gatewayTransactionId ?? payment.paymentId,
     paymentMethod: gatewayDisplayName(payment.gateway),
-    // Printed as "Recorded By": the caller passes the recorder's name.
-    paidBy: payment.paidBy || '—',
+    // Printed as "Recorded By": the caller passes the recorder's name. Empty leaves the line out.
+    paidBy: payment.paidBy || '',
     studentName: isMultiTarget ? multiStudentNames : invoice.studentName,
     studentNumber,
     emisStudentId,

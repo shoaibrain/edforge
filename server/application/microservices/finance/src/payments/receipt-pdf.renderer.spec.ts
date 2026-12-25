@@ -555,3 +555,21 @@ describe('renderReceiptToPdfBuffer — multi-target (FB-4.5)', () => {
     expectValidPdf(buffer);
   }, 30000);
 });
+
+describe('who the printed receipt names', () => {
+  const data = (overrides: Partial<PaymentEntity>) =>
+    buildReceiptDocumentData({
+      payment: fixturePayment(overrides), invoice: fixtureInvoice(), branding: null, urls: undefined,
+      templateConfig: pabsonReceiptTemplate(), locale: 'en-US',
+    });
+
+  it('leaves "Recorded By" empty, so the line is not printed, when no recorder is known', () => {
+    expect(data({ paidBy: '' }).paidBy).toBe('');
+    expect(data({ paidBy: null }).paidBy).toBe('');
+  });
+
+  it('names a payer only when one is recorded', () => {
+    expect(data({ metadata: { payerName: 'Made-up Payer' } }).notes).toContain('Paid by: Made-up Payer');
+    expect(data({ metadata: {} }).notes ?? '').not.toContain('Paid by');
+  });
+});
