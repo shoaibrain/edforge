@@ -11,12 +11,14 @@ function run(row: Record<string, unknown>, getForJob: jest.Mock) {
   const updateItem = jest.fn();
   const send = jest.fn(async (cmd: unknown) => {
     if ((cmd as any).type === 'ScanCommand') return { Items: [payment] };
-    if ((cmd as any).type === 'GetCommand') return { Item: row };
+    if ((cmd as any).type === 'GetCommand') {
+      return { Item: (cmd as any).params.Key.entityKey === payment.entityKey ? { ...payment, status: 'pending' } : row };
+    }
     throw new Error('unexpected');
   });
   const ddb = { getSystemClient: () => ({ send }), getTableName: () => 'tbl', updateItem } as never;
-  const registry = { hasAdapter: () => true, getAdapter: () => ({ verifyPayment: jest.fn(async () => ({ success: false })) }) } as never;
-  const svc = new PaymentSweepService(ddb, registry, {} as never, { getForJob } as never);
+  const registry = { hasAdapter: () => true, getAdapter: () => ({ verifyPayment: jest.fn(async () => ({ success: false, status: 'failed' })) }) } as never;
+  const svc = new PaymentSweepService(ddb, registry, { getForJob } as never, {} as never);
   return { result: svc.sweep(), updateItem };
 }
 

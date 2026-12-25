@@ -1,3 +1,4 @@
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { csvCell } from '@aibrains/shared-types';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -147,6 +148,20 @@ export interface PaymentListPage {
   lastEvaluatedKey?: string;
   hasMore: boolean;
   partial?: boolean;
+}
+
+/**
+ * What the adapter is asked with. Khalti looks a payment up by the reference it
+ * gave at initiation, so the stored one is used, never one a caller sends.
+ */
+export function providerCallbackData(
+  payment: Pick<PaymentEntity, 'gateway' | 'metadata'>,
+  callbackData: Record<string, string>,
+): Record<string, string> {
+  if (payment.gateway !== 'khalti') return callbackData;
+  const { pidx: _sent, ...rest } = callbackData;
+  const stored = payment.metadata?.gatewayPidx;
+  return typeof stored === 'string' ? { ...rest, pidx: stored } : rest;
 }
 
 /** The status / gateway / grade filters, as a FilterExpression for an index read and as an in-memory predicate. */
@@ -2875,14 +2890,14 @@ export class PaymentsService {
     let verifyResult: GatewayVerifyResult;
     try {
       verifyResult = await adapter.verifyPayment(
-        { transactionId: sessionId, amount: payment.amount, callbackData },
+        { transactionId: sessionId, amount: payment.amount, callbackData: providerCallbackData(payment, callbackData) },
         gatewayConfig,
       );
     } catch (error: any) {
       this.logger.error(`Gateway verification error for ${sessionId}: ${error.message}`);
       verifyResult = {
         success: false,
-        status: 'failed',
+        status: 'pending',
         failureReason: `Gateway error: ${error.message}`,
       };
     }
@@ -2913,6 +2928,25 @@ export class PaymentsService {
   }
 
   /**
+   * The cleanup job's completion of a payment the provider confirms: the same
+   * single transaction as verify, on the job's client.
+   */
+  async settleFromSweep(
+    client: DynamoDBDocumentClient,
+    payment: PaymentEntity,
+    gatewayTransactionId: string | undefined,
+  ): Promise<void> {
+    const context = {
+      tenantId: payment.tenantId, userId: 'system:payment-sweep', role: 'System', email: '', jwtToken: '',
+    } as RequestContext;
+    if (!payment.invoiceId && (payment.applications?.length ?? 0) > 1) {
+      await this.settleMultiPayment(client, payment, gatewayTransactionId, context);
+    } else {
+      await this.settleSinglePayment(client, payment, gatewayTransactionId, context);
+    }
+  }
+
+  /**
    * Mark a pending payment as completed, apply to invoice, record ledger.
    */
   private async completePayment(
@@ -2923,6 +2957,31 @@ export class PaymentsService {
     if (!payment.invoiceId && payment.gatewaySessionId && (payment.applications?.length ?? 0) > 1) {
       return this.completeMultiPayment(payment, gatewayTransactionId, context);
     }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const settled = await this.settleSinglePayment(client, payment, gatewayTransactionId, context);
+    const invoice = await this.invoicesService.get(payment.schoolId, payment.invoiceId!, context);
+
+    return {
+      payment: paymentEntityToDto(settled),
+      invoice: {
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        status: invoice.status,
+        amountDue: invoice.amountDue,
+        grandTotal: invoice.grandTotal,
+      },
+      receipt: await this.getReceipt(payment.schoolId, payment.paymentId, context),
+      status: 'completed',
+    };
+  }
+
+  /** Writes the payment, its bill, the ledger and the audit row together; answers the payment as written. */
+  private async settleSinglePayment(
+    client: DynamoDBDocumentClient,
+    payment: PaymentEntity,
+    gatewayTransactionId: string | undefined,
+    context: RequestContext,
+  ): Promise<PaymentEntity> {
     // EPIC-FB FB-4.4 — gateway payments are single-invoice by construction
     // (initiatePayment always stamps invoiceId + studentId; multi-target
     // exists only on the manual path, which never lands here as 'pending').
@@ -2934,7 +2993,6 @@ export class PaymentsService {
         + `carries no single invoiceId/studentId (multi-target payments complete at record time).`,
       );
     }
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
     const receiptNumber = await this.sequenceService.nextReceiptNumber(
       client,
@@ -2959,7 +3017,7 @@ export class PaymentsService {
         message: `Billing account for student ${payment.studentId} at school ${payment.schoolId} not found`,
       });
     }
-    const invoiceEntity = await this.invoicesService.getEntity(payment.schoolId, payment.invoiceId, context);
+    const invoiceEntity = await this.invoicesService.getEntity(payment.schoolId, payment.invoiceId, context, client);
     if (!invoiceEntity) {
       throw new NotFoundException({
         code: FinanceErrors.INVOICE_NOT_FOUND,
@@ -2967,10 +3025,13 @@ export class PaymentsService {
       });
     }
 
+    assertSplitStillFits([{ targetType: 'invoice', invoiceId: payment.invoiceId, amount: payment.amount }], [invoiceEntity]);
+
     let paymentUpdateExpr =
       'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk';
     const paymentExprValues: Record<string, any> = {
       ':newStatus': 'completed',
+      ':pending': 'pending',
       ':now': now,
       ':receipt': receiptNumber,
       ':gsi3pk': GSIKeyBuilder.invoiceLookup(context.tenantId, payment.schoolId),
@@ -3019,7 +3080,7 @@ export class PaymentsService {
             UpdateExpression: paymentUpdateExpr,
             ExpressionAttributeValues: paymentExprValues,
             ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
-            ConditionExpression: '#v = :currentVersion',
+            ConditionExpression: '#v = :currentVersion AND #status = :pending',
           },
         },
         applyItem.item,
@@ -3075,7 +3136,7 @@ export class PaymentsService {
     });
 
     // Publish event AFTER the transaction commits.
-    this.eventsService.publishPaymentCompleted(
+    await this.eventsService.publishPaymentCompleted(
       context.tenantId,
       payment.schoolId,
       payment.paymentId,
@@ -3084,10 +3145,8 @@ export class PaymentsService {
       payment.gateway,
     ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
 
-    // Build the response DTO with post-transaction state. The Payment row's
-    // version + paidAt + receiptNumber were just bumped in the transaction;
-    // synthesize the in-memory shape rather than re-fetching.
-    const paymentDto = paymentEntityToDto({
+    // The row as the transaction left it, without a second read.
+    return {
       ...payment,
       status: 'completed',
       paidAt: now,
@@ -3096,20 +3155,6 @@ export class PaymentsService {
       ...(gatewayTransactionId ? { gatewayTransactionId } : {}),
       gsi1sk: GSIKeyBuilder.entitySort('PAYMENT', `completed#${now}`),
       updatedAt: now,
-    });
-    const invoice = await this.invoicesService.get(payment.schoolId, payment.invoiceId, context);
-
-    return {
-      payment: paymentDto,
-      invoice: {
-        id: invoice.id,
-        invoiceNumber: invoice.invoiceNumber,
-        status: invoice.status,
-        amountDue: invoice.amountDue,
-        grandTotal: invoice.grandTotal,
-      },
-      receipt: await this.getReceipt(payment.schoolId, payment.paymentId, context),
-      status: 'completed',
     };
   }
 
@@ -3128,6 +3173,23 @@ export class PaymentsService {
     gatewayTransactionId: string | undefined,
     context: RequestContext,
   ): Promise<VerifyPaymentResponse> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const settled = await this.settleMultiPayment(client, payment, gatewayTransactionId, context);
+    return {
+      payment: paymentEntityToDto(settled),
+      ...(await this.verifyInvoiceSummaries(settled, context)),
+      receipt: settled.status === 'completed' ? await this.getReceipt(settled.schoolId, settled.paymentId, context) : null,
+      status: settled.status as 'completed' | 'failed' | 'cancelled',
+    };
+  }
+
+  /** Writes the payment, every bill, ledger line and audit row together; answers the payment as it now stands. */
+  private async settleMultiPayment(
+    client: DynamoDBDocumentClient,
+    payment: PaymentEntity,
+    gatewayTransactionId: string | undefined,
+    context: RequestContext,
+  ): Promise<PaymentEntity> {
     const schoolId = payment.schoolId;
     const applications = (payment.applications ?? []).filter(
       (a): a is SplitApplication => a.targetType === 'invoice',
@@ -3138,9 +3200,7 @@ export class PaymentsService {
         message: `Payment ${payment.paymentId} does not split into invoices that sum to its amount.`,
       });
     }
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const invoices = await Promise.all(applications.map((a) => this.invoicesService.getEntity(schoolId, a.invoiceId, context)));
+    const invoices = await Promise.all(applications.map((a) => this.invoicesService.getEntity(schoolId, a.invoiceId, context, client)));
     try {
       assertSplitStillFits(applications, invoices);
     } catch (err) {
@@ -3243,14 +3303,7 @@ export class PaymentsService {
     } catch (err: any) {
       if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
       const current = await this.dynamoDBClient.getItem<PaymentEntity>(client, context.tenantId, payment.entityKey);
-      if (current && current.status !== 'pending') {
-        return {
-          payment: paymentEntityToDto(current),
-          ...(await this.verifyInvoiceSummaries(current, context)),
-          receipt: current.status === 'completed' ? await this.getReceipt(schoolId, current.paymentId, context) : null,
-          status: current.status as 'completed' | 'failed' | 'cancelled',
-        };
-      }
+      if (current && current.status !== 'pending') return current;
       const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
       this.logger.warn({
         action: 'payment.multi_complete_transaction_cancelled',
@@ -3276,7 +3329,7 @@ export class PaymentsService {
       applications: applications.map((a) => ({ invoiceId: a.invoiceId, amount: a.amount })),
       ledgerEntryIds,
     });
-    this.eventsService.publishPaymentCompleted(
+    await this.eventsService.publishPaymentCompleted(
       context.tenantId,
       schoolId,
       payment.paymentId,
@@ -3285,7 +3338,7 @@ export class PaymentsService {
       payment.gateway,
     ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
 
-    const completed: PaymentEntity = {
+    return {
       ...payment,
       status: 'completed',
       paidAt: now,
@@ -3294,12 +3347,6 @@ export class PaymentsService {
       ...(gatewayTransactionId ? { gatewayTransactionId } : {}),
       gsi1sk: GSIKeyBuilder.entitySort('PAYMENT', `completed#${now}`),
       updatedAt: now,
-    };
-    return {
-      payment: paymentEntityToDto(completed),
-      ...(await this.verifyInvoiceSummaries(completed, context)),
-      receipt: await this.getReceipt(schoolId, payment.paymentId, context),
-      status: 'completed',
     };
   }
 
@@ -3318,15 +3365,17 @@ export class PaymentsService {
       client,
       context.tenantId,
       payment.entityKey,
-      'SET #status = :newStatus, updatedAt = :now, metadata.failureReason = :reason, #v = #v + :one',
+      'SET #status = :newStatus, updatedAt = :now, metadata.failureReason = :reason, gsi1sk = :gsi1sk, #v = #v + :one',
       {
         ':newStatus': 'failed',
+        ':gsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `failed#${now}`),
+        ':pending': 'pending',
         ':now': now,
         ':reason': reason || 'Payment verification failed',
         ':one': 1,
         ':currentVersion': payment.version,
       },
-      '#v = :currentVersion',
+      '#v = :currentVersion AND #status = :pending',
       { '#status': 'status', '#v': 'version' },
     );
 
@@ -4560,7 +4609,7 @@ export class PaymentsService {
     let verifyResult: GatewayVerifyResult;
     try {
       verifyResult = await adapter.verifyPayment(
-        { transactionId: existing.gatewaySessionId ?? paymentId, amount: existing.amount, callbackData: {} },
+        { transactionId: existing.gatewaySessionId ?? paymentId, amount: existing.amount, callbackData: providerCallbackData(existing, {}) },
         gatewayConfig,
       );
     } catch (error: any) {
@@ -4571,7 +4620,7 @@ export class PaymentsService {
     if (verifyResult.success && existing.status === 'pending') {
       await this.completePayment(existing, verifyResult.gatewayTransactionId, context);
       return { status: 'completed', action: 'completed' };
-    } else if (!verifyResult.success && verifyResult.status === 'failed') {
+    } else if (verifyResult.status === 'failed' && existing.status === 'pending') {
       await this.failPayment(existing, verifyResult.failureReason, context);
       return { status: 'failed', action: 'failed' };
     }
