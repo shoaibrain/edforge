@@ -1609,3 +1609,31 @@ describe('a bill takes the year id, and the name the year has now', () => {
     expect(h.written()[0]).toMatchObject({ academicYear: '2083', academicYearId: 'ay-2083' });
   });
 });
+
+describe('a sync bulk run keeps the year id', () => {
+  it('writes it on the bill', async () => {
+    const h = harness();
+
+    await h.service.generateBulk(
+      SCHOOL_ID,
+      { selectionMode: 'students', studentIds: [S2], feeStructureIds: ['fs-tuition'], academicYear: '2083', academicYearId: 'ay-2083', billingPeriod: 'First Term', dueDate: '2026-12-01' } as any,
+      ctx,
+    );
+
+    expect(h.written()[0]).toMatchObject({ academicYearId: 'ay-2083' });
+  });
+});
+
+describe('a bulk job bill keeps the year id', () => {
+  it('writes it on the bill', async () => {
+    const h = harness();
+
+    await h.service.generateForBulkWorker(
+      SCHOOL_ID,
+      dto({ studentId: S2, academicYearId: 'ay-2083', preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'School', cachedCurrency: 'NPR' }),
+      ctx,
+    );
+
+    expect(h.written()[0]).toMatchObject({ academicYearId: 'ay-2083' });
+  });
+});
