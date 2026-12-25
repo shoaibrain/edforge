@@ -42,7 +42,7 @@ const mockEventsService = {
   publishSectionDeleted: jest.fn().mockResolvedValue(undefined),
 };
 
-const mockIdentityClient = {
+const mockIdentityClient = { getTenantTimezone: jest.fn().mockResolvedValue(null),
   getSchool: jest.fn(),
   validateSchoolExists: jest.fn(),
   getStaffIfExists: jest.fn(),

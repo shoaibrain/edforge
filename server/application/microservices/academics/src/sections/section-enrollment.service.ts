@@ -59,6 +59,7 @@ import { needsSchoolDays, rosterConflict } from './roster-checks';
 import { membersOutsideCourse } from './grade-mismatch';
 import { isEnrolled, readYearEnrollments } from '../enrollment/enrollment-counts';
 import { endSectionAssociationItems, type SectionAssociationEnd, type TransactItem } from './section-association-end';
+import { schoolDay } from '../common/services/school-day';
 
 @Injectable()
 export class SectionEnrollmentService {
@@ -481,9 +482,14 @@ export class SectionEnrollmentService {
     return endSectionAssociationItems(this.dynamoDBClient.getTableName(), context, schoolId, sectionId, studentId, end);
   }
 
+  /** Today where the school is. */
+  async today(context: RequestContext): Promise<string> {
+    return this.identityClient ? schoolDay(this.identityClient, context) : todayIso();
+  }
+
   /** A section association's last day: today by default, never before it began nor more than a day ahead. */
-  resolveEndDate(enrollment: Pick<SectionEnrollment, 'enrolledAt' | 'beginDate'>, endDate: string | undefined, now = new Date()): string {
-    const date = endDate ?? todayIso(now);
+  resolveEndDate(enrollment: Pick<SectionEnrollment, 'enrolledAt' | 'beginDate'>, endDate: string | undefined, today?: string, now = new Date()): string {
+    const date = endDate ?? today ?? todayIso(now);
     // A back-dated move begins the association before the row was written.
     const began = (enrollment.beginDate ?? enrollment.enrolledAt)?.slice(0, 10);
     const ahead = effectiveDateIssue(date, now).length > 0;
@@ -595,7 +601,7 @@ export class SectionEnrollmentService {
 
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.drop');
     const reason = drop.reason ?? 'other';
-    const endDate = this.resolveEndDate(enrollment, drop.endDate);
+    const endDate = this.resolveEndDate(enrollment, drop.endDate, await this.today(context));
     const now = new Date().toISOString();
     const lock = await sectionLockEnforced(context.tenantId);
 
@@ -678,7 +684,7 @@ export class SectionEnrollmentService {
     }
     await this.checkRoster(client, context, schoolId, to, studentId, sectionId);
 
-    const effectiveDate = this.resolveEndDate(enrollment, move.effectiveDate);
+    const effectiveDate = this.resolveEndDate(enrollment, move.effectiveDate, await this.today(context));
     const now = new Date().toISOString();
     const arriving = {
       ...createSectionEnrollmentEntity(context.tenantId, schoolId, toSectionId, studentId, {

@@ -612,7 +612,7 @@ export class SchoolsService {
         schoolId,
         {
           type: 'academic',
-          effectiveDate: now.split('T')[0],
+          effectiveDate: localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
           isDefault: true,
         },
         context,

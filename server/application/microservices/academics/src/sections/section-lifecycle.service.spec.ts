@@ -22,6 +22,7 @@ function setup(rows: Record<string, object | null>, roster = [member('a'), membe
   const scope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isSectionInScope: jest.fn().mockReturnValue(true) };
   const enrollment = {
     moveStudent: jest.fn().mockResolvedValue({}),
+    today: jest.fn().mockResolvedValue(new Date().toISOString().slice(0, 10)),
     endAssociationItems: jest.fn((_c, _s, _sec, studentId: string, end: { reason: string }) => [{ Update: { Key: { entityKey: `SEC_ENROLL#school-1#s1#${studentId}` }, reason: end.reason } }, { Update: 'counter' }]),
   };
   const service = new SectionLifecycleService(db as never, scope as never, new AcademicAuditService(db as never), enrollment as never);

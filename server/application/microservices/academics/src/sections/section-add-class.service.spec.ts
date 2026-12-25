@@ -40,7 +40,7 @@ function setup(rows: unknown[] = [
       for (const { Put } of writes) items.set(Put.Item.entityKey, Put.Item);
     }),
   };
-  const identity = {
+  const identity = { getTenantTimezone: jest.fn().mockResolvedValue(null),
     getUserRole: jest.fn().mockResolvedValue({ role: 'Staff' }),
     validateSchoolExists: jest.fn().mockResolvedValue(true),
     getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active' }]),
@@ -195,5 +195,23 @@ describe('SectionAddClassService', () => {
     expect(renameLetter('7B', 'B', 'C')).toBe('7C');
     expect(renameLetter('Biology 7 b', 'B', 'C')).toBe('Biology 7 C');
     expect(renameLetter('7 Rose', 'ROSE', 'TULIP')).toBe('7 TULIP');
+  });
+});
+
+describe('adding a class reads who teaches on the school\'s day', () => {
+  beforeEach(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAddClass: 'on' } }); });
+  afterEach(() => { jest.useRealTimers(); delete process.env.CORE_FLAGS_JSON; });
+
+  it('copies the teacher who starts today in Nepal, not the one who left yesterday', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const { service, identity, written } = setup([
+      room('c-math', 'Math', '7B', 't-new-today', {
+        staff: [{ staffId: 't-new-today', classroomPosition: 'TeacherOfRecord', beginDate: '2026-12-16' }],
+        staffHistory: [{ staffId: 't-left', classroomPosition: 'TeacherOfRecord', endDate: '2026-12-15' }],
+      }),
+    ]);
+    identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu' as never);
+    await service.addClass({ ...BODY, classTeacherId: undefined }, ADMIN);
+    expect((written()[0] as any).primaryTeacherId).toBe('t-new-today');
   });
 });

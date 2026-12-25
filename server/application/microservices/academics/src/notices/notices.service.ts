@@ -488,7 +488,7 @@ export class NoticesService {
   /** The grades and classrooms, on `now`, of the family reader's students at this school. */
   private async familyReach(client: DynamoDBDocumentClient, studentIds: string[], schoolId: string, context: RequestContext, now: string): Promise<FamilyReach> {
     const reach: FamilyReach = { gradeLevels: new Set(), sectionIds: new Set() };
-    const today = now.slice(0, 10);
+    const today = await this.peopleTags.schoolToday(context);
     for (const studentId of studentIds) {
       const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
       if (student?.currentGradeLevel && student.status !== 'inactive') reach.gradeLevels.add(student.currentGradeLevel);

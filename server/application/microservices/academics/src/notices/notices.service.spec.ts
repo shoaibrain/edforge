@@ -48,7 +48,7 @@ function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeE
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue(scope) };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
-  const peopleTags = { tagStudentIds: jest.fn().mockResolvedValue(new Set(opts.tagStudents ?? [])) };
+  const peopleTags = { schoolToday: jest.fn(async () => new Date().toISOString().slice(0, 10)), tagStudentIds: jest.fn().mockResolvedValue(new Set(opts.tagStudents ?? [])) };
   const peopleGroups = { resolveGroupStudentIds: jest.fn().mockResolvedValue(opts.groupStudents ?? []) };
   const announcer = { announce: jest.fn().mockResolvedValue(undefined) };
   const service = new NoticesService(dynamoDb as never, dataScope as never, audit as never, peopleTags as never, peopleGroups as never, announcer as never);
