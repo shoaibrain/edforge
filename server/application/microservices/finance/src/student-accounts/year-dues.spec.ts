@@ -67,3 +67,16 @@ describe('year dues proposal (#1944 ROLL-3)', () => {
       .rejects.toMatchObject({ response: { code: 'YEAR_DUES_TOO_MANY_OPEN_INVOICES' } });
   });
 });
+
+describe('dues of a renamed year', () => {
+  const row = (academicYear: string) => ({
+    invoiceId: academicYear, invoiceNumber: academicYear, studentId: 'st', schoolId: 'sch',
+    status: 'issued' as const, amountDue: 10, academicYear, studentName: 'S', dueDate: '2026-05-01',
+  });
+
+  it('counts the bills under a name the year had before', () => {
+    const [student] = groupYearDues([row('Old name'), row('New name'), row('Another')], 'sch', { academicYear: 'New name' }, ['Old name']);
+
+    expect(student).toMatchObject({ yearDue: 20, otherYearsDue: 10 });
+  });
+});

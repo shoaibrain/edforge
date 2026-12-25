@@ -105,6 +105,7 @@ import type {
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import { nameByCurrentYear } from '../common/utils/year-names';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
 import { draftRunDuplicates, type DraftDuplicatesSummary } from './draft-duplicates';
@@ -1775,23 +1776,7 @@ export class InvoicesService {
     context: RequestContext,
   ): Promise<T[]> {
     const years = invoices.length ? await this.identityClient.getAcademicYears?.(schoolId, context) : null;
-    if (!years?.length) return invoices;
-    const named = (label: string) => years.find(y => y.yearId === label || sameYear(y.name, label))
-      ?? years.find(y => !!y.shortName && sameYear(y.shortName, label));
-    const feeIdsOf = (inv: T) => (inv.lineItems ?? []).map(li => li.feeStructureId).filter((id): id is string => !!id);
-    const unknown = invoices.filter(inv => !!inv.academicYear && !named(inv.academicYear));
-    const ids = [...new Set(unknown.flatMap(feeIdsOf))];
-    const fees = ids.length ? await this.feeStructuresService.getByIds(schoolId, ids, context) : [];
-    const yearOfFee = new Map(fees.map(f => [f.feeStructureId, f.academicYearId]));
-    return invoices.map(inv => {
-      if (!inv.academicYear) return inv;
-      let year = named(inv.academicYear);
-      if (!year) {
-        const bound = new Set(feeIdsOf(inv).map(id => yearOfFee.get(id)).filter(Boolean));
-        year = bound.size === 1 ? years.find(y => bound.has(y.yearId)) : undefined;
-      }
-      return year && year.name !== inv.academicYear ? { ...inv, academicYear: year.name } : inv;
-    });
+    return nameByCurrentYear(invoices, years, ids => this.feeStructuresService.getByIds(schoolId, ids, context));
   }
 
   /**
@@ -3986,12 +3971,13 @@ export class InvoicesService {
     const started = Date.now();
     const items: Invoice[] = [];
     let cursor: string | undefined;
+    const labels = await this.yearLabels(schoolId, filters.academicYear, context);
     for (let page = 0; page < maxPages; page++) {
-      const options = { ...filters, limit: pageSize, cursor };
+      const options = { ...filters, ...(labels && { academicYearLabels: labels }), limit: pageSize, cursor };
       const result = readsGradeIndex(filters)
         ? await this.listBySchoolAndGrade(schoolId, filters.gradeLevel!, context, options)
         : await this.list(schoolId, context, options);
-      items.push(...result.items);
+      items.push(...await this.inCurrentYearNames(schoolId, result.items, context));
       if (!result.hasMore || !result.lastEvaluatedKey) return { items, truncated: result.hasMore };
       cursor = result.lastEvaluatedKey;
       if (items.length >= maxInvoices || Date.now() - started >= timeBudgetMs) break;
@@ -4439,7 +4425,8 @@ export class InvoicesService {
     options?: { fallbackArchetype?: PdfArchetype },
   ): Promise<Buffer> {
     const tStart = Date.now();
-    const invoice = await this.getEntity(schoolId, invoiceId, context);
+    const stored = await this.getEntity(schoolId, invoiceId, context);
+    const [invoice] = await this.inCurrentYearNames(schoolId, [stored], context);
     const tAfterDdb = Date.now();
 
     // Parallel fetch: branding sub-document + template config.
@@ -7310,8 +7297,8 @@ export class InvoicesService {
     const filterParts = ['#status = :draft', 'schoolId = :schoolId'];
     const values: Record<string, unknown> = { ':draft': 'draft', ':schoolId': schoolId };
     if (query.academicYear) {
-      filterParts.push('academicYear = :academicYear');
-      values[':academicYear'] = query.academicYear;
+      const academicYearLabels = await this.yearLabels(schoolId, query.academicYear, context);
+      pushYearFilter({ academicYear: query.academicYear, academicYearLabels }, filterParts, values);
     }
     const run: InvoiceEntity[] = [];
     let truncated = false;
@@ -7345,6 +7332,9 @@ export class InvoicesService {
       studentIds = studentIds.slice(0, DRAFT_DUPLICATES_MAX_STUDENTS);
     }
     const years = new Set(run.map((inv) => inv.academicYear).filter(Boolean));
+    for (const year of [...years]) {
+      for (const label of (await this.yearLabels(schoolId, year, context)) ?? []) years.add(label);
+    }
     const byId = new Map(run.map((inv) => [inv.invoiceId, inv]));
     const runIds = new Set(byId.keys());
     for (let i = 0; i < studentIds.length; i += LIST_FOR_STUDENTS_CONCURRENCY) {
@@ -7476,7 +7466,8 @@ export class InvoicesService {
     const filterParts: string[] = [];
     const filterValues: Record<string, any> = {};
     if (options.academicYear) {
-      pushYearFilter(options, filterParts, filterValues);
+      const academicYearLabels = await this.yearLabels(schoolId, options.academicYear, context);
+      pushYearFilter({ academicYear: options.academicYear, academicYearLabels }, filterParts, filterValues);
     }
     if (options.olderThanDays !== undefined) {
       // Draft "age" anchors on createdAt (drafts carry an issuedDate that is

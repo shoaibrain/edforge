@@ -44,10 +44,16 @@ export function parseYearDuesQuery(query: Record<string, unknown>): YearDuesQuer
 }
 
 /** Per student, open invoices split into the closing year and the rest; most owed on the closing year first. */
-export function groupYearDues(rows: OpenRow[], schoolId: string, q: Pick<YearDuesQuery, 'academicYear' | 'academicYearId'>): YearDuesStudent[] {
+export function groupYearDues(
+  rows: OpenRow[],
+  schoolId: string,
+  q: Pick<YearDuesQuery, 'academicYear' | 'academicYearId'>,
+  /** Names the year's fees carry from before a rename. */
+  earlierNames: readonly string[] = [],
+): YearDuesStudent[] {
   const byStudent = new Map<string, YearDuesStudent>();
   const inYear = (stored?: string) =>
-    !!stored && (sameYear(stored, q.academicYear) || (!!q.academicYearId && stored === q.academicYearId));
+    !!stored && ([q.academicYear, ...earlierNames].some((n) => sameYear(stored, n)) || (!!q.academicYearId && stored === q.academicYearId));
   for (const r of rows) {
     if (r.schoolId !== schoolId || !(OPEN_STATUSES as readonly string[]).includes(r.status) || !(r.amountDue > 0)) continue;
     const s = byStudent.get(r.studentId) ?? { studentId: r.studentId, yearDue: 0, otherYearsDue: 0, invoices: [] };
@@ -85,6 +91,20 @@ async function readStatus(ddb: DynamoDBClientService, client: Client, pk: string
   });
 }
 
+async function feeYearNames(ddb: DynamoDBClientService, client: Client, pk: string, yearId: string): Promise<string[]> {
+  const names = new Set<string>();
+  let cursor: ReturnType<typeof decodeCursor>;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const result = await ddb.queryGSI<{ academicYear?: string }>(
+      client, 'GSI1', pk, 'FEE_STRUCTURE', 'begins_with', 'academicYearId = :academicYearId', { ':academicYearId': yearId }, undefined, PAGE_SIZE, true, cursor,
+    );
+    for (const fee of result.items) if (fee.academicYear) names.add(fee.academicYear);
+    if (!result.lastEvaluatedKey) break;
+    cursor = decodeCursor(result.lastEvaluatedKey);
+  }
+  return [...names];
+}
+
 export async function yearDuesProposal(
   ddb: DynamoDBClientService,
   context: RequestContext,
@@ -94,7 +114,7 @@ export async function yearDuesProposal(
   const client = await ddb.getClient(context.tenantId, context.jwtToken);
   const pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
   const rows = (await Promise.all(OPEN_STATUSES.map((s) => readStatus(ddb, client, pk, s)))).flat();
-  const all = groupYearDues(rows, schoolId, q);
+  const all = groupYearDues(rows, schoolId, q, q.academicYearId ? await feeYearNames(ddb, client, pk, q.academicYearId) : []);
   const start = q.cursor ? Number(q.cursor) : 0;
   const limit = q.limit ?? 100;
   const items = all.slice(start, start + limit);
