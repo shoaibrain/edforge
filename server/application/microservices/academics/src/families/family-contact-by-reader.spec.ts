@@ -7,19 +7,19 @@ const family = { familyId: 'f1', schoolId: 's1', name: 'Sample family', primaryC
 const guardian = (userId: string, extra: Record<string, unknown> = {}) => ({ userId, firstName: 'Other', lastName: 'Adult', ...extra });
 const payer = (extra: Record<string, unknown> = {}) => ({ userId: 'payer-u', firstName: 'Payer', lastName: 'Person', phone: '15550100', ...extra });
 
-function service(guardians: unknown[]) {
+function service(guardians: unknown[], others: { studentId: string; guardians: unknown[] }[] = []) {
   const db = {
     getClient: jest.fn().mockResolvedValue({}),
-    query: jest.fn().mockResolvedValue({ items: [] }),
-    batchGetItems: jest.fn().mockResolvedValue([]),
+    query: jest.fn().mockResolvedValue({ items: others.map(({ studentId }) => ({ studentId, studentName: studentId })) }),
+    batchGetItems: jest.fn().mockResolvedValue(others),
     getItem: jest.fn().mockResolvedValue({ studentId: 'kid', guardians }),
   };
   const s = new FamiliesService(db as never, {} as never, {} as never);
   (s as any).findLiveFamilyForStudent = jest.fn().mockResolvedValue(family);
   return s;
 }
-const read = async (opts: Record<string, unknown>, guardians: unknown[] = []) =>
-  (await service(guardians).getStudentFamily('kid', 's1', { tenantId: 't', userId: 'me', jwtToken: 'j' } as never, opts)).family!;
+const read = async (opts: Record<string, unknown>, guardians: unknown[] = [], others: { studentId: string; guardians: unknown[] }[] = []) =>
+  (await service(guardians, others).getStudentFamily('kid', 's1', { tenantId: 't', userId: 'me', jwtToken: 'j' } as never, opts)).family!;
 
 describe("a student's family read, by reader", () => {
   it.each(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff', 'Accountant', 'Counselor', 'Nurse', 'Teacher', undefined])(
@@ -45,8 +45,14 @@ describe("a student's family read, by reader", () => {
   it.each([
     ['is restricted', [guardian('me'), payer({ contactRestricted: true })]],
     ['is not a guardian of their child', [guardian('me')]],
+    ['matches two guardians and one is restricted', [guardian('me'), payer(), payer({ userId: 'second-u', contactRestricted: true })]],
   ])('gives a guardian only the name when the contact %s', async (_n, guardians) => {
     expect((await read({ siblingsLinkedTo: 'me' }, guardians)).primaryContact).toEqual({ name: contact.name });
+  });
+
+  it("does not count a guardian of a sibling who is not the reader's child", async () => {
+    const out = await read({ siblingsLinkedTo: 'me' }, [guardian('me')], [{ studentId: 'half-sibling', guardians: [payer()] }]);
+    expect(out.primaryContact).toEqual({ name: contact.name });
   });
 
   it('shows a restricted guardian their own contact', async () => {
