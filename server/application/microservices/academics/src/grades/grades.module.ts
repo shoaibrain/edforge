@@ -10,6 +10,8 @@ import { GradingPolicyController } from './grading-policy.controller';
 import { GradingPolicyService } from './grading-policy.service';
 import { GradesService } from './grades.service';
 import { GradesController } from './grades.controller';
+import { ScoreSharesController } from './score-shares.controller';
+import { ScoreSharesService } from './score-shares.service';
 import { GpaCalculatorService } from './gpa-calculator.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -28,11 +30,12 @@ import { SectionsModule } from '../sections/sections.module';
     HttpClientModule,
     forwardRef(() => SectionsModule),
   ],
-  controllers: [GradingPolicyController, GradesController],
+  controllers: [GradingPolicyController, GradesController, ScoreSharesController],
   providers: [
     GradingPolicyService,
     GradesService,
     GpaCalculatorService,
+    ScoreSharesService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,

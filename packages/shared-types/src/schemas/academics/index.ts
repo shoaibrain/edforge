@@ -76,6 +76,7 @@ export * from './external-exam-result.schema';
 export * from './external-exam-retake.schema';
 export * from './messaging.schema';
 export * from './academic-audit.schema';
+export * from './score-share.schema';
 export * from './academic-repair.schema';
 export * from './document-catalog.schema';
 export * from './diary.schema';
