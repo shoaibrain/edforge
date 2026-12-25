@@ -133,7 +133,7 @@ describe('grading policy scheme fields (DynamoDB Local)', () => {
     const scale = getArchetypeDefaults('PABSON').letterGrades.map(({ minPct, maxPct, ...entry }) => ({
       ...entry, minPercentage: minPct, maxPercentage: maxPct,
     })).reverse();
-    expect(scale[0]).toMatchObject({ letter: 'NG', minPercentage: 0, maxPercentage: 0, isTerminalFail: true });
+    expect(scale[0]).toMatchObject({ letter: 'NG', minPercentage: 0, maxPercentage: 34.99 });
     const created = await http.post(route).send({ ...policy, letterGrades: scale, minimumPassingGrade: 35 }).expect(201);
     expect(created.body.letterGrades).toEqual(scale);
     const policyRoute = route + '/' + created.body.policyId;

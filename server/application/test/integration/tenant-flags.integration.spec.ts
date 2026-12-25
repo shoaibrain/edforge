@@ -74,6 +74,8 @@ describe('per-tenant acad flag override (DynamoDB Local, real HTTP route)', () =
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
+        ...['SectionTimetableService:section-timetable', 'SectionAttentionService:section-attention', 'SectionCopyYearService:section-copy-year', 'SectionAddClassService:section-add-class'].map((x) => ({ provide: require('../../microservices/academics/src/sections/' + x.split(':')[1] + '.service')[x.split(':')[0]], useValue: {} })),
+        { provide: require('../../microservices/academics/src/sections/sections-summary.service').SectionsSummaryService, useValue: {} },
         SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },
