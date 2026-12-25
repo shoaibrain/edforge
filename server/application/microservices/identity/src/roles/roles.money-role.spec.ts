@@ -6,15 +6,25 @@ import { handlesMoney, RolesService } from './roles.service';
 import { DEFAULT_ROLE_PERMISSIONS, type RoleAssignment } from '../common/entities/role-assignment.entity';
 import type { RequestContext } from '../common/entities/base.entity';
 
-const ctx = (userId: string, globalRole = 'TenantUser') => ({ tenantId: 't1', userId, email: '', globalRole, jwtToken: 'j' }) as RequestContext;
-const row = (role: string) => ({ role, roles: [role], isActive: true, permissionOverrides: [] });
+const principal = { tenantId: 't1', userId: 'p-1', email: '', globalRole: 'TenantUser', jwtToken: 'j' } as RequestContext;
+const SOON = '2030-01-01T00:00:00.000Z';
+const LATER = '2031-01-01T00:00:00.000Z';
+const row = (roles: string[], over: Record<string, unknown> = {}) => ({
+  userId: 'u-2', schoolId: 's1', role: roles[0], roles, isActive: true, version: 1, permissionOverrides: [], ...over,
+});
+/** A temporary teacher who is also a temporary accountant. */
+const both = () => row(['Teacher', 'Accountant'], { expiresAt: SOON });
 
-function setup(targetRole = 'Teacher') {
-  const ddb = { getClient: jest.fn().mockResolvedValue({}), getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.includes('#p-1#') ? row('Principal') : row(targetRole))) };
-  const service = new RolesService(ddb as never, {} as never);
-  return service as unknown as { assertCanDelegate: (...a: unknown[]) => Promise<void> };
+function setup(target: ReturnType<typeof row> | null) {
+  const ddb = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.includes('#p-1#') ? row(['Principal']) : target)),
+    updateItem: jest.fn(async () => target),
+    putItem: jest.fn(),
+  };
+  return { ddb, service: new RolesService(ddb as never, {} as never) };
 }
-const give = (who: RequestContext, givingRole?: string, action = 'assign') => setup().assertCanDelegate(action, 'u-2', 's1', who, { givingRole });
+const refused = { response: { reason: 'MONEY_ROLE_ADMIN_ONLY' } };
 
 describe('money roles', () => {
   it('are the principal and the accountant', () => {
@@ -22,12 +32,23 @@ describe('money roles', () => {
     expect(roles.filter(handlesMoney).sort()).toEqual(['Accountant', 'Principal']);
   });
 
-  it.each(['assign', 'update', 'change'])('a principal cannot %s one', async (action) => {
-    await expect(give(ctx('p-1'), 'Accountant', action)).rejects.toMatchObject({ response: { reason: 'MONEY_ROLE_ADMIN_ONLY' } });
+  it('a principal cannot assign one', async () => {
+    const { service, ddb } = setup(null);
+    await expect(service.assignRole('u-2', { schoolId: 's1', role: 'Accountant' } as never, principal)).rejects.toMatchObject(refused);
+    expect(ddb.putItem).not.toHaveBeenCalled();
   });
 
-  it('a principal still gives other roles, and the tenant admin gives any', async () => {
-    await expect(give(ctx('p-1'), 'Teacher')).resolves.toBeUndefined();
-    await expect(give(ctx('owner', 'TenantAdmin'), 'Accountant')).resolves.toBeUndefined();
+  it.each([
+    ['change a role to one', () => row(['Teacher']), (s: RolesService) => s.changeRole('u-2', 's1', { newRole: 'Accountant' } as never, principal)],
+    ['update a role to one', () => row(['Teacher']), (s: RolesService) => s.updateRole('u-2', 's1', { role: 'Accountant' } as never, principal)],
+    ['clear the end date by changing the other role', both, (s: RolesService) => s.changeRole('u-2', 's1', { newRole: 'Nurse' } as never, principal)],
+    ['move the end date later while changing the other role', both, (s: RolesService) => s.changeRole('u-2', 's1', { newRole: 'Nurse', expiresAt: LATER } as never, principal)],
+    ['remove the end date', both, (s: RolesService) => s.updateRole('u-2', 's1', { expiresAt: null } as never, principal)],
+    ['remove the end date with a new role', both, (s: RolesService) => s.updateRole('u-2', 's1', { role: 'Nurse', expiresAt: null } as never, principal)],
+    ['move the end date later with a new role', both, (s: RolesService) => s.updateRole('u-2', 's1', { role: 'Nurse', expiresAt: LATER } as never, principal)],
+  ])('a principal cannot %s', async (_name, target, act) => {
+    const { service, ddb } = setup(target());
+    await expect(act(service)).rejects.toMatchObject(refused);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 });

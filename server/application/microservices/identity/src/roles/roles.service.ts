@@ -79,6 +79,20 @@ export const handlesMoney = (role: RoleAssignment['role']): boolean =>
     ['create', 'update', 'manage', 'approve'].some((action) =>
       (DEFAULT_ROLE_PERMISSIONS[role] ?? []).some((p) => matchesPermission(p, resource, action))));
 
+/**
+ * The role a write gives, preferring one that handles money. Removing the row's
+ * end date or moving it later gives every role the row keeps again.
+ */
+function givenRole(
+  row: RoleAssignment,
+  newRole: RoleAssignment['role'] | undefined,
+  expiresAt: string | null | undefined,
+): RoleAssignment['role'] | undefined {
+  const later = !!row.expiresAt && expiresAt !== undefined && (expiresAt === null || new Date(expiresAt) > new Date(row.expiresAt));
+  const kept = later ? effectiveSchoolRoles(row).filter((r) => !newRole || r !== row.role) : [];
+  return [...(newRole ? [newRole] : []), ...kept].find(handlesMoney) ?? newRole;
+}
+
 @Injectable()
 export class RolesService {
   private readonly logger = new Logger(RolesService.name);
@@ -443,8 +457,7 @@ export class RolesService {
     await this.assertCanDelegate('update', userId, schoolId, context, {
       permissionOverrides: updateRoleDto.permissionOverrides !== undefined,
       reactivation: !existingRole.isActive && updateRoleDto.isActive === true,
-      // A later end date gives the role again.
-      givingRole: updateRoleDto.role ?? (updateRoleDto.expiresAt !== undefined ? effectiveSchoolRoles(existingRole).find(handlesMoney) : undefined),
+      givingRole: givenRole(existingRole, updateRoleDto.role, updateRoleDto.expiresAt),
     });
 
     // Only TenantAdmin can set Principal role
@@ -598,7 +611,9 @@ export class RolesService {
       }
     }
 
-    await this.assertCanDelegate('change', userId, schoolId, context, { givingRole: changeDto.newRole });
+    await this.assertCanDelegate('change', userId, schoolId, context, {
+      givingRole: givenRole(existingRole, changeDto.newRole, changeDto.expiresAt || null),
+    });
 
     // Only TenantAdmin can assign Principal
     if (changeDto.newRole === 'Principal' && context.globalRole !== 'TenantAdmin') {
