@@ -163,6 +163,14 @@ describe('#2434 Missing case', () => {
     expect(t.audit.commit.mock.calls[1][2][0].Put.ConditionExpression).toBe('#s = :open AND updatedAt = :read');
   });
 
+  it('leaves out a login that also has a restricted entry', async () => {
+    const t = rig();
+    t.rows[`STUDENT#${STUDENT}`].guardians = [{ userId: 'mum' }, { userId: 'mum', contactRestricted: true }];
+    const row = stored(t, (await t.raise()).caseId);
+    jest.advanceTimersByTime(20 * 60_000);
+    expect(await t.step(row, 'family')).toBe('skipped');
+  });
+
   it('is off until the school turns it on', async () => {
     process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadTransport: 'on' } });
     expect(await code(rig().raise())).toBe('TRANSPORT_MISSING_DISABLED');
