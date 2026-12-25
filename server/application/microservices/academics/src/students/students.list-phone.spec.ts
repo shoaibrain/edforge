@@ -44,9 +44,9 @@ const FULL_ROLES = ['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff', 'Accou
 
 describe('primaryGuardianPhone', () => {
   it('takes the guardian marked primary, else the first; no guardian or no phone gives nothing', () => {
-    expect(primaryGuardianPhone(student('a', [g({ isPrimary: false, phone: OTHER_PHONE }), g()]), true)).toEqual({ guardianPhone: PHONE });
-    expect(primaryGuardianPhone(student('a', [g({ isPrimary: false, phone: OTHER_PHONE }), g({ guardianId: 'g2', isPrimary: false })]), true)).toEqual({ guardianPhone: OTHER_PHONE });
-    expect(primaryGuardianPhone(student('a', [g()]), false)).toEqual({ guardianPhone: '*******567', guardianPhoneMasked: true });
+    expect(primaryGuardianPhone(student('a', [g({ isPrimary: false, phone: OTHER_PHONE }), g()]), true)).toEqual({ guardianName: 'Kamala Shrestha', guardianRelationship: 'mother', guardianPhone: PHONE });
+    expect(primaryGuardianPhone(student('a', [g({ isPrimary: false, phone: OTHER_PHONE }), g({ guardianId: 'g2', isPrimary: false })]), true)).toEqual({ guardianName: 'Kamala Shrestha', guardianRelationship: 'mother', guardianPhone: OTHER_PHONE });
+    expect(primaryGuardianPhone(student('a', [g()]), false)).toEqual({ guardianName: 'Kamala Shrestha', guardianRelationship: 'mother', guardianPhone: '*******567', guardianPhoneMasked: true });
     expect(primaryGuardianPhone(student('a', []), true)).toEqual({});
     expect(primaryGuardianPhone(student('a', undefined), false)).toEqual({});
     expect(primaryGuardianPhone(student('a', [g({ phone: '  ' })]), true)).toEqual({});
@@ -54,8 +54,8 @@ describe('primaryGuardianPhone', () => {
 
   it('skips a contactRestricted guardian: a restricted primary gives way to the next usable guardian', () => {
     const restrictedPrimary = student('a', [g({ contactRestricted: true }), g({ guardianId: 'g2', isPrimary: false, phone: OTHER_PHONE })]);
-    expect(primaryGuardianPhone(restrictedPrimary, true)).toEqual({ guardianPhone: OTHER_PHONE });
-    expect(primaryGuardianPhone(restrictedPrimary, false)).toEqual({ guardianPhone: '*******321', guardianPhoneMasked: true });
+    expect(primaryGuardianPhone(restrictedPrimary, true)).toEqual({ guardianName: 'Kamala Shrestha', guardianRelationship: 'mother', guardianPhone: OTHER_PHONE });
+    expect(primaryGuardianPhone(restrictedPrimary, false)).toEqual({ guardianName: 'Kamala Shrestha', guardianRelationship: 'mother', guardianPhone: '*******321', guardianPhoneMasked: true });
   });
 
   it('every guardian contactRestricted: no phone fields at all', () => {
@@ -78,7 +78,7 @@ describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', ()
     expect(JSON.stringify(off)).not.toContain('4567');
     on();
     const onRes = await build({ type: 'school', role: 'Principal' }).list();
-    const stripped = onRes.items.map(({ guardianPhone: _p, guardianPhoneMasked: _m, ...rest }: any) => rest);
+    const stripped = onRes.items.map(({ guardianName: _n, guardianRelationship: _r, guardianPhone: _p, guardianPhoneMasked: _m, ...rest }: any) => rest);
     expect(stripped).toEqual(off.items);
   });
 
@@ -122,6 +122,8 @@ describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', ()
     for (const id of ['s2', 's3', 's4']) {
       expect(items[id]).not.toHaveProperty('guardianPhone');
       expect(items[id]).not.toHaveProperty('guardianPhoneMasked');
+      expect(items[id]).not.toHaveProperty('guardianName');
+      expect(items[id]).not.toHaveProperty('guardianRelationship');
     }
   });
 
@@ -140,6 +142,21 @@ describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', ()
     expect(masked.r1).toMatchObject({ guardianPhone: '*******321', guardianPhoneMasked: true });
     expect(masked.r2).not.toHaveProperty('guardianPhone');
     expect(JSON.stringify(res)).not.toContain('567');
+  });
+
+  it('names whose number it is, from the same guardian, to full and masked readers alike', async () => {
+    on();
+    const students = [student('w1', [
+      g({ firstName: 'Hari', relationship: 'father', contactRestricted: true }),
+      g({ guardianId: 'g2', isPrimary: false, firstName: 'Sita', lastName: 'Rai', relationship: 'guardian', phone: OTHER_PHONE }),
+    ])];
+    for (const [scope, phone] of [[{ type: 'school', role: 'Principal' }, OTHER_PHONE], [{ type: 'section', role: 'Teacher', studentIds: ['w1'] }, '*******321']] as const) {
+      const res = await build(scope, 'User', students).list();
+      expect(res.items[0]).toMatchObject({ guardianName: 'Sita Rai', guardianRelationship: 'guardian', guardianPhone: phone });
+      expect(JSON.stringify(res)).not.toContain('contactRestricted');
+    }
+    const portal = await build({ type: 'student', role: 'Parent', studentIds: ['w1'] }, 'User', students).list();
+    expect(JSON.stringify(portal)).not.toMatch(/Sita Rai|guardianName|guardianRelationship/);
   });
 
   it('a portal reader never receives it', async () => {
