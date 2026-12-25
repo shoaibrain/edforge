@@ -6,6 +6,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { CollectorsModule } from '../collectors/collectors.module';
 import { ResidentialController } from './residential.controller';
 import { ResidentialLeaveService } from './residential-leave.service';
 import { ResidentialService } from './residential.service';
@@ -21,7 +22,7 @@ import { RESIDENCE_WARDEN_AUTHORITY } from '../common/decorators/residence-warde
 
 /** #1947 — residences, rooms and beds, dated residencies, leaves of absence, hostel fees, roll call, dining and wardens. */
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, CollectorsModule],
   controllers: [ResidentialController, ResidentialRollCallController, ResidentialDiningController, ResidentialFamilyController],
   providers: [ResidentialService, ResidentialWardensService, { provide: RESIDENCE_WARDEN_AUTHORITY, useExisting: ResidentialWardensService }, ResidentialLeaveService, ResidentialFeesService, ResidentialRollCallService, ResidentialDiningService, ResidentialFamilyService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
 })

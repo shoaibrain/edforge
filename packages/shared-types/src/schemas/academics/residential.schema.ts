@@ -265,6 +265,8 @@ export const createResidentialLeaveSchema = z
     destination: z.string().trim().max(200).optional(),
     /** Who collects the student, as written on the pass. */
     collectedBy: z.string().trim().max(120).optional(),
+    /** The person from the student's collectors list; needed instead of `collectedBy` once the late-back switch is on. */
+    collectorId: z.string().uuid().optional(),
   })
   .refine((v) => Date.parse(v.expectedReturn) > Date.parse(v.expectedOut), { message: 'The return must be after the exit', path: ['expectedReturn'] });
 export type CreateResidentialLeaveDto = z.infer<typeof createResidentialLeaveSchema>;
@@ -310,6 +312,8 @@ export type DecideResidentialLeaveDto = z.infer<typeof decideResidentialLeaveSch
 export const residentialLeaveMovementSchema = z.object({
   at: instant.optional(),
   note: note.optional(),
+  /** Read on mark-out only: who from the collectors list takes the student. */
+  collectorId: z.string().uuid().optional(),
 });
 export type ResidentialLeaveMovementDto = z.infer<typeof residentialLeaveMovementSchema>;
 
@@ -335,6 +339,9 @@ export const residentialLeaveResponseSchema = z.object({
   reason: z.string(),
   destination: z.string().optional(),
   collectedBy: z.string().optional(),
+  collectorId: z.string().optional(),
+  /** When the wardens and guardians were told the student was not back. */
+  lateNoticeAt: z.string().optional(),
   expectedOut: z.string(),
   expectedReturn: z.string(),
   actualOut: z.string().optional(),

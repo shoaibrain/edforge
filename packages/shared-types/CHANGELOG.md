@@ -7,6 +7,9 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Academics residence passes: optional `collectorId` on create and mark-out; `collectorId` and `lateNoticeAt` on the pass.
+
+### Added
 - Academics residence, family side: `familyResidentialLeaveSchema`, `familyLeaveAgreementSchema`, `FamilyResidentialPass`, `StudentRoomResponse`; `familyAgreement` on a residence pass.
 
 ## [0.130.0] — prepared 2026-12-25 (publish is an owner action)

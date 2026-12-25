@@ -89,6 +89,8 @@ export const ACADEMIC_FLAGS = {
   acadWardens: 'academics',
   /** The student's own room and passes, and a family asking for a pass. */
   acadResidentialFamily: 'academics',
+  /** Wardens and guardians are told when a boarder is not back; a pass names a listed collector. */
+  acadResidentialLateBack: 'academics',
   acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',
