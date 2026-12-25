@@ -220,6 +220,8 @@ export const dashboardSummarySchema = z.object({
   })).optional(),
   // The fee type `bySection` and `lateBySection` were narrowed to; absent when they cover every fee.
   bySectionFeeType: z.string().optional(),
+  // The term the figures cover, when `termId` asked for one (#2674).
+  term: z.object({ termId: z.string(), name: z.string(), startDate: z.string(), endDate: z.string() }).optional(),
   // Billed and not yet due, per fee; with flag `finPageReads` on.
   notDueByFee: z.array(z.object({ feeType: z.string(), name: z.string().optional(), amount: z.number(), firstDueDate: z.string() })).optional(),
   // Months of `months` with unpaid bills: how many, and days the oldest is past due.
