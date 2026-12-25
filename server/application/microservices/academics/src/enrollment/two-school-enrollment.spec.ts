@@ -36,14 +36,17 @@ function harness(rows: Record<string, unknown>[]) {
     })),
   };
   const identity = { getAcademicYears: jest.fn(async (schoolId: string) => YEARS[schoolId]), getTenantTimezone: jest.fn().mockResolvedValue('UTC') };
-  const service = new EnrollmentService(ddb as any, identity as any, {} as any, {} as any, {} as any, new AcademicAuditService(ddb as any));
+  const identityRows = {
+    getAcademicYearEndDate: jest.fn(async (_tenantId: string, schoolId: string, yearId: string) => YEARS[schoolId].find((y) => y.yearId === yearId)?.endDate),
+  };
+  const service = new EnrollmentService(ddb as any, identity as any, {} as any, {} as any, {} as any, new AcademicAuditService(ddb as any), identityRows as any);
   const enroll = (over: Record<string, unknown> = {}, opts: { leavingSchoolId?: string } = {}) =>
     service.buildEnrollment(
       { studentId: STUDENT, schoolId: B, academicYearId: 'b-2026', gradeLevel: '5', enrollmentDate: '2026-11-01', ...over } as any,
       { studentId: STUDENT, firstName: 'A', lastName: 'B', status: 'active' } as any,
       {} as any, ctx, '2026-11-01T00:00:00.000Z', 'enrollment-1', opts,
     );
-  return { service, identity, ddb, enroll };
+  return { service, identity, identityRows, ddb, enroll };
 }
 
 const refused = async (attempt: Promise<unknown>) => {
@@ -65,13 +68,22 @@ describe('one main school at a time', () => {
     await refused(harness([at(A, 'a-2026', { primarySchool: undefined })]).enroll());
   });
 
-  it('refuses it when the other school years cannot be read', async () => {
-    const h = harness([at(A, 'a-2026')]);
+  it('refuses it when the other school year cannot be read', async () => {
+    const h = harness([at(A, 'a-2025')]);
+    h.identityRows.getAcademicYearEndDate.mockRejectedValue(new Error('throttled'));
+    await refused(h.enroll());
+    h.identityRows.getAcademicYearEndDate.mockResolvedValue(undefined);
+    await refused(h.enroll());
+  });
+
+  it('allows an ended year for a caller with no role at the other school', async () => {
+    const h = harness([at(A, 'a-2025')]);
     h.identity.getAcademicYears.mockImplementation(async (schoolId: string) => {
       if (schoolId === A) throw new Error('forbidden');
       return YEARS[schoolId];
     });
-    await refused(h.enroll());
+    await h.enroll();
+    expect(h.identityRows.getAcademicYearEndDate).toHaveBeenCalledWith(TENANT, A, 'a-2025');
   });
 
   it('allows a student who withdrew or transferred out', async () => {

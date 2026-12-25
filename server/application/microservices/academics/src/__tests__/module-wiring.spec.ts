@@ -597,6 +597,10 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
   // Sprint 2 — AttendancePolicyResolverService injects IdentityClientService +
   // TenantMetadataReaderService; both must be declared on AttendanceModule.
   // ============================================================================
+  it('EnrollmentModule provides the reader for another school\'s year end', () => {
+    expect(getModuleProviders(EnrollmentModule)).toEqual(expect.arrayContaining([EnrollmentService, TenantMetadataReaderService]));
+  });
+
   describe('Attendance policy resolver wiring (Sprint 2)', () => {
     it('AttendanceModule.providers includes the resolver + its TenantMetadataReaderService dep', () => {
       const providers = getModuleProviders(AttendanceModule);

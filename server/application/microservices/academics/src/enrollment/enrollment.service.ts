@@ -64,6 +64,7 @@ import {
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import type { AcademicAuditEvent } from '@app/common-utils';
 import { checkedExitType, exitTypeEntry } from './exit-reasons';
 import { createHash } from 'crypto';
@@ -149,6 +150,7 @@ export class EnrollmentService {
     private readonly eventsService: AcademicsEventsService,
     httpClient: HttpClientService,
     @Optional() private readonly audit?: AcademicAuditService,
+    @Optional() private readonly identityRows?: TenantMetadataReaderService,
   ) {
     this.financeWebhooks = new FinanceWebhooks(httpClient);
     this.duesReader = new StudentDuesReader(httpClient);
@@ -1504,9 +1506,9 @@ export class EnrollmentService {
 
   private async yearEndDate(enrollment: Enrollment, context: RequestContext): Promise<string | undefined> {
     try {
-      const years = await this.identityClient.getAcademicYears(enrollment.schoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken } as any);
-      return years.find((y) => y.yearId === enrollment.academicYearId)?.endDate;
-    } catch {
+      return await this.identityRows?.getAcademicYearEndDate(context.tenantId, enrollment.schoolId, enrollment.academicYearId);
+    } catch (error) {
+      this.logger.warn(`year end unavailable schoolId=${enrollment.schoolId}: ${(error as Error).message}`);
       return undefined;
     }
   }
