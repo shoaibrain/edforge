@@ -1313,6 +1313,34 @@ describe('renaming the academic year never lets a yearly fee be billed twice', (
     expect(preview.blockers).toEqual([]);
   });
 
+  it('a fee an agreement bill priced before the rename is not billed again as standard', async () => {
+    const h = renamed(harness({
+      invoices: {
+        [S2]: [invoice(S2, {
+          invoiceId: 'inv-agreement',
+          agreementChainId: 'chain-old',
+          fees: [],
+          lineItems: [{ agreementId: 'agr-old', suppressedFeeStructureIds: ['fs-kit'] }],
+        })],
+      },
+    }));
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, academicYear: RENAMED, feeStructureIds: ['fs-kit'] }), ctx);
+
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: 'inv-agreement' })]);
+  });
+
+  it('a fee billed as standard before the rename is not billed again through an agreement', async () => {
+    const h = renamed(harness({
+      invoices: { [S3]: [invoice(S3, { invoiceId: 'inv-std', fees: ['fs-kit'] })] },
+      agreements: { [S3]: { ...AGREEMENT, coveredFeeTypes: ['miscellaneous'] } },
+    }));
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S3, academicYear: RENAMED, feeStructureIds: ['fs-kit'] }), ctx);
+
+    expect(preview.blockers).toEqual([expect.objectContaining({ invoiceId: 'inv-std' })]);
+  });
+
   // Enrollment bills written before the year's name was stored carry its id.
   it.each([['2083'], [RENAMED]])('a bill holding the year id blocks the annual fee, the year named %s', async (name) => {
     const h = harness({ invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-id', academicYear: 'ay-2083', fees: ['fs-kit'] })] } });

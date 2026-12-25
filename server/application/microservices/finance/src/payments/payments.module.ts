@@ -26,6 +26,7 @@ import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
 import { FeeAssignmentResolver } from '../fee-assignments/fee-assignment.resolver';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { FamilyPayerGuard } from './family-payer.guard';
 import { PaymentSweepService } from '../common/services/payment-sweep.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 
@@ -76,6 +77,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     FinanceAuditService,
     PermissionGuard,
     FinanceStaffGuard,
+    FamilyPayerGuard,
     PaymentSweepService,
     // Plan §5d — PdfLogoOptimizerService is injected by
     // PaymentsService.getReceiptPdf. Also injected by both bulk workers

@@ -19,6 +19,7 @@ import {
   updateInvoiceSchema,
   createChargeAdjustmentSchema,
   initiatePaymentSchema,
+  initiateMultiPaymentSchema,
   recordManualPaymentSchema,
   voidPaymentSchema,
   setChequeClearanceSchema,
@@ -65,6 +66,7 @@ export class CreateChargeAdjustmentDtoZ extends createZodDto(createChargeAdjustm
 
 // Payment DTOs
 export class InitiatePaymentDtoZ extends createZodDto(initiatePaymentSchema) {}
+export class InitiateMultiPaymentDtoZ extends createZodDto(initiateMultiPaymentSchema) {}
 export class RecordManualPaymentDtoZ extends createZodDto(recordManualPaymentSchema) {}
 export class VoidPaymentDtoZ extends createZodDto(voidPaymentSchema) {}
 export class SetChequeClearanceDtoZ extends createZodDto(setChequeClearanceSchema) {}
