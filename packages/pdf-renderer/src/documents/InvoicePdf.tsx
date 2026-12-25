@@ -29,7 +29,7 @@ import { TOTALS_FOOTER_HEIGHT_PT } from '../components/ledger-layout';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency } from '../core/format';
+import { formatDate, formatCurrency, formatNamedAmount } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { keepWordsWhole, toPrintable } from '../core/text';
@@ -325,15 +325,8 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
 }) => {
   const langs = resolveLabelLanguages(template.labelLanguages);
   const isDualLang = langs.length >= 2;
-  // Currency display: shared-types `formatCurrency` exposes `showSymbol` only;
-  // map V1 `'symbol'` → showSymbol:true and `'iso-code'`/`'name'` → false (the
-  // ISO code prefix is added by the shared-types implementation as the
-  // fallback shape). When showSymbol is true the symbol/native symbol is used.
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   // Rows use the totals' formatter without the symbol, so they add up to the
   // subtotal printed under them (and carry paisa, which formatNumber drops).
   const renderMoney = (v: number): string =>

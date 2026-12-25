@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Fixed
+- `<InvoicePdf>`, `<ReceiptPdf>` and `<StatementPdf>`: with `currencyDisplay: 'iso-code'` or `'name'` (the default) no currency printed anywhere. Totals, the total-due block and the tax figures now carry the ISO code (`NPR 4,100.00`). Table rows stay bare.
+
 ## [0.15.0] — prepared 2026-12-18 (publish is an owner action)
 
 ### Added

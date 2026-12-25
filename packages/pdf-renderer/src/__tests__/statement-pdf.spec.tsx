@@ -39,7 +39,7 @@ function collectText(instance: TestRenderer.ReactTestInstance): string {
       if (typeof child === 'string') parts.push(child);
     }
   }
-  return parts.join(' ');
+  return parts.join(' ').replace(/\u00A0/g, ' ');
 }
 
 const branding: PdfBranding = {
@@ -255,8 +255,8 @@ describe('<StatementPdf> — FIN-8.1 breakdown rows', () => {
       template(),
       settingsGENERIC,
     );
-    expect(text).toContain('Previous-dues reduction (credit) 2,550.00');
-    expect(text).toContain('Payments received 5,100.00');
+    expect(text).toContain('Previous-dues reduction (credit) USD 2,550.00');
+    expect(text).toContain('Payments received USD 5,100.00');
   });
 
   it('hides detail lines that are zero, but always prints the gross lines', () => {
@@ -268,8 +268,8 @@ describe('<StatementPdf> — FIN-8.1 breakdown rows', () => {
       template(),
       settingsGENERIC,
     );
-    expect(text).toContain('Charges raised 0.00');
-    expect(text).toContain('Payments received 0.00');
+    expect(text).toContain('Charges raised USD 0.00');
+    expect(text).toContain('Payments received USD 0.00');
     for (const hidden of ['Adjustments', 'Written off', 'Previous-dues reduction', 'Payments voided', 'Refunds']) {
       expect(text).not.toContain(hidden);
     }
