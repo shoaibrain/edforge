@@ -141,8 +141,8 @@ def analyse(finance_rows, year_rows):
             fee = fee_by_id.get(key)
             if not fee or fee.get("frequency") not in ONCE or not line.get("total"):
                 continue
-            # A fee tied to a year id is one year's fee whatever the bill is labelled.
-            year = None if fee.get("academicYearId") else norm(inv.get("academicYear"))
+            # A fee record is one year's fee whatever the bill is labelled.
+            year = None if fee.get("academicYearId") or fee.get("academicYear") else norm(inv.get("academicYear"))
             billed[(school, inv.get("studentId"), family.get(key, key), year)][inv.get("invoiceId")] = kind != "name"
 
     students = defaultdict(set)

@@ -26,6 +26,13 @@ class Count(unittest.TestCase):
         self.assertEqual((c["invoices"], c["id"], c["unknown"], c["live_not_name"]), (3, 1, 1, 1))
         self.assertEqual((c["students_twice"], c["twice_cases"], c["twice_cases_other_label"]), (1, 1, 1))
 
+    def test_an_old_fee_without_a_year_id_billed_twice_under_two_labels(self):
+        old = fee("a", academicYearId=None, academicYear="2083-academic-year")
+
+        c = analyse([old, bill("1", "y-1"), bill("2", "2083-academic-year")], [YEAR])[("t", "s")]
+
+        self.assertEqual((c["students_twice"], c["twice_cases"]), (1, 1))
+
     def test_monthly_fees_and_single_bills_are_not_counted(self):
         rows = [fee("m", frequency="monthly"), fee("a"), bill("1", "2083-academic-year", "m"),
                 bill("2", "2083-academic-year", "m"), bill("3", "2083-academic-year")]
