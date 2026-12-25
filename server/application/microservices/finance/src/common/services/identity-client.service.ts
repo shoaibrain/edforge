@@ -111,6 +111,7 @@ interface LinkedStudentsCacheEntry {
 export interface AcademicYearRow {
   yearId: string;
   name: string;
+  shortName?: string;
   startDate?: string;
   endDate?: string;
 }

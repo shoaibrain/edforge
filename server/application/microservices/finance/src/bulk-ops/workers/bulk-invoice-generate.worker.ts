@@ -480,6 +480,7 @@ export class BulkInvoiceGenerateWorker {
                       studentId,
                       feeStructureIds: applicableFeeIds,
                       academicYear: input.academicYear,
+                      academicYearId: (input as { academicYearId?: string }).academicYearId,
                       billingPeriod: input.billingPeriod,
                       dueDate: input.dueDate,
                       notes: input.notes,
