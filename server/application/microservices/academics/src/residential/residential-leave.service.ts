@@ -45,6 +45,7 @@ export interface ResidentialLeaveRow {
   actualOut?: string;
   actualReturn?: string;
   requestedBy: string;
+  familyAgreement?: 'waiting' | 'agreed' | 'declined';
   decidedBy?: string;
   decidedAt?: string;
   decisionNote?: string;
@@ -95,7 +96,13 @@ export class ResidentialLeaveService {
   }
 
   async create(schoolId: string, dto: CreateResidentialLeaveDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
-    const client = await this.residential.gate(schoolId, context);
+    return this.place(await this.residential.gate(schoolId, context), schoolId, dto, context);
+  }
+
+  /** Writes a requested pass; the caller has already decided who may ask. */
+  async place(
+    client: Client, schoolId: string, dto: CreateResidentialLeaveDto, context: RequestContext, familyAgreement?: 'waiting' | 'agreed',
+  ): Promise<ResidentialLeaveResponseDto> {
     const stay = await this.dynamoDb.getItem<{ residencyId: string; schoolId: string }>(client, context.tenantId, ResidentialKeys.studentStay(dto.studentId));
     const residency = stay?.schoolId === schoolId
       ? await this.dynamoDb.getItem<ResidencyRow>(client, context.tenantId, ResidentialKeys.residency(schoolId, stay.residencyId))
@@ -112,6 +119,7 @@ export class ResidentialLeaveService {
       requestedBy: context.userId, createdAt: now, updatedAt: now, updatedBy: context.userId,
       ...(dto.destination && { destination: dto.destination }),
       ...(dto.collectedBy && { collectedBy: dto.collectedBy }),
+      ...(familyAgreement && { familyAgreement }),
     };
     try {
       await this.audit.commit(client, context, [
@@ -142,6 +150,9 @@ export class ResidentialLeaveService {
     const client = await this.residential.gate(schoolId, context);
     const leave = await this.leave(client, schoolId, leaveId, context);
     this.expect(leave, ['requested']);
+    if (dto.decision === 'approve' && leave.familyAgreement === 'waiting') {
+      throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_AWAITING_FAMILY', message: 'A guardian has not agreed to this pass yet' });
+    }
     const now = new Date().toISOString();
     const status: LeaveStatus = dto.decision === 'approve' ? 'approved' : 'rejected';
     const next: ResidentialLeaveRow = {
@@ -191,6 +202,46 @@ export class ResidentialLeaveService {
     const next: ResidentialLeaveRow = { ...leave, status: 'cancelled', updatedAt: now, updatedBy: context.userId, ...(dto.note && { decisionNote: dto.note }) };
     await this.transition(client, leave, next, true, context, { action: 'RESIDENTIAL_LEAVE_CANCELLED', after: { leaveId }, ...(dto.note && { reason: dto.note }) });
     return toLeave(next, Date.now());
+  }
+
+  /** A guardian agrees or declines a pass their child asked for; declining closes it. */
+  async answerAsFamily(client: Client, schoolId: string, studentId: string, leaveId: string, decision: 'agree' | 'decline', context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+    const leave = await this.own(client, schoolId, studentId, leaveId, context);
+    this.expect(leave, ['requested']);
+    if (leave.familyAgreement !== 'waiting') {
+      throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_NOT_WAITING', message: 'This pass is not waiting for a guardian' });
+    }
+    const agreed = decision === 'agree';
+    const next: ResidentialLeaveRow = {
+      ...leave, familyAgreement: agreed ? 'agreed' : 'declined', status: agreed ? 'requested' : 'rejected',
+      updatedAt: new Date().toISOString(), updatedBy: context.userId,
+    };
+    await this.transition(client, leave, next, !agreed, context, {
+      action: agreed ? 'RESIDENTIAL_LEAVE_FAMILY_AGREED' : 'RESIDENTIAL_LEAVE_FAMILY_DECLINED', after: { leaveId, status: next.status },
+    });
+    return toLeave(next, Date.now());
+  }
+
+  /** The family takes back a request the school has not decided. */
+  async withdrawAsFamily(client: Client, schoolId: string, studentId: string, leaveId: string, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+    const leave = await this.own(client, schoolId, studentId, leaveId, context);
+    this.expect(leave, ['requested']);
+    const next: ResidentialLeaveRow = { ...leave, status: 'cancelled', updatedAt: new Date().toISOString(), updatedBy: context.userId };
+    await this.transition(client, leave, next, true, context, { action: 'RESIDENTIAL_LEAVE_CANCELLED', after: { leaveId } });
+    return toLeave(next, Date.now());
+  }
+
+  /** A student's passes, newest exit first. */
+  async ofStudent(client: Client, schoolId: string, studentId: string, context: RequestContext): Promise<ResidentialLeaveRow[]> {
+    return (await this.all<ResidentialLeaveRow>(client, ResidentialKeys.leavePrefix(schoolId), context))
+      .filter((r) => r.studentId === studentId)
+      .sort((a, b) => b.expectedOut.localeCompare(a.expectedOut));
+  }
+
+  private async own(client: Client, schoolId: string, studentId: string, leaveId: string, context: RequestContext): Promise<ResidentialLeaveRow> {
+    const leave = await this.leave(client, schoolId, leaveId, context);
+    if (leave.studentId !== studentId) throw new NotFoundException({ code: 'RESIDENTIAL_LEAVE_NOT_FOUND', message: `Leave ${leaveId} not found at the school` });
+    return leave;
   }
 
   // ── helpers ─────────────────────────────────────────────────────────
@@ -286,6 +337,7 @@ function toLeave(r: ResidentialLeaveRow, now: number, studentName?: string): Res
     ...(r.actualReturn && { actualReturn: r.actualReturn }),
     ...(r.decidedBy && { decidedBy: r.decidedBy }),
     ...(r.decidedAt && { decidedAt: r.decidedAt }),
+    ...(r.familyAgreement && { familyAgreement: r.familyAgreement }),
     ...(r.decisionNote && { decisionNote: r.decisionNote }),
   };
 }
