@@ -82,7 +82,7 @@ describe('dashboard summary include=overview', () => {
     return { read, dashboard, c: new DashboardController(dashboard as never, { read } as never) };
   };
   const call = (c: DashboardController, include?: string) =>
-    c.getSummary(S, '', '', '', '', '', '', '', { tenantId: 'tenant-a', userId: 'u' }, { headers: {} } as never, include);
+    c.getSummary(S, '', '', '', '', '', '', '', '', { tenantId: 'tenant-a', userId: 'u' }, { headers: {} } as never, include);
 
   it('adds the lists only when asked, without changing the cached summary', async () => {
     const on = controller({ unread: [] });
