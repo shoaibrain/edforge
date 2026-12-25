@@ -2098,6 +2098,7 @@ export class SchoolsService {
     departmentId: string,
     context: RequestContext
   ): Promise<DepartmentResponseDto> {
+    await this.assertSchoolReadable(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const department = await this.dynamoDBClient.getItem<Department>(
       client,
@@ -2120,6 +2121,7 @@ export class SchoolsService {
     context: RequestContext,
     limit: number = 50
   ): Promise<PaginatedResult<DepartmentResponseDto>> {
+    await this.assertSchoolReadable(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const result = await this.dynamoDBClient.queryFilled<Department>(
       client,

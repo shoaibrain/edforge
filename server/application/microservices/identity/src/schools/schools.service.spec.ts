@@ -3,7 +3,7 @@
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import { NotFoundException, ConflictException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SchoolsService } from './schools.service';
 import { BellScheduleService } from './bell-schedule.service';
 import { RolesService } from '../roles/roles.service';
@@ -1444,6 +1444,33 @@ describe('SchoolsService', () => {
 
         expect(result.items).toHaveLength(1);
         expect(result.items[0].name).toBe('Mathematics');
+      });
+    });
+
+    describe('school scope', () => {
+      const principal = { ...mockContext, userId: 'user-1', globalRole: 'TenantUser' as GlobalRole };
+      const reads = {
+        list: () => service.listDepartments('school-123', principal, 50),
+        one: () => service.getDepartment('school-123', 'dept-1', principal),
+      };
+
+      beforeEach(() => {
+        mockDynamoDBClient.query.mockResolvedValue({ items: [mockDepartment], hasMore: false });
+        mockDynamoDBClient.getItem.mockResolvedValue(mockDepartment);
+      });
+
+      it.each(Object.keys(reads))('refuses %s for a caller with a role only at another school', async (read) => {
+        mockRolesService.getUserRoles.mockResolvedValue({ schoolRoles: [{ schoolId: 'school-456' }] });
+
+        await expect(reads[read as keyof typeof reads]()).rejects.toThrow(ForbiddenException);
+        expect(mockDynamoDBClient.query).not.toHaveBeenCalled();
+        expect(mockDynamoDBClient.getItem).not.toHaveBeenCalled();
+      });
+
+      it.each(Object.keys(reads))('answers %s for a caller with a role at the school', async (read) => {
+        mockRolesService.getUserRoles.mockResolvedValue({ schoolRoles: [{ schoolId: 'school-123' }] });
+
+        await expect(reads[read as keyof typeof reads]()).resolves.toBeDefined();
       });
     });
   });
