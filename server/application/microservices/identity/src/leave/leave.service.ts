@@ -596,6 +596,7 @@ export class LeaveService {
     if (owner?.userId === context.userId) {
       throw new ForbiddenException({ code: 'LEAVE_SELF_DECISION', message: 'Your own leave is decided by someone else' });
     }
+    if (leave.status === 'rejected') await this.assertNotAskedAgain(client, leave, context);
     const now = new Date().toISOString();
     const decidedBy = leave.status === 'approved' ? leave.approvedBy : leave.updatedBy;
     const decidedAt = leave.status === 'approved' ? leave.approvedAt : leave.updatedAt;
@@ -653,6 +654,24 @@ export class LeaveService {
       { '#status': 'status', '#version': 'version' },
     );
     return this.toLeaveResponse(updated);
+  }
+
+  /** Reopening a turned-down request must not leave two open ones for the same days. */
+  private async assertNotAskedAgain(client: DynamoDBDocumentClient, leave: Leave, context: RequestContext): Promise<void> {
+    const { items } = await this.dynamoDBClient.queryFilled<Leave>(client, context.tenantId, LeaveKeyBuilder.leavesPrefix(leave.staffId), {
+      match: (other) => other.leaveId !== leave.leaveId
+        && other.status !== 'rejected' && other.status !== 'cancelled'
+        && other.leaveType === leave.leaveType && other.startDate === leave.startDate && other.endDate === leave.endDate
+        && other.durationType === leave.durationType && other.hours === leave.hours,
+      limit: 1,
+    });
+    if (items[0]) {
+      throw new ConflictException({
+        code: 'LEAVE_ALREADY_REQUESTED',
+        message: 'These days have been asked for again since',
+        meta: { leaveId: items[0].leaveId, status: items[0].status },
+      });
+    }
   }
 
   private async assertLeaveSheetsOn(context: RequestContext): Promise<void> {

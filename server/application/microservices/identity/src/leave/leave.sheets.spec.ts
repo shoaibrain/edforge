@@ -12,12 +12,15 @@ const leave = (extra: Record<string, unknown> = {}) => ({
 });
 const entry = (extra: Record<string, unknown> = {}) => ({ date: '2026-08-03', sectionId: 's1', classPeriodId: 'p1', substituteStaffId: 'cover', ...extra });
 
-function build(row: Record<string, unknown> | undefined) {
+function build(row: Record<string, unknown> | undefined, others: Record<string, unknown>[] = []) {
   const rows: Record<string, unknown> = { 'STAFF#absent#LEAVE#l1': row, 'STAFF#cover': staff('cover') };
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key]),
     updateItem: jest.fn(async (..._args: unknown[]) => row),
+    queryFilled: jest.fn(async (_c: unknown, _t: string, _p: string, opts: { match: (l: unknown) => boolean }) => (
+      { items: others.filter(opts.match) }
+    )),
   };
   return { svc: new LeaveService(ddb as never, { publishEvent: jest.fn() } as never), ddb };
 }
@@ -54,6 +57,13 @@ describe('leave sheets (#2696)', () => {
     const { svc, ddb } = build(leave({ status: 'rejected', rejectionReason: 'Exam week', updatedBy: 'u-2' }));
     await svc.reopenLeaveRequest('absent', 'l1', {}, ctx);
     expect(write(ddb).values[':entry']).toEqual([expect.objectContaining({ from: 'rejected', decidedBy: 'u-2', rejectionReason: 'Exam week' })]);
+  });
+
+  it('does not reopen a turned-down request whose days were asked again', async () => {
+    const turnedDown = leave({ status: 'rejected' });
+    const { svc, ddb } = build(turnedDown, [turnedDown, leave({ leaveId: 'l2', status: 'pending' })]);
+    await expect(svc.reopenLeaveRequest('absent', 'l1', {}, ctx)).rejects.toMatchObject({ response: { code: 'LEAVE_ALREADY_REQUESTED', meta: { leaveId: 'l2' } } });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 
   it.each(['pending', 'cancelled'])('does not reopen a %s request', async (status) => {
