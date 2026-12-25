@@ -278,10 +278,29 @@ export class SystemMessagesService {
     try {
       await this.ddb.updateItem(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.systemInbox(party, schoolId, deliveredAt, sendId),
         'SET readAt = if_not_exists(readAt, :at)', { ':at': now.toISOString() }, 'attribute_exists(entityKey)');
-      return true;
     } catch (err) {
       if ((err as { name?: string } | null)?.name === 'ConditionalCheckFailedException') return false;
       throw err;
+    }
+    await this.stampMarkerRead(tenantId, party, schoolId, sendId, now);
+    return true;
+  }
+
+  /**
+   * #2360 — copies the first open onto the person's delivery marker, so a
+   * delivery read finds it without the inbox row's time. Not behind a
+   * switch: only the delivery read (acadBillingMessages) shows it, and opens
+   * made before that switch goes on are then known too. Best-effort: the
+   * inbox row stays the record of the read.
+   */
+  private async stampMarkerRead(tenantId: string, party: string, schoolId: string, sendId: string, now: Date): Promise<void> {
+    try {
+      await this.ddb.updateItem(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.messageDelivery(schoolId, `send:${sendId}`, party),
+        'SET readAt = if_not_exists(readAt, :at)', { ':at': now.toISOString() }, 'attribute_exists(entityKey)');
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') {
+        this.logger.warn({ action: 'system_message.read_marker_failed', error: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 }
