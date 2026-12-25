@@ -34,7 +34,7 @@ import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, DuplicateCandid
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
+import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -1567,14 +1567,20 @@ export class StudentsService {
     this.logger.debug(`updateStudent: entry, studentId=${studentId}, updatedFields=${Object.keys(updateStudentDto).filter(k => (updateStudentDto as any)[k] !== undefined).join(',')}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    const { expectedVersion } = updateStudentDto;
     const student = await this.dynamoDBClient.getItem<Student>(
       client,
       context.tenantId,
-      EntityKeyBuilder.student(studentId)
+      EntityKeyBuilder.student(studentId),
+      expectedVersion !== undefined
     );
 
     if (!student) {
       throw new NotFoundException('Student not found');
+    }
+    // A page that says which version it read never writes over a later one.
+    if (expectedVersion !== undefined && expectedVersion !== (student.version ?? 0)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
 
     // #480 — the IEMIS student ID became patchable in this change. It carries
@@ -1739,7 +1745,7 @@ export class StudentsService {
       : undefined;
     const outboxItems = [...(queued ?? []), ...this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, unlinkedUserIds)];
     // CORE-13.B02 (DATA-08) — with `versionCheck` on, the write needs the version read above.
-    const guard = await versionGuardIfOn('academics', student);
+    const guard = expectedVersion !== undefined ? versionGuard(student) : await versionGuardIfOn('academics', student);
     Object.assign(values, guard?.values);
     let studentCondition = withGuard('attribute_exists(entityKey)', guard);
     if (emisCorrection) {
@@ -1816,7 +1822,7 @@ export class StudentsService {
     this.logger.log(`Student updated: ${studentId}`);
 
     // Publish student updated event (non-blocking)
-    const updatedFields = Object.keys(updateStudentDto).filter(k => (updateStudentDto as any)[k] !== undefined);
+    const updatedFields = Object.keys(updateStudentDto).filter(k => k !== 'expectedVersion' && (updateStudentDto as any)[k] !== undefined);
     this.eventsService.publishStudentUpdated(
       context.tenantId,
       studentId,
@@ -1974,14 +1980,16 @@ export class StudentsService {
       client,
       context.tenantId,
       EntityKeyBuilder.student(studentId),
-      'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy',
+      'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
       {
+        ':zero': 0,
+        ':inc': 1,
         ':status': 'inactive',
         ':updatedAt': new Date().toISOString(),
         ':updatedBy': context.userId,
       },
       undefined,
-      { '#status': 'status' }
+      { '#status': 'status', '#version': 'version' }
     );
 
     this.logger.log(`Student deleted (soft): ${studentId}`);

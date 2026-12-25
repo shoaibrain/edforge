@@ -42,7 +42,7 @@ const mockEventsService = {
   publishSectionDeleted: jest.fn().mockResolvedValue(undefined),
 };
 
-const mockIdentityClient = {
+const mockIdentityClient = { getTenantTimezone: jest.fn().mockResolvedValue(null),
   getSchool: jest.fn(),
   validateSchoolExists: jest.fn(),
   getStaffIfExists: jest.fn(),
@@ -810,5 +810,43 @@ describe('SectionsService', () => {
       await expect(service.updateSection('section-001', 'school-001', { primaryTeacherId: 'teacher-003', effectiveDate: '2999-01-01' }, mockContext))
         .rejects.toMatchObject({ response: { code: 'SECTION_EFFECTIVE_DATE_IN_FUTURE' } });
     });
+  });
+});
+
+describe('a classroom save judges by the school\'s day', () => {
+  afterEach(() => jest.useRealTimers());
+
+  async function service() {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    jest.clearAllMocks();
+    const module = await Test.createTestingModule({
+      providers: [
+        SectionsService,
+        { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
+        { provide: AcademicsEventsService, useValue: mockEventsService },
+        { provide: IdentityClientService, useValue: mockIdentityClient },
+        { provide: DataScopeService, useValue: mockDataScopeService },
+        { provide: SectionRulesService, useValue: { assertSave: jest.fn(), schoolDays: jest.fn().mockResolvedValue([1]), periodDetails: jest.fn().mockResolvedValue({ names: new Map(), periods: [{ periodId: 'p9', startTime: '18:00', endTime: '18:45' }] }) } },
+      ],
+    }).compile();
+    mockIdentityClient.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+    return module.get<SectionsService>(SectionsService);
+  }
+  afterAll(() => mockIdentityClient.getTenantTimezone.mockResolvedValue(null));
+
+  it('a teacher change with no effective date takes effect on the school day', async () => {
+    const svc = await service();
+    mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection());
+    mockDynamoDBClient.updateItem.mockResolvedValue(makeMockSection({ version: 2 }));
+    await svc.updateSection('section-001', 'school-001', { primaryTeacherId: 'teacher-002' }, mockContext);
+    expect(JSON.stringify(mockDynamoDBClient.updateItem.mock.calls[0][4])).toContain('"beginDate":"2026-12-16"');
+  });
+
+  it('a bell that ended yesterday, school time, no longer lets a period outside school hours in', async () => {
+    const svc = await service();
+    mockIdentityClient.getSchoolConfiguration.mockResolvedValueOnce({ startTime: '10:00', endTime: '16:00', schoolDays: [1] });
+    mockIdentityClient.listBellSchedules.mockResolvedValueOnce([{ gradeLevels: ['9'], startTime: '17:00', endTime: '20:00', endDate: '2026-12-15' }]);
+    await expect(svc.createSection({ ...mockCreateDto, classPeriodId: 'p9' }, mockContext))
+      .rejects.toMatchObject({ response: { code: 'SECTION_PERIOD_OUTSIDE_HOURS' } });
   });
 });

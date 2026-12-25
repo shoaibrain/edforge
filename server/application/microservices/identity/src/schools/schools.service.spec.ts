@@ -754,6 +754,25 @@ describe('SchoolsService', () => {
       expect(metric.mock.calls.some(([line]) => String(line).includes('"AcadGradeBandOverlap":1'))).toBe(true);
     });
 
+    it('refuses a grade list saved from an old version of the school, writing nothing', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...withGrades(['PG']), version: 4 });
+      mockDynamoDBClient.updateItem.mockClear();
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['PG', '1'], expectedVersion: 3 } as any, mockContext))
+        .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('writes on the version read, conditioned on it', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...withGrades(['PG']), version: 4 });
+      mockDynamoDBClient.updateItem.mockClear();
+      await service.updateGradeLevels('school-123', { enabledGradeLevels: ['PG', '1'], expectedVersion: 4 } as any, mockContext);
+      const [, , , , values, condition] = mockDynamoDBClient.updateItem.mock.calls[0];
+      expect(condition).toBe('#version = :expectedVersion');
+      expect(values).toMatchObject({ ':expectedVersion': 4 });
+    });
+
     it('off: saves without judging', async () => {
       setMode();
       mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG']));
@@ -2050,6 +2069,17 @@ describe('SchoolsService', () => {
         expect.objectContaining({ type: 'academic', isDefault: true }),
         mockContext,
       );
+    });
+
+    it('the default bell starts on the school\'s day, not the UTC one', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+      try {
+        setupCreate('PABSON');
+        await service.createSchool({ ...validCreate, emisSchoolCode: '123456780' }, mockContext);
+        expect((service as any).bellScheduleService.applyPreset.mock.calls[0][1].effectiveDate).toBe('2026-12-16');
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('GENERIC: applyPreset still called (fallback preset)', async () => {

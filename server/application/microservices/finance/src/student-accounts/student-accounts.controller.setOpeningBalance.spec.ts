@@ -196,6 +196,12 @@ describe('StudentAccountsController.setOpeningBalance — PD.1.5', () => {
     );
   });
 
+  it('passes the previous balance the page showed through to the service', async () => {
+    service.setOpeningBalance.mockResolvedValue({ account: makeAccountEntity(), ledgerEntryId: null, isRevision: true });
+    await controller.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, { amount: 5000, asOf: '2026-04-12', expectedAmount: null } as any, makeTenant(), makeReq());
+    expect(service.setOpeningBalance.mock.calls[0][6]).toMatchObject({ expectedAmount: null });
+  });
+
   it('passes confirmExistingHistory through to the service (FIN-6.3)', async () => {
     service.setOpeningBalance.mockResolvedValue({
       account: makeAccountEntity(),
