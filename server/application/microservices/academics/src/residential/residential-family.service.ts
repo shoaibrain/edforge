@@ -83,10 +83,10 @@ export class ResidentialFamilyService {
   }
 
   private async family(schoolId: string, studentId: string, context: RequestContext): Promise<{ client: Client; caller: Caller }> {
-    for (const flag of ['acadResidential', 'acadResidentialFamily'] as const) {
-      if (!(await academicFlagOn(flag, context.tenantId))) {
-        throw new ConflictException({ code: 'RESIDENTIAL_FAMILY_DISABLED', message: 'The family view of the residence is not turned on for this tenant', meta: { flag } });
-      }
+    const off = !(await academicFlagOn('acadResidential', context.tenantId)) ? 'acadResidential'
+      : !(await academicFlagOn('acadResidentialFamily', context.tenantId)) ? 'acadResidentialFamily' : null;
+    if (off) {
+      throw new ConflictException({ code: 'RESIDENTIAL_FAMILY_DISABLED', message: 'The family view of the residence is not turned on for this tenant', meta: { flag: off } });
     }
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const caller = scope.type === 'student' ? (scope.role === 'Parent' ? 'guardian' : scope.role === 'Student' ? 'student' : null) : null;
