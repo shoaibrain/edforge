@@ -72,6 +72,7 @@ import { transferCertificateConflict, transferCertificateWrite } from './transfe
 import { StudentDuesReader, transferCertificateDues } from './transfer-certificate-dues';
 import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent } from './exit-association';
 import { endStudentSectionAssociations } from '../sections/section-association-end';
+import { schoolDay } from '../common/services/school-day';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -505,7 +506,7 @@ export class EnrollmentService {
     }
 
     // Ed-Fi: Use entryDate (canonical) with fallback to enrollmentDate (legacy)
-    const entryDate = dto.enrollmentDate || now.split('T')[0];
+    const entryDate = dto.enrollmentDate || (await schoolDay(this.identityClient, context));
 
     // Validate entry date falls within academic year range
     if (entryDate < year.startDate || entryDate > year.endDate) {
@@ -603,7 +604,7 @@ export class EnrollmentService {
   }): Promise<EnrollmentResponseDto> {
     const { studentId, studentName, schoolId, year, gradeLevel, sharedClient, context } = args;
     const now = new Date().toISOString();
-    const today = now.split('T')[0];
+    const today = await schoolDay(this.identityClient, context);
 
     // Entry date defaults to today, clamped into the academic year window.
     // For an import that happens mid-year, today is the right entry date.
@@ -1577,7 +1578,7 @@ export class EnrollmentService {
     }
 
     const now = new Date().toISOString();
-    const today = now.split('T')[0];
+    const today = await schoolDay(this.identityClient, context);
     const exitType = await checkedExitType('enrollment.noShow', body.exitWithdrawTypeDescriptor, 'No show', context.tenantId);
     const notes = body.notes?.trim() ? `Marked as no-show — student never attended. ${body.notes.trim()}` : 'Marked as no-show — student never attended';
 

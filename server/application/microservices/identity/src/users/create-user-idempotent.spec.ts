@@ -140,3 +140,19 @@ describe('POST /users with Idempotency-Key (CORE-8.B06)', () => {
     expect(bad.getResponse()).toMatchObject({ code: 'INVALID_IDEMPOTENCY_KEY' });
   });
 });
+
+describe('the staff record made with a new login', () => {
+  afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
+
+  it('is hired on the school\'s day, not the UTC one', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const { svc } = build();
+    const createStaff = jest.fn().mockResolvedValue({ staffId: 'st-1' });
+    const getItem = jest.fn(async (_c: unknown, _t: string, key: string) =>
+      key === 'SETTINGS#WORKSPACE' ? { regional: { defaultTimezone: 'Asia/Kathmandu' } } : { tier: 'basic', name: 'Test School Group' });
+    Object.assign(svc, { staffService: { createStaff } });
+    Object.assign((svc as any).dynamoDBClient, { getItem });
+    await svc.createUser({ ...(dto as object), schoolId: 'school-1', staffRole: 'Teacher' } as never, ctx);
+    expect(createStaff.mock.calls[0][0].hireDate).toBe('2026-12-16');
+  });
+});
