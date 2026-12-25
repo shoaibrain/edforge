@@ -17,6 +17,9 @@
  * - Overdue: open and past its due date on the school's today.
  * - Age: days past due on the school's today, in the buckets below.
  * - Collection rate: collected on bills ÷ billed, null when nothing is billed.
+ * - Paid through: how far a family has paid with nothing owing behind it
+ *   ({@link paidThroughOf}). A date, so each reader names the month in their
+ *   own calendar.
  */
 
 export const BILLED_STATUSES: ReadonlySet<string> = new Set(['issued', 'partially_paid', 'paid', 'overdue', 'written_off']);
@@ -73,4 +76,26 @@ export function ageBucketOf(daysLate: number): AgeBucketDefinition['key'] | unde
 /** Collected on bills ÷ billed as a percentage to two decimals; null when nothing is billed. */
 export function collectionRateOf(collectedOnBills: number, billed: number): number | null {
   return billed > 0 ? Math.round((collectedOnBills / billed) * 10000) / 100 : null;
+}
+
+type DatedBill = Pick<BillLike, 'status' | 'amountDue'> & { billingPeriodRange?: string };
+
+/**
+ * The last day (YYYY-MM-DD) of the latest billed period with a paid bill that
+ * ends before the earliest period still owing. A written-off bill is neither
+ * owing nor paid, so it never moves the date. Undefined when there is no such
+ * period, when previous dues are still owed (they are older than every bill),
+ * or when a bill still owing names no dates and so cannot be placed.
+ */
+export function paidThroughOf(bills: DatedBill[], previousDuesOwed = 0): string | undefined {
+  if (previousDuesOwed > 0) return undefined;
+  const owing = bills.filter(isOpen);
+  if (owing.some((b) => !b.billingPeriodRange)) return undefined;
+  const firstOwed = owing.map((b) => b.billingPeriodRange!.split('..')[0]).sort()[0];
+  return bills
+    .filter((b) => isBilled(b) && b.status !== 'written_off' && !((b.amountDue ?? 0) > 0))
+    .map((b) => b.billingPeriodRange?.split('..')[1])
+    .filter((end): end is string => !!end && (!firstOwed || end < firstOwed))
+    .sort()
+    .pop();
 }
