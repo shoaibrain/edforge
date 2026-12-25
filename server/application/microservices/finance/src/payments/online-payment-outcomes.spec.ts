@@ -118,9 +118,9 @@ describe('the cleanup and a payment the provider confirms', () => {
   });
 });
 
-it('verify asks Khalti about this payment\'s own reference, not the one in the return address', async () => {
+it('verify asks Khalti with the stored payment reference', async () => {
   const { service, verifyPayment } = world(async () => ({ success: false, status: 'pending' }));
-  await service.verifyPayment('sess-1', { pidx: 'someone-elses' }, ctx);
+  await service.verifyPayment('sess-1', { pidx: 'other-ref' }, ctx);
   expect((verifyPayment.mock.calls[0] as any)[0].callbackData.pidx).toBe('pidx-1');
 });
 

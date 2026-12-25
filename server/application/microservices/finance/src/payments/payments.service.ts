@@ -152,7 +152,7 @@ export interface PaymentListPage {
 
 /**
  * What the adapter is asked with. Khalti looks a payment up by the reference it
- * gave at initiation, so the stored one is used, never one a caller sends.
+ * gave at initiation, which the payment row keeps.
  */
 export function providerCallbackData(
   payment: Pick<PaymentEntity, 'gateway' | 'metadata'>,
