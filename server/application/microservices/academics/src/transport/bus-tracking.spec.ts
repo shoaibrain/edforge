@@ -762,4 +762,39 @@ describe("the school's safety rules (acadTransportRules)", () => {
     const aided = build(withRules({ busAideRequired: true }, { [TransportKeys.route(SCHOOL, ROUTE)]: route({ aideStaffId: OTHER }) }));
     expect(await code(aided.service.startTrip(ROUTE, body, ctx))).toBe('ok');
   });
+
+  const crewList = async (rules: object, routeOver: object = {}, vehicle: object = {}, grade = '5') => {
+    rulesOn({ acadBusAides: 'on', acadCollectors: 'on' });
+    const { service } = build(withRules(rules, { [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Ada', lastName: 'Greene', currentGradeLevel: grade } }), {
+      collectors: { listCollectorsForRiders: jest.fn(async () => ({})) },
+      queryByPrefix: {
+        [TransportKeys.routePrefix(SCHOOL)]: [route(routeOver)],
+        [TransportKeys.vehiclePrefix(SCHOOL)]: [{ vehicleId: VEHICLE, label: 'Bus 2', registrationNumber: 'SBX 4417', ...vehicle }],
+        [TransportKeys.riderPrefix(SCHOOL, ROUTE)]: [{ studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk', mayWalkHome: true }],
+      },
+    });
+    return (await service.myTrips(SCHOOL, ctx)).items[0];
+  };
+
+  it("the crew's list carries the rules and takes walk home away below the grade", async () => {
+    const below = await crewList({ walkHomeFromGrade: '6', noCollectPlace: 'Library' });
+    expect(below.riders[0].mayWalkHome).toBe(false);
+    expect(below.rules).toEqual({ walkHomeFromGrade: '6', noCollectPlace: 'Library' });
+    expect((await crewList({ walkHomeFromGrade: '6' }, {}, {}, '6')).riders[0].mayWalkHome).toBe(true);
+  });
+
+  it('says an aide is missing only when neither the route nor its bus has one', async () => {
+    const rules = { busAideRequired: true };
+    expect((await crewList(rules)).aideMissing).toBe(true);
+    expect((await crewList(rules, {}, { aideStaffId: OTHER })).aideMissing).toBeUndefined();
+    expect((await crewList(rules, { aideStaffId: OTHER })).aideMissing).toBeUndefined();
+  });
+
+  it('a grade that cannot be placed may not walk home, and an aide assigned on the bus counts', async () => {
+    expect(gradeMayWalkHome('not a grade', '6')).toBe(false);
+    expect(gradeMayWalkHome(undefined, '6')).toBe(false);
+    rulesOn();
+    const t = build(withRules({ busAideRequired: true }, { [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE, aideStaffId: OTHER } }));
+    expect(await code(t.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'from_school' }, ctx))).toBe('ok');
+  });
 });
