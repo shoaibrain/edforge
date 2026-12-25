@@ -187,6 +187,16 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     expect(audit.ExpressionAttributeValues).toMatchObject({ ':a': 'owner', ':act': 'approve' });
   });
 
+  it('takes the IEMIS lock on approval only when it is free or already its own', async () => {
+    const waiting = pendingReq({ status: 'pending_approval', verifiedAt: '2026-12-16T00:00:00.000Z' });
+    const s = setup({ GetCommand: () => ({ Item: waiting }) });
+    await approveSignup('sid-1', s.deps, 'owner');
+    const lock = s.transactions()[3].Update;
+    expect(lock.Key).toEqual({ pk: 'LOCK#emis#12345', sk: 'LOCK' });
+    expect(lock.ConditionExpression).toBe('attribute_not_exists(pk) OR signupId = :id');
+    expect(lock.ExpressionAttributeValues).toEqual({ ':id': 'sid-1' });
+  });
+
   it('needs an actor that is not an e-mail address before it approves', async () => {
     const waiting = pendingReq({ archetype: 'GENERIC', status: 'pending_approval', verifiedAt: 'x' });
     for (const actor of [undefined, '', 'head@school.edu.np']) {

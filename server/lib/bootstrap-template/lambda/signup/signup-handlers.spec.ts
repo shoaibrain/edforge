@@ -64,6 +64,10 @@ describe('verification subject', () => {
     expect(verificationSubject('St. Mary\u2019s School')).toBe('Confirm St. Mary\u2019s School');
     expect(verificationSubject('//\\')).toBe('Confirm your EdForge sign-up');
   });
+
+  it('keeps at most 80 characters of the school name', () => {
+    expect(verificationSubject('a'.repeat(200))).toBe(`Confirm ${'a'.repeat(80)}`);
+  });
 });
 
 describe('verify handler', () => {
