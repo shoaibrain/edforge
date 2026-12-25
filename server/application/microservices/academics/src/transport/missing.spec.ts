@@ -1,3 +1,4 @@
+import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { raiseMissingSchema } from '@aibrains/shared-types';
 import { MissingService } from './missing.service';
 import { MissingKeys, MissingLadderHandler, missingClosedItem, missingStepItems, type MissingCaseRow } from './missing-ladder';
@@ -102,6 +103,17 @@ describe('#2434 Missing case', () => {
     expect((await t.service.list(SCHOOL, 'open', ctx)).items[0].steps.every((s) => s.notifiedAt)).toBe(true);
   });
 
+  it('sends the crew step at once, and the word at the close', async () => {
+    const dispatch = jest.spyOn(AcademicsOutbox.prototype, 'dispatch').mockResolvedValue(undefined as never);
+    const t = rig();
+    const { caseId } = await t.raise();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0]).toMatchObject({ payload: { step: 'crew' } });
+    await t.service.close(caseId, { schoolId: SCHOOL, outcome: 'found' }, ctx);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    dispatch.mockRestore();
+  });
+
   it('stops at the close, and tells only those who were alerted', async () => {
     const t = rig();
     const row = stored(t, (await t.raise()).caseId);
@@ -136,7 +148,7 @@ describe('#2434 Missing case', () => {
 
   it('alerts the family of a rider whose own school is not the route\'s', async () => {
     const t = rig();
-    t.rows[`STUDENT#${STUDENT}`].currentSchoolId = 'another-school';
+    Object.assign(t.rows[`STUDENT#${STUDENT}`], { primarySchoolId: 'another-school', currentSchoolId: 'another-school' });
     const row = stored(t, (await t.raise()).caseId);
     jest.advanceTimersByTime(20 * 60_000);
     await t.step(row, 'family');
