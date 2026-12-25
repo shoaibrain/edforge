@@ -3,6 +3,7 @@
  * a payment turns paid only together with its bill, once. Made-up data; the
  * provider is a stub.
  */
+import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { PaymentSweepService } from '../common/services/payment-sweep.service';
@@ -67,13 +68,14 @@ function world(answer: () => Promise<unknown>, over: Record<string, unknown> = {
   const registry: any = { hasAdapter: () => true };
   registry.getAdapter = () => ({ verifyPayment, initiatePayment: registry.initiatePayment });
   const events = { publishPaymentCompleted: jest.fn().mockResolvedValue(undefined) };
+  const sequence = { nextReceiptNumber: jest.fn().mockResolvedValue('RCP-1') };
   const service = new PaymentsService(
-    dynamo as any, events as any, { nextReceiptNumber: jest.fn().mockResolvedValue('RCP-1') } as any, invoices as any,
+    dynamo as any, events as any, sequence as any, invoices as any,
     accounts as any, registry as any, { getEntity: jest.fn().mockResolvedValue(config) } as any, {} as any, {} as any,
   );
   jest.spyOn(service, 'getReceipt').mockResolvedValue({} as never);
   const sweep = new PaymentSweepService(dynamo as any, registry as any, { getForJob: jest.fn().mockResolvedValue({ secretKey: 'k' }) } as any, service);
-  return { service, sweep, dynamo, payment, transactions, verifyPayment, registry };
+  return { service, sweep, dynamo, payment, transactions, verifyPayment, registry, sequence };
 }
 
 const unknown: Array<[string, () => Promise<unknown>]> = [
@@ -111,6 +113,19 @@ describe('the cleanup and a payment the provider confirms', () => {
     expect(transactions).toHaveLength(1);
     expect(transactions[0]).toEqual(expect.arrayContaining([{ Update: { marker: 'bill' } }, { Put: { marker: 'ledger' } }]));
     expect(transactions[0][0].Update.ConditionExpression).toContain('#status = :pending');
+  });
+
+  it('numbers a swept receipt by the stored school zone', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-31T18:45:00Z'), advanceTimers: true });
+    const { sweep, dynamo, sequence } = world(paid);
+    const read = dynamo.getItem.getMockImplementation()!;
+    dynamo.getItem.mockImplementation(async (c, t, key: string) =>
+      key === EntityKeyBuilder.tenantTimezone() ? { timeZone: 'Asia/Kathmandu' } : read(c, t, key));
+
+    await sweep.sweep();
+    jest.useRealTimers();
+
+    expect(sequence.nextReceiptNumber).toHaveBeenCalledWith(expect.anything(), 't1', SCHOOL, undefined, '2027-01-01');
   });
 
   it('asks Khalti with the stored payment reference', async () => {

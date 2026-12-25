@@ -83,6 +83,8 @@ import { addOpeningSettlement } from './opening-settlement';
 import { assertSplitStillFits, planMultiBillSplit, type SplitApplication } from './multi-bill-split';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
+import { schoolToday } from '../common/utils/school-today';
+import { isValidTimeZone } from '../common/utils/local-date.util';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -638,6 +640,8 @@ export class PaymentsService {
       client,
       context.tenantId,
       schoolId,
+      undefined,
+      await schoolToday(this.identityClient, context),
     );
     paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
     paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
@@ -1183,6 +1187,8 @@ export class PaymentsService {
       client,
       context.tenantId,
       schoolId,
+      undefined,
+      await schoolToday(this.identityClient, context),
     );
     paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
     paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
@@ -2944,10 +2950,15 @@ export class PaymentsService {
     const context = {
       tenantId: payment.tenantId, userId: 'system:payment-sweep', role: 'System', email: '', jwtToken: '',
     } as RequestContext;
+    // No user token here: the zone is the one stored in the finance table.
+    const zone = await this.dynamoDBClient
+      .getItem<{ timeZone?: string }>(client, payment.tenantId, EntityKeyBuilder.tenantTimezone())
+      .catch(() => null);
+    const receiptDay = localIsoDate(isValidTimeZone(zone?.timeZone) ? zone!.timeZone! : null);
     if (!payment.invoiceId && (payment.applications?.length ?? 0) > 1) {
-      await this.settleMultiPayment(client, payment, gatewayTransactionId, context);
+      await this.settleMultiPayment(client, payment, gatewayTransactionId, context, receiptDay);
     } else {
-      await this.settleSinglePayment(client, payment, gatewayTransactionId, context);
+      await this.settleSinglePayment(client, payment, gatewayTransactionId, context, receiptDay);
     }
   }
 
@@ -2986,6 +2997,7 @@ export class PaymentsService {
     payment: PaymentEntity,
     gatewayTransactionId: string | undefined,
     context: RequestContext,
+    receiptDay?: string,
   ): Promise<PaymentEntity> {
     // EPIC-FB FB-4.4 — gateway payments are single-invoice by construction
     // (initiatePayment always stamps invoiceId + studentId; multi-target
@@ -3003,6 +3015,8 @@ export class PaymentsService {
       client,
       context.tenantId,
       payment.schoolId,
+      undefined,
+      receiptDay ?? await schoolToday(this.identityClient, context),
     );
 
     // Sprint C2.B.T4 — atomic completion: collapse the four DDB writes
@@ -3195,6 +3209,7 @@ export class PaymentsService {
     payment: PaymentEntity,
     gatewayTransactionId: string | undefined,
     context: RequestContext,
+    receiptDay?: string,
   ): Promise<PaymentEntity> {
     const schoolId = payment.schoolId;
     const applications = (payment.applications ?? []).filter(
@@ -3225,7 +3240,9 @@ export class PaymentsService {
     }
 
     const now = new Date().toISOString();
-    const receiptNumber = await this.sequenceService.nextReceiptNumber(client, context.tenantId, schoolId);
+    const receiptNumber = await this.sequenceService.nextReceiptNumber(
+      client, context.tenantId, schoolId, undefined, receiptDay ?? await schoolToday(this.identityClient, context),
+    );
     const tableName = this.dynamoDBClient.getTableName();
     let paymentUpdateExpr =
       'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk';
