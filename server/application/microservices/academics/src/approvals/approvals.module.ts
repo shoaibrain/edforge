@@ -16,6 +16,7 @@ import { AttendanceModule } from '../attendance/attendance.module';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
+import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
 import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
 
 @Module({
@@ -30,6 +31,7 @@ import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
     DataScopeService,
     AcademicAuditService,
     StudentLeaveService,
+    ChildTeachersService,
     GuardianFormsService,
     DynamoDBClientService,
     IdentityClientService,

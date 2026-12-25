@@ -123,17 +123,22 @@ export function toDirectoryItem(g: GatheredGuardian, fullContact: boolean): Guar
 }
 
 /**
- * The student list's `guardianPhone` (flag `acadStudentListPhone`): the phone
- * of the guardian to call (`guardianToCall`: the primary, else the first, not
+ * The student list's `guardianPhone` (flag `acadStudentListPhone`), with whose
+ * it is: the phone, name and relationship of the guardian to call (`guardianToCall`: the primary, else the first, not
  * marked contactRestricted), in full or masked as `toDirectoryItem` sends it,
  * so the full number never reaches a masked reader and a no-contact number
  * never appears.
  */
-export function primaryGuardianPhone(student: Pick<Student, 'guardians'>, fullContact: boolean): { guardianPhone?: string; guardianPhoneMasked?: true } {
-  const phone = guardianToCall(student)?.phone;
-  const masked = maskPhone(phone);
-  if (!masked) return {};
-  return fullContact ? { guardianPhone: phone } : { guardianPhone: masked, guardianPhoneMasked: true };
+export function primaryGuardianPhone(
+  student: Pick<Student, 'guardians'>,
+  fullContact: boolean,
+): { guardianName?: string; guardianRelationship?: Guardian['relationship']; guardianPhone?: string; guardianPhoneMasked?: true } {
+  const guardian = guardianToCall(student);
+  const masked = maskPhone(guardian?.phone);
+  if (!guardian || !masked) return {};
+  const name = [guardian.firstName, guardian.lastName].map((part) => part?.trim()).filter(Boolean).join(' ');
+  const who = { ...(name && { guardianName: name }), ...(guardian.relationship && { guardianRelationship: guardian.relationship }) };
+  return fullContact ? { ...who, guardianPhone: guardian.phone } : { ...who, guardianPhone: masked, guardianPhoneMasked: true };
 }
 
 @Injectable()

@@ -343,6 +343,7 @@ export class EnrollmentBillingService {
         feeStructureIds: fees.map(f => f.feeStructureId),
         studentId: account.studentId,
         academicYear,
+        academicYearId: params.academicYearId,
         billingPeriod: ENROLLMENT_BILLING_PERIOD,
         dueDate,
         notes: `Auto-generated on enrollment (${params.enrollmentDate})`,
