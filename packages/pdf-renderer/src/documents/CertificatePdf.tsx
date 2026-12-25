@@ -162,10 +162,12 @@ export const CertificatePdf: React.FC<DocumentComponentProps<CertificateDocument
           ))}
         </View>
 
-        <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
-
-        <SignatureBlock signatories={signatories} sealSrc={sealSrc} script={letterhead.config.script} typeface={typeface} />
-        {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+        {/* Kept together, so the signatures and check code never leave the statement behind. */}
+        <View wrap={false}>
+          <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
+          <SignatureBlock signatories={signatories} sealSrc={sealSrc} script={letterhead.config.script} typeface={typeface} />
+          {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+        </View>
 
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>
