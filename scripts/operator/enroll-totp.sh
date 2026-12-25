@@ -25,8 +25,8 @@ done
 idp() { aws --region "$REGION" cognito-idp "$@"; }
 
 if [[ -z "$POOL" ]]; then
-  POOL=$(aws --region "$REGION" cloudformation describe-stack-resources --stack-name controlplane-stack \
-    --query "StackResources[?ResourceType=='AWS::Cognito::UserPool'].PhysicalResourceId" --output text)
+  POOL=$(aws --region "$REGION" cloudformation list-stack-resources --stack-name controlplane-stack \
+    --query "StackResourceSummaries[?ResourceType=='AWS::Cognito::UserPool'].PhysicalResourceId" --output text)
 fi
 [[ -n "$POOL" && "$POOL" != *[[:space:]]* ]] || { echo "could not find one operator pool; pass --pool-id" >&2; exit 1; }
 
