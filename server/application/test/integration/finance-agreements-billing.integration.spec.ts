@@ -873,12 +873,12 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     });
   });
 
-  it('AG-D6 activation and a financial re-version are TenantAdmin only (403 AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY)', async () => {
+  it('AG-D6 activation and a financial re-version need a TenantAdmin or the principal (403 APPROVER_REQUIRED)', async () => {
     const s = await scenario();
     const staff = { ...s.ctx, role: 'SchoolAdmin', userId: 'staff-1' };
     const draft = await s.createG();
     await expect(agreements.activate(s.school, draft.id, { version: draft.version } as any, staff)).rejects.toMatchObject({
-      response: { code: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY' },
+      response: { code: 'APPROVER_REQUIRED' },
     });
     expect(await row(EntityKeyBuilder.agreementActiveLock(s.school, s.a1))).toBeUndefined();
     const g = await agreements.activate(s.school, draft.id, { version: draft.version } as any, s.ctx);
@@ -887,7 +887,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
       g.id,
       { version: g.version, agreementType: 'fixed_total', terms: { agreementType: 'fixed_total', totalAmount: 21000, allocation: [{ studentId: s.a1, amount: 12000 }, { studentId: s.a2, amount: 9000 }] } } as any,
       staff,
-    )).rejects.toMatchObject({ response: { code: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY' } });
+    )).rejects.toMatchObject({ response: { code: 'APPROVER_REQUIRED' } });
     await expect(agreements.update(s.school, g.id, { version: g.version, title: 'Renamed by staff' } as any, staff))
       .resolves.toMatchObject({ title: 'Renamed by staff' });
   });

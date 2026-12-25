@@ -26,6 +26,10 @@ import { SectionEnrollmentService } from '../../microservices/academics/src/sect
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
 import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
 import { SectionRosterPdfService } from '../../microservices/academics/src/sections/section-roster-pdf.service';
+import { SectionsSummaryService } from '../../microservices/academics/src/sections/sections-summary.service';
+import { SectionTimetableService } from '../../microservices/academics/src/sections/section-timetable.service';
+import { SectionAttentionService } from '../../microservices/academics/src/sections/section-attention.service';
+import { SectionCopyYearService } from '../../microservices/academics/src/sections/section-copy-year.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { createSectionEnrollmentEntity } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
@@ -100,6 +104,10 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       controllers: [SectionsController],
       providers: [
         SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
+        { provide: SectionsSummaryService, useValue: {} },
+        { provide: SectionTimetableService, useValue: {} },
+        { provide: SectionAttentionService, useValue: {} },
+        { provide: SectionCopyYearService, useValue: {} },
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },
         { provide: IdentityClientService, useValue: identity },

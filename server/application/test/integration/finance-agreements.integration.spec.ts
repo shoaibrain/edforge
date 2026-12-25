@@ -179,6 +179,7 @@ describe('FB-2.7 — agreement lifecycle against local DynamoDB', () => {
     const identityStub = {
       validateSchoolExists: jest.fn().mockResolvedValue(true),
       getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+      getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
       getStudentInfo: jest.fn().mockImplementation(async (studentId: string) => ({
         studentId,
         firstName: 'Test',

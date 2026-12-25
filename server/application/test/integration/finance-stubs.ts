@@ -10,9 +10,14 @@
 
 export const STUB_TIME_ZONE = 'Asia/Kathmandu';
 
+// The finance switches come from an SSM parameter, an edge like the others.
+// Give the suites a readable, empty set: money paths refuse when it cannot be read.
+process.env.CORE_FLAGS_JSON ??= '{}';
+
 export function financeIdentityStub(overrides: Record<string, unknown> = {}): any {
   return {
     getTenantTimezone: jest.fn().mockResolvedValue(STUB_TIME_ZONE),
+    getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
     getWorkspaceSettings: jest
       .fn()
       .mockResolvedValue({ regional: { defaultCurrency: 'NPR', defaultTimezone: STUB_TIME_ZONE } }),

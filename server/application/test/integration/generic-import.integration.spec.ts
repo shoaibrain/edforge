@@ -57,6 +57,7 @@ describe('generic import (DynamoDB Local, ACAD-6.B06)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const identity: any = {
       validateSchoolExists: async () => true,
+      getTenantTimezone: async () => 'Asia/Kathmandu',
       getSchool: async () => ({ schoolId, schoolCode: 'TST' }),
       getAcademicYears: async () => [{ yearId: year, name: '2083', status: 'active', startDate: '2026-04-14', endDate: '2099-04-13' }],
       createParentAccount: async () => null,

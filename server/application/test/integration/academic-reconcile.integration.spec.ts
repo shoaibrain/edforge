@@ -54,6 +54,7 @@ describe('academic reconciliation over DynamoDB Local (ACAD-10.B02)', () => {
     expect(rows.students).toHaveLength(121);
     expect(rows.sections.map((s) => s.sectionId).sort()).toEqual(['sec-a', 'sec-b']);
     expect(reconcileTenant(rows, '2026-11-20')).toEqual({
+      ATTENDANCE_MARKER_DRIFT: 0,
       GRADE_NOT_IN_COURSE: 1,
       GRADE_SECTION_MISSING: 1,
       GRADE_STUDENT_NOT_ENROLLED: 1,

@@ -408,7 +408,32 @@ describe('Rehearsal.run', () => {
     expect(summary.result).toBe('FAIL');
     expect(summary.finishedAt).toBeDefined();
     expect(deleted).toHaveLength(2);
-    expect(summary.steps.map((x) => [x.step, x.status])).toContainEqual(["Soft-delete the run's fee structures", 'PASS']);
+    expect(summary.steps.map((x) => [x.step, x.status])).toContainEqual(["Remove the run's fee structures", 'PASS']);
+  });
+
+  it('retires a billed fee the server will not delete', async () => {
+    const retired: string[] = [];
+    const driver = {
+      listFeeStructureNames: async () => [],
+      listInvoices: async () => [],
+      createFeeStructure: async (f: { name: string }) => ({ id: `fee-${f.name.length}` }),
+      deleteFeeStructure: async () => {
+        throw new RehearsalRefusal(409, 'FEE_STRUCTURE_BILLED', 'DELETE → 409 FEE_STRUCTURE_BILLED');
+      },
+      retireFeeStructure: async (id: string) => {
+        retired.push(id);
+      },
+      bulkGenerate: async () => {
+        throw new TypeError('boom');
+      },
+      loadBooks: async () => ({ accounts: [], invoices: [], ledger: [], creditNotes: [], payments: [] }),
+    } as unknown as RehearsalDriver;
+    const summary = await new Rehearsal(driver, {
+      runId: 'reh-20261114-abcdef', schoolId: 's', studentIds: ['a', 'b', 'c'], academicYear: '2083', academicYearId: 'y',
+      today: '2026-11-14', log: () => {},
+    }).run();
+    expect(retired).toHaveLength(2);
+    expect(summary.steps.map((x) => [x.step, x.status])).toContainEqual(["Remove the run's fee structures", 'PASS']);
   });
 
   it('catches an error thrown outside a step', async () => {
