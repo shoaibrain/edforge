@@ -638,7 +638,7 @@ export class ConversationsService {
    * is open to staff at the school. A family or student conversation is always
    * one to one with a teacher of the child today, about that child, and never
    * between families, students, or a family and a student. A student's
-   * conversation is watched read-only by their guardians.
+   * conversation with a teacher is watched read-only by their guardians.
    */
   private async plan(dto: StartConversationDto, who: Caller, context: RequestContext): Promise<{
     labels: Map<string, string | undefined>; callerLabel?: string; watchers: Array<{ party: string; label?: string }>; studentId?: string;
@@ -706,9 +706,10 @@ export class ConversationsService {
 
   /**
    * A guardian writes to the school office about one of their own children, and
-   * a student about themself where the school allows it (their guardians watch,
-   * read-only, as on any student conversation). Staff do not start office
-   * conversations.
+   * a student about themself where the school allows it. No guardian watches a
+   * student's office conversation: the student may be writing about home, and
+   * the approved Supervised view is for school leaders only. Staff do not start
+   * office conversations.
    */
   private async planOffice(dto: StartConversationDto, who: Caller, context: RequestContext, notAllowed: () => ForbiddenException): Promise<{
     labels: Map<string, string | undefined>; callerLabel?: string; watchers: Array<{ party: string; label?: string }>; studentId?: string;
@@ -727,11 +728,7 @@ export class ConversationsService {
     if (who.kind === 'student') {
       if (partyOf(who.party).id !== studentId) throw notAllowed();
       if (!studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'You are not enrolled at this school' });
-      const watchers = guardianRecipients(student, dto.schoolId).slice(0, MAX_WATCHERS).map((party) => {
-        const g = student.guardians?.find((x) => `guardian:${x.userId}` === party);
-        return { party, label: g ? `${g.firstName} ${g.lastName}`.trim() : undefined };
-      });
-      return { labels, callerLabel: `${student.firstName} ${student.lastName}`.trim(), watchers, studentId };
+      return { labels, callerLabel: `${student.firstName} ${student.lastName}`.trim(), watchers: [], studentId };
     }
     const guardian = student.guardians?.find((g) => g.userId === partyOf(who.party).id);
     if (!guardian) throw notAllowed();

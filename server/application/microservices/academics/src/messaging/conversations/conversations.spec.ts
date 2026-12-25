@@ -1253,15 +1253,13 @@ describe('a student writing to the school office', () => {
   };
   const code = (c: string) => ({ response: { code: c } });
 
-  it('goes to the shared office inbox under the student\'s name, watched read-only by their guardians, and office staff and leaders can read it', async () => {
+  it('goes to the shared office inbox under the student\'s name, and office staff and leaders can read it', async () => {
     const h = pupil();
     const a = await toOffice(h.svc);
     expect(a.conversation.studentId).toBe(STUDENT);
     expect(a.conversation.members).toEqual([
       { party: { kind: 'student', id: STUDENT }, label: 'Sam Rai' },
       { party: { kind: 'office', id: SCHOOL }, label: 'School office' },
-      { party: { kind: 'guardian', id: G1 }, label: 'Gita Rai', readOnly: true },
-      { party: { kind: 'guardian', id: G2 }, label: 'Hari Rai', readOnly: true },
     ]);
     const id = a.conversation.conversationId;
     h.as(`staff:${sid(2)}`);
@@ -1271,15 +1269,22 @@ describe('a student writing to the school office', () => {
     expect(reply).toMatchObject({ sender: { kind: 'office', id: SCHOOL } });
     h.scope.role = 'TenantAdmin';
     expect((await h.svc.supervisedList({ schoolId: SCHOOL }, context('a'), T0)).items.map((c) => c.conversationId)).toEqual([id]);
-    h.as(`guardian:${G1}`, [STUDENT]);
-    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(3) }, context('g'), T0)).rejects.toMatchObject(code('CONVERSATION_READ_ONLY'));
   });
 
-  it('a restricted guardian does not watch', async () => {
+  it('no guardian of the student can see it, open it, write in it or hear about it', async () => {
     const h = pupil();
-    entry(h).guardians[1] = { ...entry(h).guardians[1], contactRestricted: true };
-    const { conversation } = await toOffice(h.svc);
-    expect(conversation.members.map((m) => m.party.id)).toEqual([STUDENT, SCHOOL, G1]);
+    const id = (await toOffice(h.svc)).conversation.conversationId;
+    expect([...h.rows.keys()].some((k) => k.includes('guardian:'))).toBe(false);
+    for (const guardian of [G1, G2]) {
+      h.as(`guardian:${guardian}`, [STUDENT]);
+      expect((await h.svc.list({ schoolId: SCHOOL }, context('g'), T0)).items).toEqual([]);
+      await expect(h.svc.messages(id, { schoolId: SCHOOL }, context('g'))).rejects.toBeInstanceOf(NotFoundException);
+      await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(3) }, context('g'), T0)).rejects.toBeInstanceOf(NotFoundException);
+    }
+    h.as(`staff:${sid(2)}`);
+    h.scope.role = 'Staff';
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'Come and see us', clientMessageId: cid(4) }, context('s'), T0);
+    expect(JSON.stringify(h.systemMessages.send.mock.calls)).not.toContain('guardian:');
   });
 
   it('refuses with either switch off, and when the school has turned it off', async () => {
