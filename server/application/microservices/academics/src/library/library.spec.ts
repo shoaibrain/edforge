@@ -97,15 +97,15 @@ describe('LibraryService', () => {
       return build(rows, { scope }).service.lookupBarcode(SCHOOL, 'B1', ctx);
     };
 
-    it('shows the open loan to a school-wide reader', async () => {
+    it('school scope', async () => {
       expect((await lookup()).loan?.borrowerId).toBe(STUDENT);
     });
 
-    it('shows a teacher the loan of their own student', async () => {
+    it('section scope with the borrower', async () => {
       expect((await lookup({ type: 'section', schoolId: SCHOOL, studentIds: [STUDENT], role: 'Teacher' })).loan?.borrowerId).toBe(STUDENT);
     });
 
-    it('leaves out who holds the copy when the borrower is not in scope', async () => {
+    it('section scope without the borrower', async () => {
       const found = await lookup({ type: 'section', schoolId: SCHOOL, studentIds: [], role: 'Teacher' });
       expect(found.loan).toBeUndefined();
       expect(found.copy.status).toBe('on_loan');
