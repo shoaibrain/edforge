@@ -121,6 +121,12 @@ describe('SchoolPurgeService (R4B-8)', () => {
     s3Objects: 3,
   };
 
+  it('covers the school records that name students', () => {
+    expect(ACADEMICS_SCHOOL_PREFIXES).toEqual(expect.arrayContaining([
+      'ADMIT_PRINT', 'CLASS', 'INCIDENT', 'INCIDENT_NOTICE', 'INCIDENT_STUDENT', 'STUDENT_DUPLICATE_DISMISSAL',
+    ]));
+  });
+
   it('a dry run counts every prefix and deletes nothing', async () => {
     const { service, ddb, s3, audited } = build();
     await expect(service.purge(SID, true, ctx)).resolves.toEqual({ dryRun: true, counts: expectedCounts });

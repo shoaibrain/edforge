@@ -154,6 +154,16 @@ describe('AdmitCardsService', () => {
     await expect(svc.render(EXAM, q(), ctx)).resolves.toMatchObject({ fileName: 'Class-5-A_Third-Term-Exam_admit-cards.pdf' });
   }, 30_000);
 
+  it('keeps the earlier students when only some are printed again', async () => {
+    flags({ acadAdmitCards: 'enforce' });
+    const { svc, ddb } = build();
+    const read = ddb.getItem.getMockImplementation();
+    ddb.getItem.mockImplementation(async (...args: unknown[]) => (String(args[2]).startsWith('ADMIT_PRINT#') ? { studentIds: [S1, S2] } : read(...args)));
+    ddb.putItem = jest.fn();
+    await svc.render(EXAM, q({ students: S2 }), ctx);
+    expect(ddb.putItem.mock.calls[0][1].studentIds).toEqual([S1, S2]);
+  }, 30_000);
+
   it('says which classrooms are printed, counting a student once', async () => {
     flags({ acadAdmitCards: 'enforce' });
     const { svc, ddb } = build();
