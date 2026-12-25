@@ -157,6 +157,13 @@ describe('not back from a pass', () => {
     expect(t.told()[0].recipients).toEqual(['guardian:g1']);
   });
 
+  it('leaves out a login that also has a restricted entry', async () => {
+    const t = await out();
+    const key = `STUDENT#${S1}`;
+    t.ddb.rows.set(key, { ...t.ddb.rows.get(key), guardians: [{ userId: 'g1' }, { userId: 'g1', contactRestricted: true }] });
+    expect(await t.run('family', soon(3.5))).toBe('skipped');
+  });
+
   it('keys each check to its pass, stage and return', () => {
     expect(lateBackItems('t', { schoolId: SCHOOL, leaveId: 'l1', expectedReturn: soon(1) }).map((i) => i.entityKey.includes('late-back:l1:'))).toEqual([true, true]);
   });
