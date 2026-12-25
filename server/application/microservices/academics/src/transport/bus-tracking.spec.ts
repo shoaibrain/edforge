@@ -728,4 +728,19 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
     expect(await atGate(false, true, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
     expect(await atGate(true, false, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
   });
+
+  it('after a trip is over the office records the missed drop and the check, in its own name', async () => {
+    on2();
+    const closed = rows({ [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300), driverUserId: 'someone' }) });
+    const office = build(closed, { collectors, timeZone: 'UTC', manager: true, staffId: null });
+    const { results } = await office.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ event: 'boarded' }), drop({ handedTo: 'school' })] }, ctx);
+    expect(results.map((r) => r.code ?? r.result)).toEqual(['TRANSPORT_OFFICE_CORRECTION_ONLY', 'recorded']);
+    expect(await code(office.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('ok');
+    expect(office.audit.commit.mock.calls.at(-1)![3][0].after.by).toBe('office');
+    expect(office.audit.commit.mock.calls.at(-1)![2][0].Update.UpdateExpression).toContain('recordedLateAt');
+    const nobody = build(closed, { collectors, timeZone: 'UTC', staffId: null });
+    expect(await code(nobody.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    const stillRunning = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }) }), { collectors, manager: true, staffId: null });
+    expect(await code(stillRunning.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
 });

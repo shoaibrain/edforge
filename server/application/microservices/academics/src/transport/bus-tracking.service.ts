@@ -223,6 +223,8 @@ export interface TripLog {
   emptyCheckedAt?: string;
   checkedByUserId?: string;
   checkedByRole?: string;
+  /** Set when the office recorded the check after the trip was over. */
+  recordedLateAt?: string;
   ttl: number;
 }
 
@@ -584,13 +586,15 @@ export class BusTrackingService {
     const now = new Date();
     const handovers = await academicFlagOn('acadTransportHandovers', context.tenantId);
     // With handovers on, taps queued without signal still arrive after the trip has closed.
-    const { trip, running, endsAt } = await this.tripFor(client, schoolId, routeId, tripId, handovers, now, context);
+    const { trip, log, running, endsAt } = await this.tripFor(client, schoolId, routeId, tripId, handovers, now, context);
     const aidesOn = await academicFlagOn('acadBusAides', context.tenantId);
     const crewRole = await this.crewOfTrip(client, trip, aidesOn, context);
     // At the school gate the transport office may say a child got on, and take that back. Hand-overs stay with the crew.
-    const gate = !crewRole && await academicFlagOn('acadTransportGateBoarding', context.tenantId)
-      && (await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context)).allowed;
-    const crew = crewRole ?? (gate ? 'office' as const : null);
+    const office = !crewRole && (await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context)).allowed;
+    // Once a trip is over the office can record a drop the crew missed, or take a wrong tap back.
+    const after = office && handovers && !running;
+    const gate = office && !after && await academicFlagOn('acadTransportGateBoarding', context.tenantId);
+    const crew = crewRole ?? (after || gate ? 'office' as const : null);
     if (!crew) {
       throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the bus aide, can record its riders', meta: { tripId } });
     }
@@ -599,13 +603,14 @@ export class BusTrackingService {
     const results: BoardingScanResult[] = [];
     for (const scan of body.scans) {
       const refused = (code: string, studentId?: string): BoardingScanResult => ({ mutationId: scan.mutationId, ...(studentId && { studentId }), result: 'refused', code });
+      if (after && scan.event !== 'dropped' && scan.event !== 'undo') { results.push(refused('TRANSPORT_OFFICE_CORRECTION_ONLY', scan.studentId)); continue; }
       if (gate && !(scan.event === 'boarded' || (scan.event === 'undo' && scan.undoes === 'boarded'))) {
         results.push(refused('TRANSPORT_GATE_BOARDING_ONLY', scan.studentId)); continue;
       }
-      if (scan.studentId && !aidesOn && !gate) { results.push(refused('TRANSPORT_AIDES_DISABLED', scan.studentId)); continue; }
+      if (scan.studentId && !aidesOn && !gate && !after) { results.push(refused('TRANSPORT_AIDES_DISABLED', scan.studentId)); continue; }
       const studentId = scan.studentId ?? (scan.code ? parseStudentCardCode(scan.code) : null);
       if (!studentId) { results.push(refused('TRANSPORT_SCAN_CODE_INVALID')); continue; }
-      if (!scanTimeUsable(scan.at, trip.startedAt, now) || Date.parse(scan.at) > endsAt) { results.push(refused('TRANSPORT_SCAN_TIME_OUTSIDE_TRIP', studentId)); continue; }
+      if (!scanTimeUsable(scan.at, trip.startedAt, now) || (!after && Date.parse(scan.at) > endsAt)) { results.push(refused('TRANSPORT_SCAN_TIME_OUTSIDE_TRIP', studentId)); continue; }
       if (!riders.has(studentId)) {
         riders.set(studentId, await this.dynamoDb.getItem<TransportRider>(client, context.tenantId, TransportKeys.rider(schoolId, routeId, studentId), true));
       }
@@ -613,7 +618,7 @@ export class BusTrackingService {
       if (!rider) { results.push(refused('TRANSPORT_SCAN_NOT_ON_ROUTE', studentId)); continue; }
       const extra = scan.event === 'notAtStop' || scan.event === 'staysOnBus' || scan.event === 'undo' || scan.handedToCollectorId || scan.handedTo;
       if (!handovers && extra) { results.push(refused('TRANSPORT_HANDOVERS_DISABLED', studentId)); continue; }
-      const handover = handovers && scan.event === 'dropped' ? await this.handover(client, trip, rider, scan, context) : undefined;
+      const handover = handovers && scan.event === 'dropped' ? await this.handover(client, trip, rider, scan, { date: log?.date, office: after }, context) : undefined;
       if (typeof handover === 'string') { results.push(refused(handover, studentId)); continue; }
       const result = await this.writeRide(client, trip, studentId, scan, crew, handovers, handover, context);
       results.push({ mutationId: scan.mutationId, studentId, result });
@@ -631,10 +636,11 @@ export class BusTrackingService {
    * allows it, or the school after `staysOnBus`. Returns the refusal code.
    */
   private async handover(
-    client: DynamoDBDocumentClient, trip: LiveTrip, rider: TransportRider, scan: BoardingScansDto['scans'][number], context: RequestContext,
+    client: DynamoDBDocumentClient, trip: LiveTrip, rider: TransportRider, scan: BoardingScansDto['scans'][number],
+    { date, office }: { date?: string; office: boolean }, context: RequestContext,
   ): Promise<Pick<Ride, 'handedTo' | 'handedToCollectorId' | 'handedToName' | 'handedStopId'> | string | undefined> {
     if (scan.handedToCollectorId) {
-      const known = await this.collectors.listCollectorsForRiders(trip.schoolId, [rider.studentId], await this.schoolToday(context), context);
+      const known = await this.collectors.listCollectorsForRiders(trip.schoolId, [rider.studentId], date ?? await this.schoolToday(context), context);
       const person = known[rider.studentId]?.items.find((i) => i.collectorId === scan.handedToCollectorId);
       if (!person) return 'TRANSPORT_COLLECTOR_NOT_LISTED';
       return { handedTo: 'collector', handedToCollectorId: person.collectorId, handedToName: person.name, handedStopId: rider.dropStopId };
@@ -644,6 +650,7 @@ export class BusTrackingService {
     }
     if (trip.direction !== 'from_school') return undefined;
     if (scan.handedTo !== 'school') return 'TRANSPORT_HANDOVER_NEEDED';
+    if (office) return { handedTo: 'school' };
     const ride = await this.dynamoDb.getItem<Ride>(client, context.tenantId, BusKeys.ride(trip.schoolId, trip.tripId, rider.studentId), true);
     return ride?.staysOnBusAt ? { handedTo: 'school' } : 'TRANSPORT_HANDOVER_NEEDED';
   }
@@ -806,11 +813,14 @@ export class BusTrackingService {
     await this.assertHandovers(context);
     const now = new Date();
     const { trip, log, running, endsAt } = await this.tripFor(client, schoolId, routeId, tripId, true, now, context);
-    const crew = await this.crewOfTrip(client, trip, await academicFlagOn('acadBusAides', context.tenantId), context);
+    const crewRole = await this.crewOfTrip(client, trip, await academicFlagOn('acadBusAides', context.tenantId), context);
+    // The office records a check the crew never did, once the trip is over, and is named as having done so.
+    const after = !crewRole && !running && (await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context)).allowed;
+    const crew = crewRole ?? (after ? 'office' as const : null);
     if (!crew) {
       throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the bus aide, can check the bus', meta: { tripId } });
     }
-    if (!scanTimeUsable(body.checkedAt, trip.startedAt, now) || Date.parse(body.checkedAt) > endsAt) {
+    if (!scanTimeUsable(body.checkedAt, trip.startedAt, now) || (!after && Date.parse(body.checkedAt) > endsAt)) {
       throw new BadRequestException({ code: 'TRANSPORT_SCAN_TIME_OUTSIDE_TRIP', message: 'The check time is outside this trip', meta: { tripId } });
     }
     const left = onBoard(await this.every<Ride>(client, BusKeys.ridePrefix(schoolId, tripId), context));
@@ -824,7 +834,7 @@ export class BusTrackingService {
     } });
     const writes = [
       ...(running ? [update(BusKeys.live(schoolId, routeId), 'SET emptyCheckedAt = :at', {})] : []),
-      ...(log ? [update(log.entityKey, 'SET emptyCheckedAt = :at, checkedByUserId = :user, checkedByRole = :role', { ':user': context.userId, ':role': crew })] : []),
+      ...(log ? [update(log.entityKey, `SET emptyCheckedAt = :at, checkedByUserId = :user, checkedByRole = :role${after ? ', recordedLateAt = :now' : ''}`, { ':user': context.userId, ':role': crew, ...(after && { ':now': now.toISOString() }) })] : []),
       { Put: { TableName: this.table(), Item: {
         tenantId: context.tenantId, entityKey: BusKeys.lastCheck(schoolId, routeId), entityType: 'TRANSPORT_LAST_CHECK', schoolId, routeId, checkedAt: at, checkedByUserId: context.userId,
       } } },
@@ -860,6 +870,7 @@ export class BusTrackingService {
         ...(l.endedAt && { endedAt: l.endedAt }), ...(l.endedBy && { endedBy: l.endedBy }),
         status: checkedEmpty(l.emptyCheckedAt, rides) ? 'checked' as const : over ? 'missed' as const : 'open' as const,
         ...(l.emptyCheckedAt && { checkedAt: l.emptyCheckedAt, checkedBy: { role: l.checkedByRole!, ...(name && { name }) } }),
+        ...(l.recordedLateAt && { recordedLateAt: l.recordedLateAt }),
         leftOnBoard: onBoard(rides).map((r) => r.studentId),
       };
     }));
@@ -1245,9 +1256,10 @@ export class BusTrackingService {
   }
 
   private async tripLog(client: DynamoDBDocumentClient, schoolId: string, tripId: string, context: RequestContext): Promise<TripLog | null> {
-    const today = await this.schoolToday(context);
-    const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
-    for (const date of [today, yesterday]) {
+    const today = Date.parse(`${await this.schoolToday(context)}T00:00:00Z`);
+    // A week back, so the office can still put a missed record right.
+    for (let back = 0; back < 7; back++) {
+      const date = new Date(today - back * 86400000).toISOString().slice(0, 10);
       const log = await this.dynamoDb.getItem<TripLog>(client, context.tenantId, BusKeys.log(schoolId, date, tripId), true);
       if (log) return log;
     }

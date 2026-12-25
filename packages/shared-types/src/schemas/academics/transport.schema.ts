@@ -584,6 +584,8 @@ export const tripChecksResponseSchema = z.object({
     status: z.enum(['checked', 'open', 'missed']),
     checkedAt: z.string().optional(),
     checkedBy: z.object({ role: z.string(), name: z.string().optional() }).optional(),
+    /** The office recorded the check after the trip was over, at this time. */
+    recordedLateAt: z.string().optional(),
     leftOnBoard: z.array(z.string()),
   })),
 });
