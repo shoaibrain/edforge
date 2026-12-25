@@ -210,6 +210,14 @@ export const dashboardSummarySchema = z.object({
   // cent; absent with flag `finOwedBySection` off or the sections unreadable.
   bySection: z.array(sectionBreakdownSchema).optional(),
   bySectionYear: z.object({ academicYearId: z.string(), academicYear: z.string() }).optional(),
+  // Who is past due in each section of `bySection`, most owed first.
+  lateBySection: z.array(z.object({
+    gradeLevel: z.string(),
+    section: z.string().nullable(),
+    students: z.array(z.object({ studentId: z.string(), studentName: z.string(), amountDue: z.number() })),
+  })).optional(),
+  // Months of `months` with unpaid bills: how many, and days the oldest is past due.
+  stillOutByMonth: z.array(z.object({ month: z.string(), bills: z.number().int(), daysLate: z.number().int() })).optional(),
   byFeeType: z.array(feeTypeBreakdownSchema),
   agingReport: z.array(agingBucketSchema),
   agingDueNext7Days: dueSoonBucketSchema.optional(),
