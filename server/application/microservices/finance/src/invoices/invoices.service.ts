@@ -1063,6 +1063,8 @@ export type GenerateInvoiceInput = GenerateInvoiceDto & {
   /** FIN-AG.6 — why the operator bills catalog prices over the agreement; at least 10 characters. */
   overrideReason?: string;
   proRateDiscounts?: ProRateDiscount[];
+  /** Set by the server from the year lookup; never taken from a request. */
+  academicYearId?: string;
 };
 
 /** Per-call inputs to the planner that are not part of the request body. */
@@ -1729,39 +1731,39 @@ export class InvoicesService {
    * billable for the year, and a period for every monthly or quarterly fee.
    */
   /**
-   * The school's year a bill is for, from its name, id or short name: the
-   * name is what is stored for reading, the id is which year it is. A label
-   * no year answers to is refused. Kept as sent when identity cannot be read
-   * or the school has no years.
+   * The request with its year as the school names it now, and that year's id:
+   * the id is which year a bill is for, the name is for reading. A year may be
+   * given by name, id, short name, or the label its fees still carry from
+   * before a rename. Anything else is refused. Left as sent when identity
+   * cannot be read or the school has no years.
    */
-  private async billingYear(
-    schoolId: string,
-    label: string,
-    context: RequestContext,
-  ): Promise<{ academicYear: string; academicYearId?: string }> {
-    // Spec-harness tolerance, as in planAgreementPricing: production always reads years.
-    const years = label ? await this.identityClient.getAcademicYears?.(schoolId, context) : null;
-    if (!years?.length) return { academicYear: label };
-    const shortNamed = years.filter(y => y.shortName && sameYear(y.shortName, label));
-    const year = years.find(y => y.yearId === label)
-      ?? years.find(y => sameYear(y.name, label))
-      ?? (shortNamed.length === 1 ? shortNamed[0] : undefined);
-    if (!year) {
-      throw new BadRequestException({
-        code: FinanceErrors.ACADEMIC_YEAR_NOT_FOUND,
-        message: `"${label}" is not one of this school's academic years.`,
-      });
-    }
-    return { academicYear: year.name, academicYearId: year.yearId };
-  }
-
-  private async inBillingYear<T extends { academicYear?: string }>(
+  async inBillingYear<T extends { academicYear?: string; feeStructureIds?: string[] }>(
     schoolId: string,
     dto: T,
     context: RequestContext,
   ): Promise<T & { academicYearId?: string }> {
-    if (!dto.academicYear) return dto;
-    return { ...dto, ...(await this.billingYear(schoolId, dto.academicYear, context)) };
+    const label = dto.academicYear;
+    // Spec-harness tolerance, as in planAgreementPricing: production always reads years.
+    const years = label ? await this.identityClient.getAcademicYears?.(schoolId, context) : null;
+    if (!label || !years?.length) return dto;
+    const shortNamed = years.filter(y => y.shortName && sameYear(y.shortName, label));
+    let year = years.find(y => y.yearId === label)
+      ?? years.find(y => sameYear(y.name, label))
+      ?? (shortNamed.length === 1 ? shortNamed[0] : undefined);
+    if (!year) {
+      const fees = dto.feeStructureIds?.length
+        ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
+        : [];
+      const labelled = fees.find(f => !!f.academicYear && sameYear(f.academicYear, label));
+      if (!labelled) {
+        throw new BadRequestException({
+          code: FinanceErrors.ACADEMIC_YEAR_NOT_FOUND,
+          message: `"${label}" is not one of this school's academic years.`,
+        });
+      }
+      year = years.find(y => y.yearId === labelled.academicYearId);
+    }
+    return year ? { ...dto, academicYear: year.name, academicYearId: year.yearId } : dto;
   }
 
   async assertBulkRequestBillable(
@@ -1769,7 +1771,6 @@ export class InvoicesService {
     dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string },
     context: RequestContext,
   ): Promise<void> {
-    if (dto.academicYear) await this.billingYear(schoolId, dto.academicYear, context);
     if (dto.feeStructureIds.length === 0) return;
     const feeStructures = await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
@@ -3070,8 +3071,6 @@ export class InvoicesService {
     siblingMemo?: SiblingDiscountMemo,
     opts?: InvoicePlanOptions,
   ): Promise<Invoice> {
-    const inYear = await this.inBillingYear(schoolId, dto, context);
-    dto = inYear;
     const { agreementPlan, bypassMarker, built, families, feeStructures: plannedFees, billingPeriodRange } = await this.planInvoice(
       schoolId,
       dto,
@@ -3163,7 +3162,7 @@ export class InvoicesService {
         studentName: resolvedStudentName,
         schoolName,
         academicYear: dto.academicYear,
-        academicYearId: inYear.academicYearId,
+        academicYearId: dto.academicYearId,
         billingPeriod: dto.billingPeriod,
         billingPeriodRange,
         lineItems,
@@ -3265,7 +3264,6 @@ export class InvoicesService {
     dto: GenerateInvoiceInput,
     context: RequestContext,
   ): Promise<InvoicePreviewResponse> {
-    dto = await this.inBillingYear(schoolId, dto, context);
     const plan = await this.planInvoice(schoolId, dto, context, 'preview', undefined, createSiblingDiscountMemo());
 
     const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
@@ -6840,7 +6838,6 @@ export class InvoicesService {
     },
     context: RequestContext,
   ): Promise<BulkGenerateSyncResult> {
-    dto = await this.inBillingYear(schoolId, dto, context);
     const BATCH_SIZE = 10;
     const SYNC_LIMIT = 25;
     const errors: BulkGenerateError[] = [];
@@ -6935,6 +6932,7 @@ export class InvoicesService {
                 studentId: studentId,
                 feeStructureIds: applicableFeeIds,
                 academicYear: dto.academicYear,
+                academicYearId: (dto as { academicYearId?: string }).academicYearId,
                 billingPeriod: dto.billingPeriod,
                 dueDate: dto.dueDate,
                 notes: dto.notes,
@@ -7020,8 +7018,6 @@ export class InvoicesService {
     assignedFeeIds?: ReadonlySet<string>,
   ): Promise<Invoice> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const inYear = await this.inBillingYear(schoolId, dto, context);
-    dto = inYear;
 
     // 1. Fee structures (caller may have pre-fetched, but we re-validate
     // shape against the dto here; the per-job cache lives in the worker).
@@ -7174,7 +7170,7 @@ export class InvoicesService {
         studentName: resolvedStudentName,
         schoolName: dto.cachedSchoolName,
         academicYear: dto.academicYear,
-        academicYearId: inYear.academicYearId,
+        academicYearId: (dto as GenerateInvoiceInput).academicYearId,
         billingPeriod: dto.billingPeriod,
         billingPeriodRange: rangeOf?.(dto.billingPeriod),
         lineItems,
