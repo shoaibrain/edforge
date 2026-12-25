@@ -645,7 +645,7 @@ export class AttendanceService {
         );
         return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
       });
-      return rows.filter(a => a.date >= startDate && a.date <= endDate).map(toRead);
+      return this.withMarkerNames(rows.filter(a => a.date >= startDate && a.date <= endDate).map(toRead), scope.type, context);
     }
 
     // Fallback: no date range — query all attendance records for this student
@@ -660,7 +660,19 @@ export class AttendanceService {
       365,
     );
 
-    return result.items.map(toRead);
+    return this.withMarkerNames(result.items.map(toRead), scope.type, context);
+  }
+
+  /** Names who last set each mark other than present, for staff only. A name that cannot be read is left out. */
+  private async withMarkerNames(rows: AttendanceResponseDto[], scopeType: string, context: RequestContext): Promise<AttendanceResponseDto[]> {
+    if (scopeType === 'student' || !(await academicFlagOn('acadAttendanceMarkerName', context.tenantId))) return rows;
+    const marker = (r: AttendanceResponseDto) => (r.status === 'present' ? undefined : r.updatedBy ?? r.createdBy);
+    const ids = [...new Set(rows.map(marker).filter((id): id is string => !!id))];
+    const names = new Map(await Promise.all(ids.map(async (id) => [id, await this.identityClient.getUserDisplayName(id, context)] as const)));
+    return rows.map((r) => {
+      const markedByName = names.get(marker(r) ?? '');
+      return markedByName ? { ...r, markedByName } : r;
+    });
   }
 
   /**
