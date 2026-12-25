@@ -23,7 +23,7 @@ const staff = (staffId: string, role: string, over: object = {}) => ({ staffId, 
 function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boarded?: boolean } = {}) {
   const rows: Record<string, any> = {
     [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Elena', currentSchoolId: SCHOOL, guardians: [{ userId: 'mum' }, { userId: 'barred', contactRestricted: true }] },
-    [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { routeId: ROUTE, ...(opts.boarded !== false && { boardedAt: NOW }) },
+    [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { routeId: ROUTE, tripId: TRIP, direction: 'to_school', ...(opts.boarded !== false && { boardedAt: NOW }) },
     [TransportKeys.route(SCHOOL, ROUTE)]: { driverStaffId: 'driver', aideStaffId: 'aide' },
   };
   const failed = (name: string, index = 0) => Object.assign(new Error(name), { name, CancellationReasons: Array.from({ length: index + 1 }, (_, i) => ({ Code: i === index ? 'ConditionalCheckFailed' : 'None' })) });
@@ -52,6 +52,7 @@ function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boar
     checkPermission: jest.fn(async (_u: string, _r: string, action: string) => ({ allowed: action === 'manage' ? opts.manage !== false : true })),
     getOwnStaffId: jest.fn(async () => ({ staffId: 'me', failed: false })),
     getStaffIfExists: jest.fn(async () => staff('me', opts.staffRole ?? 'teacher')),
+    getTenantTimezone: jest.fn(async () => 'UTC'),
   };
   const scope: any = { resolveScope: jest.fn(async () => ({ type: opts.leader ? 'school' : 'section', role: opts.leader ?? 'Teacher' })) };
   const send = jest.fn(async (..._a: any[]) => ({ status: 'queued' }));
@@ -61,7 +62,7 @@ function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boar
   const raise = () => service.raise({ schoolId: SCHOOL, studentId: STUDENT, tripId: TRIP }, ctx);
   const step = async (row: any, name: string) => handler.step(missingStepItems('t', row).find((i) => i.payload.step === name)! as never);
   const told = () => send.mock.calls.map((c: any[]) => c[1].recipients);
-  return { rows, service, handler, raise, step, told, send, outbox, roles };
+  return { rows, service, handler, raise, step, told, send, outbox, roles, audit };
 }
 const stored = (t: ReturnType<typeof rig>, caseId: string) => t.rows[MissingKeys.one(SCHOOL, caseId)] as MissingCaseRow;
 
@@ -131,6 +132,35 @@ describe('#2434 Missing case', () => {
     await t.service.close(row.caseId, { schoolId: SCHOOL, outcome: 'found' }, ctx);
     t.rows[`STUDENT#${STUDENT}`] = { ...t.rows[`STUDENT#${STUDENT}`], guardians: [{ userId: 'mum', contactRestricted: true }] };
     expect(await t.handler.closed(missingClosedItem('t', { schoolId: SCHOOL, caseId: row.caseId }) as never)).toBe('skipped');
+  });
+
+  it('alerts the family of a rider whose own school is not the route\'s', async () => {
+    const t = rig();
+    t.rows[`STUDENT#${STUDENT}`].currentSchoolId = 'another-school';
+    const row = stored(t, (await t.raise()).caseId);
+    jest.advanceTimersByTime(20 * 60_000);
+    await t.step(row, 'family');
+    expect(t.told()).toEqual([['guardian:mum']]);
+  });
+
+  it('alerts that day\'s stand-in driver, and the driver of a trip still running', async () => {
+    const t = rig();
+    t.rows[`TRANSPORT_STANDIN#${SCHOOL}#${ROUTE}#2027-01-05#to_school`] = { driverStaffId: 'cover', vehicleId: 'v2' };
+    expect(stored(t, (await t.raise()).caseId).crewStaffIds).toEqual(['cover', 'aide']);
+    const running = rig();
+    running.rows[BusKeys.live(SCHOOL, ROUTE)] = { tripId: TRIP, driverStaffId: 'at-the-wheel' };
+    expect(stored(running, (await running.raise()).caseId).crewStaffIds).toEqual(['at-the-wheel', 'aide']);
+  });
+
+  it('refuses an old trip, and guards a close and a second raise by condition', async () => {
+    const old = rig();
+    old.rows[BusKeys.ride(SCHOOL, TRIP, STUDENT)].boardedAt = '2027-01-03T08:00:00.000Z';
+    expect(await code(old.raise())).toBe('TRANSPORT_MISSING_TRIP_TOO_OLD');
+    const t = rig();
+    const made = await t.raise();
+    expect(t.audit.commit.mock.calls[0][2][0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey) OR openCaseId = :none');
+    await t.service.close(made.caseId, { schoolId: SCHOOL, outcome: 'found' }, ctx);
+    expect(t.audit.commit.mock.calls[1][2][0].Put.ConditionExpression).toBe('#s = :open AND updatedAt = :read');
   });
 
   it('is off until the school turns it on', async () => {

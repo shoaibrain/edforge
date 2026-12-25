@@ -9,10 +9,10 @@ import { academicFlagOn, newOutboxItem, type OutboxItem } from '@app/common-util
 import type { MissingCaseResponseDto } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { SystemMessagesService } from '../messaging/system/system-messages.service';
-import { guardianRecipients } from '../messaging/family-recipients';
 import { identityStaffRoles, type StaffRolesRead } from '../record-documents/paper-expiry-warning';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+import { alertGuardians } from './bus-tracking-rules';
 
 export const TRANSPORT_MISSING_STEP = 'TRANSPORT_MISSING_STEP';
 export const TRANSPORT_MISSING_CLOSED = 'TRANSPORT_MISSING_CLOSED';
@@ -60,9 +60,9 @@ export const missingResponse = (row: MissingCaseRow): MissingCaseResponseDto => 
 });
 
 /** Unrestricted guardians; a login with any restricted entry is left out. */
-function family(student: Student, schoolId: string): string[] {
+function family(student: Student): string[] {
   const barred = new Set((student.guardians ?? []).filter((g) => g.contactRestricted).map((g) => `guardian:${g.userId}`));
-  return guardianRecipients(student, schoolId).filter((r) => !barred.has(r));
+  return alertGuardians(student).filter((r) => !barred.has(r));
 }
 
 /** Identity's staff role for the steps that go to a post rather than a named person. */
@@ -126,7 +126,7 @@ export class MissingLadderHandler {
     const told = STEPS.flatMap((s) => row[`${s}NotifiedTo`] ?? []);
     if (!told.length) return 'skipped';
     const student = await this.student(item.tenantId, row.studentId);
-    const guardians = student ? family(student, row.schoolId) : [];
+    const guardians = student ? family(student) : [];
     const recipients = [...new Set(told.filter((r) => !r.startsWith('guardian:') || guardians.includes(r)))];
     if (!recipients.length) return 'skipped';
     const name = student?.firstName ?? 'A student';
@@ -148,7 +148,7 @@ export class MissingLadderHandler {
     const role = STEP_ROLE[step];
     const staffIds = step === 'crew' ? row.crewStaffIds : role ? await this.holding(tenantId, row.schoolId, role) : [];
     const recipients = step === 'family'
-      ? (student ? family(student, row.schoolId) : [])
+      ? (student ? family(student) : [])
       : staffIds.map((id) => `staff:${id}`);
     return { name: student?.firstName ?? 'A student', recipients };
   }
