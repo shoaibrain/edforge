@@ -5,6 +5,7 @@
  * own consent (flag `acadBusTracking`, which also needs `acadTransport`).
  */
 import { z } from 'zod';
+import { VEHICLE_DOCUMENT_TYPES } from './document-catalog.schema';
 
 const uuid = z.string().uuid();
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
@@ -616,3 +617,33 @@ export const myTripsResponseSchema = z.object({
   }).optional(),
 });
 export type MyTripsResponseDto = z.infer<typeof myTripsResponseSchema>;
+
+const rule = <T extends z.ZodTypeAny>(schema: T) => schema.nullable();
+
+/** #2666 — the school's transport rules; null means the school has not set the rule. */
+export const transportRulesShape = {
+  busAideRequired: rule(z.boolean()),
+  womanAideWhereGirlsRide: rule(z.boolean()),
+  emptyBusCheckRequired: rule(z.boolean()),
+  stopWaitMinutes: rule(z.number().int().min(1).max(15)),
+  /** A grade level code of the school. */
+  walkHomeFromGrade: rule(z.string().trim().min(1).max(20)),
+  /** Where a child who is not collected goes; they stay on the bus in every case. */
+  noCollectPlace: rule(z.string().trim().min(1).max(60)),
+  missingToPrincipalMinutes: rule(z.number().int().min(1).max(60)),
+  /** School local time, HH:MM. Enforced on family changes to that day's trip home. */
+  afternoonChangeCutoff: rule(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM')),
+  requiredPapers: rule(z.array(z.enum(VEHICLE_DOCUMENT_TYPES)).max(VEHICLE_DOCUMENT_TYPES.length)),
+  paperReminderDays: rule(z.number().int().min(1).max(90)),
+  nonStaffCrewTripLogin: rule(z.boolean()),
+};
+export const transportRulesSchema = z.object(transportRulesShape);
+/** Only the rules sent change; null clears one. */
+export const updateTransportRulesSchema = z.object({ schoolId: uuid, rules: transportRulesSchema.partial().strict() }).strict();
+export type TransportRules = z.infer<typeof transportRulesSchema>;
+export type UpdateTransportRulesDto = z.infer<typeof updateTransportRulesSchema>;
+export interface TransportRulesView {
+  schoolId: string;
+  rules: TransportRules;
+  updatedAt?: string;
+}
