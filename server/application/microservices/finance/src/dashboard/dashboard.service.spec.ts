@@ -949,3 +949,22 @@ describe('the dashboard asked for a year by its id', () => {
     expect((await service.getSummary(SCHOOL, CTX, { academicYear: 'ay-1' })).totalInvoiced).toBe(50);
   });
 });
+
+describe('what is still out by month', () => {
+  it('counts the unpaid bills of a month and how late the oldest is', async () => {
+    const ddb = makeMockDdb();
+    const bill = (id: string, dueDate: string, amountDue: number) => ({
+      invoiceId: id, studentId: 'st', status: 'issued', grandTotal: 100, amountPaid: 100 - amountDue, amountDue,
+      issuedDate: '2020-05-01', createdAt: '2020-05-01T00:00:00Z', dueDate, lineItems: [],
+    });
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({
+      items: args[3] === 'INVOICE' ? [bill('a', '2020-06-01', 40), bill('b', '2999-01-01', 10), bill('c', '2020-06-01', 0)] : [],
+      hasMore: false,
+    }));
+
+    const summary = await new DashboardService(ddb as never).getSummary(SCHOOL, CTX);
+
+    expect(summary.stillOutByMonth).toEqual([{ month: '2020-05', bills: 2, daysLate: expect.any(Number) }]);
+    expect(summary.stillOutByMonth[0].daysLate).toBeGreaterThan(2000);
+  });
+});

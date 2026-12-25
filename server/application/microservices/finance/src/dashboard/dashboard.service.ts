@@ -30,7 +30,7 @@ import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals
 import { dailyCollections, type DailyCollection } from './daily-collections';
 import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
 import { addDraftRun, sortDraftRuns, type DraftRun, type DraftRunTally } from './draft-runs';
-import { addToSection, sectionRows, type SectionBreakdown, type SectionTally } from './by-section';
+import { addLate, addToSection, lateRows, sectionRows, type LateInSection, type LateTally, type SectionBreakdown, type SectionTally } from './by-section';
 import { financeFlagOn } from '../common/flags/finance-flags';
 import { nameByCurrentYear } from '../common/utils/year-names';
 import { sameYear } from '../fee-structures/fee-billable';
@@ -251,6 +251,10 @@ export interface DashboardSummary {
    * with flag `finOwedBySection` on and the sections readable.
    */
   bySection?: SectionBreakdown[];
+  /** Who is past due in each section of `bySection`, over the same invoices; absent with `bySection`. */
+  lateBySection?: LateInSection[];
+  /** For each month of `months` with bills unpaid: how many, and the days the oldest is past due (0 when none is). */
+  stillOutByMonth: Array<{ month: string; bills: number; daysLate: number }>;
   /** #2365 — the academic year whose class sections `bySection` uses. */
   bySectionYear?: { academicYearId: string; academicYear: string };
   byFeeType: FeeTypeBreakdown[];
@@ -454,6 +458,7 @@ export class DashboardService {
     // Amounts in paisa until the output is built.
     const gradeMap = new Map<string, GradeLevelBreakdown>();
     const sectionMap = new Map<string, SectionTally>();
+    const lateMap: LateTally = new Map();
     const feeTypeMap = new Map<string, FeeTypeBreakdown>();
 
     // Aging buckets: current, 1-30, 31-60, 61-90, 90+
@@ -543,6 +548,9 @@ export class DashboardService {
         if (sectionLookup) {
           const section = inv.academicYear === sectionLookup.year.name ? sectionLookup.sections.get(inv.studentId) ?? null : null;
           addToSection(sectionMap, grade, section, { invoicedPaisa: billedPaisa, collectedPaisa: paidPaisa, outstandingPaisa: owedPaisa });
+          if (owedPaisa > 0 && inv.dueDate && inv.dueDate.slice(0, 10) < todayLocal) {
+            addLate(lateMap, grade, section, { studentId: inv.studentId, studentName: inv.studentName ?? '', paisa: owedPaisa });
+          }
         }
       }
 
@@ -642,12 +650,20 @@ export class DashboardService {
 
     // Fill in monthly invoiced amounts
     let discountsGiven = 0;
+    const stillOut = new Map<string, { month: string; bills: number; daysLate: number }>();
     for (const inv of invoices) {
       if (BILLED_STATUSES.has(inv.status) && invoicedOn(inv)) {
         const month = monthEntry(invoicedOn(inv).slice(0, 10));
         if (month) {
           month.invoiced += billedChargeOf(inv);
           month.paidOnBills! += inv.amountPaid;
+          if (inv.amountDue > 0) {
+            const out = stillOut.get(month.month) ?? { month: month.month, bills: 0, daysLate: 0 };
+            out.bills++;
+            const due = inv.dueDate?.slice(0, 10);
+            if (due && due < todayLocal) out.daysLate = Math.max(out.daysLate, daysBetween(due, todayLocal));
+            stillOut.set(month.month, out);
+          }
         }
         discountsGiven += inv.discountTotal ?? 0;
       }
@@ -798,6 +814,7 @@ export class DashboardService {
         .sort((a, b) => a.gradeLevel.localeCompare(b.gradeLevel)),
       ...(sectionLookup ? {
         bySection: sectionRows(sectionMap),
+        lateBySection: lateRows(lateMap),
         bySectionYear: { academicYearId: sectionLookup.year.yearId, academicYear: sectionLookup.year.name },
       } : {}),
       byFeeType: [...feeTypeMap.values()]
@@ -846,6 +863,7 @@ export class DashboardService {
           payments: m.paymentCount,
           byMethod: roundMethods(m.byMethod),
         })),
+      stillOutByMonth: [...stillOut.values()].sort((a, b) => a.month.localeCompare(b.month)),
       discounts: roundMoney(discountsGiven),
       ...(lastYear ? { lastYearSameDate: lastYear } : {}),
       recentPayments,
