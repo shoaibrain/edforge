@@ -247,6 +247,16 @@ describe('EnrollmentBillingService', () => {
     );
   });
 
+  it('writes the enrolled year\'s id on the bill', async () => {
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ academicYearId: baseParams.academicYearId, academicYear: '2083-84' }),
+      mockContext,
+    );
+  });
+
   // --------------------------------------------------------------------------
   // Idempotency via enrollmentId
   // --------------------------------------------------------------------------
@@ -562,6 +572,19 @@ describe('EnrollmentBillingService', () => {
   // --------------------------------------------------------------------------
   // CORE-1.B12 — withdrawal only touches a real student of the school
   // --------------------------------------------------------------------------
+
+  it('does not bill an annual fee again when its bill carries the name the year had before a rename', async () => {
+    mockIdentityClient.getAcademicYears.mockResolvedValue([{ yearId: 'year-001', name: '2083-renamed' }]);
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, academicYearId: 'year-001', academicYear: '2083' }]);
+    mockInvoicesService.listForStudents.mockResolvedValue({
+      items: [{ id: 'inv-old', status: 'issued', academicYear: '2083', lineItems: [{ feeStructureId: 'fee-001' }] }],
+      hasMore: false,
+    });
+
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
 
   describe('handleWithdrawal (CORE-1.B12)', () => {
     const drafts = { items: [{ id: 'inv-1', status: 'draft' }, { id: 'inv-2', status: 'issued' }], hasMore: false };

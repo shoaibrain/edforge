@@ -9,7 +9,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import { createStudentContactEntity } from '../common/entities/contact.entity';
 import { matchStudent, guardianPhonesOf } from './student-matching';
-import { mentions, mergeGuardians, rewriteForMerge } from './student-merge';
+import { mentions, mergeGuardians, mergeNotes, rewriteForMerge } from './student-merge';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -30,6 +30,13 @@ function unchangedSince(row: Row): { ConditionExpression: string; ExpressionAttr
     }
   }
   return { ConditionExpression: terms.join(' AND '), ExpressionAttributeNames: names, ...(Object.keys(values).length && { ExpressionAttributeValues: values }) };
+}
+
+/** The merge holds only while the record is the version whose guardians and notes were read. */
+function atVersion(version: number | undefined): { condition: string; values: Record<string, number> } {
+  return version === undefined
+    ? { condition: 'attribute_not_exists(#version)', values: {} }
+    : { condition: '#version = :readVersion', values: { ':readVersion': version } };
 }
 
 /** DynamoDB's transaction limit, less the two student updates and the audit row. */
@@ -133,7 +140,8 @@ export class StudentMergeService {
 
     const moved: Record<string, number> = {};
     for (const { from } of moves) moved[from.entityType ?? 'UNKNOWN'] = (moved[from.entityType ?? 'UNKNOWN'] ?? 0) + 1;
-    const { guardians, added } = mergeGuardians(survivor!.guardians, duplicate!.guardians);
+    const { guardians, added, combined } = mergeGuardians(survivor!.guardians, duplicate!.guardians);
+    const notes = mergeNotes(survivor!.notes, duplicate!.notes);
     const takeOver = LEFT.has(survivor!.status) && CURRENT.has(duplicate!.status);
     const survivorStatus = takeOver ? duplicate!.status : survivor!.status;
     const result: StudentMergeResultDto = { survivorStudentId: survivorId, duplicateStudentId: duplicateId, dryRun: !!dto.dryRun, moved, guardiansAdded: added, survivorStatus };
@@ -159,16 +167,19 @@ export class StudentMergeService {
     }
     const survivorGuard = await versionGuardIfOn('academics', survivor);
     const duplicateGuard = await versionGuardIfOn('academics', duplicate);
+    const survivorRead = atVersion(survivor!.version);
+    const duplicateRead = atVersion(duplicate!.version);
     const survivorAt = items.length;
     items.push({
       Update: {
         TableName: table,
         Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(survivorId) },
-        UpdateExpression: `SET guardians = :g, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${takeOver ? ', #status = :status, currentGradeLevel = :grade, enrollmentDate = :entry REMOVE withdrawalDate' : ''}`,
-        ConditionExpression: withGuard('attribute_not_exists(mergedIntoStudentId)', survivorGuard),
+        UpdateExpression: `SET guardians = :g, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${notes ? ', notes = :notes' : ''}${takeOver ? ', #status = :status, currentGradeLevel = :grade, enrollmentDate = :entry REMOVE withdrawalDate' : ''}`,
+        ConditionExpression: withGuard(`attribute_not_exists(mergedIntoStudentId) AND ${survivorRead.condition}`, survivorGuard),
         ExpressionAttributeNames: { '#version': 'version', ...(takeOver && { '#status': 'status' }) },
         ExpressionAttributeValues: {
-          ':g': guardians, ':now': now, ':by': context.userId, ':zero': 0, ':inc': 1, ...survivorGuard?.values,
+          ':g': guardians, ':now': now, ':by': context.userId, ':zero': 0, ':inc': 1, ...survivorRead.values, ...survivorGuard?.values,
+          ...(notes && { ':notes': notes }),
           ...(takeOver && { ':status': duplicate!.status, ':grade': duplicate!.currentGradeLevel, ':entry': duplicate!.enrollmentDate ?? now.slice(0, 10) }),
         },
       },
@@ -178,14 +189,30 @@ export class StudentMergeService {
         TableName: table,
         Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(duplicateId) },
         UpdateExpression: 'SET #status = :inactive, mergedIntoStudentId = :survivor, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
-        ConditionExpression: withGuard('#status = :observed AND attribute_not_exists(mergedIntoStudentId)', duplicateGuard),
+        ConditionExpression: withGuard(`#status = :observed AND attribute_not_exists(mergedIntoStudentId) AND ${duplicateRead.condition}`, duplicateGuard),
         ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
         ExpressionAttributeValues: {
           ':inactive': 'inactive', ':survivor': survivorId, ':now': now, ':by': context.userId, ':observed': duplicate!.status, ':zero': 0, ':inc': 1,
+          ...duplicateRead.values,
           ...duplicateGuard?.values,
         },
       },
     });
+    // A changed row is also written to the survivor's association with that Contact, where one exists.
+    for (const g of combined) {
+      if (!g.contactId) continue;
+      const key = EntityKeyBuilder.studentContact(survivorId, g.contactId);
+      if (!(await this.dynamoDBClient.getItem<Row>(client, context.tenantId, key, true))) continue;
+      items.push({
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: key },
+          UpdateExpression: 'SET canPickup = :pickup, contactRestricted = :restricted, updatedAt = :now, updatedBy = :by',
+          ConditionExpression: 'attribute_exists(entityKey)',
+          ExpressionAttributeValues: { ':pickup': g.canPickup !== false, ':restricted': !!g.contactRestricted, ':now': now, ':by': context.userId },
+        },
+      });
+    }
     // #1625 — a carried guardian's Contact gets an association on the survivor.
     const survivorContacts = new Set((survivor!.guardians ?? []).map((g) => g.contactId).filter(Boolean));
     for (const g of guardians.slice((survivor!.guardians ?? []).length)) {

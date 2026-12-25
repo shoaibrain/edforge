@@ -117,12 +117,16 @@ export type MessageInboxDto = z.infer<typeof messageInboxSchema>;
 export const updateMessagingSettingsSchema = z.object({
   /** The school's choice to email its staff as well as the in-app message. */
   staffEmailEnabled: z.boolean(),
+  /** The school's choice to let students write to the school office. Left out: unchanged. A school that never chose allows it. */
+  studentOfficeMessagesEnabled: z.boolean().optional(),
 });
 export type UpdateMessagingSettingsDto = z.infer<typeof updateMessagingSettingsSchema>;
 
 export const messagingSettingsSchema = z.object({
   schoolId: z.string().uuid(),
   staffEmailEnabled: z.boolean(),
+  /** Present only while students writing to the office is turned on for the tenant. */
+  studentOfficeMessagesEnabled: z.boolean().optional(),
   updatedAt: isoDateSchema.optional(),
   updatedBy: z.string().optional(),
 });
@@ -241,6 +245,10 @@ export const systemInboxItemSchema = z.object({
   body: z.string(),
   /** An in-app path such as `/transport/routes/{id}`. */
   link: z.string().optional(),
+  /** The student the message is about, when it is about one and the reader is linked to them (acadInboxStudent). */
+  studentId: z.string().optional(),
+  /** That student's first name, with `studentId`. */
+  studentFirstName: z.string().optional(),
   deliveredAt: isoDateSchema,
   readAt: isoDateSchema.optional(),
 });
@@ -325,6 +333,39 @@ export const conversationListQuerySchema = z.object({
   cursor: z.string().optional(),
 });
 export type ConversationListQueryDto = z.infer<typeof conversationListQuerySchema>;
+
+/** #2200 — who the caller may start a conversation with (acadConversationRecipients). */
+export const CONVERSATION_RECIPIENTS_MAX_LIMIT = 100;
+export const conversationRecipientsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Matches the start of any word of the name, case ignored. */
+  q: z.string().trim().max(60).optional(),
+  cursor: z.string().max(1000).optional(),
+  limit: z.coerce.number().int().min(1).max(CONVERSATION_RECIPIENTS_MAX_LIMIT).optional(),
+});
+export type ConversationRecipientsQueryDto = z.infer<typeof conversationRecipientsQuerySchema>;
+
+export const conversationRecipientSchema = z.object({
+  /** Pass as one of `parties` to POST /messages/conversations. */
+  party: conversationPartySchema,
+  kind: z.enum(CONVERSATION_PARTY_KINDS),
+  name: z.string(),
+  /** The staff member's role, e.g. `teacher`; absent for families and students. */
+  role: z.string().optional(),
+  /** The child the conversation would be about: pass `about.studentId` as `studentId` when starting. Absent between staff. */
+  about: z.object({ studentId: z.string().uuid(), name: z.string() }).optional(),
+  photoUrl: z.string().optional(),
+});
+export type ConversationRecipientDto = z.infer<typeof conversationRecipientSchema>;
+
+export const conversationRecipientsSchema = z.object({
+  items: z.array(conversationRecipientSchema),
+  /** Pass back as `cursor` (with the same `q`) for the next page; absent on the last page. */
+  cursor: z.string().optional(),
+  /** Some people could not be read right now and are missing. */
+  partial: z.literal(true).optional(),
+});
+export type ConversationRecipientsDto = z.infer<typeof conversationRecipientsSchema>;
 
 /** #1798 M6 — files on one message. */
 export const MESSAGE_MAX_ATTACHMENTS = 3;
@@ -428,6 +469,25 @@ export const conversationMessagesQuerySchema = z.object({
 });
 export type ConversationMessagesQueryDto = z.infer<typeof conversationMessagesQuerySchema>;
 
+/** #2424 — mute or unmute one conversation for the caller. Setting the value it already has is a no-op. */
+export const muteConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+  muted: z.boolean(),
+});
+export type MuteConversationDto = z.infer<typeof muteConversationSchema>;
+
+/** #2424 — leave a staff-only group conversation. */
+export const leaveConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+});
+export type LeaveConversationDto = z.infer<typeof leaveConversationSchema>;
+
+export const leaveConversationResultSchema = z.object({
+  left: z.literal(true),
+  conversationId: z.string().uuid(),
+});
+export type LeaveConversationResultDto = z.infer<typeof leaveConversationResultSchema>;
+
 export const conversationMemberSchema = z.object({
   party: conversationPartySchema,
   /** A display name captured when the party joined. */
@@ -485,8 +545,12 @@ export const conversationSummarySchema = z.object({
   /** Messages the caller has not read. */
   unread: z.number().int(),
   createdAt: isoDateSchema,
+  /** #2424 — the caller muted this conversation: no push, still counted unread. Absent when not muted. */
+  muted: z.boolean().optional(),
   /** A family conversation with the school office, for office staff (#2371). */
   office: conversationOfficeSchema.optional(),
+  /** For office staff: the school has stopped contact with this guardian about this child. Show it before they reply. */
+  guardianContactRestricted: z.literal(true).optional(),
 });
 export type ConversationSummaryDto = z.infer<typeof conversationSummarySchema>;
 
@@ -505,6 +569,8 @@ export const conversationMessageSchema = z.object({
   /** For a reply sent as the school office: the staff member who wrote it. Shown to staff only, never to families. */
   sentBy: conversationPartySchema.optional(),
   attachments: z.array(messageAttachmentSchema).optional(),
+  /** #2424 — a system line rather than something a person wrote: `left` is "<name> left", sent as the one who left. */
+  event: z.enum(['left']).optional(),
   sentAt: isoDateSchema,
 });
 export type ConversationMessageDto = z.infer<typeof conversationMessageSchema>;
@@ -517,6 +583,8 @@ export const conversationMessagesSchema = z.object({
   nextBefore: z.number().int().optional(),
   /** A family conversation with the school office, for office staff (#2371). */
   office: conversationOfficeSchema.optional(),
+  /** For office staff: the school has stopped contact with this guardian about this child. Show it before they reply. */
+  guardianContactRestricted: z.literal(true).optional(),
 });
 export type ConversationMessagesDto = z.infer<typeof conversationMessagesSchema>;
 

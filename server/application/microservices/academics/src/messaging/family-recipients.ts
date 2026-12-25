@@ -17,6 +17,17 @@ export function guardianMayReceive(g: Pick<Guardian, 'userId' | 'contactRestrict
   return !!g.userId && !g.contactRestricted;
 }
 
+/** Whether any of this person's entries on the student carries a custody or no-contact restriction. */
+export function isRestrictedGuardian(student: FamilyStudent | null | undefined, userId: string): boolean {
+  return !!student?.guardians?.some((g) => g.userId === userId && g.contactRestricted);
+}
+
+/** Whether the person has an entry on the student and every one of their entries may be messaged. */
+export function isOpenGuardian(student: FamilyStudent, userId: string): boolean {
+  const own = student.guardians?.filter((g) => g.userId === userId) ?? [];
+  return own.length > 0 && own.every(guardianMayReceive);
+}
+
 /**
  * The one rule for who in a family may get a school message about a student:
  * only while the student is still at the school, each guardian linked to a

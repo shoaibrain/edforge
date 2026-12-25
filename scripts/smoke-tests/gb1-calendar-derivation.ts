@@ -30,6 +30,7 @@
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import { readFileSync } from 'fs';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
@@ -142,6 +143,7 @@ async function run() {
   // ── Case 1 (the GB1.1 change): OMIT regional fields → server derives them ──
   // calendarSystem from archetype; timezone/locale from country (NPL address).
   console.log(`\n📍 Case 1: omit calendarSystem/timezone/locale → expect '${EXPECTED_DERIVED}' + Asia/Kathmandu + ne-NP`);
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   const derived = await createAndAssertCalendar('derive', undefined, EXPECTED_DERIVED, {
     timezone: 'Asia/Kathmandu',
     locale: 'ne-NP',

@@ -2,7 +2,7 @@ import { FEATURE_FLAG_KEYS, schoolFeaturesSchema } from '@aibrains/shared-types'
 import { ACADEMIC_FLAGS, NEVER_ALL_ON, TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { FINANCE_TENANT_FLAGS, READ_WITHOUT_LIST, Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, coveredTenantKeys, parseArgs, run, switchesOff, withFinanceTenantKeysOn, withTenantAllOn } from './test-switches';
+import { FINANCE_TENANT_FLAGS, OWN_KEY_SWITCHES, READ_WITHOUT_LIST, Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, coveredTenantKeys, offForTenant, parseArgs, run, switchesOff, withFinanceTenantKeysOn, withTenantAllOn } from './test-switches';
 
 const T = '11111111-aaaa-4aaa-8aaa-111111111111';
 const OTHER = '22222222-bbbb-4bbb-8bbb-222222222222';
@@ -73,10 +73,10 @@ describe('test-switches: the runtime-flag parameter edit', () => {
 });
 
 describe('test-switches: the finance parameter gets tenant keys, not the list', () => {
-  it('names every finance service flag except the one that sends to families', () => {
+  it('names every finance service flag', () => {
     const src = readFileSync(resolve(__dirname, '../../server/application/microservices/finance/src/common/flags/finance-flags.ts'), 'utf8');
     const declared = /FINANCE_FLAGS = \[([^\]]*)\]/.exec(src)?.[1].match(/'([^']+)'/g)?.map((q) => q.slice(1, -1));
-    expect(declared?.filter((k) => k !== 'finRemindSend')).toEqual([...FINANCE_TENANT_FLAGS]);
+    expect(declared).toEqual([...FINANCE_TENANT_FLAGS]);
   });
 
   it('sets each finance flag on for the tenant, keeps a key already set, and keeps every other key', () => {
@@ -150,14 +150,15 @@ describe('test-switches: a parameter at the 4 KB limit', () => {
   };
   const full = JSON.stringify({ ...Object.fromEntries(covered.filter((k) => !(k in kept)).map((k) => [k, 'on'])), ...kept, filler: 'x'.repeat(1600) });
 
-  function stubs() {
-    const puts: Array<{ Name: string; Value: string }> = [];
+  function stubs(tier: 'Standard' | 'Advanced' = 'Standard', academics = full) {
+    const puts: Array<{ Name: string; Value: string; Tier?: string }> = [];
     const writes: string[] = [];
     const ddb = { send: jest.fn(async () => ({ Item: { name: { S: 'Test School' }, tenantTag: { S: 'internal-dev' } } })) };
     const ssm = {
       send: jest.fn(async (cmd: { constructor: { name: string }; input: { Name: string; Value?: string } }) => {
         if (cmd.constructor.name === 'PutParameterCommand') { puts.push(cmd.input as { Name: string; Value: string }); return {}; }
-        return { Parameter: { Value: cmd.input.Name.endsWith('/academics') ? full : '{}' } };
+        if (cmd.constructor.name === 'DescribeParametersCommand') return { Parameters: [{ Tier: tier }] };
+        return { Parameter: { Value: cmd.input.Name.endsWith('/academics') ? academics : '{}' } };
       }),
     };
     const fetchFn = jest.fn(async (url: string, init?: { method?: string }) => {
@@ -188,7 +189,57 @@ describe('test-switches: a parameter at the 4 KB limit', () => {
     const before = JSON.parse(full);
     const gone = coveredTenantKeys(full, 'academics', T);
     expect(gone.length).toBeGreaterThan(20);
-    expect(next).toEqual({ ...Object.fromEntries(Object.entries(before).filter(([k]) => !gone.includes(k))), [TEST_TENANTS_ALL_ON_KEY]: T });
+    expect(next).toEqual({ ...ownKeys('academics'), ...Object.fromEntries(Object.entries(before).filter(([k]) => !gone.includes(k))), [TEST_TENANTS_ALL_ON_KEY]: T });
     expect(next).toMatchObject(kept);
+  });
+
+  const ownKeys = (service: string) => Object.fromEntries(OWN_KEY_SWITCHES[service].map((k) => [`${k}@tenant:${T}`, 'on']));
+  const advanced = JSON.stringify({ filler: 'x'.repeat(5300) });
+
+  it('writes an Advanced parameter past 4 KB and keeps its tier, removing nothing', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const s = stubs('Advanced', advanced);
+    expect(await run(['--execute', '--confirm-name', 'Test School'], env, s as never)).toBe(0);
+    const put = s.puts.find((p) => p.Name.endsWith('/academics'))!;
+    expect(put.Tier).toBe('Advanced');
+    expect(JSON.parse(put.Value)).toEqual({ ...JSON.parse(advanced), [TEST_TENANTS_ALL_ON_KEY]: T, ...ownKeys('academics') });
+  });
+
+  it('refuses past 8 KB on Advanced and past 4 KB on Standard, and never asks for a higher tier', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const big = stubs('Advanced', JSON.stringify({ filler: 'x'.repeat(8170) }));
+    expect(await run(['--execute', '--confirm-name', 'Test School'], env, big as never)).toBe(2);
+    expect(error.mock.calls[0][0]).toContain('past the 8192 byte limit');
+    const standard = stubs('Standard', advanced);
+    expect(await run(['--execute', '--confirm-name', 'Test School'], env, standard as never)).toBe(2);
+    expect(error.mock.calls[1][0]).toContain('past the 4096 byte limit');
+    expect([...big.puts, ...standard.puts]).toEqual([]);
+  });
+
+  it('every own-key switch is a test sink or one the all-on list does not answer, in the service that reads it', () => {
+    for (const [service, keys] of Object.entries(OWN_KEY_SWITCHES)) {
+      for (const key of keys) {
+        expect(NEVER_ALL_ON.has(key) || READ_WITHOUT_LIST.has(key) || /^acadTestSink/.test(key)).toBe(true);
+        if (key !== 'acadSchoolSearch') expect((ACADEMIC_FLAGS as Record<string, string>)[key]).toBe(service);
+      }
+    }
+  });
+
+  it('names the switches that are off for the tenant today', () => {
+    const raw = JSON.stringify({ acadDiary: 'on', [`acadRollCall@tenant:${T}`]: 'on', [`acadPtm@tenant:${T}`]: 'off', acadPtm: 'on' });
+    const off = offForTenant(raw, 'academics', T);
+    expect(off).toEqual(expect.arrayContaining(['acadPtm', 'acadNotices']));
+    for (const on of ['acadDiary', 'acadRollCall', 'acadSharedContacts', 'acadGuardianDocuments']) expect(off).not.toContain(on);
+    expect(offForTenant(JSON.stringify({ [TEST_TENANTS_ALL_ON_KEY]: T }), 'academics', T)).not.toContain('acadNotices');
+  });
+
+  it.each([['off'], ['on']])('keeps a search key already %s and adds one only where there is none', async (set) => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const s = stubs('Standard', JSON.stringify({ [`acadSchoolSearch@tenant:${T}`]: set }));
+    expect(await run(['--execute', '--confirm-name', 'Test School'], env, s as never)).toBe(0);
+    const value = (service: string) => JSON.parse(s.puts.find((p) => p.Name.endsWith(`/${service}`))!.Value);
+    expect(value('academics')[`acadSchoolSearch@tenant:${T}`]).toBe(set);
+    expect(value('identity')[`acadSchoolSearch@tenant:${T}`]).toBe('on');
   });
 });

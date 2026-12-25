@@ -144,6 +144,7 @@ export class MoneyRequestsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const request = await this.existing(client, context, schoolId, requestId);
     assertMayDecide(await moneyStanding(this.identityClient, schoolId, context), request.kind, request.requestedBy, context, 'approve');
+    if (request.requestedBy === context.userId) context.noSecondPerson = true;
     const stale = request.status === 'approving' && Date.now() - Date.parse(request.updatedAt) > STALE_APPROVING_MS;
     if (request.status !== 'pending' && !stale) throw this.notPending(request);
 
@@ -203,6 +204,21 @@ export class MoneyRequestsService {
       match: (r) => r.entityType === 'MONEY_REQUEST' && r.schoolId === schoolId && r.status === 'pending',
       limit,
     });
+  }
+
+  /** The void requests not yet decided for any of these invoices. */
+  async openVoidRequests(schoolId: string, invoiceIds: string[], context: RequestContext): Promise<MoneyRequestEntity[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const pages = await Promise.all(
+      [...OPEN].map((status) =>
+        queryGSIMatches<MoneyRequestEntity>(this.dynamoDBClient, client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), {
+          skPrefix: `MONEY_REQUEST#${status}#`,
+          match: (r) => r.entityType === 'MONEY_REQUEST' && r.schoolId === schoolId && r.kind === 'invoice_void' && invoiceIds.includes(r.targetId!),
+          limit: invoiceIds.length,
+        }),
+      ),
+    );
+    return pages.flatMap((p) => p.items);
   }
 
   // ---------------------------------------------------------------------------

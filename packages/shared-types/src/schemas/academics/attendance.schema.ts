@@ -161,6 +161,8 @@ export const attendanceResponseSchema = z.object({
   excuseType: excuseTypeSchema.optional(),
   excuseReason: z.string().optional(),
   excuseDocumentUrl: z.string().optional(),
+  /** #2554: present, and true, only on an excused late. */
+  excused: z.boolean().optional(),
   
   // Communication
   notes: z.string().optional(),
@@ -217,6 +219,8 @@ export const attendanceListQuerySchema = z.object({
   sectionId: z.string().min(1).optional(),
   /** #1948 — only the students in this saved group on `date`. */
   groupId: z.string().uuid().optional(),
+  /** Only this student's marks. */
+  studentId: z.string().min(1).optional(),
 });
 export type AttendanceListQueryDto = z.infer<typeof attendanceListQuerySchema>;
 

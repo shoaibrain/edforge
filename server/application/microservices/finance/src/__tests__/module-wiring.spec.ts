@@ -59,11 +59,17 @@ import { DiscountRulesModule } from '../discount-rules/discount-rules.module';
 import { CreditNotesModule } from '../credit-notes/credit-notes.module';
 import { RefundsModule } from '../refunds/refunds.module';
 import { CollectionNotesModule } from '../collection-notes/collection-notes.module';
+import { BillingMessagesModule } from '../billing-messages/billing-messages.module';
+import { BillingMessagesService } from '../billing-messages/billing-messages.service';
+import { BillingMessagesClient } from '../billing-messages/billing-messages.client';
+import { BillingMessagesController } from '../billing-messages/billing-messages.controller';
+import { HttpClientModule as BillingHttpClientModule } from '@app/http-client';
 import { FeeRemindersService } from '../collection-notes/fee-reminders.service';
 import { FeeReminderMessagingClient } from '../collection-notes/fee-reminder-messaging';
 import { FeeRemindersController } from '../collection-notes/fee-reminders.controller';
 import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
+import { FinanceSwitchesModule } from '../flags/finance-switches.module';
 import { BilledTwiceModule } from '../billed-twice/billed-twice.module';
 import { MoneyRequestsModule } from '../money-requests/money-requests.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
@@ -91,6 +97,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { CounterMethodsEditorGuard } from '../payment-gateways/counter-methods-editor.guard';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { IdempotentInterceptor } from '../common/interceptors/idempotent.interceptor';
 // Phase E hotfix imports — needed for the new
@@ -143,6 +150,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: BilledTwiceModule, name: 'BilledTwiceModule' },
       { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
@@ -187,6 +195,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: BilledTwiceModule, name: 'BilledTwiceModule' },
       { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
@@ -201,6 +210,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       // mandatory because Nest can't resolve controller deps from
       // root-module exports.
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      // FinanceSwitchesService reads the caller's school roles to refuse families.
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(consumerModules)(
@@ -259,6 +270,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: BilledTwiceModule, name: 'BilledTwiceModule' },
       { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
@@ -297,6 +309,13 @@ describe('Finance module wiring — DI graph completeness', () => {
 
     it.each(consumers)('$name.providers contains FinanceStaffGuard', ({ module }) => {
       expect(getModuleProviders(module)).toContain(FinanceStaffGuard);
+    });
+  });
+
+  // #2358 — the counter-methods save route's editor guard.
+  describe('PaymentGatewaysModule declares CounterMethodsEditorGuard and its IdentityClientService', () => {
+    it('providers contain both', () => {
+      expect(getModuleProviders(PaymentGatewaysModule)).toEqual(expect.arrayContaining([CounterMethodsEditorGuard, IdentityClientService]));
     });
   });
 
@@ -549,6 +568,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: BilledTwiceModule, name: 'BilledTwiceModule' },
       { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
@@ -689,12 +709,14 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: BilledTwiceModule, name: 'BilledTwiceModule' },
       { module: MoneyRequestsModule, name: 'MoneyRequestsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(expectedFeatureModules)(
@@ -1159,6 +1181,20 @@ describe('Finance module wiring — DI graph completeness', () => {
     it('PaymentsSummaryService injects exactly those two', () => {
       const deps: any[] = Reflect.getMetadata('design:paramtypes', PaymentsSummaryService) ?? [];
       expect(deps).toEqual([DynamoDBClientService, IdentityClientService]);
+    });
+  });
+
+  // #2360 — invoice and receipt messages and their delivery status.
+  describe('BillingMessagesModule provides the send and status read with their constructor deps', () => {
+    it('registers the controller and provides the service, its messaging client and their deps', () => {
+      const providers = getModuleProviders(BillingMessagesModule);
+      expect(Reflect.getMetadata('controllers', BillingMessagesModule)).toContain(BillingMessagesController);
+      expect(providers).toEqual(expect.arrayContaining([BillingMessagesService, BillingMessagesClient, DynamoDBClientService, IdentityClientService]));
+      expect(Reflect.getMetadata('imports', BillingMessagesModule)).toContain(BillingHttpClientModule);
+    });
+
+    it('BillingMessagesService injects exactly those', () => {
+      expect(Reflect.getMetadata('design:paramtypes', BillingMessagesService)).toEqual([DynamoDBClientService, IdentityClientService, BillingMessagesClient]);
     });
   });
 

@@ -24,6 +24,7 @@ import { requireEnv, requireEnvList } from './lib/require-env';
 import axios from 'axios';
 import type { AxiosError } from 'axios';
 import * as fs from 'fs';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const BASE_URL =
   requireApiBase('SMOKE_BASE_URL');
@@ -68,6 +69,7 @@ const C = { reset: '\x1b[0m', red: '\x1b[31m', green: '\x1b[32m', cyan: '\x1b[36
   console.log(`${C.bold}S1 Tier-2 seed — 2083 AY exam window${C.reset}`);
   console.log(`School: ${SCHOOL_ID}  AY: ${AY_2083_ID}\n`);
 
+  await requireDevTenant(BASE_URL, RAW_JWT);
   // 1. Confirm AY exists and has the calendar
   const stats = await req(
     'GET',

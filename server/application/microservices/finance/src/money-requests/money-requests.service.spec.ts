@@ -189,6 +189,25 @@ describe('asking', () => {
   });
 });
 
+describe('void requests still waiting for a bill', () => {
+  const row = (id: string, kind: string, targetId: string, status: string) => [
+    moneyRequestKey(S, id),
+    { entityKey: moneyRequestKey(S, id), entityType: 'MONEY_REQUEST', schoolId: S, requestId: id, kind, targetId, status, gsi1sk: `MONEY_REQUEST#${status}#2026-12-01` },
+  ] as const;
+
+  it('returns the pending and approving voids of those bills only', async () => {
+    const { service } = build(roles, Object.fromEntries([
+      row('r1', 'invoice_void', 'a', 'pending'),
+      row('r2', 'invoice_void', 'b', 'approving'),
+      row('r3', 'invoice_void', 'a', 'declined'),
+      row('r4', 'invoice_void', 'z', 'pending'),
+      row('r5', 'payment_void', 'a', 'pending'),
+    ]));
+    const found = await service.openVoidRequests(S, ['a', 'b'], ctx('acct-1'));
+    expect(found.map((r) => r.requestId).sort()).toEqual(['r1', 'r2']);
+  });
+});
+
 describe('deciding', () => {
   async function asked() {
     const b = build(roles);
@@ -211,6 +230,14 @@ describe('deciding', () => {
       expect(code(await failing(service.decline(S, id, 'no', ctx(who))))).toBe(FinanceErrors.APPROVER_REQUIRED);
     }
     expect(creditNotes.create).not.toHaveBeenCalled();
+  });
+
+  it('an admin approving their own request is recorded as done without a second person', async () => {
+    const { service, creditNotes } = build(roles);
+    const admin = () => ({ ...ctx('admin-1'), role: 'TenantAdmin' });
+    const r = await service.create(S, creditNoteBody, admin());
+    await expect(service.approve(S, r.id, undefined, admin())).resolves.toMatchObject({ status: 'approved', decidedBy: 'admin-1' });
+    expect(creditNotes.create).toHaveBeenCalledWith(S, creditNoteBody.creditNote, expect.objectContaining({ noSecondPerson: true }), expect.anything());
   });
 
   it('a principal never approves their own request', async () => {

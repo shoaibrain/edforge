@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, UnprocessableEntityException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, encodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -73,6 +73,8 @@ export interface InquiryActivity {
 }
 
 export interface InquirySummary {
+  /** The school-local day the oldest inquiry still open was recorded; absent when none is open. */
+  oldestOpenCreatedOn?: string;
   total: number;
   byStage: Record<string, number>;
   bySource: Record<string, number>;
@@ -82,6 +84,7 @@ export interface InquirySummary {
 }
 
 const PAGE = 500;
+const LIST_PAGE = 50;
 
 const SOURCE_WORDS: Record<InquirySource, string> = {
   walk_in: 'walk-in', phone: 'phone', referral: 'referral', social: 'social media', website: 'website', event: 'event', other: 'other',
@@ -132,7 +135,7 @@ export class InquiriesService {
     private readonly admissions: AdmissionsService,
   ) {}
 
-  async list(query: InquiryListQueryDto, context: RequestContext): Promise<{ items: Inquiry[] }> {
+  async list(query: InquiryListQueryDto, context: RequestContext): Promise<{ items: Inquiry[]; hasMore?: boolean; lastEvaluatedKey?: string }> {
     const client = await this.open(query.schoolId, context);
     const today = query.due ? await this.today(context) : undefined;
     const items = (await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(query.schoolId)))
@@ -140,26 +143,44 @@ export class InquiriesService {
       .filter((i) => !query.source || i.source === query.source)
       .filter((i) => !query.assignedStaffId || i.assignedStaffId === query.assignedStaffId)
       .filter((i) => !today || (INQUIRY_OPEN_STAGES.includes(i.stage) && !!i.nextFollowUpOn && i.nextFollowUpOn <= today));
-    items.sort(today
-      ? (a, b) => (a.nextFollowUpOn ?? '').localeCompare(b.nextFollowUpOn ?? '') || a.createdAt.localeCompare(b.createdAt)
-      : (a, b) => b.createdAt.localeCompare(a.createdAt));
-    return { items };
+    // The due list runs oldest follow-up first; the whole list newest first. The id breaks ties.
+    const position = (i: Inquiry) => ({ ...(today && { d: i.nextFollowUpOn ?? '' }), c: i.createdAt, id: i.inquiryId });
+    const order = (a: Record<string, string>, b: Record<string, string>) => today
+      ? a.d.localeCompare(b.d) || a.c.localeCompare(b.c) || a.id.localeCompare(b.id)
+      : b.c.localeCompare(a.c) || b.id.localeCompare(a.id);
+    items.sort((a, b) => order(position(a), position(b)));
+    if (query.limit === undefined && !query.cursor) return { items };
+
+    // The cursor is the last row's place in the order, so a new inquiry does not repeat or skip rows.
+    const after = decodeKey(query.cursor, { keys: today ? ['d', 'c', 'id'] : ['c', 'id'] }) as Record<string, string> | undefined;
+    const rest = after ? items.filter((i) => order(position(i), after) > 0) : items;
+    const page = rest.slice(0, Number(query.limit ?? LIST_PAGE));
+    const hasMore = rest.length > page.length;
+    return { items: page, hasMore, ...(hasMore && { lastEvaluatedKey: encodeKey(position(page[page.length - 1])) }) };
   }
 
   async summary(schoolId: string, context: RequestContext): Promise<InquirySummary> {
     const client = await this.open(schoolId, context);
-    const today = await this.today(context);
+    const timeZone = await this.timeZone(context);
+    const today = localIsoDate(timeZone);
     const items = await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(schoolId));
+    let oldestOpen: string | undefined;
     const byStage = Object.fromEntries(INQUIRY_STAGES.map((s) => [s, 0])) as Record<string, number>;
     const bySource = Object.fromEntries(INQUIRY_SOURCES.map((s) => [s, 0])) as Record<string, number>;
     let followUpsDue = 0;
     for (const i of items) {
       byStage[i.stage] = (byStage[i.stage] ?? 0) + 1;
       bySource[i.source] = (bySource[i.source] ?? 0) + 1;
-      if (INQUIRY_OPEN_STAGES.includes(i.stage) && i.nextFollowUpOn && i.nextFollowUpOn <= today) followUpsDue += 1;
+      if (!INQUIRY_OPEN_STAGES.includes(i.stage)) continue;
+      if (i.nextFollowUpOn && i.nextFollowUpOn <= today) followUpsDue += 1;
+      if (!oldestOpen || i.createdAt < oldestOpen) oldestOpen = i.createdAt;
     }
     const ended = byStage.admitted + byStage.lost;
-    return { total: items.length, byStage, bySource, followUpsDue, conversionRate: ended ? Math.round((byStage.admitted / ended) * 1000) / 1000 : null };
+    return {
+      total: items.length, byStage, bySource, followUpsDue,
+      conversionRate: ended ? Math.round((byStage.admitted / ended) * 1000) / 1000 : null,
+      ...(oldestOpen && { oldestOpenCreatedOn: localIsoDate(timeZone, new Date(oldestOpen)) }),
+    };
   }
 
   async get(schoolId: string, inquiryId: string, context: RequestContext): Promise<Inquiry> {
@@ -461,9 +482,13 @@ export class InquiriesService {
 
   /** The school's own day; a missing time zone refuses rather than dating by UTC. */
   private async today(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.timeZone(context));
+  }
+
+  private async timeZone(context: RequestContext): Promise<string> {
     const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
     if (!timeZone) throw new ServiceUnavailableException({ code: 'INQUIRY_TIMEZONE_UNAVAILABLE', message: 'The school\'s time zone could not be read; try again', meta: {} });
-    return localIsoDate(timeZone);
+    return timeZone;
   }
 
   private changed(): ConflictException {

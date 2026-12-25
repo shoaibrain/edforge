@@ -12,6 +12,7 @@ import {
   createSectionSchema,
   dropStudentFromSectionSchema,
   enrollStudentInSectionSchema,
+  correctSectionBeginDateSchema,
   moveStudentBetweenSectionsSchema,
   reopenSectionSchema,
   sectionRollNumbersSchema,
@@ -40,6 +41,8 @@ import type { z } from 'zod';
 import { StrictBody } from '../common/dto/strict-body';
 import { copyYearSchema, copyYearUndoSchema, type CopyYearResult, type CopyYearUndoResult } from '@aibrains/shared-types';
 import { SectionCopyYearService } from './section-copy-year.service';
+import { addClassSchema, type AddClassResult } from '@aibrains/shared-types';
+import { SectionAddClassService } from './section-add-class.service';
 import {
   Controller,
   Get,
@@ -85,6 +88,7 @@ import {
   CreateSectionDtoZ,
   UpdateSectionDtoZ,
   EnrollStudentInSectionDtoZ,
+  CorrectSectionBeginDateDtoZ,
   SectionAvailabilityQueryDtoZ,
   SectionIdentifierAvailabilityQueryDtoZ,
 } from '../common/dto/zod-dtos';
@@ -138,6 +142,7 @@ export class SectionsController {
     private readonly timetableService: SectionTimetableService,
     private readonly attentionService: SectionAttentionService,
     private readonly copyYear: SectionCopyYearService,
+    private readonly addClass: SectionAddClassService,
   ) {}
 
   /**
@@ -153,7 +158,7 @@ export class SectionsController {
     @Query('mode') mode: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<SectionResponseDto | BulkCreateSectionsByGradeResponseDto | CopyYearResult | CopyYearUndoResult> {
+  ): Promise<SectionResponseDto | BulkCreateSectionsByGradeResponseDto | CopyYearResult | CopyYearUndoResult | AddClassResult> {
     this.logger.log(`POST /academics/sections${mode ? `?mode=${mode}` : ''} — bodyKeys=${Object.keys(body ?? {}).join(',')}`);
     const context = this.buildContext(tenant, req);
     if (mode === 'bulk-by-grade') {
@@ -165,8 +170,11 @@ export class SectionsController {
     if (mode === 'copy-year-undo') {
       return this.copyYear.undo(parseBody(copyYearUndoSchema, body), context);
     }
+    if (mode === 'add-class') {
+      return this.addClass.addClass(parseBody(addClassSchema, body), context);
+    }
     if (mode) {
-      throw new BadRequestException({ code: 'SECTION_CREATE_MODE_UNSUPPORTED', message: "mode must be 'bulk-by-grade', 'copy-year' or 'copy-year-undo' when sent" });
+      throw new BadRequestException({ code: 'SECTION_CREATE_MODE_UNSUPPORTED', message: "mode must be 'bulk-by-grade', 'add-class', 'copy-year' or 'copy-year-undo' when sent" });
     }
     return this.sectionsService.createSection(parseBody(createSectionSchema, body), context);
   }
@@ -545,7 +553,7 @@ export class SectionsController {
   ): Promise<StudentSectionResponseDto> {
     this.logger.log(`POST /academics/sections/${sectionId}/students — schoolId=${schoolId} studentId=${dto.studentId}`);
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context);
+    return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context, dto.beginDate);
   }
 
   /**
@@ -565,7 +573,7 @@ export class SectionsController {
     @Req() req: Request,
   ): Promise<SectionBatchEnrollResponseDto> {
     this.logger.log(`POST /academics/sections/${sectionId}/students/batch — schoolId=${schoolId} count=${dto.studentIds.length}`);
-    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req));
+    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req), dto.beginDate);
   }
 
   /**
@@ -651,6 +659,25 @@ export class SectionsController {
   ): Promise<SectionRollNumbersResponseDto> {
     this.logger.log(`PUT /academics/sections/${sectionId}/roll-numbers — schoolId=${schoolId} items=${dto.items.length}`);
     return this.enrollmentService.setRollNumbers(sectionId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Correct when a student's place in the classroom began (school leaders).
+   * PATCH /academics/sections/:id/students/:studentId/begin-date?schoolId=xxx
+   */
+  @Patch(':id/students/:studentId/begin-date')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'delete' })
+  @StrictBody(correctSectionBeginDateSchema, 'sections.beginDate')
+  async correctBeginDate(
+    @Param('id') sectionId: string,
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: CorrectSectionBeginDateDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ sectionId: string; studentId: string; beginDate: string }> {
+    return this.enrollmentService.correctBeginDate(sectionId, schoolId, studentId, dto.beginDate, this.buildContext(tenant, req));
   }
 
   /**

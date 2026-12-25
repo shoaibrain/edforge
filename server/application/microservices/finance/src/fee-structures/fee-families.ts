@@ -10,8 +10,8 @@
  *     the kept fee through `duplicateOfFeeStructureId`;
  *   - versions from a financial edit, which point at the chain root through
  *     `versionParentId`;
- *   - a deleted fee and the one created to replace it (deletes are soft),
- *     even when the replacement corrected the amount, tax or dates.
+ *   - a retired or deleted fee and the one created to replace it (deletes are
+ *     soft), even when the replacement corrected the amount, tax or dates.
  * Without this, a term billed under one copy or an earlier version was not
  * recognised when billed again under another.
  */
@@ -24,6 +24,7 @@ export interface FeeFamilyRow extends FeeStructureIdentityFields {
   deletedAt?: string;
   versionParentId?: string;
   duplicateOfFeeStructureId?: string;
+  academicYearId?: string;
 }
 
 /** Requested fee structure id → every id that counts as the same fee, itself included. */
@@ -61,37 +62,40 @@ export function buildFeeFamilies(rows: readonly FeeFamilyRow[], requestedIds: re
     if (ra !== rb) parent.set(ra, rb);
   };
 
+  // Year identity is the id: a fee created after a year was renamed carries
+  // the new label, the one it replaces the old. A row without an id takes the
+  // id other rows with its label carry.
+  const idOfLabel = new Map(rows.flatMap((r) => (r.academicYearId ? [[r.academicYear, r.academicYearId] as const] : [])));
+  rows = rows.map((r) => ({ ...r, academicYear: r.academicYearId ?? idOfLabel.get(r.academicYear) ?? r.academicYear }));
+
   for (const id of requestedIds) if (!parent.has(id)) parent.set(id, id);
   const firstByKey = new Map<string, string>();
   for (const row of rows) {
     if (!parent.has(row.feeStructureId)) parent.set(row.feeStructureId, row.feeStructureId);
     if (row.versionParentId) union(row.feeStructureId, row.versionParentId);
     if (row.duplicateOfFeeStructureId) union(row.feeStructureId, row.duplicateOfFeeStructureId);
-    // A deleted fee is the same fee as an identical one re-created after it
-    // (F-10.3); a merely deactivated one is not, by key alone.
-    if (row.isActive || row.deletedAt) {
-      const key = feeStructureIdentityKey(row);
-      const first = firstByKey.get(key);
-      if (first) union(row.feeStructureId, first);
-      else firstByKey.set(key, row.feeStructureId);
-    }
+    // A retired or deleted fee is the same fee as an identical one (F-10.3).
+    const key = feeStructureIdentityKey(row);
+    const first = firstByKey.get(key);
+    if (first) union(row.feeStructureId, first);
+    else firstByKey.set(key, row.feeStructureId);
   }
 
-  // A fee is usually deleted and re-created to correct its amount, tax or
-  // dates, so a deleted row also joins the one live fee with its name, type,
-  // frequency, grades and enrollment types. Several live candidates mean
-  // distinct fees, and the strict key above stays the only link.
-  const byReplacementKey = new Map<string, { deleted: string[]; live: string[] }>();
+  // A fee is usually retired (a billed fee cannot be deleted) and re-created
+  // to correct its amount, tax or dates, so such a row also joins the one live
+  // fee with its name, type, frequency, grades and enrollment types. Several
+  // live candidates mean distinct fees, and the strict key above stays the
+  // only link.
+  const byReplacementKey = new Map<string, { gone: string[]; live: string[] }>();
   for (const row of rows) {
-    if (!row.deletedAt && !row.isActive) continue;
     const key = replacementKey(row);
-    const group = byReplacementKey.get(key) ?? { deleted: [], live: [] };
-    (row.deletedAt ? group.deleted : group.live).push(row.feeStructureId);
+    const group = byReplacementKey.get(key) ?? { gone: [], live: [] };
+    (row.isActive && !row.deletedAt ? group.live : group.gone).push(row.feeStructureId);
     byReplacementKey.set(key, group);
   }
-  for (const { deleted, live } of byReplacementKey.values()) {
+  for (const { gone, live } of byReplacementKey.values()) {
     if (live.length !== 1) continue;
-    for (const id of deleted) union(id, live[0]);
+    for (const id of gone) union(id, live[0]);
   }
 
   const members = new Map<string, Set<string>>();

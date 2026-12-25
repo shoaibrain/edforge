@@ -30,7 +30,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
-import { letterBandFor, numericBands, type LetterGradeEntryDto } from '@aibrains/shared-types';
+import { letterBandFor, notGradedFloor, numericBands, subjectPassed, type LetterGradeEntryDto } from '@aibrains/shared-types';
 import { Exam } from '../common/entities/exam.entity';
 import { ExamCourse } from '../common/entities/exam-course.entity';
 import { ExamScore } from '../common/entities/exam-score.entity';
@@ -198,13 +198,18 @@ function buildCourseScore(
     : score.rawScore >= ec.passingMarks;
 
   const percentage = ec.maxMarks > 0 ? (score.rawScore / ec.maxMarks) * 100 : 0;
-  const letter = deriveLetterForPercentage(percentage, letterGrades);
+  // Where NG has a range (`notGradedFloor`), a failed part is NG too, and an
+  // NG paper never counts as passed, whatever its pass mark says.
+  const ng = notGradedFloor(letterGrades);
+  const banded = deriveLetterForPercentage(percentage, letterGrades);
+  const notGraded = !!ng && (banded.letter === ng.letter || (!!components?.length && !subjectPass));
+  const letter = notGraded ? ng : banded;
 
   return {
     ...subjectIdentity,
     rawScore: score.rawScore,
     components,
-    pass: subjectPass,
+    pass: subjectPass && !notGraded,
     grade: letter.letter,
     gpa: letter.gpaPoints,
     isPassing: letter.isPassing,
@@ -254,6 +259,21 @@ function computeWeightedTermGpa(
   return weightedSum / totalWeight;
 }
 
+/** A student is compared with their own grade only, never with every grade that sat the exam. */
+function applyCohortStatsByGrade(
+  rows: AggregatedEnrollmentRow[],
+  enrollments: Map<string, { gradeLevel?: string }>,
+): void {
+  const grades = new Map<string | undefined, AggregatedEnrollmentRow[]>();
+  for (const row of rows) {
+    const grade = enrollments.get(row.enrollmentId)?.gradeLevel;
+    const cohort = grades.get(grade);
+    if (cohort) cohort.push(row);
+    else grades.set(grade, [row]);
+  }
+  grades.forEach(applyCohortStats);
+}
+
 /**
  * P1.5d — cohort post-aggregation pass. Mutates the per-enrollment rows in place
  * to fill the two cohort stats the card shows but a per-student pass can't know:
@@ -265,7 +285,7 @@ function computeWeightedTermGpa(
  *     competition ranking (ties share a rank; the next rank skips). Rows with no
  *     graded subject (fully absent) are left unranked (`null`).
  */
-function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
+export function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
   const highest = new Map<string, number>();
   const totals = new Map<string, { sum: number; count: number }>();
   for (const row of rows) {
@@ -364,7 +384,7 @@ export class TermAggregationService {
       let division: string | null | undefined;
       let result: 'pass' | 'fail' | undefined;
       if (gradingPolicy.schemeType === 'division') {
-        const allPassed = courseScores.every((cs) => cs.pass === true);
+        const allPassed = courseScores.every((cs) => subjectPassed(cs, 'division'));
         result = allPassed ? 'pass' : 'fail';
         division = allPassed
           ? deriveDivision(overallPercentage, gradingPolicy.divisions ?? [])
@@ -392,7 +412,7 @@ export class TermAggregationService {
 
     // P1.5d — fill cohort stats (H.M. per subject + Position) now that every
     // enrollment's row exists.
-    applyCohortStats(perEnrollment);
+    applyCohortStatsByGrade(perEnrollment, enrollments);
 
     this.logger.debug(
       `aggregateTermResults: examId=${exam.examId} enrollments=${perEnrollment.length} courses=${examCourses.length} terminal=${isTerminalExam}`,

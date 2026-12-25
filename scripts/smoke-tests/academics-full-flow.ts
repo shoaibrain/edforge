@@ -27,6 +27,7 @@ import {
   courseBody, courseUpdateMismatch, emisSchoolCodeFor, enrollmentBody, recordGradeBody, schoolGrade, schoolGradesFor, sectionRefusalMismatch, staffBody,
   studentBody,
 } from './lib/academics-contracts';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
@@ -1811,6 +1812,7 @@ async function main(): Promise<void> {
   const client = new ApiClient(BASE_URL, ID_TOKEN, logFile, LOG_LEVEL);
   const runner = new FullSmokeTestRunner(client);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     await runner.run();
   } finally {

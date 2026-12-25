@@ -11,6 +11,7 @@ import {
   recordManualPaymentSchema,
   createRefundSchema,
   initiatePaymentSchema,
+  initiateMultiPaymentSchema,
   paymentFilterSchema,
   Payment,
 } from './payment.schema';
@@ -831,5 +832,25 @@ describe('paymentResponseSchema — one invoice plus a sibling’s previous bala
   it('still needs the single-invoice scalars when the legs do not name a student', () => {
     const unnamed = [legs[0], { targetType: 'opening_balance', amount: 400 }];
     expect(parse({ invoiceId: null, studentAccountId: null, applications: unnamed }).success).toBe(false);
+  });
+});
+
+describe('initiateMultiPaymentSchema — one online payment for several bills (#2366)', () => {
+  const A = '11111111-1111-4111-8111-111111111111';
+  const B = '22222222-2222-4222-8222-222222222222';
+  const base = { gateway: 'khalti', returnUrl: 'https://app.example/ok', cancelUrl: 'https://app.example/no' };
+
+  it('accepts two bills whose amounts sum to the payment', () => {
+    expect(initiateMultiPaymentSchema.safeParse({ ...base, amount: 0.3, applications: [{ invoiceId: A, amount: 0.1 }, { invoiceId: B, amount: 0.2 }] }).success).toBe(true);
+  });
+
+  it('refuses one bill, a repeated bill and a sum off by a paisa', () => {
+    expect(initiateMultiPaymentSchema.safeParse({ ...base, amount: 10, applications: [{ invoiceId: A, amount: 10 }] }).success).toBe(false);
+    expect(initiateMultiPaymentSchema.safeParse({ ...base, amount: 20, applications: [{ invoiceId: A, amount: 10 }, { invoiceId: A, amount: 10 }] }).success).toBe(false);
+    expect(initiateMultiPaymentSchema.safeParse({ ...base, amount: 20.01, applications: [{ invoiceId: A, amount: 10 }, { invoiceId: B, amount: 10 }] }).success).toBe(false);
+  });
+
+  it('refuses a zero amount on a bill', () => {
+    expect(initiateMultiPaymentSchema.safeParse({ ...base, amount: 10, applications: [{ invoiceId: A, amount: 10 }, { invoiceId: B, amount: 0 }] }).success).toBe(false);
   });
 });

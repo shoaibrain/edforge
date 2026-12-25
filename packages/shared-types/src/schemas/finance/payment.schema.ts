@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import { paymentStatusEnum, paymentGatewayEnum, manualPaymentGatewayEnum, currencyEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
+import { refundBillSchema, refundReturnMethodEnum } from './refund.schema';
 
 /** True for a `YYYY-MM-DD` string naming a date that exists (rejects 2026-02-30). */
 function isRealIsoDate(value: string): boolean {
@@ -31,6 +32,8 @@ export const refundResponseSchema = z.object({
   status: z.enum(['pending', 'completed', 'failed']),
   refundedAt: z.string().nullable(),
   createdAt: z.string(),
+  /** #2672 — how a direct refund went back; absent when none was named. */
+  returnMethod: refundReturnMethodEnum.optional(),
 });
 
 export type Refund = z.infer<typeof refundResponseSchema>;
@@ -154,6 +157,8 @@ export const paymentResponseSchema = z.object({
   createdByName: z.string().optional(),
   /** The guardian or other person who paid at the counter, when the operator entered one. */
   payerName: z.string().optional(),
+  /** #2673: a card payment taken by card or by a phone wallet. */
+  paidWith: z.enum(['card', 'phone_wallet']).optional(),
   receiptNumber: z.string().nullable(),
   metadata: z.record(z.unknown()).default({}),
   refunds: z.array(refundResponseSchema).default([]),
@@ -441,6 +446,44 @@ export const initiatePaymentResponseSchema = z.object({
 
 export type InitiatePaymentResponse = z.infer<typeof initiatePaymentResponseSchema>;
 
+/**
+ * #2366 — one gateway payment for several bills (a parent's children at one
+ * school). Each entry is the amount that bill takes; `amount` is their sum to
+ * the paisa. The single-bill `initiatePaymentSchema` is unchanged.
+ */
+export const initiateMultiPaymentSchema = z
+  .object({
+    gateway: paymentGatewayEnum,
+    amount: moneyAmount(),
+    currency: currencyEnum.optional(),
+    applications: z
+      .array(z.object({ invoiceId: uuidSchema, amount: moneyAmount() }))
+      .min(2)
+      .max(20),
+    returnUrl: z.string().url(),
+    cancelUrl: z.string().url(),
+  })
+  .superRefine((dto, ctx) => {
+    if (new Set(dto.applications.map((a) => a.invoiceId)).size !== dto.applications.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['applications'], message: 'Each bill may appear once.' });
+    }
+    const paisa = dto.applications.reduce((s, a) => s + Math.round(a.amount * 100), 0);
+    if (paisa !== Math.round(dto.amount * 100)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['amount'], message: 'amount must equal the sum of the bill amounts.' });
+    }
+  });
+
+export type InitiateMultiPaymentRequest = z.infer<typeof initiateMultiPaymentSchema>;
+
+export const initiateMultiPaymentResponseSchema = initiatePaymentResponseSchema.extend({
+  paymentId: uuidSchema,
+  amount: z.number(),
+  /** The split, oldest due date first: what each bill takes on success. */
+  applications: z.array(z.object({ targetType: z.literal('invoice'), invoiceId: uuidSchema, amount: z.number() })),
+});
+
+export type InitiateMultiPaymentResponse = z.infer<typeof initiateMultiPaymentResponseSchema>;
+
 // ============================================================================
 // RECORD MANUAL PAYMENT (cash, bank_transfer, cheque, record-only wallets)
 // ============================================================================
@@ -519,6 +562,8 @@ export type ManualPaymentApplicationInput = z.infer<typeof manualPaymentApplicat
  * Exactly ONE of `invoiceId` / `applications` must be provided
  * (superRefine below).
  */
+export const cardPaidWithEnum = z.enum(['card', 'phone_wallet']);
+
 export const recordManualPaymentSchema = z.object({
   /** Single-target shape. Mutually exclusive with `applications`. */
   invoiceId: uuidSchema.optional(),
@@ -543,6 +588,8 @@ export const recordManualPaymentSchema = z.object({
   notes: z.string().max(500).optional(),
   /** #1507: who handed over the money at the counter (a guardian), free text; echoed as `payerName`. */
   payerName: z.string().trim().min(1).max(100).optional(),
+  /** #2673: with `gateway: card` only: the card itself, or a wallet on a phone. */
+  paidWith: cardPaidWithEnum.optional(),
   /**
    * FIN-3.3 — a calendar date, `YYYY-MM-DD`, that exists. Anything else
    * (including '' and 'not-a-date') is a 400. Not after the school's
@@ -559,6 +606,10 @@ export const recordManualPaymentSchema = z.object({
 }).superRefine((dto, ctx) => {
   const hasSingle = dto.invoiceId !== undefined;
   const hasMulti = dto.applications !== undefined;
+
+  if (dto.paidWith !== undefined && dto.gateway !== 'card') {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'paidWith goes with a card payment only', path: ['paidWith'] });
+  }
 
   const checkDiscounts = (
     entry: { discounts?: CounterDiscountInput[]; discountReason?: string },
@@ -690,6 +741,18 @@ export const verifyPaymentResponseSchema = z.object({
     amountDue: z.number(),
     grandTotal: z.number(),
   }),
+  /**
+   * #2366 — a payment for several bills: one entry per bill, in the
+   * payment's `applications` order; `invoice` is the first of them.
+   * Absent for a single-bill payment.
+   */
+  invoices: z.array(z.object({
+    id: uuidSchema,
+    invoiceNumber: z.string(),
+    status: z.string(),
+    amountDue: z.number(),
+    grandTotal: z.number(),
+  })).optional(),
   receipt: z.lazy(() => receiptSchema).nullable(),
   status: z.enum(['completed', 'failed', 'cancelled']),
 });
@@ -752,6 +815,13 @@ export type RefundMode = z.infer<typeof refundModeEnum>;
 
 export const createRefundWithModeSchema = createRefundSchema.extend({
   mode: refundModeEnum.optional(),
+  /**
+   * #2672 — the bills the money comes back from, as on a refund request: with
+   * `bills`, `returnMethod` is required, each bill appears once and they add up
+   * to `amount`. Both need the school's finMoneyApprovals switch.
+   */
+  bills: z.array(refundBillSchema).min(1).max(20).optional(),
+  returnMethod: refundReturnMethodEnum.optional(),
 });
 
 export type CreateRefundWithModeDto = z.infer<typeof createRefundWithModeSchema>;

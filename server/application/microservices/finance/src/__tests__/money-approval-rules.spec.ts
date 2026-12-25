@@ -81,10 +81,16 @@ describe('refund requests', () => {
     expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
   });
 
-  it('a tenant admin without the Principal role at the school cannot approve', async () => {
-    const { service, ddb } = refunds([]);
-    expect(code(await failing(service.approve(S, 'refund-1', ctx('admin-1', 'TenantAdmin'))))).toBe(FinanceErrors.APPROVER_REQUIRED);
-    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  it('a tenant admin without any school role approves', async () => {
+    const { service } = refunds([]);
+    await expect(service.approve(S, 'refund-1', ctx('admin-1', 'TenantAdmin'))).resolves.toMatchObject({ status: 'approved' });
+  });
+
+  it('a tenant admin approves their own request, and it is recorded as done without a second person', async () => {
+    const { service } = refunds([]);
+    const admin = ctx('asker-1', 'TenantAdmin');
+    await expect(service.approve(S, 'refund-1', admin)).resolves.toMatchObject({ status: 'approved' });
+    expect(admin.noSecondPerson).toBe(true);
   });
 
   it('the principal approves; a principal who asked cannot approve their own', async () => {
@@ -145,6 +151,8 @@ function payments(roles: string[], paidDay = TODAY, drawerClosed = false, gatewa
       if (key.startsWith('DRAWER_CLOSE#')) return drawerClosed && key === `DRAWER_CLOSE#${S}#${paidDay}#cashier-1` ? { entityKey: key } : null;
       return null;
     }),
+
+    queryGSI: jest.fn(async () => ({ items: [], hasMore: false })),
   };
   const service = Object.create(PaymentsService.prototype) as PaymentsService;
   Object.assign(service, { dynamoDBClient: ddb, identityClient: identity(roles), logger: new Logger('t') });
@@ -276,9 +284,9 @@ describe('invoice voids', () => {
     expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 
-  it('a tenant admin without the Principal role asks to void an issued invoice', async () => {
+  it('a tenant admin voids an issued invoice directly', async () => {
     const { service } = invoices('issued', []);
-    expect(code(await failing(service.update(S, 'inv-1', cancel, ctx('admin-1', 'TenantAdmin'))))).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
+    expect(passedGate(await failing(service.update(S, 'inv-1', cancel, ctx('admin-1', 'TenantAdmin'))))).toBe(true);
   });
 
   it('the principal voids an issued invoice directly', async () => {
@@ -306,10 +314,10 @@ function creditNotes(roles: string[]) {
 const note = { studentId: STU, amount: 500, type: 'scholarship', description: 'Merit', effectiveDate: '2026-12-01' } as any;
 
 describe('credit notes', () => {
-  it('a tenant admin without the Principal role cannot issue a credit note; they ask', async () => {
+  it('a tenant admin issues a credit note directly, recorded as done without a second person', async () => {
     const { service, ddb } = creditNotes([]);
-    expect(code(await failing(service.create(S, note, ctx('admin-1', 'TenantAdmin'))))).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
-    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
+    await service.create(S, note, ctx('admin-1', 'TenantAdmin'));
+    expect(ddb.putItemWithAudit.mock.calls[0][2].Put.Item).toMatchObject({ noSecondPerson: true });
   });
 
   it('an accountant is told to ask, a vice principal has no path', async () => {
@@ -457,10 +465,10 @@ describe('discount rules', () => {
 });
 
 describe('concessions', () => {
-  it('a tenant admin approves a concession only while holding Principal at the school', async () => {
-    await expect(assertConcessionApprover(identity([]), S, ctx('admin-1', 'TenantAdmin'), 'write_off'))
-      .rejects.toMatchObject({ response: { code: FinanceErrors.APPROVER_REQUIRED } });
-    await expect(assertConcessionApprover(identity(['Principal']), S, ctx('admin-1', 'TenantAdmin'), 'write_off')).resolves.toBeUndefined();
+  it('a tenant admin approves a concession alone, and it is recorded', async () => {
+    const admin = ctx('admin-1', 'TenantAdmin');
+    await expect(assertConcessionApprover(identity([]), S, admin, 'write_off')).resolves.toBeUndefined();
+    expect(admin.noSecondPerson).toBe(true);
   });
 });
 

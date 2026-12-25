@@ -19,7 +19,7 @@
  * Sync anchor: `aggregateTermResults` in academics src ~line 165.
  */
 
-import { letterBandFor, numericBands, roundPercent, type LetterGradeEntryDto, type RoundingRule } from '@aibrains/shared-types';
+import { letterBandFor, notGradedFloor, numericBands, roundPercent, subjectPassed, type LetterGradeEntryDto, type RoundingRule } from '@aibrains/shared-types';
 
 // ============================================================================
 // Local types (decoupled from NestJS / academics service)
@@ -91,6 +91,7 @@ export interface StudentIdentity {
 export interface AggEnrollment {
   enrollmentId: string;
   studentId: string;
+  gradeLevel?: string;
   studentIdentity?: StudentIdentity;
 }
 
@@ -365,18 +366,38 @@ function buildCourseScore(
     : score.rawScore >= (ec.passingMarks ?? 0);
 
   const percentage = ec.maxMarks > 0 ? (score.rawScore / ec.maxMarks) * 100 : 0;
-  const letter = deriveLetterForPercentage(percentage, letterGrades, roundingRule);
+  // Where NG has a range (`notGradedFloor`), a failed part is NG too, and an
+  // NG paper never counts as passed, whatever its pass mark says.
+  const ng = notGradedFloor(letterGrades);
+  const banded = deriveLetterForPercentage(percentage, letterGrades, roundingRule);
+  const notGraded = !!ng && (banded.letter === ng.letter || (!!components?.length && !subjectPass));
+  const letter = notGraded ? ng : banded;
 
   return {
     ...subjectIdentity,
     rawScore: score.rawScore,
     components,
-    pass: subjectPass,
+    pass: subjectPass && !notGraded,
     grade: letter.letter,
     gpa: letter.gpaPoints,
     isPassing: letter.isPassing,
     isTerminalFail: letter.isTerminalFail,
   };
+}
+
+/** A student is compared with their own grade only, never with every grade that sat the exam. */
+function applyCohortStatsByGrade(
+  rows: AggregatedEnrollmentRow[],
+  enrollments: Map<string, { gradeLevel?: string }>,
+): void {
+  const grades = new Map<string | undefined, AggregatedEnrollmentRow[]>();
+  for (const row of rows) {
+    const grade = enrollments.get(row.enrollmentId)?.gradeLevel;
+    const cohort = grades.get(grade);
+    if (cohort) cohort.push(row);
+    else grades.set(grade, [row]);
+  }
+  grades.forEach(applyCohortStats);
 }
 
 /**
@@ -477,7 +498,7 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
     let division: string | null | undefined;
     let result: 'pass' | 'fail' | undefined;
     if (gradingPolicy.schemeType === 'division') {
-      const allPassed = courseScores.every((cs) => cs.pass === true);
+      const allPassed = courseScores.every((cs) => subjectPassed(cs, 'division'));
       result = allPassed ? 'pass' : 'fail';
       division = allPassed
         ? deriveDivision(overallPercentage, gradingPolicy.divisions ?? [])
@@ -504,7 +525,7 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
     });
   }
 
-  applyCohortStats(perEnrollment);
+  applyCohortStatsByGrade(perEnrollment, enrollments);
 
   return { perEnrollment };
 }

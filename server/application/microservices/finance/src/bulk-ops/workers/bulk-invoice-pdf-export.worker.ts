@@ -421,11 +421,12 @@ export class BulkInvoicePdfExportWorker {
               'PerInvoiceLatencyMs',
               { schoolId: input.schoolId, jobId },
               async () => {
-                const invoice = await this.invoicesService.getEntity(
+                const stored = await this.invoicesService.getEntity(
                   input.schoolId,
                   invoiceId,
                   context,
                 );
+                const invoice = (await this.invoicesService.inCurrentYearNames?.(input.schoolId, [stored], context))?.[0] ?? stored;
                 const pdfBuffer = await renderInvoiceToPdfBuffer({
                   invoice: currentSchoolName
                     ? { ...invoice, schoolName: currentSchoolName }

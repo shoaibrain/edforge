@@ -1,3 +1,4 @@
+import { withoutStaffNotes } from '../common/mappers/enrollment.mapper';
 /**
  * Section Attendance Service (Ed-Fi: StudentSectionAttendanceEvent)
  *
@@ -58,6 +59,7 @@ import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
 import { staffOnDate } from '../sections/section-staff';
+import { assertExcusedOnLateOnly, excusedAfter, isLate } from './excused-late';
 import { markEvent } from './mark-event';
 import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
@@ -114,6 +116,18 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
     new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms); }),
   ]).finally(() => clearTimeout(timer));
 }
+
+function notOnRoster(date: string, studentIds: string[]): ConflictException {
+  return new ConflictException({
+    code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
+    message: `${studentIds.length === 1 ? 'A student was' : `${studentIds.length} students were`} not in this classroom on ${date}.`,
+    meta: { date, studentIds },
+  });
+}
+
+/** A parent or student reads the mark and the reason, not staff's notes. */
+const forScope = <T extends { notes?: string }>(scope: { type: string }, dto: T): T =>
+  scope.type === 'student' ? withoutStaffNotes(dto) : dto;
 
 @Injectable()
 export class SectionAttendanceService {
@@ -190,6 +204,7 @@ export class SectionAttendanceService {
     assertSectionTakesAttendance(section, dto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record', section);
     await this.assertTakesRollCall(context, section, dto.date, week);
+    assertExcusedOnLateOnly(dto.status, dto.excused);
     const academicYearId = await this.attendanceYear(section, dto.academicYearId, dto.schoolId, dto.date, context);
     const now = new Date().toISOString();
 
@@ -202,7 +217,7 @@ export class SectionAttendanceService {
         recordedContext: this.recordedContext(section, dto.schoolId, dto.date, context),
         rows: [{
           studentId: dto.studentId, op: 'set', status: dto.status, reason: dto.excuseReason, note: dto.notes,
-          checkInTime: dto.checkInTime, studentName: names.get(dto.studentId), expectedVersion: dto.expectedVersion ?? 'any',
+          excused: dto.excused, checkInTime: dto.checkInTime, studentName: names.get(dto.studentId), expectedVersion: dto.expectedVersion ?? 'any',
         }],
       });
       throwUnlessSaved(outcome);
@@ -221,7 +236,7 @@ export class SectionAttendanceService {
       this.logger.debug(`recordSectionAttendance: existing record found, delegating to update`);
       return this.updateSectionAttendance(
         dto.date, dto.sectionId, dto.studentId,
-        { status: dto.status, notes: dto.notes, excuseReason: dto.excuseReason, ...(dto.expectedVersion !== undefined && { expectedVersion: dto.expectedVersion }) },
+        { status: dto.status, notes: dto.notes, excuseReason: dto.excuseReason, excused: dto.excused, ...(dto.expectedVersion !== undefined && { expectedVersion: dto.expectedVersion }) },
         context,
       );
     }
@@ -248,7 +263,8 @@ export class SectionAttendanceService {
         sectionAttendanceDuration: dto.durationMinutes,
         note: dto.notes,
         reason: dto.excuseReason,
-        ...populateEdFiDescriptors(dto.status, dto.excuseReason),
+        ...(excusedAfter(dto.status, dto.excused) && { excused: true }),
+        ...populateEdFiDescriptors(dto.status, dto.excuseReason, excusedAfter(dto.status, dto.excused)),
         recordedContext: await this.recordedContext(section, dto.schoolId, dto.date, context)(),
         parentNotified: dto.parentNotified,
         parentNotifiedAt: dto.parentNotifiedAt,
@@ -311,10 +327,14 @@ export class SectionAttendanceService {
     await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk', section);
     await this.assertTakesRollCall(context, section, bulkDto.date, week);
     const academicYearId = await this.attendanceYear(section, bulkDto.academicYearId, bulkDto.schoolId, bulkDto.date, context);
+    for (const r of bulkDto.records) assertExcusedOnLateOnly(r.status, r.excused);
     const now = new Date().toISOString();
     const courseName = section?.courseName;
 
-    await this.assertOnRoster(client, context, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
+    // A row for a student not in the classroom that day is left out and named; the rest are saved.
+    const offRoster = await this.offRoster(client, context, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
+    if (offRoster.length === new Set(bulkDto.records.map((r) => r.studentId)).size) throw notOnRoster(bulkDto.date, offRoster);
+    const records = bulkDto.records.filter((r) => !offRoster.includes(r.studentId));
 
     const results = {
       created: 0,
@@ -342,7 +362,7 @@ export class SectionAttendanceService {
         schoolId: bulkDto.schoolId, sectionId: bulkDto.sectionId, date: bulkDto.date, academicYearId, mutationId: bulkDto.mutationId, recordedContext,
         rows: bulkDto.records.map((r) => ({
           studentId: r.studentId, op: 'set' as const, status: r.status,
-          reason: r.excuseReason?.trim() || r.excuseType, note: r.notes, checkInTime: r.checkInTime,
+          reason: r.excuseReason?.trim() || r.excuseType, excused: r.excused, note: r.notes, checkInTime: r.checkInTime,
           studentName: studentNameMap.get(r.studentId), expectedVersion: r.expectedVersion ?? 'any',
         })),
       });
@@ -354,7 +374,7 @@ export class SectionAttendanceService {
     }
 
     // Batch existence check — keys include sectionId so records are section-scoped
-    const existingKeys = bulkDto.records.map(r => ({
+    const existingKeys = records.map(r => ({
       tenantId: context.tenantId,
       entityKey: EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, r.studentId),
     }));
@@ -369,7 +389,11 @@ export class SectionAttendanceService {
       existingMap.set(a.studentId, a);
     }
 
-    for (const record of dayState ? [] : bulkDto.records) {
+    if (!dayState) results.errors.push(...offRoster.map((studentId) => ({ studentId, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' })));
+
+    const written = new Map<string, { result: 'created' | 'updated' | 'unchanged'; version: number }>();
+
+    for (const record of dayState ? [] : records) {
       try {
         const resolvedName = studentNameMap.get(record.studentId);
         const existing = existingMap.get(record.studentId);
@@ -383,6 +407,8 @@ export class SectionAttendanceService {
         const normalizedExcuseReason = record.excuseReason?.trim();
         const reason = normalizedExcuseReason ? normalizedExcuseReason : record.excuseType;
 
+        const excused = excusedAfter(record.status, record.excused, existing?.excused);
+
         if (existing) {
           // No-op detection: skip if nothing changed (don't count as updated).
           // Reason is part of the record's identity — a reason-only edit IS a change.
@@ -390,14 +416,16 @@ export class SectionAttendanceService {
             existing.status === record.status &&
             (existing.note || null) === (record.notes || null) &&
             (existing.checkInTime || null) === (record.checkInTime || null) &&
-            (existing.reason || null) === (reason || null)
+            (existing.reason || null) === (reason || null) &&
+            (existing.excused === true) === excused
           ) {
+            written.set(record.studentId, { result: 'unchanged', version: existing.version ?? 0 });
             continue;
           }
 
           // Update existing section attendance record (re-derive Ed-Fi descriptors
           // from the reason, not the free-text note).
-          const edfi = populateEdFiDescriptors(record.status, reason);
+          const edfi = populateEdFiDescriptors(record.status, reason, excused);
           const updateExpr =
             'SET #status = :status, checkInTime = :checkInTime, note = :note, reason = :reason, ' +
             'studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, ' +
@@ -423,6 +451,12 @@ export class SectionAttendanceService {
             expr += ', academicYearId = :year';
             updateValues[':year'] = academicYearId;
           }
+          if (excused) {
+            expr += ', excused = :excused';
+            updateValues[':excused'] = true;
+          } else if (existing.excused) {
+            expr += ' REMOVE excused';
+          }
           const key = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
           await this.audit.update(
             client,
@@ -432,9 +466,10 @@ export class SectionAttendanceService {
             updateValues,
             undefined,
             { '#status': 'status', '#version': 'version' },
-            markEvent(bulkDto.schoolId, key, existing, { status: record.status, reason: reason || undefined, note: record.notes }),
+            markEvent(bulkDto.schoolId, key, existing, { status: record.status, reason: reason || undefined, note: record.notes, excused }),
           );
           results.updated++;
+          written.set(record.studentId, { result: 'updated', version: (existing.version ?? 0) + 1 });
         } else {
           // Create new record with TOCTOU protection
           const entity = createSectionAttendanceEntity(
@@ -452,7 +487,8 @@ export class SectionAttendanceService {
               checkInTime: record.checkInTime,
               note: record.notes,
               reason,
-              ...populateEdFiDescriptors(record.status, reason),
+              ...(excused && { excused }),
+              ...populateEdFiDescriptors(record.status, reason, excused),
               recordedContext: await recordedContext(),
               recordedBy: context.userId,
               createdAt: now,
@@ -466,16 +502,19 @@ export class SectionAttendanceService {
           try {
             await this.audit.put(client, context, entity, 'attribute_not_exists(entityKey)', markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity));
             results.created++;
+            written.set(record.studentId, { result: 'created', version: 1 });
           } catch (putError: any) {
             if (putError.name === 'ConditionalCheckFailedException') {
               // Concurrent create — fall through to update
               this.logger.debug(`Concurrent create for student ${record.studentId} in section ${bulkDto.sectionId}, updating`);
-              const fallbackEdfi = populateEdFiDescriptors(record.status, reason);
+              const fallbackEdfi = populateEdFiDescriptors(record.status, reason, excused);
               const fallbackUpdateExpr =
                 'SET #status = :status, checkInTime = :checkInTime, note = :note, reason = :reason, ' +
                 'studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, ' +
                 'attendanceEventCategory = :aec, educationalEnvironment = :ee, attendanceEventReason = :aer, ' +
-                '#version = if_not_exists(#version, :zero) + :inc';
+                '#version = if_not_exists(#version, :zero) + :inc'
+                // A late save that says nothing leaves the other writer's flag alone.
+                + (excused ? ', excused = :excused' : !isLate(record.status) || record.excused === false ? ' REMOVE excused' : '');
               await this.audit.update(
                 client,
                 context,
@@ -494,12 +533,14 @@ export class SectionAttendanceService {
                   ':aer': fallbackEdfi.attendanceEventReason || null,
                   ':inc': 1,
                   ':zero': 0,
+                  ...(excused && { ':excused': true }),
                 },
                 undefined,
                 { '#status': 'status', '#version': 'version' },
                 markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity),
               );
               results.updated++;
+              written.set(record.studentId, { result: 'updated', version: 2 });
             } else {
               throw putError;
             }
@@ -511,11 +552,21 @@ export class SectionAttendanceService {
       }
     }
 
+    // With a row left out, every row needs its own answer: the web app reads bare `errors` as
+    // "send it all again", and a student who was not in the classroom never will be.
+    if (!dayState && offRoster.length) {
+      outcomes = [...new Set(bulkDto.records.map((r) => r.studentId))].map((studentId): ReplayableOutcome => {
+        if (offRoster.includes(studentId)) return { studentId, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' };
+        const row = written.get(studentId);
+        return row ? { studentId, ...row } : { studentId, result: 'failed', code: 'ATTENDANCE_WRITE_FAILED' };
+      });
+    }
+
     // Publish event (non-blocking)
-    const presentCount = bulkDto.records.filter(r =>
+    const presentCount = records.filter(r =>
       ['present', 'late', 'remote'].includes(r.status),
     ).length;
-    const absentCount = bulkDto.records.filter(r => r.status === 'absent').length;
+    const absentCount = records.filter(r => r.status === 'absent').length;
 
     this.eventsService.publishBulkSectionAttendanceRecorded(
       context.tenantId, bulkDto.sectionId, bulkDto.schoolId, bulkDto.date,
@@ -523,7 +574,7 @@ export class SectionAttendanceService {
     ).catch(err => this.logger.error('Failed to publish BulkSectionAttendanceRecorded event', err));
 
     // Derive school-level attendance for all processed students (fire-and-forget)
-    const processedStudentIds = bulkDto.records
+    const processedStudentIds = records
       .filter(r => !results.errors.find(e => e.studentId === r.studentId))
       .map(r => r.studentId);
     for (const sid of dayState ? [] : processedStudentIds) {
@@ -577,7 +628,7 @@ export class SectionAttendanceService {
 
     this.logger.debug(`getSectionAttendanceByDate: found ${result.items.length} records, ${filtered.length} after scope filter`);
     return {
-      items: filtered.map(entity => sectionAttendanceEntityToDto(entity)),
+      items: filtered.map(entity => forScope(scope, sectionAttendanceEntityToDto(entity))),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
@@ -626,7 +677,7 @@ export class SectionAttendanceService {
         date,
         items: perDate[i]
           .filter((item) => this.dataScopeService.isStudentInScope(scopeOn(date), item.studentId))
-          .map((item) => sectionAttendanceEntityToDto(item)),
+          .map((item) => forScope(scopeOn(date), sectionAttendanceEntityToDto(item))),
       }))
       .filter((d) => d.items.length > 0);
     this.logger.debug(`getSectionAttendanceRange: sectionId=${sectionId} ${from}..${to} dates=${grouped.length}`);
@@ -666,7 +717,10 @@ export class SectionAttendanceService {
     await this.dataScopeService.checkSectionWrite(existing.schoolId, sectionId, context, 'sectionAttendance.update', scope);
     await assertSectionOpen(this.dynamoDBClient, context, existing.schoolId, sectionId, 'sectionAttendance.update');
 
-    const dayFields = updateDto.status !== undefined || updateDto.notes !== undefined || updateDto.excuseReason !== undefined;
+    assertExcusedOnLateOnly(updateDto.status ?? existing.status, updateDto.excused);
+    const excused = excusedAfter(updateDto.status ?? existing.status, updateDto.excused, existing.excused);
+
+    const dayFields = updateDto.status !== undefined || updateDto.notes !== undefined || updateDto.excuseReason !== undefined || updateDto.excused !== undefined;
     if (dayFields && await this.dayStateOn(context)) {
       const other = (['checkInTime', 'checkOutTime', 'durationMinutes', 'parentNotified', 'parentNotifiedAt'] as const).filter((k) => updateDto[k] !== undefined);
       if (other.length) {
@@ -683,6 +737,7 @@ export class SectionAttendanceService {
           status: updateDto.status ?? existing.status,
           reason: updateDto.excuseReason ?? existing.reason,
           note: updateDto.notes ?? existing.note,
+          excused: updateDto.excused,
           checkInTime: existing.checkInTime,
           expectedVersion: updateDto.expectedVersion ?? 'any',
         }],
@@ -708,7 +763,7 @@ export class SectionAttendanceService {
       names['#status'] = 'status';
 
       // Re-derive Ed-Fi descriptors when status changes
-      const edfi = populateEdFiDescriptors(updateDto.status, updateDto.excuseReason ?? existing.reason);
+      const edfi = populateEdFiDescriptors(updateDto.status, updateDto.excuseReason ?? existing.reason, excused);
       setParts.push('attendanceEventCategory = :aec', 'educationalEnvironment = :ee', 'attendanceEventReason = :aer');
       values[':aec'] = edfi.attendanceEventCategory;
       values[':ee'] = edfi.educationalEnvironment;
@@ -731,11 +786,20 @@ export class SectionAttendanceService {
       values[':reason'] = updateDto.excuseReason;
       // If status wasn't changed but excuseReason was, update category descriptor
       if (updateDto.status === undefined) {
-        const edfi = populateEdFiDescriptors(existing.status, updateDto.excuseReason);
+        const edfi = populateEdFiDescriptors(existing.status, updateDto.excuseReason, excused);
         setParts.push('attendanceEventCategory = :aec', 'attendanceEventReason = :aer');
         values[':aec'] = edfi.attendanceEventCategory;
         values[':aer'] = edfi.attendanceEventReason || null;
       }
+    }
+    // The flag alone moves the reason in or out of the Ed-Fi event reason.
+    if (updateDto.excused !== undefined && updateDto.status === undefined && updateDto.excuseReason === undefined) {
+      setParts.push('attendanceEventReason = :aer');
+      values[':aer'] = populateEdFiDescriptors(existing.status, existing.reason, excused).attendanceEventReason || null;
+    }
+    if (excused && updateDto.excused !== undefined) {
+      setParts.push('excused = :excused');
+      values[':excused'] = true;
     }
     if (updateDto.durationMinutes !== undefined) {
       setParts.push('sectionAttendanceDuration = :duration');
@@ -758,7 +822,7 @@ export class SectionAttendanceService {
     const expectedVersion = updateDto.expectedVersion ?? existing.version;
     values[':expectedVersion'] = expectedVersion;
 
-    const updateExpr = `SET ${setParts.join(', ')}`;
+    const updateExpr = `SET ${setParts.join(', ')}${existing.excused && !excused ? ' REMOVE excused' : ''}`;
     const conditionExpr = '#version = :expectedVersion';
 
     try {
@@ -774,6 +838,7 @@ export class SectionAttendanceService {
           status: updateDto.status ?? existing.status,
           reason: updateDto.excuseReason ?? existing.reason,
           note: updateDto.notes ?? existing.note,
+          excused,
         }),
       );
     } catch (error: any) {
@@ -972,7 +1037,7 @@ export class SectionAttendanceService {
     }
 
     this.logger.debug(`getStudentSectionAttendance: returning ${items.length} records`);
-    return items.map(entity => sectionAttendanceEntityToDto(entity));
+    return items.map(entity => forScope(scope, sectionAttendanceEntityToDto(entity)));
   }
 
   // ============================================================================
@@ -1164,15 +1229,16 @@ export class SectionAttendanceService {
     date: string,
     studentIds: string[],
   ): Promise<void> {
+    const missing = await this.offRoster(client, context, schoolId, sectionId, date, studentIds);
+    if (missing.length) throw notOnRoster(date, missing);
+  }
+
+  /** The given students who were not in the classroom on the date, each once. */
+  private async offRoster(
+    client: any, context: RequestContext, schoolId: string, sectionId: string, date: string, studentIds: string[],
+  ): Promise<string[]> {
     const roster = await rosterOn(this.dynamoDBClient, client, context.tenantId, schoolId, sectionId, date);
-    const missing = [...new Set(studentIds)].filter((id) => !roster.has(id));
-    if (missing.length) {
-      throw new ConflictException({
-        code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
-        message: `${missing.length === 1 ? 'A student was' : `${missing.length} students were`} not in this classroom on ${date}.`,
-        meta: { date, studentIds: missing },
-      });
-    }
+    return [...new Set(studentIds)].filter((id) => !roster.has(id));
   }
 
   /**

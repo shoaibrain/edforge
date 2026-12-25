@@ -21,6 +21,7 @@ staff DELETE /finance/schools/:schoolId/fee-structures/:id
 staff DELETE /finance/schools/:schoolId/fee-structures/:feeStructureId/assignments/:studentId
 staff PATCH /finance/schools/:schoolId/discount-rules/:id
 staff PATCH /finance/schools/:schoolId/fee-structures/:id
+staff POST /finance/schools/:schoolId/billing-messages
 staff POST /finance/schools/:schoolId/collection-notes
 staff POST /finance/schools/:schoolId/billed-twice/decisions
 staff POST /finance/schools/:schoolId/credit-notes
@@ -58,6 +59,7 @@ staff POST /finance/schools/:schoolId/payments/:paymentId/void
 staff POST /finance/schools/:schoolId/payments/:paymentId/clearance
 staff PUT /finance/schools/:schoolId/credit-note-reasons
 staff PUT /finance/schools/:schoolId/payment-gateways/:gateway
+staff PUT /finance/schools/:schoolId/payment-gateways/counter-methods
 staff PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance
 staff POST /finance/schools/:schoolId/student-accounts/opening-balances/import
 staff POST /finance/schools/:schoolId/money-requests
@@ -66,6 +68,8 @@ staff POST /finance/schools/:schoolId/money-requests/:id/decline
 staff POST /finance/schools/:schoolId/money-requests/:id/withdraw
 staff POST /finance/schools/:schoolId/refunds/:id/withdraw
 family POST /finance/schools/:schoolId/payments/initiate
+# initiate-multi: any guardian, for their own children only (FamilyPayerGuard + handler).
+authn POST /finance/schools/:schoolId/payments/initiate-multi
 permission POST /finance/schools/:schoolId/instalment-plans/:planId/agree
 
 # School-wide reads
@@ -74,10 +78,14 @@ staff GET /finance/audit/bulk-export
 staff GET /finance/schools/:schoolId/audit
 staff GET /finance/schools/:schoolId/credit-notes
 staff GET /finance/schools/:schoolId/credit-notes/:id
+staff GET /finance/schools/:schoolId/credit-notes/:id/history
+staff GET /finance/schools/:schoolId/credit-notes/history
 staff GET /finance/schools/:schoolId/dashboard/summary
 staff GET /finance/schools/:schoolId/families/:familyId/open-invoices
 staff GET /finance/schools/:schoolId/families/:familyId/summary
 staff GET /finance/schools/:schoolId/invoices/bulk-preview
+staff GET /finance/schools/:schoolId/billing-messages
+staff GET /finance/schools/:schoolId/billing-messages/:kind/:id/:messageId
 staff GET /finance/schools/:schoolId/invoices/draft-duplicates
 staff GET /finance/schools/:schoolId/collection-notes
 staff GET /finance/schools/:schoolId/fee-reminders/:noteId
@@ -102,6 +110,7 @@ staff GET /finance/schools/:schoolId/fee-structures/usage
 staff GET /finance/students/:studentId/agreements/summary
 
 # School configuration (no family's money)
+staff GET /finance/schools/:schoolId/payment-gateways/counter-methods
 staff GET /finance/schools/:schoolId/credit-note-reasons
 permission GET /finance/schools/:schoolId/agreements
 permission GET /finance/schools/:schoolId/agreements/:agreementId
@@ -132,6 +141,7 @@ family GET /finance/schools/:schoolId/student-accounts/:accountId/statement/pdf
 permission GET /finance/schools/:schoolId/instalment-plans/waiting
 
 # Other
+authn GET /finance/flags/my
 authn GET /finance/jobs/:jobId
 authn GET /finance/payments/verify/:sessionId
 internal POST /internal/webhooks/enrollment-completed

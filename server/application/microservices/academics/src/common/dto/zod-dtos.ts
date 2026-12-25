@@ -62,6 +62,7 @@ import {
   updateSectionSchema,
   sectionFilterSchema,
   enrollStudentInSectionSchema,
+  correctSectionBeginDateSchema,
 
   // CourseOffering schemas
   createCourseOfferingSchema,
@@ -110,6 +111,7 @@ import {
   whatsappQueueQuerySchema,
   markWhatsappSchema,
   conversationListQuerySchema,
+  conversationRecipientsQuerySchema,
   startConversationSchema,
   sendConversationMessageSchema,
   markConversationReadSchema,
@@ -118,6 +120,8 @@ import {
   createConversationAttachmentSchema,
   conversationAttachmentQuerySchema,
   conversationMessagesQuerySchema,
+  muteConversationSchema,
+  leaveConversationSchema,
   updateMessagePrefsSchema,
   pushSubscribeSchema,
   pushUnsubscribeSchema,
@@ -381,6 +385,7 @@ export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema)
 export class SystemInboxQueryDtoZ extends createZodDto(systemInboxQuerySchema) {}
 export class MarkSystemMessageReadDtoZ extends createZodDto(markSystemMessageReadSchema) {}
 export class ConversationListQueryDtoZ extends createZodDto(conversationListQuerySchema) {}
+export class ConversationRecipientsQueryDtoZ extends createZodDto(conversationRecipientsQuerySchema) {}
 export class StartConversationDtoZ extends createZodDto(startConversationSchema) {}
 export class SendConversationMessageDtoZ extends createZodDto(sendConversationMessageSchema) {}
 export class CreateConversationAttachmentDtoZ extends createZodDto(createConversationAttachmentSchema) {}
@@ -389,6 +394,8 @@ export class MarkConversationReadDtoZ extends createZodDto(markConversationReadS
 export class AssignConversationDtoZ extends createZodDto(assignConversationSchema) {}
 export class CloseConversationDtoZ extends createZodDto(closeConversationSchema) {}
 export class ConversationMessagesQueryDtoZ extends createZodDto(conversationMessagesQuerySchema) {}
+export class MuteConversationDtoZ extends createZodDto(muteConversationSchema) {}
+export class LeaveConversationDtoZ extends createZodDto(leaveConversationSchema) {}
 export class WhatsappQueueQueryDtoZ extends createZodDto(whatsappQueueQuerySchema) {}
 export class MarkWhatsappDtoZ extends createZodDto(markWhatsappSchema) {}
 export class MessagePrefsQueryDtoZ extends createZodDto(messagePrefsQuerySchema) {}
@@ -496,6 +503,7 @@ export class CreateSectionDtoZ extends createZodDto(createSectionSchema) {}
 export class UpdateSectionDtoZ extends createZodDto(updateSectionSchema) {}
 export class SectionFilterDtoZ extends createZodDto(sectionFilterSchema) {}
 export class EnrollStudentInSectionDtoZ extends createZodDto(enrollStudentInSectionSchema) {}
+export class CorrectSectionBeginDateDtoZ extends createZodDto(correctSectionBeginDateSchema) {}
 export class SectionEligibleStudentsQueryDtoZ extends createZodDto(sharedTypes.sectionEligibleStudentsQuerySchema) {}
 export class SectionRosterPdfQueryDtoZ extends createZodDto(sharedTypes.sectionRosterPdfQuerySchema) {}
 export class SectionGradeMismatchQueryDtoZ extends createZodDto(sharedTypes.sectionGradeMismatchQuerySchema) {}
@@ -607,6 +615,8 @@ export class UpdateNoticeDtoZ extends createZodDto(sharedTypes.updateNoticeSchem
 
 // #1948 — tags and saved groups
 export class CreatePeopleTagDtoZ extends createZodDto(sharedTypes.createPeopleTagSchema) {}
+export class WatchListAddDtoZ extends createZodDto(sharedTypes.watchListAddSchema) {}
+export class WatchListSettingsDtoZ extends createZodDto(sharedTypes.watchListSettingsSchema) {}
 export class UpdatePeopleTagDtoZ extends createZodDto(sharedTypes.updatePeopleTagSchema) {}
 export class UpdatePeopleTagMembersDtoZ extends createZodDto(sharedTypes.updatePeopleTagMembersSchema) {}
 export class CreatePeopleGroupDtoZ extends createZodDto(sharedTypes.createPeopleGroupSchema) {}

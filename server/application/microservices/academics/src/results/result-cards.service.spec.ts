@@ -23,7 +23,8 @@ const mockDynamo = {
   getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
   getItem: jest.fn(),
   putItem: jest.fn(),
-  queryGSI: jest.fn(),
+  queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+  batchGetItems: jest.fn().mockResolvedValue([]),
 };
 
 const mockEvents = {
@@ -242,6 +243,100 @@ describe('ResultCardsService', () => {
       });
       const out = await service.listResultCards({ examId: 'exam-1' } as any, ctx);
       expect(out.items.map((c) => c.cardId)).toEqual(['a']);
+    });
+  });
+
+  // ============================================
+  // LIST one student's cards (a principal's path)
+  // ============================================
+
+  describe('listResultCards by student', () => {
+    type Row = Record<string, unknown>;
+
+    /** One index partition as DynamoDB reads it: `Limit` rows are examined first, then the filter drops. */
+    function serve(cards: ResultCard[], enrollments: Array<{ studentId: string; enrollmentId: string; schoolId: string }>) {
+      mockDynamo.queryGSI.mockImplementation(
+        async (
+          _client: unknown, index: string, pk: string, _sk: string, _op: string,
+          filter?: string, values: Row = {}, names: Record<string, string> = {}, limit = 1000, _forward = true, startKey?: { at: number },
+        ) => {
+          const partition: Row[] = index === 'GSI2' && !pk.startsWith('enrollment#')
+            ? enrollments.filter((e) => e.studentId === pk).map((e) => ({ ...e, tenantId: 'tenant-1' }))
+            : (cards as unknown as Row[]).filter((c) => c[`${index.toLowerCase()}pk`] === pk);
+          const from = startKey?.at ?? 0;
+          const read = partition.slice(from, from + limit);
+          const terms = (filter ?? '').replace(/[()]/g, '').split(' AND ').filter(Boolean).map((t) => t.split(' = '));
+          const items = read.filter((row) => terms.every(([name, value]) => row[names[name!] ?? name!] === values[value!]));
+          const at = from + read.length;
+          const more = at < partition.length;
+          return { items, hasMore: more, lastEvaluatedKey: more ? Buffer.from(JSON.stringify({ at })).toString('base64') : undefined };
+        },
+      );
+    }
+
+    function card(n: number, studentId: string, overrides: Partial<ResultCard> = {}): ResultCard {
+      const enrollmentId = overrides.enrollmentId ?? `enroll-${studentId}`;
+      const examId = overrides.examId ?? 'exam-1';
+      return buildCard({
+        cardId: `card-${n}`,
+        entityKey: `RESULT_CARD#${enrollmentId}#card-${n}`,
+        studentId,
+        enrollmentId,
+        examId,
+        gsi1sk: `result-card#ay-1#term-1#${examId}#${enrollmentId}`,
+        gsi2pk: `enrollment#${enrollmentId}`,
+        gsi3pk: `exam#${examId}`,
+        ...overrides,
+      });
+    }
+
+    const others = Array.from({ length: 120 }, (_, i) => card(i, `student-${i}`));
+    const enrolled = [{ studentId: 'student-late', enrollmentId: 'enroll-student-late', schoolId: 'school-1' }];
+    const principal = { ...ctx, role: 'Principal' } as RequestContext;
+
+    it('returns the card of a student who sorts past the first page of the school', async () => {
+      serve([...others, card(500, 'student-late')], enrolled);
+      const out = await service.listResultCards({ schoolId: 'school-1', studentId: 'student-late' } as any, principal);
+      expect(out.items.map((c) => c.cardId)).toEqual(['card-500']);
+      expect(out.hasMore).toBe(false);
+    });
+
+    it('keeps to the named school, the live cards and the other filters', async () => {
+      serve(
+        [
+          card(1, 'student-late'),
+          card(2, 'student-late', { examId: 'exam-2', status: 'published' }),
+          card(3, 'student-late', { examId: 'exam-3', isActive: false }),
+          card(4, 'student-late', { examId: 'exam-4', schoolId: 'school-2', gsi1pk: 'tenant#tenant-1#school#school-2' }),
+          card(5, 'student-late', { examId: 'exam-5', tenantId: 'tenant-2' }),
+          card(6, 'student-1'),
+        ],
+        enrolled,
+      );
+      const all = await service.listResultCards({ schoolId: 'school-1', studentId: 'student-late' } as any, principal);
+      expect(all.items.map((c) => c.cardId)).toEqual(['card-1', 'card-2']);
+      const published = await service.listResultCards({ schoolId: 'school-1', studentId: 'student-late', status: 'published' } as any, principal);
+      expect(published.items.map((c) => c.cardId)).toEqual(['card-2']);
+      const oneExam = await service.listResultCards({ schoolId: 'school-1', studentId: 'student-late', examId: 'exam-2' } as any, principal);
+      expect(oneExam.items.map((c) => c.cardId)).toEqual(['card-2']);
+    });
+
+    it('answers nothing for a student with no enrollment at the school', async () => {
+      serve([card(1, 'student-late')], [{ studentId: 'student-late', enrollmentId: 'enroll-student-late', schoolId: 'school-2' }]);
+      const out = await service.listResultCards({ schoolId: 'school-1', studentId: 'student-late' } as any, principal);
+      expect(out.items).toEqual([]);
+    });
+
+    it('pages the student\'s cards by limit and cursor', async () => {
+      serve([1, 2, 3].map((n) => card(n, 'student-late', { examId: `exam-${n}` })), enrolled);
+      const filter = { schoolId: 'school-1', studentId: 'student-late' } as any;
+      const first = await service.listResultCards(filter, principal, 2);
+      expect(first.items.map((c) => c.cardId)).toEqual(['card-1', 'card-2']);
+      expect(first.hasMore).toBe(true);
+      const second = await service.listResultCards(filter, principal, 2, first.lastEvaluatedKey);
+      expect(second.items.map((c) => c.cardId)).toEqual(['card-3']);
+      expect(second.hasMore).toBe(false);
+      expect(second.lastEvaluatedKey).toBeUndefined();
     });
   });
 

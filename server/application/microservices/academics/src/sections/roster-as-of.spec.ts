@@ -24,6 +24,11 @@ describe('associationCoversDate (#1664)', () => {
     expect(associationCoversDate({ ...base, isActive: false }, '2026-05-01')).toBe(false);
   });
 
+  it('one the student left the school before joining covers no date, not even the day it was written', () => {
+    const never = { ...base, isActive: false, endDate: '2026-04-14', endedBeforeBegin: true };
+    for (const date of ['2026-04-13', '2026-04-14', '2026-04-15']) expect(associationCoversDate(never, date)).toBe(false);
+  });
+
   it('a string isActive is live', () => {
     expect(associationCoversDate({ ...base, isActive: 'true' }, '2026-05-01')).toBe(true);
   });

@@ -1,6 +1,6 @@
 import { expectedDatesFor, type AttendanceFollowUpItem, type AttendanceFollowUpsResponse, type MembershipSpan } from '@aibrains/shared-types';
 
-export const FOLLOW_UP_ROLES: ReadonlySet<string> = new Set(['Counselor', 'Principal']);
+export const FOLLOW_UP_ROLES: ReadonlySet<string> = new Set(['TenantAdmin', 'Counselor', 'Principal']);
 export const FOLLOW_UP_DAYS_DEFAULT = 5;
 export const FOLLOW_UP_DAYS_MAX = 10;
 

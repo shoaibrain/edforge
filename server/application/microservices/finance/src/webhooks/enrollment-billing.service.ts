@@ -11,6 +11,7 @@ import {
   InvoicesService,
   findBilledAnnualFees,
   findBilledOneTimeFees,
+  yearBoundMatch,
 } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { ProRateService, type ProRateDiscount } from '../common/services/pro-rate.service';
@@ -166,11 +167,12 @@ export class EnrollmentBillingService {
       : undefined;
     const oneTimeIds = fees.filter((f: any) => f.frequency === 'one_time').map((f: any) => f.feeStructureId);
     const annualIds = fees.filter((f: any) => f.frequency === 'annual').map((f: any) => f.feeStructureId);
+    const bound = yearBoundMatch(fees, (await this.identityClient.getAcademicYears(params.schoolId, { ...context, schoolId: params.schoolId })) ?? []);
     const alreadyOneTime = oneTimeIds.length > 0
-      ? findBilledOneTimeFees(existingInvoices.items as any, oneTimeIds, academicYear, families, params.academicYearId)
+      ? findBilledOneTimeFees(existingInvoices.items as any, oneTimeIds, academicYear, families, params.academicYearId, bound)
       : new Map();
     const alreadyAnnual = annualIds.length > 0
-      ? findBilledAnnualFees(existingInvoices.items as any, annualIds, academicYear, families, params.academicYearId)
+      ? findBilledAnnualFees(existingInvoices.items as any, annualIds, academicYear, families, params.academicYearId, bound)
       : new Map();
     const filteredFees = fees.filter(
       (f: any) => !alreadyOneTime.has(f.feeStructureId) && !alreadyAnnual.has(f.feeStructureId),
@@ -341,6 +343,7 @@ export class EnrollmentBillingService {
         feeStructureIds: fees.map(f => f.feeStructureId),
         studentId: account.studentId,
         academicYear,
+        academicYearId: params.academicYearId,
         billingPeriod: ENROLLMENT_BILLING_PERIOD,
         dueDate,
         notes: `Auto-generated on enrollment (${params.enrollmentDate})`,

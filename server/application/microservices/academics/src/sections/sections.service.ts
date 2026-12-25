@@ -26,7 +26,13 @@ import {
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { ENDED_EMPLOYMENT, IdentityClientService, type StaffResponse } from '../common/services/identity-client.service';
+import {
+  ENDED_EMPLOYMENT,
+  IdentityClientService,
+  type ClassPeriodResponse,
+  type LocationResponse,
+  type StaffResponse,
+} from '../common/services/identity-client.service';
 import {
   Course,
   CourseSection,
@@ -144,13 +150,18 @@ export class SectionsService {
 
     // Class period (optional)
     const periodPromiseIdx = dto.classPeriodId ? conditionalPromises.push(
-      this.identityClient.getClassPeriod(dto.schoolId, dto.classPeriodId, identityCtx).catch(() => null),
+      this.requireClassPeriod(dto.schoolId, dto.classPeriodId, identityCtx),
     ) - 1 : -1;
 
     // Location (optional)
     const locationPromiseIdx = dto.locationId ? conditionalPromises.push(
-      this.identityClient.getLocation(dto.schoolId, dto.locationId, identityCtx).catch(() => null),
+      this.requireLocation(dto.schoolId, dto.locationId, identityCtx),
     ) - 1 : -1;
+
+    // Meeting periods other than the top-level one (#2573)
+    conditionalPromises.push(
+      this.requireMeetingPeriods(dto.schoolId, dto.meetings, [dto.classPeriodId], identityCtx),
+    );
 
     // Co-teachers (optional)
     const coTeacherStartIdx = conditionalPromises.length;
@@ -167,24 +178,11 @@ export class SectionsService {
       : [];
 
     // Extract results
-    let periodName: string | undefined;
-    let resolvedPeriod: any = null;
-    if (periodPromiseIdx >= 0) {
-      resolvedPeriod = conditionalResults[periodPromiseIdx];
-      periodName = resolvedPeriod?.classPeriodName;
-      if (!resolvedPeriod) {
-        this.logger.warn(`Could not resolve class period ${dto.classPeriodId}, storing without name`);
-      }
-    }
-
-    let locationRoomNumber: string | undefined;
-    if (locationPromiseIdx >= 0) {
-      const location = conditionalResults[locationPromiseIdx];
-      locationRoomNumber = location?.roomNumber;
-      if (!location) {
-        this.logger.warn(`Could not resolve location ${dto.locationId}, storing without room number`);
-      }
-    }
+    const resolvedPeriod = periodPromiseIdx >= 0 ? conditionalResults[periodPromiseIdx] as ClassPeriodResponse : null;
+    const periodName: string | undefined = resolvedPeriod?.classPeriodName;
+    const locationRoomNumber: string | undefined = locationPromiseIdx >= 0
+      ? (conditionalResults[locationPromiseIdx] as LocationResponse).roomNumber
+      : undefined;
 
     if (dto.coTeacherIds && dto.coTeacherIds.length > 0) {
       for (let i = 0; i < dto.coTeacherIds.length; i++) {
@@ -310,6 +308,42 @@ export class SectionsService {
     ).catch(err => this.logger.error('Failed to publish SectionCreated event', err));
 
     return sectionEntityToDto(section);
+  }
+
+  /** #2573 — identity answers 404 with null; any other lookup failure passes through. */
+  private async requireClassPeriod(
+    schoolId: string,
+    classPeriodId: string,
+    context: Parameters<IdentityClientService['getClassPeriod']>[2],
+  ): Promise<ClassPeriodResponse> {
+    const period = await this.identityClient.getClassPeriod(schoolId, classPeriodId, context);
+    if (!period) {
+      throw new NotFoundException({ code: 'CLASS_PERIOD_NOT_FOUND', message: `Class period ${classPeriodId} not found` });
+    }
+    return period;
+  }
+
+  /** #2573 — every period a meeting names, except those in `checked`, must exist; each is read once. */
+  private async requireMeetingPeriods(
+    schoolId: string,
+    meetings: ReadonlyArray<{ classPeriodId: string }> | undefined,
+    checked: ReadonlyArray<string | undefined>,
+    context: Parameters<IdentityClientService['getClassPeriod']>[2],
+  ): Promise<void> {
+    const ids = new Set((meetings ?? []).map((m) => m.classPeriodId).filter((id) => id && !checked.includes(id)));
+    await Promise.all([...ids].map((id) => this.requireClassPeriod(schoolId, id, context)));
+  }
+
+  private async requireLocation(
+    schoolId: string,
+    locationId: string,
+    context: Parameters<IdentityClientService['getLocation']>[2],
+  ): Promise<LocationResponse> {
+    const location = await this.identityClient.getLocation(schoolId, locationId, context);
+    if (!location) {
+      throw new NotFoundException({ code: 'LOCATION_NOT_FOUND', message: `Location ${locationId} not found` });
+    }
+    return location;
   }
 
   /**
@@ -763,33 +797,27 @@ export class SectionsService {
     // Resolve period name when period changes
     let newPeriodName: string | undefined;
     if (dto.classPeriodId && dto.classPeriodId !== existing.classPeriodId) {
-      try {
-        const period = await this.identityClient.getClassPeriod(
-          schoolId, dto.classPeriodId,
-          { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
-        );
-        if (period) {
-          newPeriodName = period.classPeriodName;
-        }
-      } catch {
-        this.logger.warn(`Could not resolve class period ${dto.classPeriodId}`);
-      }
+      const period = await this.requireClassPeriod(
+        schoolId, dto.classPeriodId,
+        { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
+      );
+      newPeriodName = period.classPeriodName;
     }
+    // #2573 — and every period a meeting newly names.
+    await this.requireMeetingPeriods(
+      schoolId, dto.meetings,
+      [dto.classPeriodId, existing.classPeriodId, ...(existing.meetings ?? []).map((m) => m.classPeriodId)],
+      { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
+    );
 
     // Resolve location room number when location changes
     let newLocationRoomNumber: string | undefined;
     if (dto.locationId && dto.locationId !== existing.locationId) {
-      try {
-        const location = await this.identityClient.getLocation(
-          schoolId, dto.locationId,
-          { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
-        );
-        if (location) {
-          newLocationRoomNumber = location.roomNumber;
-        }
-      } catch {
-        this.logger.warn(`Could not resolve location ${dto.locationId}`);
-      }
+      const location = await this.requireLocation(
+        schoolId, dto.locationId,
+        { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
+      );
+      newLocationRoomNumber = location.roomNumber;
     }
 
     const numberChanged = !!dto.sectionNumber && dto.sectionNumber !== existing.sectionNumber;
@@ -1049,7 +1077,7 @@ export class SectionsService {
 
 /** #1720 — the classroom changed since the editor read it. */
 /** Only a person still employed can be newly given a classroom; one already on it is left as the school set it. */
-function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
+export function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
   if (!ENDED_EMPLOYMENT.has(staff.employmentStatus)) return;
   throw new ConflictException({
     code: 'STAFF_EMPLOYMENT_ENDED',

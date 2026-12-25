@@ -76,6 +76,10 @@ export type EntityType =
   | 'STUDENT_DOCUMENT'
   | 'RECORD_DOCUMENT'
   | 'STUDENT_LEAVE'
+  | 'STUDENT_COLLECTOR'
+  | 'STUDENT_NEVER_HAND_TO'
+  | 'STUDENT_COLLECTOR_PHOTO_UPLOAD'
+  | 'STUDENT_COLLECTOR_FRIENDS'
   // #1778 — one day of a student's pending or approved leave, claimed so two requests cannot overlap
   | 'STUDENT_LEAVE_DAY'
   | 'TRANSFER_CERTIFICATE_NUMBER'
@@ -111,6 +115,8 @@ export type EntityType =
   | 'STREAM_COMMENT'
   // #2369 — a notice's reminder to non-readers, one per school day
   | 'NOTICE_REMIND'
+  // #2421 — when one person was last reminded about a notice or a form
+  | 'REMINDED_PARTY'
   // #1779 — a lesson planned for a classroom, marked covered when taught
   | 'LESSON'
   // #2392 — a class period offered for one day's cover, and the substitute's dated staff-section link
@@ -759,6 +765,11 @@ export const EntityKeyBuilder = {
   noticeRemind: (schoolId: string, noticeId: string, date: string): string => {
     warnIfMissing('noticeRemind', { schoolId, noticeId, date });
     return `NOTICE_REMIND#${schoolId}#${noticeId}#${date}`;
+  },
+  // #2421 — when one person was last reminded about a notice or a form
+  remindedParty: (kind: 'notice' | 'form', schoolId: string, refId: string, party: string): string => {
+    warnIfMissing('remindedParty', { kind, schoolId, refId, party });
+    return `REMINDED#${kind}#${schoolId}#${refId}#${party}`;
   },
   lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
     warnIfMissing('lesson', { schoolId, sectionId, lessonId });

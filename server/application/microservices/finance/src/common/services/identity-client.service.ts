@@ -111,6 +111,7 @@ interface LinkedStudentsCacheEntry {
 export interface AcademicYearRow {
   yearId: string;
   name: string;
+  shortName?: string;
   startDate?: string;
   endDate?: string;
 }
@@ -229,6 +230,8 @@ export class IdentityClientService {
    * (60s TTL, 100-entry LRU). Sprint C.1.4 — see `getCurrentTemplate`.
    */
   private readonly templateCache = new Map<string, TemplateCacheEntry>();
+  /** #2673 — last names read with a directory, kept beside it. */
+  private readonly directoryLastNames = new WeakMap<Map<string, StudentDirectoryEntry>, Map<string, string>>();
   private readonly studentDirectoryCache = new Map<
     string,
     { directory: Map<string, StudentDirectoryEntry>; cachedAt: number }
@@ -1186,6 +1189,8 @@ export class IdentityClientService {
     }
 
     const directory = new Map<string, StudentDirectoryEntry>();
+    const lastNames = new Map<string, string>();
+    this.directoryLastNames.set(directory, lastNames);
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
       let cursor: string | undefined;
@@ -1219,6 +1224,7 @@ export class IdentityClientService {
             [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() ||
             undefined;
           const firstLastName = [s.firstName, s.lastName].filter(Boolean).join(' ').trim() || undefined;
+          if (s.lastName?.trim()) lastNames.set(s.studentId, s.lastName.trim());
           directory.set(s.studentId, {
             fullName,
             ...(firstLastName && firstLastName !== fullName ? { firstLastName } : {}),
@@ -1245,6 +1251,12 @@ export class IdentityClientService {
     return directory;
   }
 
+  /** #2673 — each student's last name, from the same roster read; empty when it cannot be read. */
+  async getStudentLastNames(schoolId: string, context: RequestContext): Promise<ReadonlyMap<string, string>> {
+    const directory = await this.getStudentDirectoryBySchool(schoolId, context);
+    return this.directoryLastNames.get(directory) ?? new Map();
+  }
+
   /**
    * Whether academics gives this caller the whole school's students: a
    * TenantAdmin, or a primary role academics scopes to the school
@@ -1263,6 +1275,61 @@ export class IdentityClientService {
       );
       return false;
     }
+  }
+
+  /**
+   * #2365 — each student's class section letter in one academic year
+   * (academics `include=classSection`, flag `acadStudentClassSection` there),
+   * for the whole school. Null when it cannot be read in full or the caller's
+   * academics scope is not school-wide: a partial roster would place students
+   * under "no section" without saying so.
+   */
+  async getStudentClassSections(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<Map<string, string> | null> {
+    if (!(await this.hasSchoolWideStudentScope(schoolId, context))) return null;
+    const sections = new Map<string, string>();
+    try {
+      const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+      let cursor: string | undefined;
+      for (let page = 0; ; page++) {
+        if (page >= STUDENT_ROSTER_MAX_PAGES) {
+          throw new Error(`roster still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
+        }
+        const response = await this.httpClient.get<{
+          items: Array<{ studentId: string; classSection?: string }>;
+          hasMore?: boolean;
+          lastEvaluatedKey?: string;
+          partial?: boolean;
+        }>(
+          `${academicsUrl}/academics/students`,
+          {
+            params: {
+              schoolId, limit: DIRECTORY_PAGE_LIMIT, include: 'classSection', academicYearId,
+              ...(cursor && { cursor }),
+            },
+          },
+          { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+        );
+        if (response.data?.partial) throw new Error('academics returned a partial roster');
+        for (const s of response.data?.items ?? []) {
+          const label = s.classSection?.trim();
+          if (s.studentId && label) sections.set(s.studentId, label);
+        }
+        if (!response.data?.hasMore) break;
+        cursor = response.data.lastEvaluatedKey;
+        if (!cursor) throw new Error('academics reported more students but returned no cursor');
+      }
+    } catch (error) {
+      this.logger.warn(
+        `getStudentClassSections: failed schoolId=${schoolId}; the by-section breakdown is left out. ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+    return sections;
   }
 
   async getStudentGradesBySchool(

@@ -89,3 +89,24 @@ describe('school-day rows', () => {
     expect(writers).toEqual(['common/entities/school-attendance.entity.ts', 'common/services/school-attendance-derivation.service.ts']);
   });
 });
+
+describe('GET attendance/alerts needs both dates', () => {
+  const service = { getAttendanceAlerts: jest.fn<any>() };
+  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any);
+
+  it.each([[undefined, '2026-12-01'], ['2026-12-01', undefined], [undefined, undefined]])('startDate=%s endDate=%s answers 400', async (from, to) => {
+    await expect(controller.getAttendanceAlerts('sch', 'y', '', from as any, to as any, '', '', tenant, req))
+      .rejects.toMatchObject({ status: 400 });
+    expect(service.getAttendanceAlerts).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET attendance passes the student filter on', () => {
+  const service = { listAttendance: jest.fn<any>().mockResolvedValue({ items: [], hasMore: false }) };
+  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any);
+
+  it.each([['st-1', 'st-1'], ['', undefined], [undefined, undefined]])('studentId=%s', async (sent, passed) => {
+    await (controller as any).getAttendanceByDate('sch', '2026-12-01', '', tenant, req, undefined, undefined, undefined, undefined, undefined, undefined, sent);
+    expect(service.listAttendance).toHaveBeenLastCalledWith(expect.objectContaining({ schoolId: 'sch', studentId: passed }), expect.anything());
+  });
+});

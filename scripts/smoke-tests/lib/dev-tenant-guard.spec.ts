@@ -19,6 +19,14 @@ describe('requireDevTenant', () => {
     expect(exit).not.toHaveBeenCalled();
   });
 
+  it('accepts a token held as the header value, and sends it once', async () => {
+    const fetchImpl = fetchOf(200, { name: 'Dev School', tenantTag: 'internal-dev' });
+    await requireDevTenant('https://x', `Bearer ${token}`, 'Dev School', fetchImpl);
+    expect(exit).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledWith('https://x/tenants/tenant-1',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${token}` }) }));
+  });
+
   it.each([
     ['a production tenant', 'Dev School', { name: 'Dev School', tenantTag: 'production' }, 200],
     ['an unconfirmed name', 'Other', { name: 'Dev School', tenantTag: 'internal-dev' }, 200],

@@ -17,6 +17,13 @@ export const gradeLevelBreakdownSchema = z.object({
 
 export type GradeLevelBreakdown = z.infer<typeof gradeLevelBreakdownSchema>;
 
+/** #2365 — one class section of one grade; `section: null` holds what has no section that year. */
+export const sectionBreakdownSchema = gradeLevelBreakdownSchema.extend({
+  section: z.string().nullable(),
+});
+
+export type SectionBreakdown = z.infer<typeof sectionBreakdownSchema>;
+
 export const feeTypeBreakdownSchema = z.object({
   feeType: z.string(),
   invoiceCount: z.number().int(),
@@ -116,6 +123,8 @@ export const dashboardCashTodaySchema = z.object({
   paymentCount: z.number().int(),
   byMethod: z.record(z.number()),
   lastPaymentAt: z.string().nullable(),
+  // The day's first payment; with flag `finPageReads` on.
+  firstPaymentAt: z.string().nullable().optional(),
 });
 
 export type DashboardCashToday = z.infer<typeof dashboardCashTodaySchema>;
@@ -199,6 +208,24 @@ export const dashboardSummarySchema = z.object({
   paymentsByGateway: z.record(z.number()),
   paymentsByGatewayAmount: z.record(z.number()).optional(),
   byGradeLevel: z.array(gradeLevelBreakdownSchema),
+  // #2365: `byGradeLevel` split by class section, same invoices, exact to the
+  // cent; absent with flag `finOwedBySection` off or the sections unreadable.
+  bySection: z.array(sectionBreakdownSchema).optional(),
+  bySectionYear: z.object({ academicYearId: z.string(), academicYear: z.string() }).optional(),
+  // Who is past due in each section of `bySection`, most owed first.
+  lateBySection: z.array(z.object({
+    gradeLevel: z.string(),
+    section: z.string().nullable(),
+    students: z.array(z.object({ studentId: z.string(), studentName: z.string(), amountDue: z.number() })),
+  })).optional(),
+  // The fee type `bySection` and `lateBySection` were narrowed to; absent when they cover every fee.
+  bySectionFeeType: z.string().optional(),
+  // The term the figures cover, when `termId` asked for one (#2674).
+  term: z.object({ termId: z.string(), name: z.string(), startDate: z.string(), endDate: z.string() }).optional(),
+  // Billed and not yet due, per fee; with flag `finPageReads` on.
+  notDueByFee: z.array(z.object({ feeType: z.string(), name: z.string().optional(), amount: z.number(), firstDueDate: z.string() })).optional(),
+  // Months of `months` with unpaid bills: how many, and days the oldest is past due.
+  stillOutByMonth: z.array(z.object({ month: z.string(), bills: z.number().int(), daysLate: z.number().int() })).optional(),
   byFeeType: z.array(feeTypeBreakdownSchema),
   agingReport: z.array(agingBucketSchema),
   agingDueNext7Days: dueSoonBucketSchema.optional(),

@@ -33,8 +33,12 @@ export interface RefundData {
   status: 'pending' | 'completed' | 'failed';
   refundedAt: string | null;
   createdAt: string;
+  /** #655 — the refund request this refund was made for; absent on a direct refund. */
+  refundRequestId?: string;
   /** #2363 — the bills a refund named and what each got back; absent when it named none. */
   legs?: Array<{ invoiceId: string; amount: number }>;
+  /** #2672 — how a direct refund went back; a request keeps its own. */
+  returnMethod?: 'cash' | 'bank_transfer' | 'original_method';
 }
 
 /**

@@ -10,8 +10,10 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  Optional,
+  ConflictException,
 } from '@nestjs/common';
-import { v4 as uuid } from 'uuid';
+import { v5 as uuidv5 } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
@@ -30,6 +32,8 @@ import {
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
+import { VisitingStaffLeave } from './visiting-staff-leave';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateLeaveRequestDto,
@@ -42,6 +46,10 @@ import type {
 } from '@aibrains/shared-types';
 
 const SCHOOL_LEAVE_MAX_PAGES = 10;
+const LEAVE_WAITING_DAYS = 90;
+const LEAVE_ID_NAMESPACE = '8b0f3c52-6a1d-4d0e-9a7b-2f5c1e4d9a10';
+/** Most times the same days can be asked again after being turned down or cancelled. */
+const SAME_LEAVE_MAX = 25;
 
 /** Works at `schoolId` now: primary school, or an assignment without an end date. */
 function worksAt(staff: Pick<Staff, 'primarySchoolId' | 'schoolAssignments'>, schoolId: string): boolean {
@@ -55,6 +63,7 @@ export class LeaveService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: IdentityEventsService,
+    @Optional() private readonly visiting?: VisitingStaffLeave,
   ) {}
 
   // ============================================
@@ -72,7 +81,6 @@ export class LeaveService {
     }
 
     const now = new Date().toISOString();
-    const leaveId = uuid();
 
     // Verify staff exists
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -85,6 +93,9 @@ export class LeaveService {
     if (!staff) {
       throw new NotFoundException('Staff member not found');
     }
+
+    const { leaveId, existing } = await this.sameLeave(client, staffId, createDto, context);
+    if (existing) return this.answerRepeat(existing, createDto);
 
     const substitute = createDto.substituteStaffId
       ? await this.resolveSubstitute(client, createDto.substituteStaffId, staffId, staff.primarySchoolId, context)
@@ -128,7 +139,14 @@ export class LeaveService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, leave);
+    try {
+      await this.dynamoDBClient.putItem(client, leave, 'attribute_not_exists(entityKey)');
+    } catch (err) {
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      const first = await this.dynamoDBClient.getItem<Leave>(client, context.tenantId, LeaveKeyBuilder.leave(staffId, leaveId));
+      if (!first) throw err;
+      return this.answerRepeat(first, createDto);
+    }
 
     this.logger.log(`Leave request created: ${leaveId} for staff ${staffId}`);
 
@@ -206,8 +224,8 @@ export class LeaveService {
   // ============================================
 
   /**
-   * Every leave row whose staff member's primary school is `schoolId` and
-   * whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
+   * Every leave row filed under `schoolId` (the staff member's primary school),
+   * plus approved leave of staff who also work there, whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
    * (SCHOOL#id, LEAVE#startDate) holds them, so a month is one or two pages,
    * not a call per person. The partition is read newest start first from
    * `to`, so when the page cap hits (`truncated`) it is the oldest rows that
@@ -247,8 +265,28 @@ export class LeaveService {
       pages += 1;
     } while (cursor && pages < SCHOOL_LEAVE_MAX_PAGES);
 
-    items.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
-    return { items: items.map((l) => this.toLeaveResponse(l)), truncated: !!cursor };
+    const away = !range.status || range.status === 'approved'
+      ? await this.visiting?.approvedElsewhere(client, context.tenantId, schoolId, range)
+      : undefined;
+    const rows = [
+      ...items.map((l) => this.toLeaveResponse(l)),
+      ...(away ?? []).map((l) => this.toAwayResponse(l)),
+    ];
+
+    rows.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
+    return { items: rows, truncated: !!cursor };
+  }
+
+  /**
+   * Pending requests from the school's today to 90 days on. Undefined when the
+   * read stopped at the page cap, so a part count is never given.
+   */
+  async schoolLeaveWaiting(schoolId: string, context: RequestContext, now: Date = new Date()): Promise<number | undefined> {
+    const timeZone = await tenantTimeZone(this.dynamoDBClient, context);
+    const from = new Intl.DateTimeFormat('en-CA', { timeZone }).format(now);
+    const to = new Date(Date.parse(from) + LEAVE_WAITING_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const { items, truncated } = await this.listSchoolLeave(schoolId, { from, to, status: 'pending' }, context);
+    return truncated ? undefined : items.length;
   }
 
   /**
@@ -367,33 +405,40 @@ export class LeaveService {
     }
 
     if (leave.status !== 'pending') {
-      throw new BadRequestException('Only pending leave requests can be approved');
+      return this.repeatedApproval(leave, approveDto);
     }
 
     const substitute = approveDto.substituteStaffId
       ? await this.resolveSubstitute(client, approveDto.substituteStaffId, staffId, leave.schoolId, context)
       : undefined;
 
+    // A TenantAdmin may approve their own leave; the record says nobody else did.
+    const own = context.globalRole === 'TenantAdmin'
+      && (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId)))?.userId === context.userId;
+
     const now = new Date().toISOString();
 
-    const updatedLeave = await this.dynamoDBClient.updateItem<Leave>(
+    const answered = await this.answerPending(
       client,
-      context.tenantId,
+      context,
       LeaveKeyBuilder.leave(staffId, leaveId),
       'SET #status = :status, approvedBy = :approvedBy, approvedAt = :approvedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+        (own ? ', noSecondPerson = :noSecondPerson' : '') +
         (substitute ? ', substituteStaffId = :substituteStaffId, substituteStaffName = :substituteStaffName' : ''),
       {
         ':status': 'approved',
+        ':pending': 'pending',
         ':approvedBy': context.userId,
         ':approvedAt': now,
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+        ...(own && { ':noSecondPerson': true }),
         ...(substitute && { ':substituteStaffId': substitute.staffId, ':substituteStaffName': substitute.name }),
       },
-      undefined,
-      { '#status': 'status', '#version': 'version' }
     );
+    if (!answered.written) return this.repeatedApproval(answered.leave, approveDto);
+    const updatedLeave = answered.leave;
 
     this.logger.log(`Leave approved: ${leaveId}`);
 
@@ -432,26 +477,27 @@ export class LeaveService {
     }
 
     if (leave.status !== 'pending') {
-      throw new BadRequestException('Only pending leave requests can be rejected');
+      return this.repeatedRejection(leave, rejectDto);
     }
 
     const now = new Date().toISOString();
 
-    const updatedLeave = await this.dynamoDBClient.updateItem<Leave>(
+    const answered = await this.answerPending(
       client,
-      context.tenantId,
+      context,
       LeaveKeyBuilder.leave(staffId, leaveId),
       'SET #status = :status, rejectionReason = :rejectionReason, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
       {
         ':status': 'rejected',
+        ':pending': 'pending',
         ':rejectionReason': rejectDto.rejectionReason,
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
       },
-      undefined,
-      { '#status': 'status', '#version': 'version' }
     );
+    if (!answered.written) return this.repeatedRejection(answered.leave, rejectDto);
+    const updatedLeave = answered.leave;
 
     this.logger.log(`Leave rejected: ${leaveId}`);
 
@@ -539,8 +585,107 @@ export class LeaveService {
   }
 
   // ============================================
+  // Saves sent twice (a lost answer)
+  // ============================================
+
+  /**
+   * The id of a request is made from what is asked, so the same ask sent again
+   * lands on the same row, also when both arrive at once. A turned-down or
+   * cancelled one frees the next id.
+   */
+  private async sameLeave(
+    client: DynamoDBDocumentClient,
+    staffId: string,
+    dto: CreateLeaveRequestDto,
+    context: RequestContext,
+  ): Promise<{ leaveId: string; existing?: Leave }> {
+    const asked = [context.tenantId, staffId, dto.leaveType, dto.startDate, dto.endDate, dto.durationType, dto.hours ?? ''].join('|');
+    for (let n = 0; n < SAME_LEAVE_MAX; n += 1) {
+      const leaveId = uuidv5(`${asked}|${n}`, LEAVE_ID_NAMESPACE);
+      const row = await this.dynamoDBClient.getItem<Leave>(client, context.tenantId, LeaveKeyBuilder.leave(staffId, leaveId));
+      if (!row) return { leaveId };
+      if (row.status !== 'rejected' && row.status !== 'cancelled') return { leaveId, existing: row };
+    }
+    throw new ConflictException({ code: 'LEAVE_ASKED_TOO_OFTEN', message: 'These days have been asked for too many times' });
+  }
+
+  /** The stored request answers its own repeat; one that says something else is refused. */
+  private answerRepeat(existing: Leave, dto: CreateLeaveRequestDto): LeaveRequestResponseDto {
+    const differs = (['reason', 'notes', 'substituteStaffId', 'coverageNotes', 'documentUrl', 'documentFileName'] as const)
+      .some((field) => dto[field] !== undefined && dto[field] !== existing[field])
+      || (dto.emergencyContact !== undefined && (['name', 'phone', 'email'] as const)
+        .some((field) => dto.emergencyContact![field] !== existing.emergencyContact?.[field]));
+    if (differs) {
+      throw new ConflictException({
+        code: 'LEAVE_ALREADY_REQUESTED',
+        message: 'Leave of this type for these days is already recorded',
+        meta: { leaveId: existing.leaveId, status: existing.status },
+      });
+    }
+    return this.toLeaveResponse(existing);
+  }
+
+  private repeatedApproval(leave: Leave, dto: ApproveLeaveDto): LeaveRequestResponseDto {
+    if (leave.status === 'approved' && (!dto.substituteStaffId || dto.substituteStaffId === leave.substituteStaffId)) {
+      return this.toLeaveResponse(leave);
+    }
+    throw new BadRequestException('Only pending leave requests can be approved');
+  }
+
+  private repeatedRejection(leave: Leave, dto: RejectLeaveDto): LeaveRequestResponseDto {
+    if (leave.status === 'rejected' && leave.rejectionReason === dto.rejectionReason) return this.toLeaveResponse(leave);
+    throw new BadRequestException('Only pending leave requests can be rejected');
+  }
+
+  /** Writes an answer only if the request is still pending; otherwise returns it as it now is. */
+  private async answerPending(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    key: string,
+    update: string,
+    values: Record<string, unknown>,
+  ): Promise<{ written: boolean; leave: Leave }> {
+    try {
+      const leave = await this.dynamoDBClient.updateItem<Leave>(
+        client, context.tenantId, key, update, values, '#status = :pending', { '#status': 'status', '#version': 'version' },
+      );
+      return { written: true, leave };
+    } catch (err) {
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      const leave = await this.dynamoDBClient.getItem<Leave>(client, context.tenantId, key);
+      if (!leave) throw new NotFoundException('Leave request not found');
+      return { written: false, leave };
+    }
+  }
+
+  // ============================================
   // Helper Methods
   // ============================================
+
+  /**
+   * Another school's view of the leave: that the person is away, and when.
+   * Listed field by field so a new one is not shared by default. The type is
+   * required by the response, so it is always `other`.
+   */
+  private toAwayResponse(leave: Leave): LeaveRequestResponseDto {
+    return {
+      leaveId: leave.leaveId,
+      staffId: leave.staffId,
+      staffName: leave.staffName,
+      tenantId: leave.tenantId,
+      schoolId: leave.schoolId,
+      leaveType: 'other',
+      startDate: leave.startDate,
+      endDate: leave.endDate,
+      durationType: leave.durationType,
+      hours: leave.hours,
+      totalDays: leave.totalDays,
+      totalHours: leave.totalHours,
+      status: leave.status,
+      createdAt: leave.createdAt,
+      updatedAt: leave.updatedAt,
+    };
+  }
 
   private toLeaveResponse(leave: Leave): LeaveRequestResponseDto {
     return {

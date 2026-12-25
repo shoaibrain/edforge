@@ -361,13 +361,18 @@ export class FeeStructuresService {
    */
   async getFeeFamilies(
     schoolId: string,
-    fees: ReadonlyArray<Pick<FeeStructureEntity, 'feeStructureId' | 'academicYear'>>,
+    fees: ReadonlyArray<Pick<FeeStructureEntity, 'feeStructureId' | 'academicYear'> & { academicYearId?: string }>,
     context: RequestContext,
   ): Promise<FeeFamilies> {
     const years = [...new Set(fees.map(fs => fs.academicYear).filter(Boolean))];
-    const rows: FeeStructureEntity[] = [];
-    for (const year of years) rows.push(...(await this.readCatalogForYear(schoolId, year, false, context)));
-    return buildFeeFamilies(rows, fees.map(fs => fs.feeStructureId));
+    const yearIds = [...new Set(fees.map(fs => fs.academicYearId).filter((id): id is string => !!id))];
+    const rows = new Map<string, FeeStructureEntity>();
+    const reads = [
+      ...yearIds.map(id => this.readCatalogForYear(schoolId, id, false, context, 'academicYearId')),
+      ...years.map(year => this.readCatalogForYear(schoolId, year, false, context)),
+    ];
+    for (const read of await Promise.all(reads)) for (const row of read) rows.set(row.feeStructureId, row);
+    return buildFeeFamilies([...rows.values()], fees.map(fs => fs.feeStructureId));
   }
 
   /**
@@ -584,6 +589,12 @@ export class FeeStructuresService {
     return { items, truncated: true };
   }
 
+  /** Every year label the fees bound to this year carry, retired fees included. */
+  async yearLabels(schoolId: string, yearId: string, context: RequestContext): Promise<string[]> {
+    const fees = await this.readCatalogForYear(schoolId, yearId, false, context, 'academicYearId');
+    return [...new Set(fees.map(f => f.academicYear).filter(Boolean))] as string[];
+  }
+
   /** Agreements live on the school's today; undefined when they could not be read. */
   private async readLiveAgreements(
     schoolId: string,
@@ -620,6 +631,7 @@ export class FeeStructuresService {
     academicYear: string,
     activeOnly: boolean,
     context: RequestContext,
+    yearField: 'academicYear' | 'academicYearId' = 'academicYear',
   ): Promise<FeeStructureEntity[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
@@ -632,7 +644,7 @@ export class FeeStructuresService {
         gsi1pk,
         'FEE_STRUCTURE',
         'begins_with',
-        activeOnly ? 'isActive = :isActive AND academicYear = :academicYear' : 'academicYear = :academicYear',
+        activeOnly ? `isActive = :isActive AND ${yearField} = :academicYear` : `${yearField} = :academicYear`,
         activeOnly ? { ':isActive': true, ':academicYear': academicYear } : { ':academicYear': academicYear },
         undefined,
         CATALOG_PAGE_SIZE,
