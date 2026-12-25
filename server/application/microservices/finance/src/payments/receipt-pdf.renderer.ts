@@ -279,11 +279,8 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     invoiceNumber: !isMultiTarget ? invoice.invoiceNumber : receiptInvoiceLabel(multiTargetBreakdown, locale),
     transactionId: payment.gatewayTransactionId ?? payment.paymentId,
     paymentMethod: gatewayDisplayName(payment.gateway),
-    // `paidBy` on a cash payment is often the operator who recorded the
-    // payment; on a gateway payment it's the cardholder. When absent (older
-    // records), fall back to the student name so the receipt still shows
-    // *someone* on the "Paid By" line.
-    paidBy: payment.paidBy ?? (isMultiTarget ? multiStudentNames : invoice.studentName),
+    // Printed as "Recorded By": the caller passes the recorder's name.
+    paidBy: payment.paidBy || '—',
     studentName: isMultiTarget ? multiStudentNames : invoice.studentName,
     studentNumber,
     emisStudentId,

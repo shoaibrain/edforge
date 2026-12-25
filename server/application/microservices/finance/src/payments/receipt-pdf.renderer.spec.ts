@@ -243,7 +243,7 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
   );
 
   it(
-    'falls back to synthesized receiptNumber + studentName as paidBy when payment fields are sparse',
+    'synthesizes a receiptNumber and prints no payer name when payment fields are sparse',
     async () => {
       // Edge: older payment records may have null receiptNumber + null
       // paidBy (especially cash-recorded payments where the operator

@@ -1,3 +1,4 @@
+import { recorderName } from './recorder-name';
 import { csvCell } from '@aibrains/shared-types';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -1528,7 +1529,7 @@ export class PaymentsService {
     if (!entity) throw new NotFoundException(`Payment ${paymentId} not found`);
 
     const [targets] = await this.resolveTargets(schoolId, [entity], context);
-    const [payment] = this.toDtosWithTargets([entity], [targets]);
+    const [payment] = await this.withCreatedByNames(this.toDtosWithTargets([entity], [targets]), context);
     const owners = (ids: string[]) => [...new Set([...ids, ...(targets ?? []).map(t => t.studentId)])];
 
     const invoiceApps = (entity.applications ?? []).filter(
@@ -2091,7 +2092,7 @@ export class PaymentsService {
     // `payment.paidBy` is the *recorder* — the staff user who entered the
     // payment — stored as a userId UUID. Resolve it to a display name so
     // the receipt's "Recorded By" line carries a human name, not a UUID.
-    const recordedBy = await this.resolveRecordedBy(payment.paidBy, invoice.studentName, context);
+    const recordedBy = await recorderName(this.identityClient, payment.paidBy, context);
 
     const credited = creditedAtReceipt(invoice, payment);
     const receipt: Receipt = {
@@ -2161,7 +2162,7 @@ export class PaymentsService {
     }
     const studentNames = sources.studentNames.join(', ');
     const [recordedBy, schoolName] = await Promise.all([
-      this.resolveRecordedBy(payment.paidBy, studentNames, context),
+      recorderName(this.identityClient, payment.paidBy, context),
       this.receiptSchoolName(schoolId, sources.invoice?.schoolName, context),
     ]);
     const lineItems = [
@@ -2287,40 +2288,6 @@ export class PaymentsService {
   }
 
   /**
-   * Resolve the `paidBy` value stored on a payment to a human-readable
-   * "Recorded By" string for receipt rendering. Today `payment.paidBy`
-   * is set to `context.userId` (a UUID) at record time — see
-   * `recordManualPayment`. To surface a real name on the receipt:
-   *   1. If it looks like a UUID → look up the user's display name.
-   *   2. If lookup fails OR the value was never UUID-shaped (legacy
-   *      records where some operators may have stored a free-form
-   *      name directly) → trust the stored value.
-   *   3. If still empty → fall back to the student name (mirrors the
-   *      pdf-renderer fallback in `receipt-pdf.renderer.ts`).
-   *
-   * This is a read-time projection. The product follow-up is to capture
-   * either an actual payer name (parent/guardian) OR a denormalized
-   * recordedByName at payment record time; until then this resolver
-   * keeps the UUID out of customer-facing documents.
-   */
-  private async resolveRecordedBy(
-    paidByValue: string | null | undefined,
-    studentNameFallback: string,
-    context: RequestContext,
-  ): Promise<string> {
-    const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (paidByValue && uuidShape.test(paidByValue)) {
-      const displayName = await this.identityClient.getUserDisplayName(paidByValue, context);
-      if (displayName && displayName.trim().length > 0) {
-        return displayName;
-      }
-    } else if (paidByValue && paidByValue.trim().length > 0) {
-      return paidByValue;
-    }
-    return studentNameFallback;
-  }
-
-  /**
    * Render the payment receipt as a PDF buffer. Sprint C.1.6 — the
    * second user-visible PDF endpoint in EdForge (closes C.1 phase).
    *
@@ -2424,9 +2391,8 @@ export class PaymentsService {
     // `invoice` (resolved above) and are best-effort — lookup failure
     // degrades the receipt rather than 5xx. Each call individually timed
     // so the spike can attribute fan-out-2 cost. FB-4.5: a multi-target
-    // payment has no single student — the roll-number/IEMIS block is
-    // skipped and recordedBy falls back to the joined sibling names.
-    const multiStudentNames = sources.kind === 'allocation' ? sources.studentNames.join(', ') : '';
+    // payment has no single student, so the roll-number/IEMIS block is
+    // skipped.
     const studentInfoStart = Date.now();
     const studentInfoPromise = (
       // Roll and IEMIS numbers identify ONE student; a receipt spanning
@@ -2437,9 +2403,9 @@ export class PaymentsService {
     ).then((result) => ({ result, ms: Date.now() - studentInfoStart }));
 
     const recordedByStart = Date.now();
-    const recordedByPromise = this.resolveRecordedBy(
+    const recordedByPromise = recorderName(
+      this.identityClient,
       payment.paidBy,
-      sources.kind === 'allocation' ? multiStudentNames : sources.invoice.studentName,
       context,
     ).then((result) => ({ result, ms: Date.now() - recordedByStart }));
 
@@ -2468,8 +2434,6 @@ export class PaymentsService {
 
     // Override `payment.paidBy` for the renderer with the resolved name
     // so the receipt's "Recorded By" line shows a human, not a UUID.
-    // The renderer's existing `payment.paidBy ?? invoice.studentName`
-    // fallback continues to work for callers that don't resolve.
     const buffer = await renderReceiptToPdfBuffer({
       payment: { ...payment, paidBy: recordedBy },
       state,

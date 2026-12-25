@@ -386,7 +386,7 @@ describe('PaymentsService.getReceiptPdf (Sprint C.1.6)', () => {
       expect(renderArg.payment.paidBy).not.toBe(recorderUuid);
     });
 
-    it('paidBy = UUID + getUserDisplayName returns null → renderer receives studentName fallback', async () => {
+    it('paidBy = UUID + getUserDisplayName returns null → renderer receives no name', async () => {
       // Deactivated / deleted recorder: lookup returns null, the
       // resolver falls back to studentName (mirrors the renderer's
       // existing null-paidBy fallback at receipt-pdf.renderer.ts:119).
@@ -397,7 +397,7 @@ describe('PaymentsService.getReceiptPdf (Sprint C.1.6)', () => {
       await service.getReceiptPdf(SCHOOL_ID, PAYMENT_ID, ctx);
 
       const renderArg = renderReceiptToPdfBuffer.mock.calls[0][0];
-      expect(renderArg.payment.paidBy).toBe('Saraswati Sharma'); // = invoice.studentName fixture
+      expect(renderArg.payment.paidBy).toBe('');
     });
 
     it('paidBy = non-UUID string (legacy free-form) → passes through unchanged, no lookup', async () => {
