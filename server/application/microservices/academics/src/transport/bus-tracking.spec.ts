@@ -513,6 +513,17 @@ describe('bus aides (#2403)', () => {
     expect(item.trip).toMatchObject({ nextStopId: 'gate', stops: [{ stopId: 'gate', expectedAt: null }, { stopId: 'chowk', expectedAt: null }], delay: { minutes: 12, reason: 'Traffic' }, help: { at: secondsAgo(30) }, helpPhone: '+1 555 0100' });
   });
 
+  it('my-trips leaves delay, help and the school phone off a running trip with trip events off', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadBusAides: 'on' });
+    const { service } = build({
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ delayMinutes: 12, delayAt: secondsAgo(60), helpAt: secondsAgo(30) }),
+      [TripEventKeys.settings(SCHOOL)]: { transportPhone: '+1 555 0100' },
+    }, { queryByPrefix: { [TransportKeys.routePrefix(SCHOOL)]: [route()] } });
+    const [item] = (await service.myTrips(SCHOOL, ctx)).items;
+    expect(item.trip).toEqual(expect.objectContaining({ routeId: ROUTE }));
+    for (const field of ['delay', 'help', 'helpPhone']) expect(item.trip).not.toHaveProperty(field);
+  });
+
   it('my-trips names the driver as driver and needs a staff record', async () => {
     aidesOn();
     const { service } = build({}, { queryByPrefix: { [TransportKeys.routePrefix(SCHOOL)]: [route()] } });
