@@ -163,14 +163,14 @@ describe('PaymentsService.getReceipt — governance-correct student identifiers'
     expect(receipt.paidBy).not.toBe(recorderUuid);
   });
 
-  it('paidBy = UUID + lookup returns null → falls back to studentName', async () => {
+  it('paidBy = UUID + lookup returns null → is empty, never the student', async () => {
     const recorderUuid = 'a1b2c3d4-1234-5678-9abc-def012345678';
     getSpy.mockResolvedValue(fixturePaymentDto({ paidBy: recorderUuid }));
     identityClient.getUserDisplayName.mockResolvedValue(null);
 
     const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
 
-    expect(receipt.paidBy).toBe('Saraswati Sharma'); // = invoice.studentName fixture
+    expect(receipt.paidBy).toBe('');
   });
 
   it('paidBy = non-UUID string → passes through unchanged, no lookup', async () => {
