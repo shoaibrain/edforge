@@ -242,14 +242,16 @@ export class CourseRulesService {
     ]);
 
     const sessionYear = new Map<string, string | undefined>();
-    await Promise.all([...new Set(offerings.map((o) => o.academicSessionId))].map(async (sessionId) => {
+    const sessionIds = [...new Set(offerings.map((o) => o.academicSessionId))];
+    await Promise.all(sessionIds.map(async (sessionId) => {
       const session = await this.identityClient.getAcademicSession(schoolId, sessionId, {
         userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId,
       });
       // Left out rather than refused: one stale offering must not fail the whole school's summary.
       if (!session) this.logger.warn(`course usage: academic session ${sessionId} not found; its offerings are left out`);
-      sessionYear.set(sessionId, session?.academicYearId);
+      if (session) sessionYear.set(sessionId, session.academicYearId);
     }));
+    const unknownSessionIds = sessionIds.filter((id) => !sessionYear.has(id));
 
     const enrolled = new Set(yearEnrollments.filter((e) => isEnrolled(e.status)).map((e) => e.studentId));
     const coursed = sections.filter((s): s is CourseSection & { courseId: string } => !!s.courseId);
@@ -280,7 +282,12 @@ export class CourseRulesService {
       teacherCount: e.teachers.size,
       enrolledStudentCount: e.students.size,
     }));
-    return { academicYearId, items: items.filter((i) => i.offeringCount > 0 || i.activeSectionCount > 0) };
+    return {
+      academicYearId,
+      items: items.filter((i) => i.offeringCount > 0 || i.activeSectionCount > 0),
+      // The caller can tell that the offering counts are not the whole picture.
+      ...(unknownSessionIds.length > 0 ? { unknownSessionIds } : {}),
+    };
   }
 
   /** Active sections of a course; the deactivate guard needs the count. */

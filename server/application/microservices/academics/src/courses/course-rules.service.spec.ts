@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import {
   CourseRulesService,
   normalizeCourseName,
@@ -411,6 +411,7 @@ describe('CourseRulesService', () => {
         { courseId: 'c-3', offeringCount: 0, activeSectionCount: 1, teacherCount: 1, enrolledStudentCount: 1 },
       ]));
       expect(result.items).toHaveLength(2);
+      expect(result).not.toHaveProperty('unknownSessionIds');
       expect(identity.getAcademicSession).toHaveBeenCalledTimes(3);
       expect(db.queryGSI).toHaveBeenCalledWith(
         expect.anything(), 'GSI1', expect.any(String), 'SECTION#', 'begins_with',
@@ -422,7 +423,38 @@ describe('CourseRulesService', () => {
     it('leaves out an offering whose session is not found', async () => {
       db.queryGSI.mockImplementation(rows({ 'COURSE#': [{ courseId: 'c-1', academicSessionId: 'gone' }] }));
       identity.getAcademicSession.mockResolvedValue(null);
-      await expect(service.usage(SCHOOL, YEAR, context)).resolves.toEqual({ academicYearId: YEAR, items: [] });
+      await expect(service.usage(SCHOOL, YEAR, context)).resolves.toEqual({ academicYearId: YEAR, items: [], unknownSessionIds: ['gone'] });
+    });
+
+    it('counts the other offerings and lists each unknown session once', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [
+        { courseId: 'c-1', academicSessionId: 'term-1' }, { courseId: 'c-1', academicSessionId: 'gone' },
+        { courseId: 'c-2', academicSessionId: 'gone' }, { courseId: 'c-3', academicSessionId: 'lost' },
+        { courseId: 'c-4', academicSessionId: 'term-1' },
+      ] }));
+      identity.getAcademicSession.mockImplementation(async (_s: string, id: string) =>
+        id === 'term-1' ? { academicSessionId: id, academicYearId: YEAR } : null);
+
+      const result = await service.usage(SCHOOL, YEAR, context);
+
+      expect(result.items.map((i) => [i.courseId, i.offeringCount])).toEqual([['c-1', 1], ['c-4', 1]]);
+      expect(result.unknownSessionIds).toEqual(['gone', 'lost']);
+      jest.restoreAllMocks();
+    });
+
+    it('fails when the identity service is down, even beside an unknown session', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [
+        { courseId: 'c-1', academicSessionId: 'gone' }, { courseId: 'c-2', academicSessionId: 'term-1' },
+      ] }));
+      const outage = new ServiceUnavailableException('Identity service is unreachable. Please try again later.');
+      identity.getAcademicSession.mockImplementation(async (_s: string, id: string) => {
+        if (id === 'gone') return null;
+        throw outage;
+      });
+      await expect(service.usage(SCHOOL, YEAR, context)).rejects.toBe(outage);
+      jest.restoreAllMocks();
     });
 
     it('warns once for each session it cannot find, with the session id and nothing about the school', async () => {
