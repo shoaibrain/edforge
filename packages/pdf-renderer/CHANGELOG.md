@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Fixed
+- Nepali ID cards, exam cards, seat plans, invigilation rosters and the invoice, receipt and statement signature captions print the school's Nepali name when the school has given one.
+
 ## [0.15.0] — prepared 2026-12-18 (publish is an owner action)
 
 ### Added
