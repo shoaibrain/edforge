@@ -1,5 +1,6 @@
 /** #2671 — what a bill's message will say and who it will reach, before anything is issued. */
 
+import { createHash } from 'node:crypto';
 import { ForbiddenException } from '@nestjs/common';
 import { BillingMessagesService, billingMessageText, billingPreviewSchema } from './billing-messages.service';
 
@@ -7,15 +8,23 @@ const SCHOOL = '33333333-0000-4000-8000-000000000001';
 const id = (n: number) => `55555555-0000-4000-8000-00000000000${n}`;
 const context = { tenantId: 'tenant-1', userId: 'staff-user', jwtToken: 'token', email: '', role: 'Staff' } as never;
 
-const guardian = (over: Record<string, unknown>) => ({ guardianId: 'g', firstName: 'Sam', lastName: 'Lane', isPrimary: true, ...over });
+const PHONE = '+1 555 010 0100';
+const guardian = (over: Record<string, unknown>) => ({ guardianId: 'g', firstName: 'Sam', lastName: 'Lane', isPrimary: true, phone: PHONE, ...over });
+const consent = (over: Record<string, unknown> = {}) => ({
+  status: 'granted', phoneDigest: createHash('sha256').update('tenant-1\u000015550100100').digest('hex'), ...over,
+});
 const student = (n: number, guardians: unknown[], school = SCHOOL) => ({
   entityKey: `STUDENT#${id(n)}`, studentId: id(n), primarySchoolId: school, firstName: 'Ava', lastName: `Lane${n}`, guardians,
 });
 
-function build(rows: Array<ReturnType<typeof student>>, role = 'Accountant') {
+function build(rows: Array<ReturnType<typeof student>>, role = 'Accountant', consents: Record<string, unknown> = {}) {
   const byKey = new Map(rows.map((r) => [r.entityKey, r]));
   const ddb: any = {
     getClient: jest.fn(async () => ({})),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => {
+      const found = Object.entries(consents).find(([studentId]) => key.includes(studentId));
+      return found ? found[1] : null;
+    }),
     batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => keys.map((k) => byKey.get(k.entityKey)).filter(Boolean)),
   };
   const messages: any = { send: jest.fn() };
@@ -33,7 +42,7 @@ describe('billing message preview (#2671)', () => {
       student(3, [guardian({ guardianId: 'g3', firstName: 'Noor' })]),
       student(4, [guardian({ guardianId: 'g4', contactRestricted: true, userId: '44444444-0000-4000-8000-000000000004' })]),
       student(5, []),
-    ]);
+    ], 'Accountant', { [id(3)]: consent() });
     const r = await service.preview({ schoolId: SCHOOL, studentIds: [1, 2, 3, 4, 5].map(id) }, context);
     expect(r.families).toEqual([
       { payer: { name: 'Sam Lane' }, channel: 'app', studentIds: [id(1), id(2)] },
@@ -44,6 +53,42 @@ describe('billing message preview (#2671)', () => {
     expect(r.totals).toEqual({ students: 5, families: 4, app: 1, whatsapp: 1, none: 2 });
     expect(r.message).toBeUndefined();
     expect(messages.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no_phone', { phone: undefined }, consent()],
+    ['phone_needs_country_code', { phone: '555 010 0100' }, consent()],
+    ['no_consent', {}, null],
+    ['consent_withdrawn', {}, consent({ status: 'withdrawn' })],
+    ['consent_phone_changed', { phone: '+1 555 010 0199' }, consent()],
+  ])('does not count a family the WhatsApp list cannot open (%s)', async (reason, over, row) => {
+    const { service } = build([student(1, [guardian(over)])], 'Accountant', row ? { [id(1)]: row } : {});
+    const r = await service.preview({ schoolId: SCHOOL, studentIds: [id(1)] }, context);
+    expect(r.families).toEqual([{ payer: { name: 'Sam Lane' }, channel: 'none', blockedReason: reason, studentIds: [id(1)] }]);
+    expect(r.totals).toMatchObject({ families: 1, whatsapp: 0, none: 1 });
+  });
+
+  it('counts siblings of a parent with no login once, by the contact, and each student once', async () => {
+    const rows = [
+      student(1, [guardian({ guardianId: 'a', contactId: 'c-1' })]),
+      student(2, [guardian({ guardianId: 'b', contactId: 'c-1' })]),
+    ];
+    const both = build(rows, 'Accountant', { [id(1)]: consent(), [id(2)]: consent() });
+    const r = await both.service.preview({ schoolId: SCHOOL, studentIds: [id(1), id(2), id(1)] }, context);
+    expect(r.families).toEqual([{ payer: { name: 'Sam Lane' }, channel: 'whatsapp', studentIds: [id(1), id(2)] }]);
+
+    const one = build(rows, 'Accountant', { [id(1)]: consent() });
+    const partly = await one.service.preview({ schoolId: SCHOOL, studentIds: [id(1), id(2)] }, context);
+    expect(partly.families).toEqual([{ payer: { name: 'Sam Lane' }, channel: 'none', blockedReason: 'no_consent', studentIds: [id(1), id(2)] }]);
+  });
+
+  it('reads the primary guardian of those who may be contacted, as the WhatsApp list does', async () => {
+    const { service } = build([student(1, [
+      guardian({ guardianId: 'other', firstName: 'Lee', isPrimary: false, phone: undefined }),
+      guardian({ guardianId: 'main', firstName: 'Noor' }),
+    ])], 'Accountant', { [id(1)]: consent() });
+    const r = await service.preview({ schoolId: SCHOOL, studentIds: [id(1)] }, context);
+    expect(r.families).toEqual([{ payer: { name: 'Noor Lane' }, channel: 'whatsapp', studentIds: [id(1)] }]);
   });
 
   it('words the message as the sent invoice will, with no number yet', async () => {

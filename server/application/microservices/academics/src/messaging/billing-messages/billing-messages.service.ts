@@ -9,7 +9,8 @@ import type { Student } from '../../common/entities/student.entity';
 import type { RequestContext } from '../../common/entities';
 import { isPartyKey, type ChannelOutcome, type DeliveryChannel, type DeliveryMarkerEntity } from '../delivery/message-delivery';
 import { SystemMessageError, SystemMessagesService, type SystemMessageEntity, type SystemSendResult } from '../system/system-messages.service';
-import type { WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
+import { familyGuardian, whatsappReach, type WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
+import type { WhatsappQueueItemDto } from '@aibrains/shared-types';
 import { FinanceBillingMessageReader, type FinanceBillingMessage } from './finance-billing-message-reader';
 
 /** Finance staff. Sending a bill or a receipt moves no money, so the vice principal may. */
@@ -52,7 +53,7 @@ export type BillingPreviewDto = z.infer<typeof billingPreviewSchema>;
 export type BillingPreviewChannel = 'app' | 'whatsapp' | 'none';
 export interface BillingPreview {
   message?: { title: string; body: string };
-  families: Array<{ payer?: { name: string }; channel: BillingPreviewChannel; studentIds: string[] }>;
+  families: Array<{ payer?: { name: string }; channel: BillingPreviewChannel; blockedReason?: WhatsappQueueItemDto['blockedReason']; studentIds: string[] }>;
   totals: { students: number; families: number; app: number; whatsapp: number; none: number };
   notFound: string[];
 }
@@ -190,9 +191,14 @@ export class BillingMessagesService {
         continue;
       }
       const reach = reachOf(student);
-      const family = families.get(reach.key);
+      // Consent is held per student, so one blocked sibling means the family will not get every bill.
+      const blocked = reach.channel === 'whatsapp'
+        ? (await whatsappReach(this.ddb, client, context.tenantId, studentId, familyGuardian(student)!)).blocked
+        : undefined;
+      let family = families.get(reach.key);
       if (family) family.studentIds.push(studentId);
-      else families.set(reach.key, { ...(reach.payer ? { payer: reach.payer } : {}), channel: reach.channel, studentIds: [studentId] });
+      else families.set(reach.key, (family = { ...(reach.payer ? { payer: reach.payer } : {}), channel: reach.channel, studentIds: [studentId] }));
+      if (blocked) Object.assign(family, { channel: 'none', blockedReason: family.blockedReason ?? blocked });
     }
 
     const list = [...families.values()];
@@ -273,7 +279,7 @@ function reachOf(student: Student): { key: string; channel: BillingPreviewChanne
   }
   const primary = payer(allowed);
   if (!primary) return { key: `none:${student.studentId}`, channel: 'none' };
-  return { key: `whatsapp:${primary.guardianId || student.studentId}`, channel: 'whatsapp', payer: { name: nameOf(primary) } };
+  return { key: `whatsapp:${primary.contactId || primary.guardianId || student.studentId}`, channel: 'whatsapp', payer: { name: nameOf(primary) } };
 }
 
 const answer = (...sends: SystemSendResult[]): 'queued' | 'duplicate' => (sends.every((s) => s.status === 'duplicate') ? 'duplicate' : 'queued');
