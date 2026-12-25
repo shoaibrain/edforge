@@ -166,12 +166,13 @@ describe('DynamoDBClientService.atomicIncrement', () => {
 
 describe('DynamoDBClientService.queryGSI attributes', () => {
   const sent = async (attributes?: readonly string[]) => {
-    const send = jest.fn(async (_command: { input: Record<string, unknown> }) => ({ Items: [] }));
+    const send = jest.fn(async (_command: any) => ({ Items: [] }));
     await new DynamoDBClientService().queryGSI(
       { send } as unknown as DynamoDBDocumentClient, 'GSI3', 'pk', 'SCH_ATTEND#', 'begins_with',
       undefined, undefined, undefined, undefined, true, undefined, attributes,
     );
-    return send.mock.calls[0][0].input;
+    const command = send.mock.calls[0][0];
+    return command.input ?? command.params ?? command;
   };
 
   it('asks for the named attributes only, by placeholder so reserved words are allowed', async () => {
