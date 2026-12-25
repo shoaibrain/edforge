@@ -298,6 +298,8 @@ export type CourseUsageItemDto = z.infer<typeof courseUsageItemSchema>;
 export const courseUsageResponseSchema = z.object({
   academicYearId: z.string().uuid(),
   items: z.array(courseUsageItemSchema),
+  /** Sessions of some offering that could not be found, so those offerings are not counted. Absent when all were found. */
+  unknownSessionIds: z.array(z.string()).optional(),
 });
 export type CourseUsageResponseDto = z.infer<typeof courseUsageResponseSchema>;
 
