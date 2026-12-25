@@ -341,3 +341,87 @@ describe('SectionAttendanceService — only live classrooms take a roll call (#1
     expect(() => assertSectionTakesAttendance({ sectionId: 's1', courseId: 'c', isActive: true }, 's1')).not.toThrow();
   });
 });
+
+describe('SectionAttendanceService — a roll call saved over a newer mark, day state off', () => {
+  const OTHER = '22222222-0000-4000-8000-000000000009';
+  let service: SectionAttendanceService;
+  let db: any;
+  const stored = (over: Record<string, unknown> = {}) => ({ studentId: STUDENT_ID, status: 'present', version: 2, ...over });
+  const save = (expectedVersion: number | undefined, extra: unknown[] = []) => service.recordBulkSectionAttendance(
+    { ...baseDto, records: [{ ...baseDto.records[0], expectedVersion }, ...extra] } as any, context);
+  const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { versionCheck: 'on' } }); };
+
+  beforeEach(() => {
+    db = {
+      getClient: jest.fn().mockResolvedValue({}),
+      batchGetItems: jest.fn().mockResolvedValue([stored()]),
+      putItem: jest.fn().mockResolvedValue(undefined),
+      updateItem: jest.fn().mockResolvedValue(undefined),
+      getItem: jest.fn().mockResolvedValue(null),
+      queryGSI: jest.fn().mockResolvedValue({
+        items: [STUDENT_ID, OTHER].map((studentId) => ({ studentId, isActive: true, enrolledAt: '2026-04-14T00:00:00Z' })), hasMore: false,
+      }),
+    };
+    const events: any = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) });
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({}), isStudentInScope: jest.fn().mockReturnValue(true), checkSectionWrite: jest.fn().mockResolvedValue(undefined) };
+    service = new SectionAttendanceService(db, events, {} as any, scope, { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined) } as any, new AcademicAuditService(db));
+    jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'loadSection').mockResolvedValue({ academicYearId: YEAR_ID });
+    jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
+    jest.spyOn(service as any, 'refreshTaken').mockResolvedValue(undefined);
+  });
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it.each([0, 1])('keeps the newer mark when the page read version %i, and saves the other rows', async (read) => {
+    on();
+    const res = await save(read, [{ studentId: OTHER, status: 'absent', expectedVersion: 0 }]);
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.putItem).toHaveBeenCalledTimes(1);
+    expect(res.errors).toEqual([{ studentId: STUDENT_ID, error: 'ATTENDANCE_VERSION_CONFLICT' }]);
+    expect((res as any).outcomes).toEqual([
+      { studentId: STUDENT_ID, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: 2 },
+      { studentId: OTHER, result: 'created', version: 1 },
+    ]);
+  });
+
+  it('writes on the version read, conditioned on it', async () => {
+    on();
+    const res = await save(2);
+    expect(res.errors ?? []).toEqual([]);
+    expect(db.updateItem.mock.calls[0][5]).toBe('#version = :expectedVersion');
+    expect(db.updateItem.mock.calls[0][4]).toMatchObject({ ':expectedVersion': 2 });
+  });
+
+  it('answers a write that lost the race as a conflict', async () => {
+    on();
+    db.updateItem.mockRejectedValue(Object.assign(new Error('lost'), { name: 'ConditionalCheckFailedException' }));
+    db.getItem.mockResolvedValue(stored({ version: 3 }));
+    const res = await save(2);
+    expect((res as any).outcomes).toEqual([{ studentId: STUDENT_ID, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: 3 }]);
+  });
+
+  it('does not put back a mark that was cleared since it was read', async () => {
+    on();
+    db.batchGetItems.mockResolvedValue([]);
+    const res = await save(2);
+    expect(db.putItem).not.toHaveBeenCalled();
+    expect(res.errors).toEqual([{ studentId: STUDENT_ID, error: 'ATTENDANCE_VERSION_CONFLICT' }]);
+  });
+
+  it('counts a row that already says the same as saved, however old the version', async () => {
+    on();
+    db.batchGetItems.mockResolvedValue([stored({ status: 'absent', reason: 'medical' })]);
+    const res = await save(0);
+    expect(res.errors ?? []).toEqual([]);
+    expect(db.updateItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the page sends no version', true, undefined],
+    ['versionCheck is off', false, 1],
+  ])('saves as before when %s', async (_name, checked, expectedVersion) => {
+    if (checked) on();
+    await save(expectedVersion as number | undefined);
+    expect(db.updateItem.mock.calls[0][5]).toBeUndefined();
+  });
+});
