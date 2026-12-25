@@ -165,6 +165,8 @@ describe('BusTrackingService', () => {
     const body = { schoolId: SCHOOL, direction: 'to_school' as const };
     expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('ok');
     flags({ acadTransport: 'on', acadBusTracking: 'on', acadVehiclePaperGate: 'on' });
+    expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('ok');
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadVehiclePaperGate: 'on', acadPaperExpiryWarnings: 'on' });
     expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_VEHICLE_PAPER_LAPSED');
   });
 
@@ -600,5 +602,12 @@ describe('a bus with a lapsed paper', () => {
     const override = { kind: 'vehicle_insurance', until: '2027-02-12' } as never;
     expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [override], '2027-02-12')).toEqual([]);
     expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [override], '2027-02-13')).toHaveLength(1);
+  });
+
+  it('lets one trip go: that route and direction, that day', () => {
+    const one = { kind: 'vehicle_insurance', until: '2027-02-12', trip: { routeId: 'r1', direction: 'from_school' } } as never;
+    const lapsed = (today: string, routeId: string, direction: string) =>
+      lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [one], today, { routeId, direction }).length;
+    expect([lapsed('2027-02-12', 'r1', 'from_school'), lapsed('2027-02-12', 'r1', 'to_school'), lapsed('2027-02-12', 'r2', 'from_school'), lapsed('2027-02-13', 'r1', 'from_school')]).toEqual([0, 1, 1, 1]);
   });
 });

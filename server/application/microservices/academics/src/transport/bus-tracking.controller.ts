@@ -105,7 +105,8 @@ export class BusTrackingController {
 
   @Post('vehicles/:vehicleId/paper-override')
   @HttpCode(200)
-  @RequirePermission({ resource: 'transport', action: 'manage' })
+  // edit, not manage: the school's leaders and the transport office can let a bus go.
+  @RequirePermission({ resource: 'transport', action: 'edit' })
   overridePaper(@Param('vehicleId', ParseUUIDPipe) vehicleId: string, @Body() dto: PaperOverrideDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.overridePaper(vehicleId, dto, contextOf(t, req));
   }

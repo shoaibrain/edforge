@@ -415,6 +415,8 @@ export const paperOverrideSchema = z.object({
   kind: z.enum(VEHICLE_PAPER_GATE_KINDS),
   until: isoDate,
   reason: z.string().trim().min(3).max(300),
+  /** Lets one trip go: this route and direction, today only (`until` is today). Without it the bus runs until `until`. */
+  trip: z.object({ routeId: uuid, direction: z.enum(BUS_TRIP_DIRECTIONS) }).strict().optional(),
 }).strict();
 export type PaperOverrideDto = z.infer<typeof paperOverrideSchema>;
 

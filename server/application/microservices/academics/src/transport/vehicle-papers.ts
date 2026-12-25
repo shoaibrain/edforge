@@ -17,15 +17,18 @@ export interface PaperOverride {
   kind: GateKind;
   until: string;
   reason: string;
+  trip?: { routeId: string; direction: string };
   updatedAt: string;
   updatedBy: string;
 }
 
-export const paperOverrideKey = (schoolId: string, vehicleId: string, kind: string) => `TRANSPORT_PAPER_OVERRIDE#${schoolId}#${vehicleId}#${kind}`;
+export const paperOverrideKey = (schoolId: string, vehicleId: string, kind: string, trip?: { routeId: string; direction: string }) =>
+  `TRANSPORT_PAPER_OVERRIDE#${schoolId}#${vehicleId}#${kind}${trip ? `#${trip.routeId}#${trip.direction}` : ''}`;
 export const paperOverridePrefix = (schoolId: string, vehicleId: string) => `TRANSPORT_PAPER_OVERRIDE#${schoolId}#${vehicleId}#`;
 
 export function lapsedPapers(
   schoolId: string, documents: RecordDocumentEntity[], overrides: PaperOverride[], today: string,
+  starting?: { routeId: string; direction: string },
 ): Array<{ kind: GateKind; expiredOn: string }> {
   return VEHICLE_PAPER_GATE_KINDS.flatMap((kind) => {
     const newest = documents
@@ -34,7 +37,9 @@ export function lapsedPapers(
       .map((d) => d.expiresOn!)
       .sort()
       .pop();
-    if (!newest || newest >= today || overrides.some((o) => o.kind === kind && o.until >= today)) return [];
+    if (!newest || newest >= today || overrides.some((o) => o.kind === kind && (o.trip
+      ? o.until === today && o.trip.routeId === starting?.routeId && o.trip.direction === starting?.direction
+      : o.until >= today))) return [];
     return [{ kind, expiredOn: newest }];
   });
 }
