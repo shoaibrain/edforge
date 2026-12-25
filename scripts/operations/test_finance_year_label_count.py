@@ -33,6 +33,21 @@ class Count(unittest.TestCase):
 
         self.assertEqual((c["students_twice"], c["twice_cases"]), (1, 1))
 
+    def test_a_fee_priced_by_an_agreement_and_billed_as_standard_is_twice(self):
+        covered = {"agreementId": "ag", "total": 80, "suppressedFeeStructureIds": ["a"]}
+        rows = [fee("a"), bill("1", "2083-academic-year"), bill("2", "2083-academic-year", lineItems=[covered])]
+
+        c = analyse(rows, [YEAR])[("t", "s")]
+
+        self.assertEqual((c["students_twice"], c["twice_cases"]), (1, 1))
+
+    def test_a_fee_an_agreement_prices_on_two_of_its_bills_is_not_twice(self):
+        covered = {"agreementId": "ag", "total": 80, "suppressedFeeStructureIds": ["a"]}
+        rows = [fee("a"), bill("1", "2083-academic-year", lineItems=[covered]),
+                bill("2", "2083-academic-year", lineItems=[covered])]
+
+        self.assertEqual(analyse(rows, [YEAR])[("t", "s")]["students_twice"], 0)
+
     def test_monthly_fees_and_single_bills_are_not_counted(self):
         rows = [fee("m", frequency="monthly"), fee("a"), bill("1", "2083-academic-year", "m"),
                 bill("2", "2083-academic-year", "m"), bill("3", "2083-academic-year")]

@@ -3,8 +3,10 @@
 How many bills carry something other than their year's name, and how many
 students were billed the same annual or one-time fee twice.
 
-Counts only, per school (first 8 characters of its id). No student, family or
-fee names are read or printed, and no student or invoice ids are printed.
+A fee a family agreement priced and that was also billed as the standard fee
+counts as billed twice. Counts only, per school (first 8 characters of its id).
+No student or family names are read. Fee names are read to match fees and are
+never printed, and no student or invoice ids are printed.
 
 Read-only. The only table call is Scan: once through the finance table and once
 through the identity table (academic years only). It repairs nothing.
@@ -120,6 +122,7 @@ def analyse(finance_rows, year_rows):
 
     counts = {}
     billed = defaultdict(dict)  # (school, student, family, year) -> {invoiceId: stale label?}
+    priced = defaultdict(dict)  # the same, for fees an agreement's line stands in for
     for inv in finance_rows:
         if inv.get("entityType") != "INVOICE":
             continue
@@ -137,18 +140,26 @@ def analyse(finance_rows, year_rows):
         if not live:
             continue
         for line in inv.get("lineItems") or []:
-            key = (inv["tenantId"], line.get("feeStructureId"))
-            fee = fee_by_id.get(key)
-            if not fee or fee.get("frequency") not in ONCE or not line.get("total"):
-                continue
-            # A fee record is one year's fee whatever the bill is labelled.
-            year = None if fee.get("academicYearId") or fee.get("academicYear") else norm(inv.get("academicYear"))
-            billed[(school, inv.get("studentId"), family.get(key, key), year)][inv.get("invoiceId")] = kind != "name"
+            charged = [(billed, line.get("feeStructureId"))] if line.get("total") else []
+            if line.get("agreementId"):
+                charged += [(priced, fid) for fid in line.get("suppressedFeeStructureIds") or []]
+            for into, fid in charged:
+                key = (inv["tenantId"], fid)
+                fee = fee_by_id.get(key)
+                if not fee or fee.get("frequency") not in ONCE:
+                    continue
+                # A fee record is one year's fee whatever the bill is labelled.
+                year = None if fee.get("academicYearId") or fee.get("academicYear") else norm(inv.get("academicYear"))
+                into[(school, inv.get("studentId"), family.get(key, key), year)][inv.get("invoiceId")] = kind != "name"
 
     students = defaultdict(set)
-    for (school, student, _, _), invoices in billed.items():
-        if len(invoices) < 2:
+    for case, standard in billed.items():
+        # An agreement may price one fee on several of its own bills; that is not twice.
+        agreement = {i: stale for i, stale in priced.get(case, {}).items() if i not in standard}
+        if len(standard) < 2 and not agreement:
             continue
+        school, student = case[0], case[1]
+        invoices = {**standard, **agreement}
         students[school].add(student)
         counts[school]["twice_cases"] += 1
         counts[school]["twice_cases_other_label"] += 1 if any(invoices.values()) else 0
