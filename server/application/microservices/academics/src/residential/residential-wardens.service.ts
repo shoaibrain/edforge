@@ -2,10 +2,11 @@
  * #1947 — wardens: staff assigned to a residence (`wardenStaffIds` on the
  * residence row) keep that residence without a school-administration role.
  * A warden sees the residence, its rooms and boarders, takes its roll call and
- * records leave exits and returns for its boarders; everything else stays with
+ * records leave exits and returns for its boarders. With `acadWardenDecides` on
+ * they also decide its passes and give its beds; everything else stays with
  * the administration. Staged behind `acadWardens`: off, nobody is a warden.
  */
-import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -31,6 +32,13 @@ export class ResidentialWardensService implements ResidenceWardenAuthority {
 
   async grants(context: RequestContext, schoolId: string): Promise<boolean> {
     return (await this.wardenOf(context, schoolId)).size > 0;
+  }
+
+  async refuseArchived(context: RequestContext, schoolId: string): Promise<void> {
+    const result = await this.identity.checkPermission(context.userId, 'students', 'edit', schoolId, context);
+    if (result.reason === 'SCHOOL_ARCHIVED') {
+      throw new ConflictException({ code: 'SCHOOL_ARCHIVED', message: 'This school is archived and read-only. A TenantAdmin can unarchive it.' });
+    }
   }
 
   /** The open residences at the school the caller keeps as a warden (empty when the flag is off or they keep none). */

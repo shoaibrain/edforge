@@ -407,7 +407,7 @@ export class ResidentialService {
   }
 
   async start(schoolId: string, dto: StartResidencyDto, context: RequestContext): Promise<ResidencyResponseDto> {
-    const client = await this.gate(schoolId, context);
+    const client = this.keeps(await this.headAccess(schoolId, context), dto.residenceId);
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(dto.studentId));
     if (!student || student.gsi1pk !== GSIKeyBuilder.schoolScope(context.tenantId, schoolId) || student.mergedIntoStudentId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: `Student ${dto.studentId} not found at the school` });
@@ -566,6 +566,21 @@ export class ResidentialService {
       throw new ForbiddenException({ code: 'SCHOOL_SCOPE_REQUIRED', message: 'Residential life needs whole-school access' });
     }
     return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  /**
+   * `access` for what a residence head does with acadWardenDecides on: decide a
+   * pass and give a bed. These write, so an archived school is refused here; the
+   * warden grant skips the permission check that would have said so.
+   */
+  async headAccess(schoolId: string, context: RequestContext): Promise<{ client: Client; wardenOf: Set<string> | null }> {
+    const access = await this.access(schoolId, context);
+    if (!access.wardenOf) return access;
+    if (!(await academicFlagOn('acadWardenDecides', context.tenantId))) {
+      throw new ForbiddenException({ code: 'RESIDENTIAL_FORBIDDEN', message: 'Only the school administration manages residential life' });
+    }
+    await this.wardens.refuseArchived(context, schoolId);
+    return access;
   }
 
   /**
