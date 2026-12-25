@@ -46,10 +46,11 @@ describe('the same leave sent twice', () => {
   });
 
   it('stays one request when both arrive at once', async () => {
-    const { svc, stored } = build();
+    const { svc, stored, publishEvent } = build();
     const [one, two] = await Promise.all([svc.createLeaveRequest('a', ask(), ctx), svc.createLeaveRequest('a', ask(), ctx)]);
     expect(one.leaveId).toBe(two.leaveId);
     expect(stored()).toHaveLength(1);
+    expect(publishEvent).toHaveBeenCalledTimes(1);
   });
 
   it('refuses the same days with a different reason, naming the request', async () => {
@@ -134,9 +135,10 @@ describe('the same answer sent twice', () => {
   it('does not overturn an answer that landed between the read and the write', async () => {
     const { svc, ddb, rows, leaveId } = await pending();
     const key = `STAFF#a#LEAVE#${leaveId}`;
-    ddb.updateItem.mockImplementationOnce(async () => {
+    const write = ddb.updateItem.getMockImplementation()!;
+    ddb.updateItem.mockImplementationOnce(async (...args) => {
       rows.set(key, { ...rows.get(key), status: 'rejected', rejectionReason: 'Exams' });
-      throw lost();
+      return write(...args);
     });
     await expect(svc.approveLeaveRequest('a', leaveId, {}, ctx)).rejects.toThrow('Only pending');
     expect(rows.get(key)).toMatchObject({ status: 'rejected' });
