@@ -3,7 +3,7 @@
  * real result, promotion, gradebook and attendance code. Every figure is compared with
  * the answer build_year.py worked out on its own. See README.md.
  */
-import { describe, expect, it, jest } from '@jest/globals';
+import { describe, expect, it } from '@jest/globals';
 import { studentAttendanceMetrics } from '@aibrains/shared-types';
 import { aggregateTermResults, buildPaperEligibility } from '../../../../../../lib/result-generation/lambda/shared/term-aggregation';
 import { AttendanceService } from '../../attendance/attendance.service';

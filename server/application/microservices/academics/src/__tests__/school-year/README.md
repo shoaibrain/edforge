@@ -26,8 +26,9 @@ practical, one mark under the pass mark, ties, band and division edges, optional
 The expected figures follow the Letter Grading Directive 2083: A+ 90 down to D 35, NG below 35 (schedule 1);
 theory needs grade D (35%) and internal or practical grade C (40%) (section 6(2)). This is also the recorded
 product decision (EX-12/MK-15). The directive was read from a stamped copy hosted on edusawal.com; the
-official file host could not be reached. The D+, D and E letters below 35% that the product still seeds are
-the directive's schedule 2, which is only for 2079 candidates sitting a grade improvement exam.
+official file host could not be reached. A new school is seeded with this scale (PR 2698). Schedule 2 of the directive (D+, D and E below 35%) is
+only for 2079 candidates sitting a grade improvement exam; a school that saved that scale keeps it until
+it edits it.
 
 The directive also requires 75% attendance to sit the deciding exam (section 4(2)); the test does not cover it.
 
