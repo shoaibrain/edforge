@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { CalendarEventDetailService } from './calendar-event-detail.service';
-import type { AddCalendarEventDto } from './calendar-event-detail';
+import { CALENDAR_ADD_KINDS, type AddCalendarEventDto } from './calendar-event-detail';
 import { CalendarDateKeyBuilder, createCalendarDateEntity } from '../common/entities/calendar-date.entity';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { filterCalendarEventsForFamily } from '../common/utils/calendar-audience';
@@ -91,6 +91,27 @@ describe('teachers and nurses adding events (#2682)', () => {
 
   it('fails closed when the classes cannot be read', async () => {
     await expect(setup(['Teacher'], null).add(quiz)).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it.each(CALENDAR_ADD_KINDS)('never refuses the tenant admin: %s', async (kind) => {
+    const { service } = setup([]);
+    const audience = kind === 'staff_meeting' ? 'staff' : 'whole_school';
+    await expect(service.addEvent(SCHOOL, { kind, title: 'Any', date: DATE, isAllDay: true, audience }, { ...ctx('u'), globalRole: 'TenantAdmin' } as RequestContext))
+      .resolves.toMatchObject({ kind });
+  });
+
+  it("does not let a teacher take off another person's event of their own kind", async () => {
+    const { add, service, items } = setup();
+    const { eventKey } = await add(quiz);
+    [...items.values()].find((i) => i.entityType === 'CALENDAREVENTDETAIL').addedBy = 'another-teacher';
+    await expect(service.removeEvent(SCHOOL, DATE, eventKey, ctx('u'))).rejects.toMatchObject({ response: { code: 'CALENDAR_EVENT_NOT_YOURS' } });
+  });
+
+  it('gives an archived staff record no classes', async () => {
+    const { add, ddb, reader } = setup();
+    ddb.queryGSI.mockResolvedValue({ items: [{ entityType: 'STAFF', staffId: 'st-1', userId: 'u', email: 'u@example.edu', archivedAt: 't' } as never] });
+    await expect(add(quiz)).rejects.toMatchObject({ response: { code: 'CALENDAR_EVENT_NOT_YOUR_CLASS' } });
+    expect(reader.openSectionsLedBy).not.toHaveBeenCalled();
   });
 
   it('keeps a leader as before: any audience, no class', async () => {

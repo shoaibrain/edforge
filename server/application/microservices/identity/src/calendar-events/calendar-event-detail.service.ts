@@ -25,6 +25,7 @@ import { StaffReadScopeService } from '../common/services/staff-read-scope.servi
 import type { CalendarEvent } from '../common/entities/calendar-date.entity';
 import {
   ADD_KIND_EVENT_TYPE,
+  CALENDAR_ADD_KINDS,
   CalendarEventKeys,
   EVENT_KEY_RE,
   changeStamp,
@@ -61,7 +62,6 @@ const ADD_KINDS_BY_ROLE: Record<string, readonly CalendarAddKind[]> = {
   VicePrincipal: ['school', 'club', 'drill', 'deadline', 'staff_meeting'],
   Accountant: ['fees'],
 };
-const ALL_ADD_KINDS: readonly CalendarAddKind[] = [...new Set(Object.values(ADD_KINDS_BY_ROLE).flat())];
 /**
  * #2682 — behind `acadCalendarStaffAdd`. These events are for staff only, and
  * a teacher's are each for one class the teacher leads.
@@ -407,7 +407,7 @@ export class CalendarEventDetailService {
 
   /** The kinds this caller may add at the school, from their live role there. */
   private async adder(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<Adder> {
-    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(ALL_ADD_KINDS), limited: new Set(), teacher: false, leader: true };
+    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(CALENDAR_ADD_KINDS), limited: new Set(), teacher: false, leader: true };
     const roles = await this.liveRoles(client, schoolId, context);
     const kinds = new Set(roles.flatMap((r) => ADD_KINDS_BY_ROLE[r] ?? []));
     const staffAdd = await academicFlagOn('acadCalendarStaffAdd', context.tenantId);
