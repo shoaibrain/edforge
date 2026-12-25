@@ -358,7 +358,7 @@ describe('attention query on GET /academics/sections', () => {
 
   it('validates the date, passes the query through and is never cached', async () => {
     const attention = { attention: jest.fn().mockResolvedValue({ items: [] }) };
-    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, attention as never, {} as never);
+    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, attention as never, {} as never, {} as never);
     await expect(call(controller, '14-12-2026')).rejects.toThrow(BadRequestException);
     const res = { setHeader: jest.fn() };
     await call(controller, '2026-12-14', res);
