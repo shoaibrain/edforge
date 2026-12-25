@@ -6,7 +6,7 @@
 import { createAccessHarness, PERSONAS, roleTable, SCHOOL } from '../../../../test/access-harness';
 import { StudentsController } from './students.controller';
 import { StudentMergeService } from './student-merge.service';
-import { mergeGuardians, rewriteForMerge, rewriteRow } from './student-merge';
+import { mergeGuardians, mergeNotes, rewriteForMerge, rewriteRow } from './student-merge';
 import { StudentWriteSchoolGuard } from './student-write-school.guard';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -42,6 +42,35 @@ describe('mergeGuardians', () => {
     expect(added).toBe(1);
     expect(guardians[1]).toEqual(expect.objectContaining({ firstName: 'Ramesh', isPrimary: false, hasPortalAccess: false }));
     for (const k of ['userId', 'linkStatus', 'portalIntent']) expect(guardians[1]).not.toHaveProperty(k);
+  });
+});
+
+describe('mergeGuardians keeps every guardian field', () => {
+  const kept = g({ phone: '9801234567', contactId: 'c1' });
+
+  it.each([
+    ['contactRestricted', { contactRestricted: true }],
+    ['canPickup', { canPickup: false }],
+  ])('a guardian on both records keeps %s', (_field, value) => {
+    const other = g({ phone: '9801234567', ...value });
+    expect(mergeGuardians([kept], [other]).guardians).toEqual([{ ...kept, ...value }]);
+    expect(mergeGuardians([other], [kept]).guardians).toEqual([other]);
+  });
+
+  it('another person on the same phone comes over with their own fields', () => {
+    const father = g({ firstName: 'Ramesh', relationship: 'father', phone: '9801234567', contactRestricted: true, canPickup: false });
+    const { guardians, added, combined } = mergeGuardians([kept], [father]);
+    expect(added).toBe(1);
+    expect(combined).toEqual([]);
+    expect(guardians[0]).toBe(kept);
+    expect(guardians[1]).toMatchObject({ firstName: 'Ramesh', contactRestricted: true, canPickup: false });
+  });
+
+  it('keeps the notes of both records', () => {
+    expect(mergeNotes('Office: A', 'Office: B')).toBe('Office: A\nOffice: B');
+    expect(mergeNotes(undefined, 'Office: B')).toBe('Office: B');
+    expect(mergeNotes('Office: B', 'Office: B')).toBeUndefined();
+    expect(mergeNotes('Office: A', undefined)).toBeUndefined();
   });
 });
 
@@ -98,6 +127,39 @@ describe('StudentMergeService refusals', () => {
     expect(await code(svc.merge(A, { schoolId: SCHOOL, duplicateStudentId: B }, ctx))).toBe('STUDENT_MERGE_DISABLED');
     expect(await svc.merge(A, dry, ctx)).toMatchObject({ dryRun: true, moved: {} });
     expect(audit.commit).not.toHaveBeenCalled();
+  });
+});
+
+describe('StudentMergeService write', () => {
+  it('writes the combined guardian and notes to the survivor and its contact association', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentMerge: 'on' } });
+    const mother = { phone: '9801234567', contactId: 'c1' };
+    const records: Record<string, any> = {
+      [`STUDENT#${A}`]: student(A, { guardians: [g(mother)], notes: 'first' }),
+      [`STUDENT#${B}`]: student(B, { guardians: [g({ ...mother, contactRestricted: true, canPickup: false })], notes: 'second' }),
+      [`STUDENT_CONTACT#${A}#c1`]: { entityKey: `STUDENT_CONTACT#${A}#c1` },
+    };
+    const ddb: any = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getTableName: () => 'tbl',
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => records[key]),
+      queryGSI: jest.fn(async () => ({ items: [], hasMore: false })),
+      query: jest.fn(async () => ({ items: [], hasMore: false })),
+    };
+    const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
+    const svc = new StudentMergeService(ddb, { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }) } as any, audit);
+    try {
+      await svc.merge(A, { schoolId: SCHOOL, duplicateStudentId: B }, ctx);
+    } finally {
+      delete process.env.CORE_FLAGS_JSON;
+    }
+    const updates = audit.commit.mock.calls[0][2].map((i: any) => i.Update).filter(Boolean);
+    const survivor = updates.find((u: any) => u.Key.entityKey === `STUDENT#${A}`);
+    expect(survivor.ExpressionAttributeValues[':g']).toEqual([expect.objectContaining({ contactRestricted: true, canPickup: false })]);
+    expect(survivor.ExpressionAttributeValues[':notes']).toBe('first\nsecond');
+    expect(survivor.ConditionExpression).toContain('#version = :readVersion');
+    const association = updates.find((u: any) => u.Key.entityKey === `STUDENT_CONTACT#${A}#c1`);
+    expect(association.ExpressionAttributeValues).toMatchObject({ ':pickup': false, ':restricted': true });
   });
 });
 
