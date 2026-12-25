@@ -154,6 +154,8 @@ export type CreateBellScheduleDto = z.infer<typeof createBellScheduleSchema>;
 
 // endDate: null clears it, so a bell that was given an end can run open-ended again.
 export const updateBellScheduleSchema = createBellScheduleSchema.partial().extend({
+  /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
+  expectedVersion: z.number().int().min(0).optional(),
   endDate: dateSchema.nullable().optional(),
 });
 
@@ -164,6 +166,8 @@ export type UpdateBellScheduleDto = z.infer<typeof updateBellScheduleSchema>;
 // ============================================
 
 export const bellScheduleResponseSchema = z.object({
+  /** Changes with every write; send it back as `expectedVersion` on an update. */
+  version: z.number().int().optional(),
   // Identifiers
   bellScheduleId: z.string().uuid(),
   schoolId: z.string().uuid(),
