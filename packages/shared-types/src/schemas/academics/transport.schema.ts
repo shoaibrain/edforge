@@ -658,6 +658,15 @@ export const myTripSchema = z.object({
     mayWalkHome: z.boolean().optional(),
   })),
   trip: tripViewSchema.nullable(),
+  /** The school's rules the crew must follow (flag `acadTransportRules`). Only rules that are set appear. */
+  rules: z.object({
+    busAideRequired: z.boolean().optional(),
+    walkHomeFromGrade: z.string().optional(),
+    noCollectPlace: z.string().optional(),
+    stopWaitMinutes: z.number().int().optional(),
+  }).optional(),
+  /** A bus aide is required and none is assigned: a trip cannot start. */
+  aideMissing: z.boolean().optional(),
   /** The last time someone confirmed this route's bus was empty (flag `acadTransportHandovers`). */
   lastEmptyCheck: z.object({ checkedAt: z.string(), byFirstName: z.string().optional() }).optional(),
   /** On the running trip only: when each rider got on and off, tagged with that trip's id and direction. */

@@ -6,6 +6,7 @@ import { TripEventKeys } from './trip-events-rules';
 import { BusKeys, RIDE_RETENTION_DAYS, TRIP_MAX_HOURS, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
 import { BUS_LOCATION_CONSENT_VERSION, boardingScansSchema, grantBusConsentSchema, tripLocationsSchema } from '@aibrains/shared-types';
 import { BusTrackingService } from './bus-tracking.service';
+import { gradeMayWalkHome, transportRulesKey } from './transport-school-rules';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const ROUTE = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -715,5 +716,50 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
       [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { droppedAt: secondsAgo(600) },
     }, { collectors, timeZone: 'UTC', scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' }, queryByPrefix: { [BusKeys.logPrefix(SCHOOL, '2027-01-05')]: [log()] } });
     expect(await service.forStudent(SCHOOL, STUDENT, ctx)).not.toHaveProperty('today');
+  });
+});
+
+describe("the school's safety rules (acadTransportRules)", () => {
+  const M = '33333333-3333-4333-8333-333333333333';
+  const withRules = (rules: object, over: Record<string, any> = {}) => ({
+    [transportRulesKey(SCHOOL)]: { schoolId: SCHOOL, rules },
+    [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+    [BusKeys.consent(SCHOOL, DRIVER)]: consent(),
+    ...over,
+  });
+  const rulesOn = (over: Record<string, string> = {}) => flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadTransportRules: 'on', ...over });
+  const alone = (grade: string | undefined, rules: object) => build(withRules(rules, {
+    [BusKeys.live(SCHOOL, ROUTE)]: live({ direction: 'from_school' }),
+    [TransportKeys.rider(SCHOOL, ROUTE, STUDENT)]: { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk', mayWalkHome: true },
+    [`STUDENT#${STUDENT}`]: { studentId: STUDENT, currentGradeLevel: grade },
+  })).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [{ studentId: STUDENT, event: 'dropped', handedTo: 'alone', at: secondsAgo(60), mutationId: M }] }, ctx)
+    .then((out) => out.results[0].code ?? out.results[0].result);
+
+  it('a child below the walk-home grade, or with no grade, is not let off alone', async () => {
+    rulesOn({ acadBusAides: 'on' });
+    const rules = { walkHomeFromGrade: '6' };
+    expect(await alone('5', rules)).toBe('TRANSPORT_WALK_HOME_GRADE');
+    expect(await alone(undefined, rules)).toBe('TRANSPORT_WALK_HOME_GRADE');
+    expect(await alone('6', rules)).toBe('recorded');
+    rulesOn({ acadBusAides: 'on', acadTransportRules: 'off' });
+    expect(await alone('5', rules)).toBe('recorded');
+  });
+
+  it('places grades in order, and only the named code inside a shared early band', () => {
+    expect(gradeMayWalkHome('Grade 7', '6')).toBe(true);
+    expect(gradeMayWalkHome('UKG', '1')).toBe(false);
+    expect(gradeMayWalkHome('LKG', 'UKG')).toBe(false);
+    expect(gradeMayWalkHome('UKG', 'UKG')).toBe(true);
+    expect(gradeMayWalkHome('7', 'not a grade')).toBe(false);
+  });
+
+  it('no trip starts without a bus aide where the school requires one', async () => {
+    rulesOn();
+    const body = { schoolId: SCHOOL, direction: 'from_school' as const };
+    const none = build(withRules({ busAideRequired: true }));
+    expect(await code(none.service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_AIDE_REQUIRED');
+    expect(none.audit.commit).not.toHaveBeenCalled();
+    const aided = build(withRules({ busAideRequired: true }, { [TransportKeys.route(SCHOOL, ROUTE)]: route({ aideStaffId: OTHER }) }));
+    expect(await code(aided.service.startTrip(ROUTE, body, ctx))).toBe('ok');
   });
 });

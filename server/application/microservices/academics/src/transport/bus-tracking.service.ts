@@ -11,6 +11,7 @@ import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.e
 import type { Student } from '../common/entities/student.entity';
 import type { StudentDocumentEntity } from '../students/student-documents.service';
 import { TransportKeys, failedAt } from './transport-rules';
+import { gradeMayWalkHome, savedRules } from './transport-school-rules';
 import type { TransportAssignment, TransportRider, TransportRoute, TransportVehicle } from './transport.service';
 import {
   BusKeys, STOP_TIMES_TRIPS, closeByFor, expectedAt, finalStop, fixStale, haversineMetres, lateMinutes, learnStopTimes, newestUsableFix, rideExpiry, scanTimeUsable,
@@ -348,6 +349,9 @@ export class BusTrackingService {
     if (consent?.status !== 'granted' || consent.consentVersion !== BUS_LOCATION_CONSENT_VERSION) {
       throw new ConflictException({ code: 'TRANSPORT_CONSENT_NEEDED', message: 'Agree to share your location before starting a trip', meta: { consentVersion: BUS_LOCATION_CONSENT_VERSION } });
     }
+    if ((await savedRules(this.dynamoDb, client, context, schoolId)).busAideRequired && !(route.aideStaffId ?? vehicle?.aideStaffId)) {
+      throw new ConflictException({ code: 'TRANSPORT_AIDE_REQUIRED', message: 'This school requires a bus aide, and none is assigned to this route', meta: { routeId } });
+    }
     const startedAt = new Date().toISOString();
     const trip: LiveTrip = {
       tenantId: context.tenantId, entityKey: BusKeys.live(schoolId, routeId), entityType: 'TRANSPORT_LIVE', schoolId, routeId,
@@ -633,7 +637,13 @@ export class BusTrackingService {
       return { handedTo: 'collector', handedToCollectorId: person.collectorId, handedToName: person.name, handedStopId: rider.dropStopId };
     }
     if (scan.handedTo === 'alone') {
-      return rider.mayWalkHome ? { handedTo: 'alone', handedStopId: rider.dropStopId } : 'TRANSPORT_WALK_HOME_NOT_ALLOWED';
+      if (!rider.mayWalkHome) return 'TRANSPORT_WALK_HOME_NOT_ALLOWED';
+      const { walkHomeFromGrade } = await savedRules(this.dynamoDb, client, context, trip.schoolId);
+      if (walkHomeFromGrade) {
+        const student = (await this.students(client, [rider.studentId], context)).get(rider.studentId);
+        if (!gradeMayWalkHome(student?.currentGradeLevel, walkHomeFromGrade)) return 'TRANSPORT_WALK_HOME_GRADE';
+      }
+      return { handedTo: 'alone', handedStopId: rider.dropStopId };
     }
     if (trip.direction !== 'from_school') return undefined;
     if (scan.handedTo !== 'school') return 'TRANSPORT_HANDOVER_NEEDED';
@@ -994,6 +1004,13 @@ export class BusTrackingService {
       const lastEmptyCheck = handovers ? await this.lastEmptyCheck(client, schoolId, route.routeId, context) : undefined;
       return { route, vehicle, crewRole, riders, running, rides, notRiding, otherCollector, allowed, lastEmptyCheck };
     }));
+    const { busAideRequired, walkHomeFromGrade, noCollectPlace, stopWaitMinutes } = await savedRules(this.dynamoDb, client, context, schoolId);
+    const rules = {
+      ...(busAideRequired && { busAideRequired }),
+      ...(walkHomeFromGrade && { walkHomeFromGrade }),
+      ...(noCollectPlace && { noCollectPlace }),
+      ...(stopWaitMinutes && { stopWaitMinutes }),
+    };
     const riderIds = [...new Set(loaded.flatMap((l) => l.riders.map((r) => r.studentId)))];
     const crewIds = [...new Set(loaded.flatMap(({ route, vehicle }) => [route.driverStaffId ?? vehicle?.driverStaffId, route.aideStaffId ?? vehicle?.aideStaffId])
       .filter((id): id is string => !!id))];
@@ -1033,11 +1050,13 @@ export class BusTrackingService {
                 ...(allowed && {
                   collectors: (allowed[r.studentId]?.items ?? []).map((c) => ({ collectorId: c.collectorId, name: c.name, ...(c.relationship && { relationship: c.relationship }) })),
                   neverHandTo: allowed[r.studentId]?.neverHandTo ?? [],
-                  mayWalkHome: r.mayWalkHome === true,
+                  mayWalkHome: r.mayWalkHome === true && gradeMayWalkHome(student?.currentGradeLevel, walkHomeFromGrade),
                 }),
               };
             }),
           trip: tripByRoute.get(route.routeId) ?? null,
+          ...(Object.keys(rules).length > 0 && { rules }),
+          ...(busAideRequired && !(route.aideStaffId ?? vehicle?.aideStaffId) && { aideMissing: true }),
           ...(lastEmptyCheck && { lastEmptyCheck }),
           rides: rides.map((r) => ({
             tripId: r.tripId, direction: r.direction, studentId: r.studentId,
