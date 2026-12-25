@@ -29,6 +29,7 @@ export const ledgerAuditActionEnum = z.enum([
   'payment.cheque_cleared',
   'payment.cheque_bounced',
   'payment.refunded',
+  'payment.released',
   'invoice.issued',
   'invoice.cancelled',
   'invoice.written_off',

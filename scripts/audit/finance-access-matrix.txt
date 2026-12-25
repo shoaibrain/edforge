@@ -54,6 +54,7 @@ staff POST /finance/schools/:schoolId/invoices/:id/issue
 staff POST /finance/schools/:schoolId/invoices/bulk-cancel-drafts
 staff POST /finance/schools/:schoolId/invoices/bulk-issue
 staff POST /finance/schools/:schoolId/payments/:paymentId/reconcile
+staff POST /finance/schools/:schoolId/payments/:paymentId/release
 staff POST /finance/schools/:schoolId/payments/:paymentId/refund
 staff POST /finance/schools/:schoolId/payments/:paymentId/void
 staff POST /finance/schools/:schoolId/payments/:paymentId/clearance

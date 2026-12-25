@@ -39,6 +39,7 @@ function build(opts: { hasAdapter?: boolean } = {}) {
     putItem: jest.fn(),
     updateItem: jest.fn(),
     transactWrite: jest.fn(),
+    queryGSI: jest.fn().mockResolvedValue({ items: [] }),
   };
   const invoicesById = new Map<string, any>();
   const invoices = {

@@ -90,7 +90,7 @@ import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { financeFlagOn } from '../common/flags/finance-flags';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
-import { actDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
+import { actDirectly, moneyRulesOn, moneyStanding, assertMayAsk } from '../common/utils/money-approval';
 import { drawerCloseKey } from './drawer-closes.service';
 import { invoiceAmountCredited, invoiceAmountDue } from '../common/utils/invoice-amounts';
 import { planCounterDiscount, type CounterDiscountPlan } from '../invoices/counter-discount';
@@ -2584,28 +2584,8 @@ export class PaymentsService {
       });
     }
 
-    // 2. Check for existing pending payment for same invoice + gateway (within 60 min)
-    const existingPending = await this.findPendingForInvoice(schoolId, dto.invoiceId, dto.gateway, context);
-    if (existingPending && existingPending.gatewaySessionId) {
-      const ageMs = Date.now() - new Date(existingPending.createdAt).getTime();
-      if (ageMs < 60 * 60 * 1000) {
-        this.logger.log({
-          action: 'payment.duplicate_prevented',
-          schoolId,
-          invoiceId: dto.invoiceId,
-          existingPaymentId: existingPending.paymentId,
-          existingSessionId: existingPending.gatewaySessionId,
-        });
-        // Return the existing session's redirect info
-        const callbackBase = process.env.PAYMENT_CALLBACK_URL || dto.returnUrl;
-        return {
-          paymentSessionId: existingPending.gatewaySessionId,
-          redirectUrl: `${callbackBase}?sessionId=${existingPending.gatewaySessionId}&gateway=${dto.gateway}&amount=${dto.amount}`,
-          expiresAt: new Date(new Date(existingPending.createdAt).getTime() + 30 * 60 * 1000).toISOString(),
-          method: 'redirect' as const,
-        };
-      }
-    }
+    // 2. No second payment while an earlier one for this bill is unconfirmed.
+    await this.assertNoUnconfirmedOnlinePayment(schoolId, [invoice], context);
 
     // 3. Create a pending payment.
     // Sprint A.2 — same gradeLevel snapshot as the manual path above.
@@ -2633,7 +2613,10 @@ export class PaymentsService {
       cancelUrl: dto.cancelUrl,
     };
 
-    await this.dynamoDBClient.putItem(client, paymentEntity);
+    await this.writeStart(client, [
+      { Put: { TableName: this.dynamoDBClient.getTableName(), Item: paymentEntity } },
+      this.claimOnlineStart(invoice, paymentEntity.paymentId),
+    ]);
 
     // Store SESSION mapping entity for O(1) verification lookup (replaces partition scan)
     const sessionEntity = {
@@ -2675,7 +2658,7 @@ export class PaymentsService {
         productName: `Invoice payment - ${dto.invoiceId.substring(0, 8)}`,
       },
       gatewayConfig,
-    );
+    ).catch((err: unknown) => this.abandonUnstarted(paymentEntity, context, err));
 
     // Store gateway-specific session ID if different from ours (e.g. Khalti pidx)
     if (adapterResult.gatewaySessionId && adapterResult.gatewaySessionId !== sessionId) {
@@ -2738,6 +2721,8 @@ export class PaymentsService {
       });
     }
 
+    await this.assertNoUnconfirmedOnlinePayment(schoolId, invoices, context);
+
     const byId = new Map(invoices.map((inv) => [inv.invoiceId, inv]));
     const studentIds = [...new Set(applications.map((a) => byId.get(a.invoiceId)!.studentId))];
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -2762,7 +2747,7 @@ export class PaymentsService {
 
     const now = new Date().toISOString();
     const tableName = this.dynamoDBClient.getTableName();
-    await this.dynamoDBClient.transactWrite(client, [
+    await this.writeStart(client, [
       { Put: { TableName: tableName, Item: paymentEntity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       {
         Put: {
@@ -2785,6 +2770,7 @@ export class PaymentsService {
           ConditionExpression: 'attribute_not_exists(entityKey)',
         },
       },
+      ...invoices.map((inv) => this.claimOnlineStart(inv, paymentEntity.paymentId)),
     ]);
 
     this.logger.log({
@@ -2809,7 +2795,7 @@ export class PaymentsService {
         productName: `Payment for ${applications.length} invoices`,
       },
       gatewayConfig,
-    );
+    ).catch((err: unknown) => this.abandonUnstarted(paymentEntity, context, err));
     if (adapterResult.gatewaySessionId && adapterResult.gatewaySessionId !== sessionId) {
       await this.dynamoDBClient.updateItem(
         client,
@@ -2921,6 +2907,25 @@ export class PaymentsService {
       };
     } else {
       return this.failPayment(payment, verifyResult.failureReason, context);
+    }
+  }
+
+  /**
+   * The provider confirmed money the bill can no longer take (paid another way,
+   * or twice). The payment stays pending; the error line is what says so.
+   */
+  private assertBillCanTake(payment: PaymentEntity, check: () => void): void {
+    try {
+      check();
+    } catch (err) {
+      this.logger.error({
+        action: 'payment.confirmed_not_applied',
+        schoolId: payment.schoolId,
+        paymentId: payment.paymentId,
+        gateway: payment.gateway,
+        amount: payment.amount,
+      });
+      throw err;
     }
   }
 
@@ -3039,7 +3044,8 @@ export class PaymentsService {
       });
     }
 
-    assertSplitStillFits([{ targetType: 'invoice', invoiceId: payment.invoiceId, amount: payment.amount }], [invoiceEntity]);
+    this.assertBillCanTake(payment, () =>
+      assertSplitStillFits([{ targetType: 'invoice', invoiceId: payment.invoiceId!, amount: payment.amount }], [invoiceEntity]));
 
     let paymentUpdateExpr =
       'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk';
@@ -3216,18 +3222,7 @@ export class PaymentsService {
       });
     }
     const invoices = await Promise.all(applications.map((a) => this.invoicesService.getEntity(schoolId, a.invoiceId, context, client)));
-    try {
-      assertSplitStillFits(applications, invoices);
-    } catch (err) {
-      this.logger.warn({
-        action: 'payment.multi_complete_refused_bill_changed',
-        schoolId,
-        paymentId: payment.paymentId,
-        gateway: payment.gateway,
-        amount: payment.amount,
-      });
-      throw err;
-    }
+    this.assertBillCanTake(payment, () => assertSplitStillFits(applications, invoices));
     const invoiceById = new Map(invoices.map((inv) => [inv.invoiceId, inv]));
     const orderedStudentIds = [...new Set(applications.map((a) => invoiceById.get(a.invoiceId)!.studentId))];
     const accounts = await Promise.all(
@@ -4799,8 +4794,29 @@ export class PaymentsService {
     gateway: string,
     context: RequestContext,
   ): Promise<PaymentEntity | null> {
+    const [match] = await this.findPending(
+      schoolId,
+      'invoiceId = :invoiceId AND gateway = :gateway AND #status = :pending',
+      { ':invoiceId': invoiceId, ':gateway': gateway },
+      context,
+      (payment) => payment.status === 'pending',
+      PENDING_PAYMENT_SCAN_MAX_PAGES,
+    );
+    return match ?? null;
+  }
+
+  /** Pending payments of a school, newest first; `maxPages` unset reads them all. */
+  private async findPending(
+    schoolId: string,
+    filter: string,
+    values: Record<string, unknown>,
+    context: RequestContext,
+    wanted: (payment: PaymentEntity) => boolean,
+    maxPages = Infinity,
+  ): Promise<PaymentEntity[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const found: PaymentEntity[] = [];
 
     let lastKey: ReturnType<typeof decodeCursor>;
     let pages = 0;
@@ -4812,14 +4828,11 @@ export class PaymentsService {
         gsi1pk,
         'PAYMENT#pending',
         'begins_with',
-        'invoiceId = :invoiceId AND gateway = :gateway AND #status = :pending',
-        { ':invoiceId': invoiceId, ':gateway': gateway, ':pending': 'pending' },
+        filter,
+        { ...values, ':pending': 'pending' },
         { '#status': 'status' },
         PENDING_PAYMENT_SCAN_PAGE_SIZE,
-        // Newest first: gsi1sk sorts on createdAt, the caller only acts on a
-        // session younger than 60 minutes, and the page cap must truncate the
-        // OLDEST rows — scanning forward would reproduce the starvation the
-        // Limit caused.
+        // Newest first: a page cap must truncate the OLDEST rows.
         false,
         lastKey,
       );
@@ -4827,14 +4840,195 @@ export class PaymentsService {
       // A voided payment keeps its `PAYMENT#pending#...` gsi1sk, so the key
       // prefix alone does not prove the row is still pending. Re-assert the
       // attribute rather than trusting the index.
-      const match = result.items.find(payment => payment.status === 'pending');
-      if (match) return match;
+      found.push(...result.items.filter(wanted));
+      if (found.length > 0 && maxPages !== Infinity) return found;
 
       lastKey = decodeCursor(result.lastEvaluatedKey);
       pages++;
-    } while (lastKey && pages < PENDING_PAYMENT_SCAN_MAX_PAGES);
+    } while (lastKey && pages < maxPages);
 
-    return null;
+    return found;
+  }
+
+  /**
+   * Refuses a new online payment while an earlier one for any of these bills
+   * could still have taken the money. The provider is asked first: what it
+   * confirms is recorded, what it refused is closed, and what it cannot say
+   * yet blocks, until the office releases it.
+   */
+  private async assertNoUnconfirmedOnlinePayment(
+    schoolId: string,
+    invoices: ReadonlyArray<{ invoiceId: string; studentId: string }>,
+    context: RequestContext,
+  ): Promise<void> {
+    const ids = new Set(invoices.map((inv) => inv.invoiceId));
+    const earlier = await this.findPending(
+      schoolId,
+      '#status = :pending',
+      {},
+      context,
+      (p) =>
+        p.status === 'pending'
+        && !!p.gatewaySessionId
+        && !p.metadata?.releasedAt
+        && (p.invoiceId ? ids.has(p.invoiceId) : !!p.applications?.some((a) => a.targetType === 'invoice' && ids.has(a.invoiceId))),
+    );
+    for (const payment of earlier) {
+      const answer = await this.askProvider(payment, context);
+      if (answer?.status === 'failed' || answer?.status === 'cancelled') {
+        await this.failPayment(payment, answer.failureReason, context);
+        continue;
+      }
+      const params = await this.earlierPaymentParams(payment, invoices, context);
+      // Confirmed but its bill cannot take it: still unsettled, for the office.
+      const settled = !!answer?.success
+        && await this.completePayment(payment, answer.gatewayTransactionId, context).then(() => true, (err: unknown) => {
+          this.logger.warn(`Confirmed payment ${payment.paymentId} could not be applied: ${(err as Error).message}`);
+          return false;
+        });
+      if (!settled) throw this.paymentConfirming(params);
+      throw new ConflictException({
+        code: FinanceErrors.PAYMENT_ALREADY_CONFIRMED,
+        message: 'Your earlier payment has gone through. Refresh to see what is still due.',
+        ...(params ? { params } : {}),
+      });
+    }
+  }
+
+  private paymentConfirming(params?: Record<string, string>): ConflictException {
+    return new ConflictException({
+      code: FinanceErrors.PAYMENT_CONFIRMING,
+      message: 'Your earlier payment for this bill is still being confirmed. Please don\'t pay again yet.',
+      ...(params ? { params } : {}),
+    });
+  }
+
+  /**
+   * Which payment to show the payer, only when every child in it is among the
+   * children of this request, which the route has already checked are theirs.
+   */
+  private async earlierPaymentParams(
+    payment: PaymentEntity,
+    invoices: ReadonlyArray<{ studentId: string }>,
+    context: RequestContext,
+  ): Promise<Record<string, string> | undefined> {
+    const sessionId = payment.gatewaySessionId!;
+    const session = await this.resolveSessionContext(sessionId, context);
+    const mine = new Set(invoices.map((inv) => inv.studentId));
+    if (!(session.studentIds ?? [session.studentId]).every((id) => mine.has(id!))) return undefined;
+    return { paymentId: payment.paymentId, paymentSessionId: sessionId };
+  }
+
+  /** The provider's answer on a pending payment; null when it cannot be asked. */
+  private async askProvider(payment: PaymentEntity, context: RequestContext): Promise<GatewayVerifyResult | null> {
+    if (!this.gatewayRegistry.hasAdapter(payment.gateway)) return null;
+    try {
+      const config = await this.gatewayConfigService.getEntity(payment.schoolId, payment.gateway, context);
+      return await this.gatewayRegistry.getAdapter(payment.gateway).verifyPayment(
+        { transactionId: payment.gatewaySessionId!, amount: payment.amount, callbackData: providerCallbackData(payment, {}) },
+        config,
+      );
+    } catch (error: any) {
+      this.logger.warn(`Gateway check failed for ${payment.paymentId}: ${error.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Marks the bill with the payment now being started, only if no other start
+   * has marked it since it was read, so two starts at once cannot both go on.
+   */
+  private claimOnlineStart(invoice: InvoiceEntity, paymentId: string): TransactItem {
+    const seen = invoice.onlinePaymentId;
+    return {
+      Update: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Key: { tenantId: invoice.tenantId, entityKey: invoice.entityKey },
+        UpdateExpression: 'SET onlinePaymentId = :new',
+        ConditionExpression: seen ? 'onlinePaymentId = :seen' : 'attribute_not_exists(onlinePaymentId)',
+        ExpressionAttributeValues: { ':new': paymentId, ...(seen ? { ':seen': seen } : {}) },
+      },
+    };
+  }
+
+  /** A lost claim means another start got there first. */
+  private async writeStart(client: DynamoDBDocumentClient, items: TransactItem[]): Promise<void> {
+    try {
+      await this.dynamoDBClient.transactWrite(client, items);
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'TransactionCanceledException') throw this.paymentConfirming();
+      throw err;
+    }
+  }
+
+  /** The payer was never sent to the provider, so there is nothing to confirm. */
+  private async abandonUnstarted(payment: PaymentEntity, context: RequestContext, err: unknown): Promise<never> {
+    await this.failPayment(payment, 'The provider could not start the payment', context);
+    throw err;
+  }
+
+  /**
+   * The office's way out of a payment the provider cannot settle: the family
+   * may start another. The payment stays pending and is still checked, so money
+   * that arrives later is recorded.
+   */
+  async releasePendingPayment(
+    schoolId: string,
+    paymentId: string,
+    reason: string,
+    context: RequestContext,
+  ): Promise<Payment> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, paymentId),
+    );
+    if (!payment) throw new NotFoundException({ code: FinanceErrors.PAYMENT_NOT_FOUND, message: `Payment ${paymentId} not found` });
+    if (payment.status !== 'pending' || !payment.gatewaySessionId) {
+      throw new ConflictException({
+        code: FinanceErrors.PAYMENT_NOT_AWAITING_CONFIRMATION,
+        message: 'Only an online payment still being confirmed can be released.',
+      });
+    }
+
+    if (await moneyRulesOn(context)) {
+      assertMayAsk(await moneyStanding(this.identityClient, schoolId, context), 'payment_void');
+    }
+
+    // One last check: a payment the provider can answer for is settled, not released.
+    const answer = await this.askProvider(payment, context);
+    if (answer?.success) {
+      const settled = await this.completePayment(payment, answer.gatewayTransactionId, context).catch(() => undefined);
+      if (settled) return settled.payment;
+    }
+    if (answer?.status === 'failed' || answer?.status === 'cancelled') {
+      return (await this.failPayment(payment, answer.failureReason, context)).payment;
+    }
+
+    const now = new Date().toISOString();
+    const metadata = { ...payment.metadata, releasedAt: now, releasedBy: context.userId, releaseReason: reason };
+    await this.dynamoDBClient.updateItemWithAudit(
+      client,
+      context.tenantId,
+      payment.entityKey,
+      'SET metadata = :metadata, updatedAt = :now, #v = #v + :one',
+      { ':metadata': metadata, ':now': now, ':one': 1, ':currentVersion': payment.version, ':pending': 'pending' },
+      '#v = :currentVersion AND #status = :pending',
+      { '#status': 'status', '#v': 'version' },
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'payment.released',
+        subjectType: 'PAYMENT',
+        subjectId: payment.paymentId,
+        schoolId,
+        ...(payment.studentId ? { studentId: payment.studentId } : {}),
+        amount: payment.amount,
+        reason,
+        before: { status: 'pending' },
+        after: { status: 'pending', releasedForNewPayment: true },
+      }, context),
+    );
+    return paymentEntityToDto({ ...payment, metadata, version: payment.version + 1, updatedAt: now });
   }
 
   /**

@@ -591,6 +591,21 @@ export class PaymentsController {
     return this.paymentsService.refundDirectly(schoolId, paymentId, dto, context);
   }
 
+  /** The office releases an online payment still being confirmed, so the family can pay again. */
+  @Post('schools/:schoolId/payments/:paymentId/release')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
+  async releasePendingPayment(
+    @Param('schoolId') schoolId: string,
+    @Param('paymentId') paymentId: string,
+    @Body() dto: VoidPaymentDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<Payment> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.paymentsService.releasePendingPayment(schoolId, paymentId, dto.reason, context);
+  }
+
   // =========================================================================
   // RECONCILIATION
   // =========================================================================
