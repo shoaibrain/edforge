@@ -59,6 +59,8 @@ async function build(archetype: string) {
     getSystemClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn().mockResolvedValue({ archetype }),
     putItem: jest.fn().mockResolvedValue(undefined),
+    getTableName: jest.fn().mockReturnValue('identity'),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
     query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     queryGSI: jest.fn().mockResolvedValue({ items: [] }),
   };

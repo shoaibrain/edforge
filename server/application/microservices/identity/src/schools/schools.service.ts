@@ -555,9 +555,6 @@ export class SchoolsService {
       }
     );
 
-    // Create school and default config together
-    await this.dynamoDBClient.putItem(client, school);
-
     // S2.T1: inherit the tenant's default attendance policy. Falls back to
     // undefined (the academics resolver applies the archetype default) when the
     // workspace-settings row hasn't been seeded yet OR the read fails. The school
@@ -598,7 +595,15 @@ export class SchoolsService {
         version: 1,
       }
     );
-    await this.dynamoDBClient.putItem(client, config);
+    // One transaction: a school without its config row cannot be configured, and
+    // a retried create is refused because the school code is already taken.
+    const TableName = this.dynamoDBClient.getTableName();
+    await this.dynamoDBClient.transactWrite(
+      client,
+      [school, config].map((Item) => ({
+        Put: { TableName, Item, ConditionExpression: 'attribute_not_exists(entityKey)' },
+      })),
+    );
 
     // Sprint C.3 — seed the archetype-canonical academic bell-schedule as
     // the school's default. PABSON gets the 7-period Sun-Fri shift,

@@ -100,6 +100,11 @@ describe('SchoolsService', () => {
       batchWrite: jest.fn().mockResolvedValue(undefined),
     };
     mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
+    // Each Put of a transaction is recorded on putItem, in order.
+    mockDynamoDBClient.getTableName = jest.fn().mockReturnValue('identity');
+    mockDynamoDBClient.transactWrite = jest.fn(async (client: unknown, items: any[]) => {
+      for (const i of items) await mockDynamoDBClient.putItem(client, i.Put.Item);
+    });
 
     mockRolesService = {
       getUserRoles: jest.fn().mockResolvedValue({ userId: 'user-1', globalRole: 'TenantUser', schoolRoles: [] }),
