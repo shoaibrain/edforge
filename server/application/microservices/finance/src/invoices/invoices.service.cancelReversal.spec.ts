@@ -3,9 +3,7 @@
  *
  * A1: `update()` was the only path for issued/partially_paid/overdue →
  * cancelled|written_off and it wrote nothing to the ledger or the billing
- * account, so a cancelled invoice's debit stayed on the books. The pilot's
- * production data carried NPR 9,397 of receivables the school had already
- * cancelled.
+ * account, so a cancelled invoice's debit stayed on the books.
  *
  * A4: the same path (and the bulk draft-cleanup path) left `amountDue`
  * untouched, so every surface that sums `amountDue` — the Finance KPI tiles
