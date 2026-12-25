@@ -127,6 +127,20 @@ describe('ResultPapersService', () => {
       expect(transcript.years[0].gpa).toBeUndefined();
     });
 
+    it('refuses the paper when the kind of school cannot be read, only where an NG subject needs it', async () => {
+      const failing = jest.fn().mockRejectedValue(new Error('AccessDenied'));
+      const { svc } = build({ cards: { 'en-1': [scoredNg()] } });
+      (svc as any).metadataReader = { getArchetype: failing };
+      expect(await code(svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx))).toBe('SCHOOL_PROFILE_UNAVAILABLE');
+      expect(await code(svc.transcript({} as any, SCHOOL, STUDENT, ctx))).toBe('SCHOOL_PROFILE_UNAVAILABLE');
+
+      const clean = build({ cards: { 'en-1': [card('rc-1', { courseScores: [] })] } }).svc;
+      (clean as any).metadataReader = { getArchetype: failing };
+      failing.mockClear();
+      expect(await code(clean.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx))).toBe('ok');
+      expect(failing).not.toHaveBeenCalled();
+    });
+
     it('prints as before for any other school', async () => {
       const { svc } = build({ archetype: 'GENERIC', cards: { 'en-1': [scoredNg()] } });
       const sheet = await svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx);
