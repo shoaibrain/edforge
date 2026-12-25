@@ -74,7 +74,7 @@ export class SectionAddClassService {
       dto.gradeLevel, letter, from, dto.classTeacherId ?? null, dto.maxEnrollment, dto.locationId ?? null,
     ])).digest('hex');
 
-    const readClassItem = () => this.dynamoDBClient.getItem<ClassItem>(client, context.tenantId, classKey);
+    const readClassItem = () => this.dynamoDBClient.getItem<ClassItem>(client, context.tenantId, classKey, true);
     const seen = await readClassItem();
     if (seen?.requestId === dto.requestId) return this.replay(seen, bodyHash);
 

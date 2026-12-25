@@ -30,6 +30,13 @@ function setup(rows: unknown[] = [
     getTableName: () => 'table',
     getItem: jest.fn(async (_c, _t, key: string) => items.get(key) ?? null),
     transactWrite: jest.fn(async (_c, writes: any[]) => {
+      const refused = writes.some(({ Put }) => {
+        const held = items.get(Put.Item.entityKey);
+        if (Put.ConditionExpression === 'attribute_not_exists(entityKey)') return !!held;
+        if (Put.ConditionExpression === 'requestId = :seen') return held?.requestId !== Put.ExpressionAttributeValues[':seen'];
+        return false;
+      });
+      if (refused) throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' });
       for (const { Put } of writes) items.set(Put.Item.entityKey, Put.Item);
     }),
   };
@@ -99,6 +106,45 @@ describe('SectionAddClassService', () => {
       .rejects.toMatchObject({ response: { code: 'REQUEST_ID_REUSED' } });
   });
 
+  it('gives the same answer to the same request sent twice at once', async () => {
+    const { service, db, events } = setup();
+    const [one, two] = await Promise.all([service.addClass(BODY, ADMIN), service.addClass(BODY, ADMIN)]);
+    expect(db.transactWrite).toHaveBeenCalledTimes(2);
+    expect([one.replayed, two.replayed].sort()).toEqual([false, true]);
+    expect(two.sections).toEqual(one.sections);
+    expect(events.publishSectionCreated).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['nothing held the letter', undefined],
+    ['an item is left from a removed class', { requestId: 'old', bodyHash: 'old', result: {} }],
+  ])('adds the class once when two people add it at once and %s', async (_name, left) => {
+    const { service, items, events } = setup();
+    if (left) items.set(`CLASS#${SCHOOL}#${YEAR}#7#C`, left);
+    const results = await Promise.allSettled([
+      service.addClass(BODY, ADMIN), service.addClass({ ...BODY, requestId: 'req-2' }, ADMIN),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { response: { code: 'CLASS_EXISTS' } } });
+    expect(events.publishSectionCreated).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads the class item consistently', async () => {
+    const { service, db } = setup();
+    await service.addClass(BODY, ADMIN);
+    const reads = db.getItem.mock.calls.filter(([, , key]) => String(key).startsWith('CLASS#'));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const call of reads) expect((call as unknown[])[3]).toBe(true);
+  });
+
+  it('does not copy a closed classroom', async () => {
+    const { service, written } = setup([
+      room('c-math', 'Math', '7B', 't-math'), room('c-art', 'Art', '7B', 't-art', { status: 'closed' }),
+    ]);
+    await service.addClass(BODY, ADMIN);
+    expect(written().map((s: any) => s.courseId)).toEqual(['c-math']);
+  });
+
   it('refuses a letter that is taken', async () => {
     const { service, db } = setup([room('c-math', 'Math', '7B', 't-math'), room('c-art', 'Art', '7C', 't-art')]);
     await expect(service.addClass(BODY, ADMIN)).rejects.toMatchObject({ response: { code: 'CLASS_EXISTS' } });
@@ -134,6 +180,7 @@ describe('SectionAddClassService', () => {
     await expect(service.addClass(BODY, OFFICE)).rejects.toBeInstanceOf(ForbiddenException);
     identity.getUserRole.mockResolvedValue({ role: 'Teacher', roles: ['Teacher', 'Principal'] });
     await expect(service.addClass(BODY, OFFICE)).resolves.toMatchObject({ replayed: false });
+    expect(identity.getUserRole).toHaveBeenLastCalledWith('u2', SCHOOL, OFFICE);
   });
 
   it('is off unless the school switch is on', async () => {
