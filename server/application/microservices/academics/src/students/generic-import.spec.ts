@@ -52,6 +52,20 @@ describe('classifyGenericRows', () => {
     expect(classifyGenericRows([row()], SCHOOL, roster)[0].dto?.guardians?.[0]).not.toHaveProperty('contactRestricted');
   });
 
+  it.each(['N/A', '-', '12345'])('a guardian phone of "%s" imports and carries no mark', (phone) => {
+    const roster = [onRoster({ studentId: 'sib', firstName: 'Ravi', dateOfBirth: '2013-01-01', guardians: [{ firstName: 'Hari', lastName: 'Rai', phone: '9809999999', contactRestricted: true }] })];
+    const [out] = classifyGenericRows([row({ guardianPhone: phone })], SCHOOL, roster);
+    expect(out.outcome).toBe('new');
+    expect(out.dto?.guardians?.[0]).not.toHaveProperty('contactRestricted');
+  });
+
+  it.each(['N/A', '-', '12345'])('a marked guardian on the roster with the phone "%s" does not stop the import', (phone) => {
+    const roster = [onRoster({ studentId: 'sib', firstName: 'Ravi', dateOfBirth: '2013-01-01', guardians: [{ firstName: 'Hari', lastName: 'Rai', phone, alternatePhone: phone, contactRestricted: true }] })];
+    const [out] = classifyGenericRows([row()], SCHOOL, roster);
+    expect(out.outcome).toBe('new');
+    expect(out.dto?.guardians?.[0]).not.toHaveProperty('contactRestricted');
+  });
+
   it('a leaver who matches is also skipped (the returning match is ACAD-6.B07)', () => {
     expect(classifyGenericRows([row()], SCHOOL, [onRoster({ status: 'withdrawn' })])[0]).toMatchObject({ outcome: 'skip', studentId: 'here-1' });
   });

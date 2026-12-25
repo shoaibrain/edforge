@@ -49,15 +49,12 @@ export function importRelationship(value: string): GuardianRelationship | undefi
 
 const LEFT = new Set<string>(RE_ENROLLABLE_STUDENT_STATUSES);
 
-/** A shorter number is part of too many others to say two guardians share one. */
-const MIN_PHONE_DIGITS = 7;
-
 /** Every number on a guardian the school has marked contactRestricted. */
 function restrictedPhones(roster: Student[]): string[] {
   return roster.flatMap((s) => (s.guardians ?? [])
     .filter((g) => g.contactRestricted)
     .flatMap((g) => [g.phone, g.alternatePhone])
-    .filter((p): p is string => !!p && normalisePhone(p).length >= MIN_PHONE_DIGITS));
+    .filter((p): p is string => !!normalisePhone(p)));
 }
 
 /**
@@ -100,7 +97,7 @@ export function classifyGenericRows(
   const seen = new Map<string, number>();
   const restricted = restrictedPhones(roster);
   // A sheet has no column for the mark, so a guardian on a marked number keeps it on the new record.
-  const marked = (phone: string) => !!phone && normalisePhone(phone).length >= MIN_PHONE_DIGITS && restricted.some((p) => phoneMatches(p, phone));
+  const marked = (phone: string) => restricted.some((p) => phoneMatches(p, phone));
   return rows.map((raw, i): ClassifiedRow => {
     const row = i + 1;
     const fix = (code: ImportRowReasonCode, field: string, message: string): ClassifiedRow => ({ row, outcome: 'fix', reasons: [reason(code, message, { field })], matches: [] });
