@@ -29,6 +29,21 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-24 — Backend release 3 (`6272420`) — Live, GREEN
+
+- **Scope:** backend release 3 (`#2614`): attendance percentages for half days, rank within a grade on result cards, year-end promotion, fee reminders and billing, certificates, staff leave across schools, scheduling validation and student record reads. New features behind switches, off by default.
+- **Deploy:** deploy runner build 179, from diff build 178; `tenant-template-stack-basic` (12 changed) and `analytics-stack` (2 changed), nothing added or removed. One IAM change: three more attributes writable on the public certificate check. All diff gates passed.
+- **Gate:** health ok, smoke 7/7, verdict GREEN. In the hour checked afterwards: 0 function errors, 0 server errors, 0 alarms.
+- **Rollback point:** `240190e`. Not used.
+- **Follow-up:** issue one certificate and one ID card in the internal test school.
+
+### 2026-12-24 — Read access on student and usage routes (`5fe1b49`) — Live, GREEN
+
+- **Scope:** `#2610`: tighter read access on student and usage routes.
+- **Deploy:** deploy runner build 177, from diff build 176; `tenant-template-stack-basic` (3 changed) and `analytics-stack` (1 changed). All diff gates passed.
+- **Gate:** health ok, smoke 7/7, verdict GREEN.
+- **Rollback point:** `4491d22`. Not used.
+
 ### 2026-12-24 — Backend release 2 (`4491d22`) — Live, GREEN
 
 - **Scope:** backend release 2 (`#2563`): fixes and new features behind switches, off by default. Some role permissions added. `@aibrains/shared-types` 0.129.0.
