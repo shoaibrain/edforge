@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { academicFlagOn } from '@app/common-utils';
 import type { MarkSystemMessageReadDto, SystemInboxDto, SystemInboxQueryDto } from '@aibrains/shared-types';
 import { DataScopeService } from '../../common/services/data-scope.service';
 import { IdentityClientService } from '../../common/services/identity-client.service';
@@ -23,21 +24,29 @@ export class SystemInboxService {
 
   /** The caller's party at the school, or undefined when they have none to read. Throws 403 when they hold no role there. */
   async party(schoolId: string, context: RequestContext): Promise<string | undefined> {
+    return (await this.reader(schoolId, context)).party;
+  }
+
+  /** The party, and the students it is linked to: a parent's own children, a student themself, none for staff. */
+  private async reader(schoolId: string, context: RequestContext): Promise<{ party?: string; students: string[] }> {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
-    if (scope.role === 'Parent') return `guardian:${context.userId}`;
+    if (scope.role === 'Parent') return { party: `guardian:${context.userId}`, students: scope.studentIds ?? [] };
     if (scope.role === 'Student') {
       const studentId = scope.studentIds?.[0];
-      return studentId ? `student:${studentId}` : undefined;
+      return studentId ? { party: `student:${studentId}`, students: [studentId] } : { students: [] };
     }
     const own = await this.identity.getOwnStaffId(context.userId, context);
     if (own.failed) throw new ServiceUnavailableException({ code: 'STAFF_LINK_UNAVAILABLE', message: 'Your staff record could not be read right now. Try again.' });
-    return own.staffId ? `staff:${own.staffId}` : undefined;
+    return own.staffId ? { party: `staff:${own.staffId}`, students: [] } : { students: [] };
   }
 
   async inbox(query: SystemInboxQueryDto, context: RequestContext): Promise<SystemInboxDto> {
-    const party = await this.party(query.schoolId, context);
+    const { party, students } = await this.reader(query.schoolId, context);
     if (!party) return { items: [] };
     try {
+      if (await academicFlagOn('acadInboxStudent', context.tenantId)) {
+        return await this.messages.inbox(context.tenantId, party, query.schoolId, query.cursor, new Set(students));
+      }
       return await this.messages.inbox(context.tenantId, party, query.schoolId, query.cursor);
     } catch (err) {
       if (err instanceof SystemMessageError) throw new BadRequestException({ code: err.code, message: err.message });
