@@ -1365,11 +1365,10 @@ describe('contact settings on every message', () => {
     await expect(h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: T }], studentId: STUDENT, text: 'Hello', clientMessageId: cid(1) }, context(), T0)).rejects.toMatchObject(gone);
   });
 
-  it.each(['staff', 'office'] as const)('refuses a staff reply to the guardian and notifies nobody (%s conversation)', async (kind) => {
-    const h = await guardianThread(kind);
+  it('refuses a teacher\'s reply to the guardian and notifies nobody', async () => {
+    const h = await guardianThread();
     setContact(h.rows, G1, true);
-    h.as(kind === 'office' ? ME : `staff:${T}`);
-    if (kind === 'office') h.scope.role = 'Principal';
+    h.as(`staff:${T}`);
     h.systemMessages.send.mockClear();
     const refused = { response: { code: 'CONVERSATION_GUARDIAN_RESTRICTED' } };
     await expect(say(h.svc, h.id, 2)).rejects.toMatchObject(refused);
@@ -1409,11 +1408,33 @@ describe('contact settings on every message', () => {
     expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('g2'))).items).toHaveLength(2);
   });
 
-  it('neither lists the office for that child nor starts a new office conversation', async () => {
+  it('keeps the school office reachable: listed, started, read and written to by the guardian', async () => {
     const h = build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
     setContact(h.rows, G1, true);
-    expect((await h.svc.recipients({ schoolId: SCHOOL }, context())).items).toEqual([]);
-    await expect(h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'x', clientMessageId: cid(1) }, context(), T0))
-      .rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    const q = { schoolId: SCHOOL };
+    expect((await h.svc.recipients(q, context())).items.map((r) => r.kind)).toEqual(['office']);
+    const r = await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'x', clientMessageId: cid(1) }, context(), T0);
+    const id = r.conversation.conversationId;
+    await expect(say(h.svc, id, 2)).resolves.toMatchObject({ seq: 2 });
+    const list = await h.svc.list(q, context(), T0);
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).not.toHaveProperty('guardianContactRestricted');
+    expect(await h.svc.messages(id, q, context())).not.toHaveProperty('guardianContactRestricted');
+  });
+
+  it('shows office staff the restriction before they reply, and delivers the answer', async () => {
+    const h = await guardianThread('office');
+    setContact(h.rows, G1, true);
+    h.as(ME);
+    h.scope.role = 'Principal';
+    const q = { schoolId: SCHOOL };
+    expect((await h.svc.list(q, context(), T0)).items[0]).toMatchObject({ guardianContactRestricted: true });
+    expect(await h.svc.messages(h.id, q, context())).toMatchObject({ guardianContactRestricted: true });
+    h.systemMessages.send.mockClear();
+    await expect(say(h.svc, h.id, 2)).resolves.toMatchObject({ seq: 2 });
+    const notice = h.systemMessages.send.mock.calls[0][1];
+    expect(notice.recipients).toEqual([`guardian:${G1}`]);
+    // No child named on the notice, so the delivery-time contact check does not drop the office's answer.
+    expect(notice).not.toHaveProperty('studentId');
   });
 });

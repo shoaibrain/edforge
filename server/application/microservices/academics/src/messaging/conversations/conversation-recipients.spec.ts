@@ -166,10 +166,10 @@ describe('GET /messages/conversations/recipients', () => {
     expect(r.partial).toBe(true);
   });
 
-  it('a guardian whose contact is restricted is offered nobody, teachers or office', async () => {
+  it('a guardian is offered the teachers only when their own entry allows it; the office stays', async () => {
     flags({ acadConversationRecipients: 'on', acadOfficeInbox: 'on' });
     const { svc, childTeachers } = build({ party: `guardian:${G1}`, studentIds: [KID, KID2], restricted: [G1] });
-    expect(names(await svc.recipients({ schoolId: SCHOOL }, context))).toEqual([]);
+    expect(names(await svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['School office / Ana Ortiz', 'School office / Leo Ortiz']);
     expect(childTeachers.teachingStaffIds).not.toHaveBeenCalled();
   });
 

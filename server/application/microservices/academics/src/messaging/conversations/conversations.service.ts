@@ -383,11 +383,14 @@ export class ConversationsService {
     return this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(officeParty(schoolId), schoolId, conversationId));
   }
 
-  /** A guardian or student keeps access only while the child is still theirs, and a guardian only while the school lets them be contacted about that child. */
+  /**
+   * A guardian or student keeps access only while the child is still theirs, and a guardian only while the school lets them be
+   * contacted about that child. The exception is the guardian's own conversation with the school office: the school stays reachable.
+   */
   private async assertStillTheirs(caller: Pick<Caller, 'party' | 'kind' | 'studentIds'>, conv: ConversationEntity, tenantId: string): Promise<void> {
     if (caller.kind === 'staff') return;
     const notTheirs = !conv.studentId || !caller.studentIds.includes(conv.studentId);
-    if (notTheirs || (await this.restrictedParties(tenantId, conv.studentId!, [caller.party])).size > 0) {
+    if (notTheirs || (!officeGuardian(conv) && (await this.restrictedParties(tenantId, conv.studentId!, [caller.party])).size > 0)) {
       throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     }
   }
@@ -400,11 +403,19 @@ export class ConversationsService {
     return new Set(guardians.filter((p) => isRestrictedGuardian(student, partyOf(p).id)));
   }
 
-  /** Staff are refused when the guardian they would be writing to is restricted. A guardian who only reads along is left out instead. */
+  /**
+   * Staff are refused when the guardian they would be writing to is restricted. A guardian who only reads along is left out
+   * instead, and the office may answer the guardian's own conversation with it, having been shown the restriction.
+   */
   private async assertAddresseeOpen(who: Caller, conv: ConversationEntity, tenantId: string): Promise<void> {
-    if (who.kind !== 'staff' || !conv.studentId) return;
+    if (who.kind !== 'staff' || !conv.studentId || officeGuardian(conv)) return;
     const addressees = conv.members.filter((m) => !m.readOnly).map((m) => m.party);
     if ((await this.restrictedParties(tenantId, conv.studentId, addressees)).size > 0) throw new ForbiddenException(GUARDIAN_RESTRICTED);
+  }
+
+  private async officeGuardianRestricted(tenantId: string, conv: ConversationEntity): Promise<boolean> {
+    const guardian = officeGuardian(conv);
+    return !!guardian && !!conv.studentId && (await this.restrictedParties(tenantId, conv.studentId, [guardian])).size > 0;
   }
 
   private async staffLabel(staffId: string, schoolId: string, context: RequestContext): Promise<string | undefined> {
@@ -520,7 +531,6 @@ export class ConversationsService {
       if (who.kind === 'guardian' && !student.guardians?.some((g) => g.userId === me)) continue;
       if (who.kind === 'student' && me !== studentId) continue;
       const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
-      if (who.kind === 'guardian' && isRestrictedGuardian(student, me)) continue;
       if (office && (who.kind === 'guardian' || studentIsCurrent(student, schoolId))) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
       if (who.kind === 'guardian' && !isOpenGuardian(student, me)) continue;
       for (const teacherId of await this.childTeachers.teachingStaffIds(studentId, schoolId, context)) {
@@ -574,7 +584,7 @@ export class ConversationsService {
     }
     let rows = convs
       .filter((c) => Date.parse(c.lastMessageAt) >= cutoff)
-      .filter((c) => who.kind === 'staff' || (!!c.studentId && who.studentIds.includes(c.studentId) && !closed.has(c.studentId)))
+      .filter((c) => who.kind === 'staff' || (!!c.studentId && who.studentIds.includes(c.studentId) && (!closed.has(c.studentId) || !!officeGuardian(c))))
       .sort((a, b) => (a.lastMessageAt === b.lastMessageAt ? a.conversationId.localeCompare(b.conversationId) : b.lastMessageAt.localeCompare(a.lastMessageAt)));
     if (query.cursor) {
       const after = parseCursor(query.cursor);
@@ -582,8 +592,16 @@ export class ConversationsService {
     }
     const pageRows = rows.slice(0, CONVERSATION_PAGE);
     const last = pageRows[pageRows.length - 1];
+    const flagged = new Set<string>();
+    if (who.office) {
+      for (const c of pageRows) if (await this.officeGuardianRestricted(tenantId, c)) flagged.add(c.conversationId);
+    }
     return {
-      items: pageRows.map((c) => ({ ...summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party, officeView), ...(muted.has(c.conversationId) ? { muted: true } : {}) })),
+      items: pageRows.map((c) => ({
+        ...summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party, officeView),
+        ...(muted.has(c.conversationId) ? { muted: true } : {}),
+        ...(flagged.has(c.conversationId) ? { guardianContactRestricted: true as const } : {}),
+      })),
       ...(rows.length > CONVERSATION_PAGE && last ? { cursor: Buffer.from(JSON.stringify({ at: last.lastMessageAt, id: last.conversationId })).toString('base64url') } : {}),
     };
   }
@@ -755,7 +773,7 @@ export class ConversationsService {
       return { labels, callerLabel: `${student.firstName} ${student.lastName}`.trim(), watchers: [], studentId };
     }
     const guardian = student.guardians?.find((g) => g.userId === partyOf(who.party).id);
-    if (!guardian || isRestrictedGuardian(student, guardian.userId!)) throw notAllowed();
+    if (!guardian) throw notAllowed();
     return {
       labels,
       callerLabel: `${guardian.firstName} ${guardian.lastName}`.trim(),
@@ -860,7 +878,7 @@ export class ConversationsService {
         throw err;
       }
       const sender = conv.members.find((m) => m.party === own.party);
-      await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague', caller, conv.studentId);
+      await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague', caller, officeGuardian(conv) ? undefined : conv.studentId);
       const sent: ConversationEntity = { ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text), ...(reopen ? { officeState: 'open' as const, officeVersion: officeVersion + 1 } : {}) };
       return { conversation: summary(sent, 0, caller, viaOffice && (await this.officeView(who, context))), message: toMessage(row, who.kind === 'staff') };
     }
@@ -875,7 +893,9 @@ export class ConversationsService {
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(query.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     await this.assertStillTheirs(who, conv, tenantId);
-    const page = await this.pageOf(conv, query, context, who.kind === 'staff');
+    const read = await this.pageOf(conv, query, context, who.kind === 'staff');
+    // Office staff are told before they reply.
+    const page = who.office && (await this.officeGuardianRestricted(tenantId, conv)) ? { ...read, guardianContactRestricted: true as const } : read;
     return own.party === officeParty(query.schoolId) && isOfficeConversation(conv) && (await this.officeView(who, context)) ? { ...page, office: officeDto(conv) } : page;
   }
 
@@ -1263,6 +1283,12 @@ function parseCursor(cursor: string): { at: string; id: string } {
 
 function isOfficeConversation(c: ConversationEntity): boolean {
   return c.members.some((m) => m.party === officeParty(c.schoolId));
+}
+
+/** The guardian in a conversation that holds only a guardian and the school office. */
+function officeGuardian(c: ConversationEntity): string | undefined {
+  if (c.members.length !== 2 || !isOfficeConversation(c)) return undefined;
+  return c.members.find((m) => m.party.startsWith('guardian:'))?.party;
 }
 
 /** Rows never assigned or closed carry no version: that is version 0. */
