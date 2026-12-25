@@ -842,7 +842,9 @@ function pushYearFilter(
     values[`:academicYear${i}`] = label;
     return `:academicYear${i}`;
   });
-  parts.push(`academicYear IN (${keys.join(', ')})`);
+  // A bill's own year id decides; only a bill without one goes by its label.
+  const list = keys.join(', ');
+  parts.push(`(academicYearId IN (${list}) OR (attribute_not_exists(academicYearId) AND academicYear IN (${list})))`);
 }
 
 /**
@@ -1770,7 +1772,7 @@ export class InvoicesService {
    * what is stored is not changed. A label no year has is traced through the
    * bill's fees.
    */
-  async inCurrentYearNames<T extends { academicYear?: string; lineItems?: Array<{ feeStructureId?: string }> }>(
+  async inCurrentYearNames<T extends { academicYear?: string; academicYearId?: string; lineItems?: Array<{ feeStructureId?: string }> }>(
     schoolId: string,
     invoices: T[],
     context: RequestContext,
@@ -7332,9 +7334,11 @@ export class InvoicesService {
       studentIds = studentIds.slice(0, DRAFT_DUPLICATES_MAX_STUDENTS);
     }
     const years = new Set(run.map((inv) => inv.academicYear).filter(Boolean));
+    const ownYears = run.map((inv) => inv.academicYearId).filter((id): id is string => !!id);
     for (const year of [...years]) {
       for (const label of (await this.yearLabels(schoolId, year, context)) ?? []) years.add(label);
     }
+    for (const id of ownYears) years.add(id);
     const byId = new Map(run.map((inv) => [inv.invoiceId, inv]));
     const runIds = new Set(byId.keys());
     for (let i = 0; i < studentIds.length; i += LIST_FOR_STUDENTS_CONCURRENCY) {
@@ -7349,7 +7353,10 @@ export class InvoicesService {
             }),
         ),
       );
-      for (const inv of reads.flat()) if (years.has(inv.academicYear) && !byId.has(inv.invoiceId)) byId.set(inv.invoiceId, inv);
+      for (const inv of reads.flat()) {
+        const sameRunYear = years.has(inv.academicYear) || (!!inv.academicYearId && years.has(inv.academicYearId));
+        if (sameRunYear && !byId.has(inv.invoiceId)) byId.set(inv.invoiceId, inv);
+      }
     }
 
     const [catalogs, families] = await Promise.all([

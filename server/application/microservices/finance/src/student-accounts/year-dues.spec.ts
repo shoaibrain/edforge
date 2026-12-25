@@ -80,3 +80,35 @@ describe('dues of a renamed year', () => {
     expect(student).toMatchObject({ yearDue: 20, otherYearsDue: 10 });
   });
 });
+
+describe('year dues wiring', () => {
+  const run = async (items: unknown[]) => {
+    const ddb = {
+      getClient: jest.fn(async () => ({})),
+      queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, sk: string) => {
+        if (sk === 'FEE_STRUCTURE') return { items: [{ academicYear: 'Old name' }] };
+        return { items: sk === 'INVOICE#issued#' ? items : [] };
+      }),
+    };
+    const out = await yearDuesProposal(ddb as never, { tenantId: 't1', jwtToken: 'j' } as never, SCHOOL, { academicYear: 'Year now', academicYearId: YEAR_ID, limit: 10 });
+    return { ddb, totals: out.totals };
+  };
+
+  it('counts a bill under a name the year had before, read from its fees', async () => {
+    const { totals } = await run([inv(1, { academicYear: 'Old name' })]);
+
+    expect(totals.yearDue).toBe(100);
+  });
+
+  it("reads each bill's year id, which decides over its label", async () => {
+    const other = '44444444-4444-4444-8444-444444444444';
+    const { ddb, totals } = await run([
+      inv(1, { academicYear: 'Something else', academicYearId: YEAR_ID }),
+      inv(2, { studentId: 'st2', academicYear: 'Year now', academicYearId: other }),
+    ]);
+
+    expect(totals).toMatchObject({ students: 1, yearDue: 100 });
+    const invoiceRead = ddb.queryGSI.mock.calls.find((c: unknown[]) => c[3] === 'INVOICE#issued#') as unknown[];
+    expect(invoiceRead[12]).toContain('#academicYearId');
+  });
+});

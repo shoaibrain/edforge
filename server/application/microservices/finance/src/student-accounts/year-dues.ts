@@ -20,11 +20,11 @@ import { sameYear } from '../fee-structures/fee-billable';
 const OPEN_STATUSES = ['issued', 'partially_paid', 'overdue'] as const;
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 20;
-const PROJECTION = '#invoiceId, #invoiceNumber, #studentId, #studentName, #schoolId, #status, #amountDue, #dueDate, #academicYear';
+const PROJECTION = '#invoiceId, #invoiceNumber, #studentId, #studentName, #schoolId, #status, #amountDue, #dueDate, #academicYear, #academicYearId';
 const PROJECTION_NAMES = Object.fromEntries(PROJECTION.split(', ').map((p) => [p, p.slice(1)]));
 
 type OpenRow = Pick<InvoiceEntity,
-  'invoiceId' | 'invoiceNumber' | 'studentId' | 'studentName' | 'schoolId' | 'status' | 'amountDue' | 'dueDate' | 'academicYear'>;
+  'invoiceId' | 'invoiceNumber' | 'studentId' | 'studentName' | 'schoolId' | 'status' | 'amountDue' | 'dueDate' | 'academicYear' | 'academicYearId'>;
 
 const QUERY_ERRORS: Record<string, { code: string; message: string }> = {
   academicYear: { code: 'YEAR_DUES_YEAR_REQUIRED', message: 'academicYear (the year being closed) is required.' },
@@ -52,13 +52,16 @@ export function groupYearDues(
   earlierNames: readonly string[] = [],
 ): YearDuesStudent[] {
   const byStudent = new Map<string, YearDuesStudent>();
-  const inYear = (stored?: string) =>
-    !!stored && ([q.academicYear, ...earlierNames].some((n) => sameYear(stored, n)) || (!!q.academicYearId && stored === q.academicYearId));
+  // A bill's own year id decides; only a bill without one goes by its label.
+  const inYear = ({ academicYear: stored, academicYearId }: OpenRow) =>
+    academicYearId && q.academicYearId
+      ? academicYearId === q.academicYearId
+      : !!stored && ([q.academicYear, ...earlierNames].some((n) => sameYear(stored, n)) || (!!q.academicYearId && stored === q.academicYearId));
   for (const r of rows) {
     if (r.schoolId !== schoolId || !(OPEN_STATUSES as readonly string[]).includes(r.status) || !(r.amountDue > 0)) continue;
     const s = byStudent.get(r.studentId) ?? { studentId: r.studentId, yearDue: 0, otherYearsDue: 0, invoices: [] };
     if (!s.studentName && r.studentName) s.studentName = r.studentName;
-    if (inYear(r.academicYear)) {
+    if (inYear(r)) {
       s.yearDue = addMoney(s.yearDue, r.amountDue);
       s.invoices.push({ invoiceId: r.invoiceId, invoiceNumber: r.invoiceNumber, ...(r.dueDate ? { dueDate: r.dueDate.slice(0, 10) } : {}), amountDue: r.amountDue, status: r.status });
     } else {
