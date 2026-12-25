@@ -132,6 +132,8 @@ export interface CloseYearResult {
   yearCloseStampWarning?: string;
 }
 
+const MAIN_SCHOOL_LIVE_STATUSES: ReadonlySet<string> = new Set(['enrolled', 'active', 'suspended']);
+
 @Injectable()
 export class EnrollmentService {
   private readonly logger = new Logger(EnrollmentService.name);
@@ -471,7 +473,7 @@ export class EnrollmentService {
   /**
    * The checks every new StudentSchoolAssociation passes, and its row: the
    * academic year exists and is active, the entry date falls inside it, and
-   * no other school holds the student's primary enrollment for the year.
+   * no other school is still the student's main school on that date.
    */
   async buildEnrollment(
     dto: CreateEnrollmentDto,
@@ -515,15 +517,9 @@ export class EnrollmentService {
       );
     }
 
-    // Prevent overlapping primary enrollment at another school
     if (dto.primarySchool !== false) {
-      await this.checkOverlappingPrimaryEnrollment(
-        client, context.tenantId, dto.studentId,
-        dto.schoolId, dto.academicYearId, opts.leavingSchoolId,
-      );
+      await this.refuseSecondMainSchool(client, context, dto.studentId, dto.schoolId, entryDate, year.endDate, opts.leavingSchoolId);
     }
-
-    
 
     const enrollment = createEnrollmentEntity(
       context.tenantId,
@@ -572,7 +568,7 @@ export class EnrollmentService {
   /**
    * Bulk-import fast path for enrollment creation.
    *
-   * Skips three N×O(1) costs that the full createEnrollment incurs and that
+   * Skips two N×O(1) costs that the full createEnrollment incurs and that
    * are unsafe at 779-row scale:
    *   1. `getAcademicYears` HTTP call to identity (worker pre-validates ONCE
    *      at the start of the import; year is passed in here).
@@ -580,9 +576,6 @@ export class EnrollmentService {
    *      `students:create` permission already; data-scope is row-level
    *      defense-in-depth aimed at non-admin actors which don't reach
    *      this code path.
-   *   3. `checkOverlappingPrimaryEnrollment` — students hitting this path
-   *      were just created milliseconds earlier in the same job; they
-   *      cannot have any pre-existing enrollment.
    *
    * Caller must:
    *   - Pre-fetch & pre-validate `year` (status === 'active' + bounds).
@@ -631,6 +624,8 @@ export class EnrollmentService {
         `Enrollment already exists for student ${studentId} in year ${year.yearId}`,
       );
     }
+
+    await this.refuseSecondMainSchool(sharedClient, context, studentId, schoolId, entryDate, year.endDate);
 
     const enrollmentId = uuid();
     const enrollment = createEnrollmentEntity(
@@ -1460,42 +1455,59 @@ export class EnrollmentService {
   }
 
   /**
-   * Check for overlapping primary enrollment at another school for the same academic year.
-   * A student can only have one primary school enrollment per year.
+   * A student has one main school at a time. Each school has its own academic
+   * years, so another school's association is judged by its dates: it runs to
+   * its exit date, else to the end of its year. A year that cannot be read
+   * counts as still running.
    */
-  private async checkOverlappingPrimaryEnrollment(
-    client: any,
-    tenantId: string,
+  private async refuseSecondMainSchool(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
     studentId: string,
     schoolId: string,
-    academicYearId: string,
+    entryDate: string,
+    yearEndDate: string,
     leavingSchoolId?: string,
   ): Promise<void> {
-    // Query student's enrollments via GSI2
     const result = await this.dynamoDBClient.queryGSI<Enrollment>(
       client,
       'GSI2',
       studentId,
-      `ENROLLMENT#${academicYearId}`,
+      'ENROLLMENT#',
       'begins_with',
       'tenantId = :tenantId',
-      { ':tenantId': tenantId },
+      { ':tenantId': context.tenantId },
       undefined,
       100,
     );
 
-    const overlapping = result.items.find(
-      e =>
+    const elsewhere = result.items.filter(
+      (e) =>
         e.schoolId !== schoolId &&
         e.schoolId !== leavingSchoolId &&
-        (e.status === 'enrolled' || e.status === 'active') &&
-        e.primarySchool === true,
+        MAIN_SCHOOL_LIVE_STATUSES.has(e.status) &&
+        e.primarySchool !== false,
     );
 
-    if (overlapping) {
-      throw new ConflictException(
-        `Student already has an active primary enrollment at another school for this academic year`,
-      );
+    for (const other of elsewhere) {
+      if ((other.entryDate ?? other.enrollmentDate) > yearEndDate) continue;
+      const until = other.exitWithdrawDate ?? (await this.yearEndDate(other, context));
+      if (until === undefined || until >= entryDate) {
+        throw new ConflictException({
+          code: 'ENROLLED_AT_ANOTHER_SCHOOL',
+          message: 'This student is still enrolled at another school. Transfer or withdraw them there first.',
+          meta: { studentId },
+        });
+      }
+    }
+  }
+
+  private async yearEndDate(enrollment: Enrollment, context: RequestContext): Promise<string | undefined> {
+    try {
+      const years = await this.identityClient.getAcademicYears(enrollment.schoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken } as any);
+      return years.find((y) => y.yearId === enrollment.academicYearId)?.endDate;
+    } catch {
+      return undefined;
     }
   }
 
