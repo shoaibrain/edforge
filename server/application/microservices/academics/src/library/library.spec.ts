@@ -90,6 +90,29 @@ describe('LibraryService', () => {
   const barcodeRow = { [LibraryKeys.barcode(SCHOOL, 'B1')]: { titleId: TITLE, copyId: COPY } };
   const at = (iso: string) => { jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); };
 
+  describe('barcode lookup', () => {
+    const rows = { ...barcodeRow, [LibraryKeys.copy(SCHOOL, TITLE, COPY)]: copyRow('on_loan', LOAN), [LibraryKeys.title(SCHOOL, TITLE)]: titleRow, [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-08') };
+    const lookup = (scope?: any) => {
+      flags({ acadLibrary: 'on' });
+      return build(rows, { scope }).service.lookupBarcode(SCHOOL, 'B1', ctx);
+    };
+
+    it('school scope', async () => {
+      expect((await lookup()).loan?.borrowerId).toBe(STUDENT);
+    });
+
+    it('section scope with the borrower', async () => {
+      expect((await lookup({ type: 'section', schoolId: SCHOOL, studentIds: [STUDENT], role: 'Teacher' })).loan?.borrowerId).toBe(STUDENT);
+    });
+
+    it('section scope without the borrower', async () => {
+      const found = await lookup({ type: 'section', schoolId: SCHOOL, studentIds: [], role: 'Teacher' });
+      expect(found.loan).toBeUndefined();
+      expect(found.copy.status).toBe('on_loan');
+      expect(JSON.stringify(found)).not.toContain(STUDENT);
+    });
+  });
+
   it('everything is refused while acadLibrary is off', async () => {
     flags({});
     const { service, ddb } = build({});
