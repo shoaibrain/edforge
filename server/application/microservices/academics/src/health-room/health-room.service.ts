@@ -332,7 +332,8 @@ export class HealthRoomService {
     const place = next.place;
     if (!place) return;
     const moved = !before?.place || HealthKeys.place(next.schoolId, before.place) !== HealthKeys.place(next.schoolId, place);
-    if (moved) {
+    // Checked again for a student coming back to a place: the room may have changed since.
+    if (moved || !next.leftAt) {
       const room = await this.dynamoDb.getItem<RoomRow>(client, context.tenantId, HealthKeys.room(next.schoolId), true);
       if (!room || place.number > (place.kind === 'bed' ? room.beds : room.chairs)) {
         throw new BadRequestException({ code: 'HEALTH_PLACE_UNKNOWN', message: 'The room has no such place' });
@@ -559,7 +560,7 @@ function status(row: Pick<VisitRow, 'leftAt' | 'then'>): HealthVisitStatus {
 function toSummary(row: VisitRow, students: Map<string, StudentRow>): HealthVisitSummary {
   const s = students.get(row.studentId);
   const name = [s?.preferredName || s?.firstName, s?.lastName].filter(Boolean).join(' ');
-  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', gradeLevel: s?.currentGradeLevel ?? null, arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row), ...(row.place && { place: row.place }) };
+  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', gradeLevel: s?.currentGradeLevel ?? null, arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row), ...(row.place && !row.leftAt && { place: row.place }) };
 }
 
 function toVisit(row: VisitRow, students: Map<string, StudentRow>): HealthVisit {
