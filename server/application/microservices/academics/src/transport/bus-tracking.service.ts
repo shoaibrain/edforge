@@ -28,7 +28,7 @@ import { TripEventKeys, firstNameOf, standInExpiry } from './trip-events-rules';
 import { tripEventsOn } from './trip-events-gate';
 import {
   BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type ClearStandInDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type MyTripsResponseDto,
-  type NotRidingEntryDto, type OtherCollectorEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type PaperOverrideDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
+  type NotRidingEntryDto, type OtherCollectorEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type PaperOverrideDto, type TransportSettingsDto, BUS_TRIP_DIRECTIONS, type TripEventDto, type TripLocationsDto,
   type TripStopEventsDto,
 } from '@aibrains/shared-types';
 
@@ -494,6 +494,7 @@ export class BusTrackingService {
     if (!(await this.dynamoDb.getItem<TransportVehicle>(client, context.tenantId, TransportKeys.vehicle(schoolId, vehicleId), true))) {
       throw new NotFoundException({ code: 'TRANSPORT_VEHICLE_NOT_FOUND', message: 'No such vehicle at this school', meta: { vehicleId } });
     }
+    await this.mayOverridePaper(client, schoolId, vehicleId, context);
     const today = await this.schoolToday(context);
     const last = new Date(Date.parse(`${today}T00:00:00Z`) + PAPER_OVERRIDE_MAX_DAYS * 86_400_000).toISOString().slice(0, 10);
     if (trip && until !== today) {
@@ -510,6 +511,44 @@ export class BusTrackingService {
       schoolId, action: 'TRANSPORT_PAPER_OVERRIDDEN', target: { type: 'transport_vehicle', id: vehicleId }, after: { kind, until, ...(trip && { trip }) }, reason,
     }]);
     return { vehicleId, kind, until };
+  }
+
+  /**
+   * The school's leaders, or office staff with the transport office's right.
+   * Never the driver or aide of this bus, of a route using it or of today's
+   * stand-in: nobody lets their own lapsed bus go.
+   */
+  private async mayOverridePaper(client: DynamoDBDocumentClient, schoolId: string, vehicleId: string, context: RequestContext): Promise<void> {
+    const refused = new ForbiddenException({ code: 'TRANSPORT_PAPER_OVERRIDE_NOT_ALLOWED', message: "Only a school leader or the transport office can let this bus go, and never its own crew", meta: { vehicleId } });
+    const can = (action: string) => this.identityClient.checkPermission(context.userId, 'transport', action, schoolId, context).then((r) => r.allowed);
+    const httpContext = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
+    const held = await this.identityClient.getUserRole(context.userId, schoolId, httpContext as never, context.email, context.emailVerified);
+    const staffId = held?.staffId ?? (await this.identityClient.getOwnStaffId(context.userId, context)).staffId;
+    const leader = await can('manage');
+    if (!leader) {
+      const staff = staffId ? await this.identityClient.getStaffIfExists(staffId, context) : null;
+      if (staff?.role !== 'admin_staff' || !(await can('edit'))) throw refused;
+    }
+    if (staffId && (await this.crewOfVehicle(client, schoolId, vehicleId, context)).has(staffId)) throw refused;
+  }
+
+  private async crewOfVehicle(client: DynamoDBDocumentClient, schoolId: string, vehicleId: string, context: RequestContext): Promise<Set<string>> {
+    const [vehicle, routes, today] = await Promise.all([
+      this.dynamoDb.getItem<TransportVehicle>(client, context.tenantId, TransportKeys.vehicle(schoolId, vehicleId), true),
+      queryEveryPage<TransportRoute>(async (startKey, limit) => {
+        const page = await this.dynamoDb.query<TransportRoute>(client, context.tenantId, TransportKeys.routePrefix(schoolId), undefined, undefined, undefined, limit, startKey);
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      }),
+      this.schoolToday(context),
+    ]);
+    const crew: Array<string | undefined> = [vehicle?.driverStaffId, vehicle?.aideStaffId];
+    await Promise.all(routes.map(async (route) => {
+      const standIns = await Promise.all(BUS_TRIP_DIRECTIONS.map((direction) =>
+        this.dynamoDb.getItem<TransportStandIn>(client, context.tenantId, TripEventKeys.standIn(schoolId, route.routeId, today, direction), true)));
+      const standingIn = standIns.filter((s) => s?.vehicleId === vehicleId);
+      if (route.vehicleId === vehicleId || standingIn.length) crew.push(route.driverStaffId, route.aideStaffId, ...standingIn.map((s) => s!.driverStaffId));
+    }));
+    return new Set(crew.filter((id): id is string => !!id));
   }
 
   /** The number a driver calls for help; null goes back to the school's own phone. */
