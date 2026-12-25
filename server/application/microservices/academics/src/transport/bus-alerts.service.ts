@@ -15,6 +15,17 @@ import type { LiveTrip } from './bus-tracking.service';
 
 const SOURCE = 'transport.bus_alert';
 
+type RideAlert = 'boarded' | 'dropped' | 'notAtStop' | 'staysOnBus';
+
+function rideMessage(event: RideAlert, name: string, route: string, time: string): { title: string; body: string } {
+  switch (event) {
+    case 'boarded': return { title: 'On the bus', body: `${name} got on ${route} at ${time}.` };
+    case 'dropped': return { title: 'Off the bus', body: `${name} got off ${route} at ${time}.` };
+    case 'notAtStop': return { title: 'Not at the stop', body: `${name} was not at the stop for ${route} at ${time}.` };
+    case 'staysOnBus': return { title: 'Still on the bus', body: `${name} stayed on ${route} at ${time} and is going back to school. Please contact the school.` };
+  }
+}
+
 /**
  * #1935 (C4.5) — guardian alerts from a running trip, sent in-app through the
  * system-message API (#1798): the bus near the child's stop, the child on the
@@ -34,7 +45,7 @@ export class BusAlertsService {
   ) {}
 
   /** A boarding or drop scan was recorded: tell the child's guardians, naming the route and the school's local time. */
-  async rideRecorded(client: DynamoDBDocumentClient, context: RequestContext, trip: LiveTrip, studentId: string, event: 'boarded' | 'dropped', at: string): Promise<void> {
+  async rideRecorded(client: DynamoDBDocumentClient, context: RequestContext, trip: LiveTrip, studentId: string, event: RideAlert, at: string, undone?: string, correction = false): Promise<void> {
     try {
       if (!(await academicFlagOn('acadSystemMessages', context.tenantId))) return;
       const [student, route] = await Promise.all([
@@ -50,10 +61,11 @@ export class BusAlertsService {
       const routeName = route?.name ?? 'the school bus';
       await this.send(context, {
         schoolId: trip.schoolId, source: SOURCE, category: 'transport',
-        dedupeKey: `${trip.tripId}:${studentId}:${event}`,
+        dedupeKey: `${trip.tripId}:${studentId}:${event}${undone ? `:${undone}` : ''}${correction ? `:undo:${at}` : ''}`,
         recipients,
-        title: event === 'boarded' ? 'On the bus' : 'Off the bus',
-        body: event === 'boarded' ? `${name} got on ${routeName} at ${time}.` : `${name} got off ${routeName} at ${time}.`,
+        ...(correction
+          ? { title: 'Bus update corrected', body: `The bus crew took back an earlier update about ${name} on ${routeName}. Open the app for the latest.` }
+          : rideMessage(event, name, routeName, time)),
         link: `/transport/students/${studentId}/bus`,
         studentId, ...(name ? { studentFirstName: name } : {}),
         retentionDays: RIDE_RETENTION_DAYS,
@@ -61,6 +73,11 @@ export class BusAlertsService {
     } catch (error) {
       this.logger.warn({ action: 'bus_alert.failed', kind: event, tripId: trip.tripId, error: error instanceof Error ? error.message : String(error) });
     }
+  }
+
+  /** The crew took a tap back: tell the guardians the earlier message was wrong. */
+  async rideUndone(client: DynamoDBDocumentClient, context: RequestContext, trip: LiveTrip, studentId: string, event: RideAlert, at: string): Promise<void> {
+    await this.rideRecorded(client, context, trip, studentId, event, at, undefined, true);
   }
 
   /**
