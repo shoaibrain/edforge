@@ -695,7 +695,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(ApprovalsModule);
       for (const p of [ApprovalsInboxService, IdentityLeaveReader, AcademicAggregatesStaffOnlyGuard, IdentityClientService, DynamoDBClientService]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(HttpClientModule);
-      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService, GuardianFormsService, FinanceApprovalsReader]) expect(providers).toContain(p);
+      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService, ChildTeachersService, GuardianFormsService, FinanceApprovalsReader]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(MessagingModule);
     });
 
@@ -1155,5 +1155,12 @@ describe('AcademicsSearchModule wiring (#2401)', () => {
     expect(Reflect.getMetadata('exports', SectionsModule)).toContain(SectionsService);
     expect(Reflect.getMetadata('design:paramtypes', AcademicsSearchService))
       .toEqual([DataScopeService, IdentityClientService, StudentsService, SectionsService, GuardianDirectoryService]);
+  });
+});
+
+describe('StudentLeaveModule wiring', () => {
+  it('provides what StudentLeaveService asks for', () => {
+    const providers = Reflect.getMetadata('providers', StudentLeaveModule) as unknown[];
+    for (const dep of Reflect.getMetadata('design:paramtypes', StudentLeaveService) as unknown[]) expect(providers).toContain(dep);
   });
 });
