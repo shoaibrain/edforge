@@ -14,7 +14,7 @@ const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code
 
 beforeEach(() => {
   jest.useFakeTimers({ now: new Date(NOW), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
-  process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadTransport: 'on', acadTransportMissing: 'on' } });
+  process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadTransport: 'on', acadTransportMissing: 'on', acadSystemMessages: 'on' } });
 });
 afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.useRealTimers(); });
 
@@ -34,7 +34,8 @@ function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boar
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: Object.values(rows).filter((r: any) => r.entityKey?.startsWith(prefix)) })),
     updateItem: jest.fn(async (_c: unknown, _t: string, key: string, expression: string, values: any) => {
       if (rows[key].status !== 'open') throw failed('ConditionalCheckFailedException');
-      rows[key] = { ...rows[key], [expression.split(' ')[1]]: values[':at'], updatedAt: values[':at'] };
+      const field = expression.split(' ')[1];
+      rows[key] = { ...rows[key], [field]: values[':at'], [field.replace('At', 'To')]: values[':to'], updatedAt: values[':at'] };
     }),
   };
   const audit: any = { commit: jest.fn(async (_c: unknown, _x: unknown, items: any[]) => {
@@ -60,7 +61,7 @@ function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boar
   const raise = () => service.raise({ schoolId: SCHOOL, studentId: STUDENT, tripId: TRIP }, ctx);
   const step = async (row: any, name: string) => handler.step(missingStepItems('t', row).find((i) => i.payload.step === name)! as never);
   const told = () => send.mock.calls.map((c: any[]) => c[1].recipients);
-  return { rows, service, handler, raise, step, told, send, outbox };
+  return { rows, service, handler, raise, step, told, send, outbox, roles };
 }
 const stored = (t: ReturnType<typeof rig>, caseId: string) => t.rows[MissingKeys.one(SCHOOL, caseId)] as MissingCaseRow;
 
@@ -96,7 +97,7 @@ describe('#2434 Missing case', () => {
     jest.advanceTimersByTime(20 * 60_000);
     for (const name of ['office', 'principal', 'family']) await t.step(row, name);
     expect(t.told()).toEqual([['staff:driver', 'staff:aide'], ['staff:office'], ['staff:head'], ['guardian:mum']]);
-    expect(t.send.mock.calls[0][1]).toMatchObject({ timeCritical: true, channels: ['in_app', 'push'] });
+    expect(t.send.mock.calls[0][1]).toMatchObject({ safetyAlert: true, timeCritical: true, channels: ['in_app', 'push'] });
     expect((await t.service.list(SCHOOL, 'open', ctx)).items[0].steps.every((s) => s.notifiedAt)).toBe(true);
   });
 
@@ -111,6 +112,25 @@ describe('#2434 Missing case', () => {
     expect(t.told()).toEqual([['staff:driver', 'staff:aide'], ['staff:driver', 'staff:aide']]);
     expect(await code(t.service.close(row.caseId, { schoolId: SCHOOL, outcome: 'found' }, ctx))).toBe('TRANSPORT_MISSING_CLOSED');
     expect(await code(t.raise())).toBe('ok');
+  });
+
+  it('stamps nothing while messages are off', async () => {
+    const t = rig();
+    const row = stored(t, (await t.raise()).caseId);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadTransport: 'on', acadTransportMissing: 'on' } });
+    expect(await t.step(row, 'crew')).toBe('skipped');
+    expect(t.send).not.toHaveBeenCalled();
+    expect(stored(t, row.caseId)).not.toHaveProperty('crewNotifiedAt');
+  });
+
+  it('tells a restricted guardian nothing at the close either', async () => {
+    const t = rig();
+    const row = stored(t, (await t.raise()).caseId);
+    jest.advanceTimersByTime(20 * 60_000);
+    await t.step(row, 'family');
+    await t.service.close(row.caseId, { schoolId: SCHOOL, outcome: 'found' }, ctx);
+    t.rows[`STUDENT#${STUDENT}`] = { ...t.rows[`STUDENT#${STUDENT}`], guardians: [{ userId: 'mum', contactRestricted: true }] };
+    expect(await t.handler.closed(missingClosedItem('t', { schoolId: SCHOOL, caseId: row.caseId }) as never)).toBe('skipped');
   });
 
   it('is off until the school turns it on', async () => {

@@ -34,7 +34,7 @@ export type MissingCaseRow = {
   schoolId: string; caseId: string; studentId: string; tripId: string; routeId: string;
   status: 'open' | 'closed'; raisedAt: string; raisedBy: string; updatedAt: string; crewStaffIds: string[];
   note?: string; outcome?: MissingCaseResponseDto['outcome']; closeNote?: string; closedAt?: string; closedBy?: string;
-} & Partial<Record<`${Step}NotifiedAt`, string>>;
+} & Partial<Record<`${Step}NotifiedAt`, string>> & Partial<Record<`${Step}NotifiedTo`, string[]>>;
 
 export interface MissingStepPayload extends Record<string, unknown> { schoolId: string; caseId: string; step: Step; dueAt: string }
 export interface MissingClosedPayload extends Record<string, unknown> { schoolId: string; caseId: string }
@@ -58,6 +58,12 @@ export const missingResponse = (row: MissingCaseRow): MissingCaseResponseDto => 
   steps: STEPS.map((who) => ({ who, dueAt: dueAt(row.raisedAt, who), ...(row[`${who}NotifiedAt`] && { notifiedAt: row[`${who}NotifiedAt`] }) })),
   ...(row.outcome && { outcome: row.outcome }), ...(row.closeNote && { closeNote: row.closeNote }), ...(row.closedAt && { closedAt: row.closedAt }),
 });
+
+/** Unrestricted guardians; a login with any restricted entry is left out. */
+function family(student: Student, schoolId: string): string[] {
+  const barred = new Set((student.guardians ?? []).filter((g) => g.contactRestricted).map((g) => `guardian:${g.userId}`));
+  return guardianRecipients(student, schoolId).filter((r) => !barred.has(r));
+}
 
 /** Identity's staff role for the steps that go to a post rather than a named person. */
 const STEP_ROLE: Partial<Record<Step, string>> = { office: 'admin_staff', principal: 'principal' };
@@ -87,11 +93,16 @@ export class MissingLadderHandler {
       this.logger.warn({ action: 'transport.missing.no_recipients', caseId: p.caseId, step: p.step });
       return 'skipped';
     }
+    // Nothing would go out, so the case must not read as told.
+    if (!(await academicFlagOn('acadSystemMessages', item.tenantId))) {
+      this.logger.error({ action: 'transport.missing.messages_off', caseId: p.caseId, step: p.step });
+      return 'skipped';
+    }
     // Stamped first, so a close recorded meanwhile is refused and re-read, and its message is not lost.
     try {
       const at = this.now().toISOString();
       await this.ddb.updateItem(this.ddb.getSystemClient(), item.tenantId, MissingKeys.one(p.schoolId, p.caseId),
-        `SET ${p.step}NotifiedAt = :at, updatedAt = :at`, { ':at': at, ':open': 'open' }, '#s = :open', { '#s': 'status' });
+        `SET ${p.step}NotifiedAt = :at, ${p.step}NotifiedTo = :to, updatedAt = :at`, { ':at': at, ':to': recipients, ':open': 'open' }, '#s = :open', { '#s': 'status' });
     } catch (error) {
       if ((error as Error).name === 'ConditionalCheckFailedException') return 'skipped';
       throw error;
@@ -111,10 +122,14 @@ export class MissingLadderHandler {
     if (!(await academicFlagOn('acadTransportMissing', item.tenantId))) return 'skipped';
     const row = await this.row(item.tenantId, p.schoolId, p.caseId);
     if (!row || row.status !== 'closed') return 'skipped';
-    const told = await Promise.all(STEPS.filter((s) => row[`${s}NotifiedAt`]).map((s) => this.who(item.tenantId, row, s)));
-    const recipients = [...new Set(told.flatMap((t) => t.recipients))];
+    // Those who were told, whoever holds the posts now, less any guardian since restricted or unlinked.
+    const told = STEPS.flatMap((s) => row[`${s}NotifiedTo`] ?? []);
+    if (!told.length) return 'skipped';
+    const student = await this.student(item.tenantId, row.studentId);
+    const guardians = student ? family(student, row.schoolId) : [];
+    const recipients = [...new Set(told.filter((r) => !r.startsWith('guardian:') || guardians.includes(r)))];
     if (!recipients.length) return 'skipped';
-    const name = told[0].name;
+    const name = student?.firstName ?? 'A student';
     await this.send(item.tenantId, row.schoolId, MISSING_CLOSED_SOURCE, row.caseId, recipients, `${name} is safe`,
       row.outcome === 'raised_in_error' ? `${name} is accounted for. The earlier alert was raised in error.` : `${name} has been accounted for and is safe.`);
     return 'told';
@@ -124,12 +139,16 @@ export class MissingLadderHandler {
     return this.ddb.getItem<MissingCaseRow>(this.ddb.getSystemClient(), tenantId, MissingKeys.one(schoolId, caseId));
   }
 
+  private student(tenantId: string, studentId: string): Promise<Student | null> {
+    return this.ddb.getItem<Student>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.student(studentId));
+  }
+
   private async who(tenantId: string, row: MissingCaseRow, step: Step): Promise<{ name: string; recipients: string[] }> {
-    const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.student(row.studentId));
+    const student = await this.student(tenantId, row.studentId);
     const role = STEP_ROLE[step];
     const staffIds = step === 'crew' ? row.crewStaffIds : role ? await this.holding(tenantId, row.schoolId, role) : [];
     const recipients = step === 'family'
-      ? (student ? guardianRecipients(student, row.schoolId) : [])
+      ? (student ? family(student, row.schoolId) : [])
       : staffIds.map((id) => `staff:${id}`);
     return { name: student?.firstName ?? 'A student', recipients };
   }
@@ -145,8 +164,8 @@ export class MissingLadderHandler {
     const sent = await this.messages.send({ tenantId }, {
       schoolId, source, dedupeKey, category: 'transport', recipients,
       title: title.slice(0, 120), body: body.slice(0, 1000),
-      // A safety alert: the push is not held over quiet hours.
-      timeCritical: true, channels: ['in_app', 'push'],
+      // A safety alert: the push goes through quiet hours and a muted category.
+      safetyAlert: true, timeCritical: true, channels: ['in_app', 'push'],
     });
     this.logger.log({ action: `${source}.sent`, dedupeKey, status: sent.status });
   }
