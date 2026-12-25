@@ -246,6 +246,8 @@ export class CourseRulesService {
       const session = await this.identityClient.getAcademicSession(schoolId, sessionId, {
         userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId,
       });
+      // Left out rather than refused: one stale offering must not fail the whole school's summary.
+      if (!session) this.logger.warn(`course usage: academic session ${sessionId} not found; its offerings are left out`);
       sessionYear.set(sessionId, session?.academicYearId);
     }));
 
