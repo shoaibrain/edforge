@@ -87,6 +87,8 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  /** A child on a trip who is not accounted for: the Missing case and its ladder. */
+  acadTransportMissing: 'academics',
   acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',

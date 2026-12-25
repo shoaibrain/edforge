@@ -15,6 +15,8 @@ import { TransportFeesService } from './transport-fees.service';
 import { BusAlertsService } from './bus-alerts.service';
 import { PlanChangesController } from './plan-changes.controller';
 import { PlanChangesService } from './plan-changes.service';
+import { MissingController } from './missing.controller';
+import { MissingService } from './missing.service';
 import { MessagingModule } from '../messaging/messaging.module';
 import { CollectorsModule } from '../collectors/collectors.module';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
@@ -23,7 +25,7 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 /** #1935 (C4) — school transport, and live bus location (C4.8) with guardian alerts (C4.5), and families' plan changes (#2432). */
 @Module({
   imports: [CollectorsModule, AuthModule, HttpClientModule, MessagingModule],
-  controllers: [TransportController, BusTrackingController, PlanChangesController],
-  providers: [TransportService, BusTrackingService, PlanChangesService, BusAlertsService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, SchoolCalendarService, TenantMetadataReaderService],
+  controllers: [TransportController, BusTrackingController, PlanChangesController, MissingController],
+  providers: [TransportService, BusTrackingService, PlanChangesService, MissingService, BusAlertsService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, SchoolCalendarService, TenantMetadataReaderService],
 })
 export class TransportModule {}
