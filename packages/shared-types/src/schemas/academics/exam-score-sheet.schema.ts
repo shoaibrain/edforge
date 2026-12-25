@@ -80,9 +80,13 @@ export const scoreSheetResponseSchema = z.object({
   state: scoreSheetStateSchema,
   /** 0 until the sheet first moves. */
   version: z.number().int().min(0),
+  /** The classroom's teachers today; on the list read only, and only those with a readable name. */
+  teachers: z.array(z.object({ staffId: z.string(), name: z.string() })).optional(),
   submittedBy: z.string().optional(),
+  submittedByName: z.string().optional(),
   submittedAt: z.string().optional(),
   checkedBy: z.string().optional(),
+  checkedByName: z.string().optional(),
   checkedAt: z.string().optional(),
   lockedBy: z.string().optional(),
   lockedAt: z.string().optional(),
@@ -180,6 +184,8 @@ export const scoreChangeRequestResponseSchema = z.object({
   reason: z.string(),
   status: scoreChangeRequestStatusSchema,
   requestedBy: z.string(),
+  /** On the list read only. */
+  requestedByName: z.string().optional(),
   requestedAt: z.string(),
   decidedBy: z.string().optional(),
   decidedAt: z.string().optional(),

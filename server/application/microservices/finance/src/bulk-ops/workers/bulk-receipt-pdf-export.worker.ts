@@ -468,7 +468,8 @@ export class BulkReceiptPdfExportWorker {
                     return account?.studentName ?? null;
                   },
                 });
-                const invoice = sources.invoice;
+                const invoice = sources.invoice
+                  && ((await this.invoicesService.inCurrentYearNames?.(input.schoolId, [sources.invoice], context))?.[0] ?? sources.invoice);
                 // 4) Render.
                 const pdfBuffer = await renderReceiptToPdfBuffer({
                   payment,

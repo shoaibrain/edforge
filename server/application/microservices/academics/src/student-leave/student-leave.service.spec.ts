@@ -51,8 +51,9 @@ function setup(scope: DataScope, opts: { existing?: StudentLeaveEntity[]; stored
   };
   const identityClient = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
-  const service = new StudentLeaveService(dynamoDb as never, dataScope as never, identityClient as never, audit as never);
-  return { service, dynamoDb, audit, send };
+  const childTeachers = { sectionsOn: jest.fn().mockResolvedValue([]) };
+  const service = new StudentLeaveService(dynamoDb as never, dataScope as never, identityClient as never, audit as never, childTeachers as never);
+  return { service, dynamoDb, audit, send, identityClient, childTeachers };
 }
 
 describe('StudentLeaveService (#1778)', () => {
@@ -218,5 +219,78 @@ describe('StudentLeaveService (#1778)', () => {
   it('maps a stale version in the request to the conflict as well', async () => {
     const { service } = setup(principalScope, { stored: leaveRow({ status: 'cancelled' }) });
     await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'cancel', version: 1 }, ctx('Principal'))).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe('homeroom teacher name on the guardian leave list', () => {
+  beforeEach(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentLeave: 'on', acadFamilyHomeroomName: 'on' } }); });
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  const room = (teacher: string, extra: Record<string, unknown> = {}) => ({
+    academicYearId: 'y1', primaryTeacherId: teacher, primaryTeacherName: `Name ${teacher}`, ...extra,
+  });
+
+  function family(rooms: unknown[], guardians: unknown[] = [{ userId: 'parent-1' }], scope: DataScope = guardianScope) {
+    const s = setup(scope);
+    const getItem = s.dynamoDb.getItem.getMockImplementation()!;
+    s.dynamoDb.getItem.mockImplementation(async (c: unknown, t: string, key: string) =>
+      key.startsWith('STUDENT#') ? { studentId: CHILD, guardians } : getItem(c, t, key));
+    Object.assign(s.identityClient, {
+      getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'y1', status: 'active' }]),
+      getStaffNames: jest.fn().mockResolvedValue(new Map([['t-9', { name: 'Looked Up' }]])),
+    });
+    s.childTeachers.sectionsOn.mockResolvedValue(rooms);
+    const list = () => s.service.listForStudent(SCHOOL, CHILD, ctx(scope === guardianScope ? 'Parent' : 'Principal', 'parent-1'));
+    return { ...s, list };
+  }
+
+  it('names the register classroom teacher, and nothing else about them', async () => {
+    const out = await family([room('t-math'), room('t-home', { keepsDailyRegister: true })]).list();
+    expect(out).toEqual({ items: [], homeroomTeacherName: 'Name t-home' });
+  });
+
+  it('names the one teacher of every classroom when none keeps the register', async () => {
+    expect((await family([room('t-1'), room('t-1')]).list()).homeroomTeacherName).toBe('Name t-1');
+  });
+
+  it('asks identity for the name when the classroom does not hold it', async () => {
+    const out = await family([{ academicYearId: 'y1', staff: [{ staffId: 't-9', classroomPosition: 'TeacherOfRecord' }] }]).list();
+    expect(out.homeroomTeacherName).toBe('Looked Up');
+  });
+
+  it.each([
+    ['several teachers and no register classroom', [room('t-1'), room('t-2')]],
+    ['only last year or closed classrooms', [room('t-1', { academicYearId: 'y0' }), room('t-1', { status: 'closed' })]],
+    ['no classroom', []],
+  ])('leaves the name out with %s', async (_name, rooms) => {
+    expect(await family(rooms).list()).not.toHaveProperty('homeroomTeacherName');
+  });
+
+  it.each([
+    ['marked contact-restricted', [{ userId: 'parent-1', contactRestricted: true }]],
+    ['not listed as a guardian of the child', [{ userId: 'someone-else' }]],
+  ])('gives nothing to a guardian %s', async (_name, guardians) => {
+    const s = family([room('t-1')], guardians);
+    expect(await s.list()).not.toHaveProperty('homeroomTeacherName');
+    expect(s.childTeachers.sectionsOn).not.toHaveBeenCalled();
+  });
+
+  it('is for guardians only, and only with the school switch on', async () => {
+    expect(await family([room('t-1')], undefined, principalScope).list()).not.toHaveProperty('homeroomTeacherName');
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentLeave: 'on' } });
+    const off = family([room('t-1')]);
+    expect(await off.list()).not.toHaveProperty('homeroomTeacherName');
+    expect(off.childTeachers.sectionsOn).not.toHaveBeenCalled();
+  });
+
+  it('is a 404 for a child who is not theirs', async () => {
+    const s = family([room('t-1')]);
+    await expect(s.service.listForStudent(SCHOOL, OTHER, ctx('Parent', 'parent-1'))).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('still lists the leave when a read fails', async () => {
+    const s = family([]);
+    s.childTeachers.sectionsOn.mockRejectedValue(new Error('down'));
+    expect(await s.list()).toEqual({ items: [] });
   });
 });

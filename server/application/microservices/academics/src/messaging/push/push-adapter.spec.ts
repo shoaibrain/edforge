@@ -69,6 +69,18 @@ describe('PushAdapter skips, never sends, when', () => {
   });
 });
 
+describe('PushAdapter contact settings', () => {
+  it.each([
+    [true, { status: 'skipped', reason: 'contact_restricted' }],
+    [false, { status: 'sent' }],
+  ])('checks the guardian again at delivery for a note about one child (restricted: %s)', async (contactRestricted, outcome) => {
+    const { adapter, ddb } = build({ subs: [sub(fcm(1))], message: { studentId: 's-1' } });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key.startsWith('STUDENT#') ? { guardians: [{ userId: PARTY.slice('guardian:'.length), contactRestricted }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual(outcome);
+  });
+});
+
 describe('PushAdapter sending', () => {
   it('sends one encrypted, VAPID-signed push per device, never following a redirect', async () => {
     const { adapter, fetchFn } = build({ subs: [sub(fcm(1)), sub(fcm(2))] });
