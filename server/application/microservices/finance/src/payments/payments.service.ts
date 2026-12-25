@@ -409,6 +409,9 @@ export class PaymentsService {
     // FIN-3.3 — after the replay check, so a retry of an accepted payment
     // still replays across the school's midnight.
     await this.assertPaidDateNotInFuture(dto.paidDate, context);
+    if (dto.gateway === 'card' && !(await financeFlagOn('finCounterCard', context.tenantId))) {
+      throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finCounterCard' } });
+    }
     if (await financeFlagOn('finCounterMethods', context.tenantId)) {
       await this.gatewayConfigService.assertCounterMethodAllowed(schoolId, dto.gateway, context);
     }
@@ -630,6 +633,9 @@ export class PaymentsService {
     }
     if (dto.payerName) {
       paymentEntity.metadata = { ...paymentEntity.metadata, payerName: dto.payerName };
+    }
+    if (dto.paidWith) {
+      paymentEntity.metadata = { ...paymentEntity.metadata, paidWith: dto.paidWith };
     }
     this.bindDiscountsToPayment(paymentEntity, discountPlan ? [discountPlan] : []);
 
@@ -1171,6 +1177,9 @@ export class PaymentsService {
     }
     if (dto.payerName) {
       paymentEntity.metadata = { ...paymentEntity.metadata, payerName: dto.payerName };
+    }
+    if (dto.paidWith) {
+      paymentEntity.metadata = { ...paymentEntity.metadata, paidWith: dto.paidWith };
     }
     const discountedInvoices = [...orderedInvoices, ...discountOnlyInvoices].filter(inv => discountPlanById.has(inv.invoiceId));
     this.bindDiscountsToPayment(paymentEntity, discountedInvoices.map(inv => discountPlanById.get(inv.invoiceId)!));
