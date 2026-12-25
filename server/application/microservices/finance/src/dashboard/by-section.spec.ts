@@ -98,6 +98,22 @@ describe('dashboard bySection (#2365)', () => {
     ]);
   });
 
+  it('names who is past due in each section, leaving out bills not yet due, paid or still drafts', async () => {
+    const past = '2020-01-01';
+    const { svc } = service([
+      inv({ invoiceId: 'late', studentId: 's1', studentName: 'Ada', amountDue: 40.5, dueDate: past }),
+      inv({ invoiceId: 'not-due', studentId: 's2', studentName: 'Ben', dueDate: '2099-01-01' }),
+      inv({ invoiceId: 'paid', studentId: 's3', studentName: 'Cy', status: 'paid', amountPaid: 100, amountDue: 0, dueDate: past }),
+      inv({ invoiceId: 'draft', studentId: 's4', studentName: 'Di', status: 'draft', dueDate: past }),
+    ], new Map([['s1', 'A'], ['s2', 'A'], ['s3', 'A'], ['s4', 'A']]));
+
+    const res = await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' });
+
+    expect(res.lateBySection).toEqual([
+      { gradeLevel: '3', section: 'A', students: [{ studentId: 's1', studentName: 'Ada', amountDue: 40.5 }] },
+    ]);
+  });
+
   // Flips the switch and changes the caller inside the 5-minute cache window.
   it('a switch flipped inside the cache window changes the shape at once', async () => {
     const { svc } = service([inv({})], new Map([['s1', 'A']]));
