@@ -12,7 +12,7 @@ import { InvigilationRosterPdf } from '../documents/InvigilationRosterPdf';
 import { invoiceDescriptor } from '../descriptors/invoice';
 import { receiptDescriptor } from '../descriptors/receipt';
 import { registerFonts } from '../core/fonts';
-import { drawnTexts, type DrawnText } from './helpers/layout';
+import { drawnTexts, overlaps, type DrawnText } from './helpers/layout';
 
 const school =
   'Alder Ridge International Residential and Day School for Science, Technology and the Creative Arts, Millbrook';
@@ -144,5 +144,39 @@ it('repeats the roster heading only over the roster, and never splits a sitting 
       expect({ days, page, heading: here.includes('Invigilators') }).toEqual({ days, page, heading: hasRooms });
       if (hasRooms) expect(here.some((t) => /^2026-12-/.test(t))).toBe(true);
     }
+  }
+}, 180_000);
+
+/** A5 page heights in points. */
+const A5 = { portrait: 595.28, landscape: 419.53 };
+const sentence = 'This is to certify that the student named above attended this school. ';
+
+it.each(['portrait', 'landscape'] as const)('lets a long statement flow on A5 %s, on the paper and clear of itself', async (orientation) => {
+  // Short, around the point where it stops fitting, and the longest a template allows.
+  for (const n of [1, 3, 5, 7, 9, 14, 30]) {
+  const statement = sentence.repeat(n).trim();
+  const common = { issuedOn: '2026-06-12', gradeLevel: '10', statement, signatoryName: 'Jordan Ellis', student: { name: 'Maya Chen' }, verifyUrl: 'https://example.test/verify/abc' };
+  const papers = [
+    <CertificatePdf
+      key="certificate"
+      data={{ ...common, kind: 'bonafide_certificate', serialNumber: 'BC-0001' }}
+      template={{ ...template, pageSize: 'A5', orientation }}
+      branding={branding}
+      settings={settings}
+    />,
+    <GradeSheetPdf
+      key="grade sheet"
+      data={{ ...common, kind: 'grade_sheet', format: 'school', serialNumber: 'GS-0001', academicYear: '2025-2026', examName: 'Final', subjects: [{ name: 'Mathematics', creditHours: 4, grade: 'A', gradePoint: 3.6 }] }}
+      template={{ ...template, pageSize: 'A5', orientation }}
+      branding={branding}
+      settings={settings}
+    />,
+  ];
+  for (const paper of papers) {
+    const texts = await drawnTexts(paper);
+    expect(overlaps(texts)).toEqual([]);
+    expect(texts.filter((t) => t.bottom > A5[orientation]).map((t) => t.text.slice(0, 40))).toEqual([]);
+    expect(pageOf(texts, /^Jordan Ellis/)).toBeGreaterThan(0);
+  }
   }
 }, 180_000);
