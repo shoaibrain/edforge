@@ -18,9 +18,10 @@ import {
   TransactWriteCommand,
   TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
+import { randomUUID } from 'crypto';
 import { TenantClientCache } from '@app/auth/tenant-client-cache';
 import { decodeKey, encodeKey, gsiItemKey, invalidStartKeyError, queryMatches } from '@app/common-utils';
-import { PaginatedResult } from '../entities/base.entity';
+import { EntityKeyBuilder, PaginatedResult } from '../entities/base.entity';
 
 // One cache per service process: DynamoDBClientService is provided in many
 // modules, and each provider is a separate instance.
@@ -32,6 +33,7 @@ const tenantClients = new TenantClientCache((credentials) =>
 );
 
 const BATCH_GET_ATTEMPTS = 5;
+const SCHOOL_DAY_ROW_KEY = /^SCH_ATTEND#(\d{4}-\d{2}-\d{2})#/;
 
 @Injectable()
 export class DynamoDBClientService implements OnApplicationShutdown {
@@ -95,6 +97,29 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   }
 
   /**
+   * Changes the date's mark before its school-day rows are written, so a stored
+   * day sheet built earlier is not used again. A failure fails the write.
+   */
+  private async markSchoolDays(
+    client: DynamoDBDocumentClient,
+    keys: Array<Record<string, any> | undefined>,
+  ): Promise<void> {
+    const marks = new Map<string, { tenantId: string; date: string }>();
+    for (const key of keys) {
+      const date = SCHOOL_DAY_ROW_KEY.exec(String(key?.entityKey ?? ''))?.[1];
+      if (date) marks.set(`${key!.tenantId}#${date}`, { tenantId: key!.tenantId, date });
+    }
+    await Promise.all([...marks.values()].map(({ tenantId, date }) => client.send(new UpdateCommand({
+      TableName: this.tableName,
+      Key: { tenantId, entityKey: EntityKeyBuilder.attendanceDayMark(date) },
+      UpdateExpression: 'ADD seq :one SET markToken = :token, changedAt = :now, entityType = :type',
+      ExpressionAttributeValues: {
+        ':one': 1, ':token': randomUUID(), ':now': new Date().toISOString(), ':type': 'ATTENDANCE_DAY_MARK',
+      },
+    }))));
+  }
+
+  /**
    * Put item
    */
   async putItem<T extends Record<string, any>>(
@@ -107,6 +132,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     const start = Date.now();
     this.logger.debug(`putItem: entityType=${entityType} entityKey=${entityKey} condition=${conditionExpression || 'none'}`);
     try {
+      await this.markSchoolDays(client, [item]);
       await client.send(new PutCommand({
         TableName: this.tableName,
         Item: item,
@@ -510,6 +536,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     const start = Date.now();
     this.logger.debug(`updateItem: entityKey=${entityKey} condition=${conditionExpression || 'none'}`);
     try {
+      await this.markSchoolDays(client, [{ tenantId, entityKey }]);
       const result = await client.send(new UpdateCommand({
         TableName: this.tableName,
         Key: { tenantId, entityKey },
@@ -539,6 +566,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     const start = Date.now();
     this.logger.debug(`deleteItem: entityKey=${entityKey} condition=${conditionExpression || 'none'}`);
     try {
+      await this.markSchoolDays(client, [{ tenantId, entityKey }]);
       await client.send(new DeleteCommand({
         TableName: this.tableName,
         Key: { tenantId, entityKey },
@@ -640,6 +668,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
             await new Promise(resolve => setTimeout(resolve, delay));
           }
 
+          await this.markSchoolDays(client, unprocessed.map((r) => r.PutRequest?.Item ?? r.DeleteRequest?.Key));
           const result = await client.send(new BatchWriteCommand({
             RequestItems: {
               [this.tableName]: unprocessed,
@@ -764,6 +793,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     const opCount = transactItems.length;
     this.logger.debug(`transactWrite: ${opCount} operations`);
     try {
+      await this.markSchoolDays(client, transactItems.map((t) => t.Put?.Item ?? t.Update?.Key ?? t.Delete?.Key));
       await client.send(new TransactWriteCommand({
         TransactItems: transactItems,
       }));

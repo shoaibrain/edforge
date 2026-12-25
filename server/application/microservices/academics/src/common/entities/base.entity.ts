@@ -214,6 +214,11 @@ export const EntityKeyBuilder = {
     return `ATTENDANCE#${date}#${studentId}`;
   },
 
+  /** Changed before any write of a school-day row of this date; see `attendance-day-sheet.ts`. */
+  attendanceDayMark: (date: string): string => `ATTDAYMARK#${date}`,
+
+  attendanceDaySheet: (schoolId: string, date: string): string => `ATTDAYSHEET#${schoolId}#${date}`,
+
   schoolAttendance: (date: string, studentId: string): string => {
     warnIfMissing('schoolAttendance', { date, studentId });
     return `SCH_ATTEND#${date}#${studentId}`;

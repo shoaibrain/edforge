@@ -28,6 +28,7 @@
  * or apply with skips; 1 error.
  */
 
+import { randomUUID } from 'crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
@@ -144,6 +145,14 @@ async function main(): Promise<void> {
   let skipped = 0;
   for (const p of planned) {
     try {
+      const date = /^SCH_ATTEND#(\d{4}-\d{2}-\d{2})#/.exec(p.entityKey)?.[1];
+      // The service's mark (dynamodb-client.service), so a stored day sheet is rebuilt.
+      if (date) await doc.send(new UpdateCommand({
+        TableName: args.table,
+        Key: { tenantId: args.tenant, entityKey: `ATTDAYMARK#${date}` },
+        UpdateExpression: 'ADD seq :one SET markToken = :token, changedAt = :now, entityType = :type',
+        ExpressionAttributeValues: { ':one': 1, ':token': randomUUID(), ':now': new Date().toISOString(), ':type': 'ATTENDANCE_DAY_MARK' },
+      }));
       await doc.send(new UpdateCommand({
         TableName: args.table,
         Key: { tenantId: args.tenant, entityKey: p.entityKey },

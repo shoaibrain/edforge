@@ -115,6 +115,9 @@ export function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+/** Attendance day sheets are copies of the rows: left out, so a restore removes them. */
+const DERIVED_PREFIX = 'ATTDAYSHEET#';
+
 export async function exportTable(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
   const items: Item[] = [];
   let startKey: Item | undefined;
@@ -126,7 +129,7 @@ export async function exportTable(db: DynamoDBClient, table: string, tenantId: s
       ExclusiveStartKey: startKey,
       ConsistentRead: true,
     }));
-    items.push(...((page.Items ?? []) as Item[]));
+    items.push(...((page.Items ?? []) as Item[]).filter((i) => !i.entityKey?.S?.startsWith(DERIVED_PREFIX)));
     startKey = page.LastEvaluatedKey as Item | undefined;
   } while (startKey);
   return items;
