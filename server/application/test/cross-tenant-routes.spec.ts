@@ -29,6 +29,20 @@ const VALID_BODY: Record<string, object> = {
   'CalendarEventRangeController.add': { kind: 'fees', title: FOREIGN_ID, date: FOREIGN_ID, isAllDay: true, audience: 'whole_school' },
 };
 
+/**
+ * The same for handlers that also validate named or whole query values. Keyed by
+ * controller path, since two controllers share a class name.
+ */
+const MESSAGE_ID = '0'.repeat(32);
+const VALID_INPUT: Record<string, { body?: object; query?: object; named?: Record<string, string> }> = {
+  'finance/schools/:schoolId/billing-messages#send': { body: { items: [{ kind: 'invoice', id: FOREIGN_ID }], idempotencyKey: FOREIGN_ID } },
+  'finance/schools/:schoolId/billing-messages#status': { query: { kind: 'invoice', ids: FOREIGN_ID } },
+  'finance/schools/:schoolId/billing-messages#forDelivery': { named: { kind: 'invoice', messageId: MESSAGE_ID } },
+  'messages/billing-documents#send': { body: { schoolId: FOREIGN_ID, studentId: FOREIGN_ID, kind: 'invoice', documentId: FOREIGN_ID, messageId: MESSAGE_ID } },
+  'messages/billing-documents#delivery': { query: { schoolId: FOREIGN_ID, sendIds: MESSAGE_ID } },
+  'academics/watch-list#list': { named: { cursor: '' } },
+};
+
 /** `Class.method` routes known to pass a request-supplied tenant to a service. */
 export const KNOWN_REQUEST_TENANT = new Set<string>([]);
 
@@ -101,15 +115,17 @@ function argsFor(Controller: abstract new (...a: never[]) => object, method: str
     username: 'user-a',
     tenantTier: 'BASIC',
   };
+  const valid = VALID_INPUT[`${Reflect.getMetadata(PATH_METADATA, Controller)}#${method}`];
   const args: unknown[] = new Array(paramCount).fill(undefined);
   for (const [key, entry] of Object.entries(meta)) {
     const type = Number(key.split(':')[0]);
     if (key.includes('__customRouteArgs__')) args[entry.index] = tenantContext;
     else if (type === RouteParamtypes.REQUEST) args[entry.index] = request;
     else if (type === RouteParamtypes.RESPONSE) args[entry.index] = responseStandIn();
-    else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : VALID_BODY[`${Controller.name}.${method}`] ?? foreignBody();
+    else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : valid?.body ?? VALID_BODY[`${Controller.name}.${method}`] ?? foreignBody();
     else if (type === RouteParamtypes.QUERY || type === RouteParamtypes.PARAM) {
-      args[entry.index] = entry.data && VALID_SHAPE[entry.data] ? VALID_SHAPE[entry.data] : entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
+      const override = entry.data ? valid?.named?.[entry.data] : type === RouteParamtypes.QUERY ? valid?.query : undefined;
+      args[entry.index] = override !== undefined ? override : entry.data && VALID_SHAPE[entry.data] ? VALID_SHAPE[entry.data] : entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
     }
     else if (type === RouteParamtypes.HEADERS) {
       args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : { 'x-tenant-id': TENANT_B };
