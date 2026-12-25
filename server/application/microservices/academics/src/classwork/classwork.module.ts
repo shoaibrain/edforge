@@ -7,6 +7,9 @@
 
 import { Module } from '@nestjs/common';
 import { ClassworkController } from './classwork.controller';
+import { ClassworkDueController } from './classwork-due.controller';
+import { ClassworkDueService } from './classwork-due.service';
+import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
 import { ClassworkService } from './classwork.service';
 import { ClassworkAttachmentsController } from './classwork-attachments.controller';
 import { ClassworkAttachmentsService } from './classwork-attachments.service';
@@ -26,9 +29,11 @@ import { AuthModule } from '@app/auth';
     AuthModule,
     HttpClientModule,
   ],
-  controllers: [ClassworkController, ClassworkAttachmentsController],
+  controllers: [ClassworkDueController, ClassworkController, ClassworkAttachmentsController],
   providers: [
     ClassworkService,
+    ClassworkDueService,
+    ChildTeachersService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,
