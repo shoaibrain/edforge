@@ -331,7 +331,7 @@ export class LeaveService {
           status: l.status,
           coverageNotes: l.coverageNotes ?? null,
           ...(l.classCover?.length && {
-            classCover: l.staffId === me ? l.classCover : l.classCover.filter((c) => c.substituteStaffId === me),
+            classCover: l.staffId === me || l.substituteStaffId === me ? l.classCover : l.classCover.filter((c) => c.substituteStaffId === me),
           }),
         })),
       truncated,
@@ -591,6 +591,10 @@ export class LeaveService {
     const { client, leave } = await this.requireLeave(staffId, leaveId, context);
     if (leave.status !== 'approved' && leave.status !== 'rejected') {
       throw new ConflictException({ code: 'LEAVE_STATUS_CONFLICT', message: `A ${leave.status} request cannot be reopened`, meta: { status: leave.status } });
+    }
+    const owner = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId));
+    if (owner?.userId === context.userId) {
+      throw new ForbiddenException({ code: 'LEAVE_SELF_DECISION', message: 'Your own leave is decided by someone else' });
     }
     const now = new Date().toISOString();
     const decidedBy = leave.status === 'approved' ? leave.approvedBy : leave.updatedBy;

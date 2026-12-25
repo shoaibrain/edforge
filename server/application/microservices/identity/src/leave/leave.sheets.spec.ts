@@ -82,9 +82,48 @@ describe('leave sheets (#2696)', () => {
     expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 
+  it("does not let an admin reopen their own request", async () => {
+    const { svc, ddb } = build(leave());
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key === 'STAFF#absent' ? { ...staff('absent'), userId: 'head' } : leave()));
+    await expect(svc.reopenLeaveRequest('absent', 'l1', {}, { ...ctx, globalRole: 'TenantAdmin' })).rejects.toMatchObject(code('LEAVE_SELF_DECISION'));
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
   it('answers a lost race with 409', async () => {
     const { svc, ddb } = build(leave());
     ddb.updateItem.mockRejectedValueOnce(Object.assign(new Error('no'), { name: 'ConditionalCheckFailedException' }));
     await expect(svc.setClassCover('absent', 'l1', { items: [], expectedUpdatedAt: 'stale' }, ctx)).rejects.toMatchObject(code('LEAVE_CHANGED'));
+  });
+});
+
+describe('leave I am part of (#2696)', () => {
+  const classCover = [entry(), entry({ classPeriodId: 'p2', substituteStaffId: 'other' })];
+
+  async function mine(me: string, row: Record<string, unknown>) {
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      queryGSI: jest.fn(async (_c: unknown, index: string) => (
+        index === 'GSI2' ? { items: [{ staffId: me, userId: 'head' }] } : { items: [{ ...leave({ classCover, ...row }), staffName: 'A' }] }
+      )),
+    };
+    const svc = new LeaveService(ddb as never, { publishEvent: jest.fn() } as never);
+    return (await svc.schoolLeaveInvolvingMe('sch', { from: '2026-08-03', to: '2026-08-04' }, ctx)).items;
+  }
+
+  it('gives someone covering single periods their own entries only', async () => {
+    const [row] = await mine('cover', {});
+    expect(row.classCover).toEqual([classCover[0]]);
+  });
+
+  it.each([
+    ['the absent person', 'absent', {}],
+    ['the substitute for the whole leave', 'whole', { substituteStaffId: 'whole' }],
+  ])('gives %s every entry', async (_label, me, row) => {
+    const [found] = await mine(me, row);
+    expect(found.classCover).toEqual(classCover);
+  });
+
+  it('leaves out leave the caller has no part in', async () => {
+    await expect(mine('stranger', {})).resolves.toEqual([]);
   });
 });

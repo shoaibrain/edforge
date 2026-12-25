@@ -1,5 +1,5 @@
 /** #1651 — the ranged timetable pages by days, one occurrence per meeting, portal-safe for a parent. */
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { sectionTimetableRangeQuerySchema } from '@aibrains/shared-types';
 import { SectionTimetableService } from './section-timetable.service';
 
@@ -58,5 +58,34 @@ describe('SectionTimetableService.timetableRange', () => {
   it('rejects an inverted or over-long range', () => {
     expect(sectionTimetableRangeQuerySchema.safeParse({ schoolId: SCHOOL, view: 'timetable', from: '2026-12-16', to: '2026-12-10', scope: 'me' }).success).toBe(false);
     expect(sectionTimetableRangeQuerySchema.safeParse({ schoolId: SCHOOL, view: 'timetable', from: '2026-01-01', to: '2026-12-10', scope: 'me' }).success).toBe(false);
+  });
+});
+
+describe('a staff member over several days (#2696)', () => {
+  const staffId = '33333333-3333-4333-8333-333333333333';
+  const ranged = () => query({ scope: undefined, staffId, to: '2026-12-11' });
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadLeaveSheetReads: 'on' } }); };
+
+  it('is refused while the switch is off', async () => {
+    const { svc, day } = make({ type: 'school' });
+    await expect(svc.timetableRange(ranged(), ctx)).rejects.toMatchObject({ response: { code: 'TIMETABLE_STAFF_RANGE_DISABLED' } });
+    expect(day).not.toHaveBeenCalled();
+  });
+
+  it('reads each day as that staff member', async () => {
+    on();
+    const { svc, day } = make({ type: 'school' });
+    const out = await svc.timetableRange(ranged(), ctx);
+    expect(day.mock.calls[0][0]).toMatchObject({ staffId, date: '2026-12-10' });
+    expect(day.mock.calls[0][0]).not.toHaveProperty('teacher');
+    expect(out.scope).toBe('staff');
+  });
+
+  it('is not for a family', async () => {
+    on();
+    const { svc, day } = make({ type: 'student', studentIds: ['kid1'] });
+    await expect(svc.timetableRange(ranged(), ctx)).rejects.toMatchObject({ response: { code: 'TIMETABLE_STAFF_ONLY' } });
+    expect(day).not.toHaveBeenCalled();
   });
 });
