@@ -665,7 +665,7 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
     const late = build(rows(closed), { collectors, timeZone: 'UTC' });
     const { results } = await late.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ handedToCollectorId: GRAN, at: secondsAgo(600) }), drop({ handedToCollectorId: GRAN, at: secondsAgo(60) })] }, ctx);
     expect(results.map((r) => r.code ?? r.result)).toEqual(['recorded', 'TRANSPORT_SCAN_TIME_OUTSIDE_TRIP']);
-    expect(await code(late.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('ok');
+    expect(await code(late.service.emptyCheck(ROUTE, TRIP, { ...check, checkedAt: secondsAgo(400) }, ctx))).toBe('ok');
   });
 
   it('a trip that ended without the check shows as missed, with who was left on it', async () => {
@@ -690,5 +690,30 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
     expect(view!.trip).toBeNull();
     expect(view!.today).toEqual([expect.objectContaining({ droppedAt: secondsAgo(600), handover: expect.objectContaining({ to: 'collector', name: 'Ann Greene' }) })]);
     expect(ddb.getItem.mock.calls.map((c: unknown[]) => c[2]).filter((k: string) => k.includes(OTHER))).toEqual([]);
+  });
+
+  it('a check timed after the trip closed is refused, so a missed bus stays missed', async () => {
+    on2();
+    const closed = { [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300), endedBy: 'office' }) };
+    const { service, audit } = build(rows(closed), { ...rides([]), timeZone: 'UTC' });
+    expect(await code(service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_SCAN_TIME_OUTSIDE_TRIP');
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('a child marked as staying on the bus counts as on board without a boarding scan', async () => {
+    on2();
+    const { service } = build(rows(), rides([{ studentId: STUDENT, routeId: ROUTE, staysOnBusAt: secondsAgo(300) }]));
+    expect(await code(service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_RIDERS_UNACCOUNTED');
+    expect(await code(service.endTrip(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_EMPTY_CHECK_NEEDED');
+  });
+
+  it('a classroom-scope reader gets no rides of the day', async () => {
+    on2();
+    const { service } = build({
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk' },
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { droppedAt: secondsAgo(600) },
+    }, { collectors, timeZone: 'UTC', scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' }, queryByPrefix: { [BusKeys.logPrefix(SCHOOL, '2027-01-05')]: [log()] } });
+    expect(await service.forStudent(SCHOOL, STUDENT, ctx)).not.toHaveProperty('today');
   });
 });

@@ -785,8 +785,9 @@ export class BusTrackingService {
       }
     }
     const items = rides
-      .filter((r) => r.routeId === routeId && r.boardedAt && !r.droppedAt)
-      .map((r) => ({ studentId: r.studentId, boardedAt: r.boardedAt as string }))
+      .filter((r) => r.routeId === routeId)
+      .filter((r) => onBoard([r]).length)
+      .map((r) => ({ studentId: r.studentId, boardedAt: (r.boardedAt ?? r.staysOnBusAt) as string }))
       .sort((a, b) => a.boardedAt.localeCompare(b.boardedAt));
     return { tripId, running: live?.tripId === tripId, items };
   }
@@ -797,12 +798,12 @@ export class BusTrackingService {
     const client = await this.open(context);
     await this.assertHandovers(context);
     const now = new Date();
-    const { trip, log, running } = await this.tripFor(client, schoolId, routeId, tripId, true, now, context);
+    const { trip, log, running, endsAt } = await this.tripFor(client, schoolId, routeId, tripId, true, now, context);
     const crew = await this.crewOfTrip(client, trip, await academicFlagOn('acadBusAides', context.tenantId), context);
     if (!crew) {
       throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the bus aide, can check the bus', meta: { tripId } });
     }
-    if (!scanTimeUsable(body.checkedAt, trip.startedAt, now)) {
+    if (!scanTimeUsable(body.checkedAt, trip.startedAt, now) || Date.parse(body.checkedAt) > endsAt) {
       throw new BadRequestException({ code: 'TRANSPORT_SCAN_TIME_OUTSIDE_TRIP', message: 'The check time is outside this trip', meta: { tripId } });
     }
     const left = onBoard(await this.every<Ride>(client, BusKeys.ridePrefix(schoolId, tripId), context));
@@ -944,7 +945,7 @@ export class BusTrackingService {
       // Classroom scope (teachers) gets the route but not the live position; see bus-tracking-rules.
       trip: live ? (await this.views(client, [live], context, now, { events, help: scope.type === 'school' }))[0] : null,
       ride: ride ? rideView(ride, route.stops, names) : null,
-      ...(handovers && { today: await this.ridesToday(client, schoolId, route, studentId, names, context) }),
+      ...(handovers && scope.type !== 'section' && { today: await this.ridesToday(client, schoolId, route, studentId, names, context) }),
       ...(events && { crew: live?.crew ? { ...live.crew } : null }),
       bus: vehicle ? { label: vehicle.label, ...busLook(vehicle) } : null,
       ...plans,
@@ -1395,7 +1396,7 @@ function checkedEmpty(checkedAt: string | undefined, rides: readonly Ride[]): bo
 
 /** Riders who got on and have not been handed over. */
 function onBoard(rides: readonly Ride[]): Ride[] {
-  return rides.filter((r) => r.boardedAt && !r.droppedAt);
+  return rides.filter((r) => (r.boardedAt || r.staysOnBusAt) && !r.droppedAt);
 }
 
 function tripEnded(routeId: string, tripId: string): ConflictException {
