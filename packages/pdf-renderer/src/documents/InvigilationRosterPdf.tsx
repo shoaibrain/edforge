@@ -9,6 +9,7 @@ import * as React from 'react';
 import { Page as RpdfPage, View, Text, StyleSheet, renderToBuffer } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
+import { schoolNameIn } from '../core/school-paper';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -72,7 +73,7 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
   const lang = resolveLabelLanguages(template.labelLanguages)[0];
   const dateFormat = template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat';
   const title = `${label('title', lang)} – ${data.examName}`;
-  const school = branding.schoolName ?? '';
+  const school = schoolNameIn(branding, lang);
   return (
     <Document title={title} subject={title}>
       <RpdfPage size="A4" style={styles.page} wrap>

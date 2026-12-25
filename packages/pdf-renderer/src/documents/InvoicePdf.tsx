@@ -19,7 +19,7 @@ import * as React from 'react';
 import { View, Text, StyleSheet } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
-import { footerTextOf, letterheadOf, principalSignatureOf } from '../core/school-paper';
+import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
@@ -535,7 +535,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
 
           {template.footer.showSignatureLine && (
             <SignatureLine
-              caption={branding.formalName ?? branding.schoolName ?? ''}
+              caption={schoolNameIn(branding, langs[0])}
               signatureSrc={principalSignatureOf(branding)}
               align="right"
             />
