@@ -89,6 +89,8 @@ describe('classroom reads follow the caller\'s scope (DynamoDB Local, W1C-1.1)',
     const module = await Test.createTestingModule({
       controllers: [SectionsController, ClassworkController],
       providers: [
+        ...['SectionTimetableService:section-timetable', 'SectionAttentionService:section-attention', 'SectionCopyYearService:section-copy-year', 'SectionAddClassService:section-add-class'].map((x) => ({ provide: require('../../microservices/academics/src/sections/' + x.split(':')[1] + '.service')[x.split(':')[0]], useValue: {} })),
+        { provide: require('../../microservices/academics/src/sections/sections-summary.service').SectionsSummaryService, useValue: {} },
         SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
         ClassworkService, DataScopeService,
         { provide: StandardAlignmentService, useValue: {} },

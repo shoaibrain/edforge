@@ -25,7 +25,7 @@ describe('attendance overview classroom completion (DynamoDB Local, ACAD-1.B09)'
   const id = (i: number) => `section-${String(i).padStart(3, '0')}`;
 
   const section = (sectionId: string, academicYearId = year, isActive = true) => ({
-    tenantId, entityKey: `SECTION#${schoolId}#${sectionId}`, entityType: 'SECTION', sectionId, schoolId,
+    tenantId, entityKey: `SECTION#${schoolId}#${sectionId}`, entityType: 'SECTION', sectionId, schoolId, courseId: 'course-1',
     academicYearId, isActive, sectionNumber: sectionId.slice(-3), courseName: 'Science',
     gsi1pk: partition, gsi1sk: `SECTION#${sectionId}`,
   });

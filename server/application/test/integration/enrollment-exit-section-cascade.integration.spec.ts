@@ -83,7 +83,7 @@ describe('an exit ends the student\'s classroom memberships (DynamoDB Local)', (
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, isSectionInScope: () => true };
     const events: any = new Proxy({}, { get: () => async () => undefined });
-    const identity: any = { getAcademicYears: async () => [{ yearId: year, status: 'active' }], getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }) };
+    const identity: any = { getTenantTimezone: async () => 'Asia/Kathmandu', getAcademicYears: async () => [{ yearId: year, status: 'active' }], getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }) };
     const audit = new AcademicAuditService(ddb);
     enrollments = new EnrollmentService(ddb, identity, dataScope, events, {} as never, audit);
     enrollments.financeWebhooks = { send: jest.fn() } as never;
