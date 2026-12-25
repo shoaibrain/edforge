@@ -163,6 +163,7 @@ import { SectionsModule } from '../sections/sections.module';
 import { SectionAttendanceModule } from '../section-attendance/section-attendance.module';
 import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
 import { ClassworkModule } from '../classwork/classwork.module';
+import { ClassworkDueService } from '../classwork/classwork-due.service';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
@@ -1155,6 +1156,13 @@ describe('AcademicsSearchModule wiring (#2401)', () => {
     expect(Reflect.getMetadata('exports', SectionsModule)).toContain(SectionsService);
     expect(Reflect.getMetadata('design:paramtypes', AcademicsSearchService))
       .toEqual([DataScopeService, IdentityClientService, StudentsService, SectionsService, GuardianDirectoryService]);
+  });
+});
+
+describe('ClassworkModule due-work wiring (#2679)', () => {
+  it('provides what ClassworkDueService asks for', () => {
+    const providers = Reflect.getMetadata('providers', ClassworkModule) as unknown[];
+    for (const dep of Reflect.getMetadata('design:paramtypes', ClassworkDueService) as unknown[]) expect(providers).toContain(dep);
   });
 });
 

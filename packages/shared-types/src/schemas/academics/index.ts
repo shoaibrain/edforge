@@ -36,6 +36,7 @@ export * from './course-offering-copy.schema';
 export * from './grading-policy.schema';
 export * from './classwork.schema';
 export * from './classroom-stream.schema';
+export * from './classwork-due.schema';
 export * from './learning-standard.schema';
 export * from './student-document.schema';
 export * from './issued-document.schema';
