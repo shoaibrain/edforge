@@ -16,13 +16,13 @@ function build() {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows.get(key)),
-    putItem: jest.fn(async (_c: unknown, item: Record<string, unknown>) => {
-      if (rows.has(item.entityKey as string)) throw lost();
+    putItem: jest.fn(async (_c: unknown, item: Record<string, unknown>, condition?: string) => {
+      if (condition === 'attribute_not_exists(entityKey)' && rows.has(item.entityKey as string)) throw lost();
       rows.set(item.entityKey as string, item);
     }),
-    updateItem: jest.fn(async (_c: unknown, _t: string, key: string, _u: string, values: Record<string, unknown>) => {
+    updateItem: jest.fn(async (_c: unknown, _t: string, key: string, _u: string, values: Record<string, unknown>, condition?: string) => {
       const row = rows.get(key)!;
-      if (row.status !== 'pending') throw lost();
+      if (condition === '#status = :pending' && row.status !== values[':pending']) throw lost();
       const next = { ...row, status: values[':status'], ...(values[':rejectionReason'] !== undefined && { rejectionReason: values[':rejectionReason'] }) };
       rows.set(key, next);
       return next;
@@ -58,6 +58,25 @@ describe('the same leave sent twice', () => {
     await expect(svc.createLeaveRequest('a', ask({ reason: 'Other' }), ctx)).rejects.toMatchObject({
       response: { code: 'LEAVE_ALREADY_REQUESTED', meta: { leaveId: first.leaveId, status: 'pending' } },
     });
+  });
+
+  it.each([
+    { documentUrl: 'https://files.test/note.pdf' },
+    { documentFileName: 'note.pdf' },
+    { emergencyContact: { name: 'Kin', phone: '100' } },
+    { substituteStaffId: 'b' },
+    { notes: 'More' },
+  ])('does not drop %o sent the second time', async (added) => {
+    const { svc } = build();
+    await svc.createLeaveRequest('a', ask(), ctx);
+    await expect(svc.createLeaveRequest('a', ask(added), ctx)).rejects.toMatchObject(code('LEAVE_ALREADY_REQUESTED'));
+  });
+
+  it('takes the same emergency contact as the same request', async () => {
+    const { svc } = build();
+    const contact = { emergencyContact: { name: 'Kin', phone: '100' } };
+    const first = await svc.createLeaveRequest('a', ask(contact), ctx);
+    await expect(svc.createLeaveRequest('a', ask(contact), ctx)).resolves.toMatchObject({ leaveId: first.leaveId });
   });
 
   it.each([{ leaveType: 'personal' }, { durationType: 'half_day_am' }, { endDate: '2026-08-04' }])('takes %o as another request', async (change) => {
@@ -97,6 +116,12 @@ describe('the same answer sent twice', () => {
     const { svc, leaveId } = await pending();
     await svc.rejectLeaveRequest('a', leaveId, { rejectionReason: 'Exams' }, ctx);
     await expect(svc.rejectLeaveRequest('a', leaveId, { rejectionReason: 'Exams' }, ctx)).resolves.toMatchObject({ status: 'rejected' });
+  });
+
+  it('refuses a second rejection with another reason', async () => {
+    const { svc, leaveId } = await pending();
+    await svc.rejectLeaveRequest('a', leaveId, { rejectionReason: 'Exams' }, ctx);
+    await expect(svc.rejectLeaveRequest('a', leaveId, { rejectionReason: 'Other' }, ctx)).rejects.toThrow('Only pending');
   });
 
   it('refuses a different answer', async () => {

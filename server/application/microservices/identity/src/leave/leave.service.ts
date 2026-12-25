@@ -611,8 +611,10 @@ export class LeaveService {
 
   /** The stored request answers its own repeat; one that says something else is refused. */
   private answerRepeat(existing: Leave, dto: CreateLeaveRequestDto): LeaveRequestResponseDto {
-    const differs = (['reason', 'notes', 'substituteStaffId', 'coverageNotes'] as const)
-      .some((field) => dto[field] !== undefined && dto[field] !== existing[field]);
+    const differs = (['reason', 'notes', 'substituteStaffId', 'coverageNotes', 'documentUrl', 'documentFileName'] as const)
+      .some((field) => dto[field] !== undefined && dto[field] !== existing[field])
+      || (dto.emergencyContact !== undefined && (['name', 'phone', 'email'] as const)
+        .some((field) => dto.emergencyContact![field] !== existing.emergencyContact?.[field]));
     if (differs) {
       throw new ConflictException({
         code: 'LEAVE_ALREADY_REQUESTED',
