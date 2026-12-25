@@ -1561,6 +1561,42 @@ export class PaymentsService {
   }
 
   /**
+   * The newest `limit` payments of one school day that kept their money. Read by
+   * date from the completed rows (a refund leaves a payment's key there), so
+   * older failed or pending rows cannot crowd the day out of a page.
+   */
+  async listKeptOnDay(
+    schoolId: string,
+    day: string,
+    timeZone: string,
+    context: RequestContext,
+    limit: number,
+  ): Promise<Payment[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const around = (by: number) => {
+      const d = new Date(`${day}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + by);
+      return d.toISOString().slice(0, 10);
+    };
+    const rows: PaymentEntity[] = [];
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const read = await this.dynamoDBClient.queryGSI<PaymentEntity>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), undefined, 'eq', undefined, undefined, undefined, 500, true, cursor,
+        { lower: `PAYMENT#completed#${around(-1)}`, upper: `PAYMENT#completed#${around(1)}~` },
+      );
+      rows.push(...read.items);
+      cursor = read.lastEvaluatedKey ? JSON.parse(Buffer.from(read.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
+    } while (cursor);
+    const newest = rows
+      .filter((p) => (p.status === 'completed' || p.status === 'partially_refunded') && localIsoDate(timeZone, new Date(p.paidAt || p.createdAt)) === day)
+      .sort((a, b) => (b.paidAt || b.createdAt).localeCompare(a.paidAt || a.createdAt))
+      .slice(0, limit);
+    const targets = await this.resolveTargets(schoolId, newest, context);
+    return this.withCreatedByNames(this.toDtosWithTargets(newest, targets), context);
+  }
+
+  /**
    * List payments for a specific (school, gradeLevel) pair — Sprint A.4.
    *
    * Mirror of `InvoicesService.listBySchoolAndGrade`. Uses GSI14 with
