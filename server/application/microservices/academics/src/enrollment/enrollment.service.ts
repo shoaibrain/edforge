@@ -261,7 +261,11 @@ export class EnrollmentService {
       updateValues[':gsi1pk'] = GSIKeyBuilder.schoolScope(context.tenantId, createEnrollmentDto.schoolId);
     }
 
-    const expressionAttributeNames: Record<string, string> = {};
+    updateParts.push('#version = if_not_exists(#version, :zero) + :inc');
+    updateValues[':zero'] = 0;
+    updateValues[':inc'] = 1;
+
+    const expressionAttributeNames: Record<string, string> = { '#version': 'version' };
     if (student.status !== 'active') {
       expressionAttributeNames['#status'] = 'status';
     }
@@ -273,7 +277,7 @@ export class EnrollmentService {
       `SET ${updateParts.join(', ')}`,
       updateValues,
       undefined, // conditionExpression
-      Object.keys(expressionAttributeNames).length > 0 ? expressionAttributeNames : undefined,
+      expressionAttributeNames,
     );
 
     this.logger.log(`Enrollment created: ${enrollmentId} for student ${createEnrollmentDto.studentId}, status=${student.status !== 'active' ? 'pending→active' : 'active(unchanged)'}`);
@@ -671,8 +675,10 @@ export class EnrollmentService {
       EntityKeyBuilder.student(studentId),
       'SET currentGradeLevel = :gradeLevel, enrollmentDate = :enrollmentDate, ' +
         'primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :active, ' +
-        'updatedAt = :updatedAt, updatedBy = :updatedBy',
+        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
       {
+        ':zero': 0,
+        ':inc': 1,
         ':gradeLevel': gradeLevel,
         ':enrollmentDate': entryDate,
         ':schoolId': schoolId,
@@ -682,7 +688,7 @@ export class EnrollmentService {
         ':updatedBy': context.userId,
       },
       undefined,
-      { '#status': 'status' },
+      { '#status': 'status', '#version': 'version' },
     );
 
     // Fire-and-forget event publishing — same as createEnrollment. No awaits;

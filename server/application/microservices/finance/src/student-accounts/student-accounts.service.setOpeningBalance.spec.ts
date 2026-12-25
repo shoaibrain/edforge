@@ -828,3 +828,33 @@ describe('StudentAccountsService.setOpeningBalance — FIN-6.1 revision floor', 
   });
 });
 
+
+describe('StudentAccountsService.setOpeningBalance — the previous balance the page showed', () => {
+  const save = async (stored: number | undefined, expectedAmount: number | null | undefined) => {
+    const { service, mocks } = buildService();
+    mocks.dynamoDBClient.getItem
+      .mockResolvedValueOnce(makeLookup())
+      .mockResolvedValueOnce(makeAccount(stored === undefined ? {} : { openingBalance: stored, openingBalanceAsOf: '2026-04-12', balance: stored }));
+    const run = service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 7000, '2026-04-12', undefined, makeCtx(), { expectedAmount });
+    return { run, mocks };
+  };
+
+  it.each<[number | undefined, number | null]>([[6000, 5000], [6000, null], [undefined, 5000]])(
+    'refuses when %s is stored and the page showed %s, writing nothing',
+    async (stored, expected) => {
+      const { run, mocks } = await save(stored, expected);
+      await expect(run).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_CHANGED', meta: { currentAmount: stored ?? null } } });
+      expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      expect(mocks.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<[number | undefined, number | null | undefined]>([[6000, 6000], [undefined, null], [6000, undefined]])(
+    'saves when %s is stored and the page showed %s',
+    async (stored, expected) => {
+      const { run, mocks } = await save(stored, expected);
+      await run;
+      expect(mocks.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    },
+  );
+});
