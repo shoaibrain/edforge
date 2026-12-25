@@ -135,6 +135,7 @@ export const ACADEMIC_FLAGS = {
   acadWatchList: 'academics',
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
+  acadFamilyHomeroomName: 'academics',
   acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
