@@ -8,6 +8,7 @@ import {
   Injectable, 
   Logger, 
   UnauthorizedException,
+  NotFoundException,
 } from '@nestjs/common';
 import {
   CognitoIdentityProviderClient,
@@ -193,15 +194,20 @@ export class AuthService {
       });
     } else if (logoutDto.sessionId) {
       // Revoke specific session
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.session(logoutDto.sessionId),
-        'SET #status = :status, updatedAt = :updatedAt',
-        { ':status': 'revoked', ':updatedAt': new Date().toISOString() },
-        'userId = :userId',
-        { '#status': 'status' }
-      );
+      try {
+        await this.dynamoDBClient.updateItem(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.session(logoutDto.sessionId),
+          'SET #status = :status, updatedAt = :updatedAt',
+          { ':status': 'revoked', ':updatedAt': new Date().toISOString(), ':userId': context.userId },
+          'userId = :userId',
+          { '#status': 'status' }
+        );
+      } catch (error: any) {
+        if (error?.name !== 'ConditionalCheckFailedException') throw error;
+        throw new NotFoundException('Session not found');
+      }
 
       this.logger.log(`Session revoked: ${logoutDto.sessionId}`);
 
