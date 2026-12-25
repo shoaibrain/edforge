@@ -290,6 +290,7 @@ export interface RehearsalDriver {
   listFeeStructureNames(academicYear: string): Promise<string[]>;
   createFeeStructure(input: FeeStructureInput): Promise<{ id: string }>;
   deleteFeeStructure(id: string): Promise<void>;
+  retireFeeStructure(id: string): Promise<void>;
   bulkGenerate(input: BulkGenerateInput, idempotencyKey: string): Promise<BulkGenerateOutput>;
   issueInvoices(invoiceIds: string[]): Promise<{ issued: number; failed: number }>;
   listInvoices(studentId: string): Promise<InvoiceView[]>;
@@ -1049,8 +1050,18 @@ export class Rehearsal {
     if (this.opts.keepFees || this.state.feeIds.length === 0) return;
     this.beginPhase('Cleanup');
     await this.step("Soft-delete the run's fee structures", async () => {
-      for (const id of this.state.feeIds) await this.driver.deleteFeeStructure(id);
-      return `${this.state.feeIds.length} removed from the school's fee list; invoices keep their lines`;
+      let retired = 0;
+      for (const id of this.state.feeIds) {
+        try {
+          await this.driver.deleteFeeStructure(id);
+        } catch (e) {
+          // A fee something was billed from cannot be deleted, only retired.
+          if (!(e instanceof RehearsalRefusal && e.code === 'FEE_STRUCTURE_BILLED')) throw e;
+          await this.driver.retireFeeStructure(id);
+          retired++;
+        }
+      }
+      return `${this.state.feeIds.length - retired} deleted, ${retired} retired; invoices keep their lines`;
     });
   }
 
@@ -1166,6 +1177,10 @@ export class HttpDriver implements RehearsalDriver {
 
   async deleteFeeStructure(id: string): Promise<void> {
     await this.as('admin')('DELETE', `${this.s}/fee-structures/${id}`);
+  }
+
+  async retireFeeStructure(id: string): Promise<void> {
+    await this.as('admin')('PATCH', `${this.s}/fee-structures/${id}`, { isActive: false });
   }
 
   bulkGenerate(input: BulkGenerateInput, idempotencyKey: string): Promise<BulkGenerateOutput> {
