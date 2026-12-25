@@ -57,6 +57,13 @@ export const billingAccountResponseSchema = z.object({
   /** Server-computed: openingBalance − settledAgainstOpening. */
   openingBalanceRemaining: z.number().nonnegative().optional(),
 
+  /**
+   * AD `YYYY-MM-DD`, the last day of the latest billed period paid with
+   * nothing owing behind it. Name the month in the reader's calendar. Sent
+   * only on a one-account read, and omitted when there is nothing to state.
+   */
+  paidThrough: z.string().optional(),
+
   // ──────────────────────────────────────────────────────────────────────────
   // Read-time enrichment from academics — NOT stored on the entity
   // ──────────────────────────────────────────────────────────────────────────
