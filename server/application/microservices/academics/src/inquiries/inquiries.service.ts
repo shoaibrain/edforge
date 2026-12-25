@@ -73,6 +73,8 @@ export interface InquiryActivity {
 }
 
 export interface InquirySummary {
+  /** The school-local day the oldest inquiry still open was recorded; absent when none is open. */
+  oldestOpenCreatedOn?: string;
   total: number;
   byStage: Record<string, number>;
   bySource: Record<string, number>;
@@ -159,18 +161,26 @@ export class InquiriesService {
 
   async summary(schoolId: string, context: RequestContext): Promise<InquirySummary> {
     const client = await this.open(schoolId, context);
-    const today = await this.today(context);
+    const timeZone = await this.timeZone(context);
+    const today = localIsoDate(timeZone);
     const items = await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(schoolId));
+    let oldestOpen: string | undefined;
     const byStage = Object.fromEntries(INQUIRY_STAGES.map((s) => [s, 0])) as Record<string, number>;
     const bySource = Object.fromEntries(INQUIRY_SOURCES.map((s) => [s, 0])) as Record<string, number>;
     let followUpsDue = 0;
     for (const i of items) {
       byStage[i.stage] = (byStage[i.stage] ?? 0) + 1;
       bySource[i.source] = (bySource[i.source] ?? 0) + 1;
-      if (INQUIRY_OPEN_STAGES.includes(i.stage) && i.nextFollowUpOn && i.nextFollowUpOn <= today) followUpsDue += 1;
+      if (!INQUIRY_OPEN_STAGES.includes(i.stage)) continue;
+      if (i.nextFollowUpOn && i.nextFollowUpOn <= today) followUpsDue += 1;
+      if (!oldestOpen || i.createdAt < oldestOpen) oldestOpen = i.createdAt;
     }
     const ended = byStage.admitted + byStage.lost;
-    return { total: items.length, byStage, bySource, followUpsDue, conversionRate: ended ? Math.round((byStage.admitted / ended) * 1000) / 1000 : null };
+    return {
+      total: items.length, byStage, bySource, followUpsDue,
+      conversionRate: ended ? Math.round((byStage.admitted / ended) * 1000) / 1000 : null,
+      ...(oldestOpen && { oldestOpenCreatedOn: localIsoDate(timeZone, new Date(oldestOpen)) }),
+    };
   }
 
   async get(schoolId: string, inquiryId: string, context: RequestContext): Promise<Inquiry> {
@@ -472,9 +482,13 @@ export class InquiriesService {
 
   /** The school's own day; a missing time zone refuses rather than dating by UTC. */
   private async today(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.timeZone(context));
+  }
+
+  private async timeZone(context: RequestContext): Promise<string> {
     const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
     if (!timeZone) throw new ServiceUnavailableException({ code: 'INQUIRY_TIMEZONE_UNAVAILABLE', message: 'The school\'s time zone could not be read; try again', meta: {} });
-    return localIsoDate(timeZone);
+    return timeZone;
   }
 
   private changed(): ConflictException {
