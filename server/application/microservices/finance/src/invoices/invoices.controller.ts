@@ -259,7 +259,8 @@ export class InvoicesController {
     const context = { ...buildRequestContext(tenant, req, schoolId), ...(claim ? { idempotencyClaim: claim } : {}) };
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
-    return this.invoicesService.generate(schoolId, operatorRequest(dto), context);
+    const request = operatorRequest(dto);
+    return this.invoicesService.generate(schoolId, (await this.invoicesService.inBillingYear?.(schoolId, request, context)) ?? request, context);
   }
 
   /**
@@ -281,7 +282,8 @@ export class InvoicesController {
     const context = buildRequestContext(tenant, req, schoolId);
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
-    return this.invoicesService.previewInvoice(schoolId, operatorRequest(dto), context);
+    const request = operatorRequest(dto);
+    return this.invoicesService.previewInvoice(schoolId, (await this.invoicesService.inBillingYear?.(schoolId, request, context)) ?? request, context);
   }
 
   /**
@@ -627,7 +629,7 @@ export class InvoicesController {
       throw new BadRequestException(`Unknown detail "${detail}"; the only value is "lines".`);
     }
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.invoicesService.bulkPreview(schoolId, {
+    const request = {
       selectionMode: selectionMode as 'students' | 'grades' | undefined,
       studentIds: parseListQuery('studentIds', studentIdsRaw),
       gradeLevels: parseListQuery('gradeLevels', gradeLevelsRaw),
@@ -636,8 +638,9 @@ export class InvoicesController {
       academicYear: academicYear || undefined,
       customLineItems: parseCustomLineItemsQuery(customLineItemsJson),
       skipZeroTotal: skipZeroTotal === 'true',
-      detail: detail === 'lines' ? 'lines' : undefined,
-    }, context);
+      detail: detail === 'lines' ? 'lines' as const : undefined,
+    };
+    return this.invoicesService.bulkPreview(schoolId, (await this.invoicesService.inBillingYear?.(schoolId, request, context)) ?? request, context);
   }
 
   /**
@@ -688,6 +691,7 @@ export class InvoicesController {
     // Before resolving students: an ad-hoc line naming a previous balance is
     // refused outright. See `InvoicesService.assertAdHocLinesBillable`.
     this.invoicesService.assertAdHocLinesBillable(dto.customLineItems);
+    dto = (await this.invoicesService.inBillingYear?.(schoolId, dto, context)) ?? dto;
 
     // PR #341 review F6: threshold is now env-tunable via
     // BULK_SYNC_THRESHOLD (default 25) so operators can adjust the
@@ -1160,5 +1164,5 @@ export class InvoicesController {
  * applied them. An operator request may not claim that.
  */
 function operatorRequest<T extends { enrollmentId?: string }>(dto: T): T {
-  return { ...dto, enrollmentId: undefined };
+  return { ...dto, enrollmentId: undefined, academicYearId: undefined };
 }
