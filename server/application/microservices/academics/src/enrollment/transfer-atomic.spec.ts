@@ -96,6 +96,6 @@ describe('transfer is one conditional write (CORE-11.B02)', () => {
     ddb.transactWrite.mockRejectedValueOnce(cancelled(['None', 'ConditionalCheckFailed', 'None']));
     await service.transferStudent(FROM, YEAR, STUDENT, transfer, ctx).catch(() => undefined);
     // The only index read is the destination's overlap check, made before the write.
-    expect(ddb.queryGSI.mock.calls.map((c: unknown[]) => c[3])).toEqual([`ENROLLMENT#${YEAR}`]);
+    expect(ddb.queryGSI.mock.calls.map((c: unknown[]) => c[3])).toEqual(['ENROLLMENT#']);
   });
 });
