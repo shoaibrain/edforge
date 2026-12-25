@@ -27,6 +27,7 @@
  */
 
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
@@ -82,6 +83,7 @@ interface LedgerEntry {
 async function main(): Promise<void> {
   // 1. Record a small manual payment so we KNOW there is a fresh ledger row.
   const stamp = Date.now().toString().slice(-6);
+  await requireDevTenant(API_BASE, TOKEN);
   const paymentRes = await call(
     'POST',
     `/finance/schools/${SCHOOL_ID}/payments/manual`,

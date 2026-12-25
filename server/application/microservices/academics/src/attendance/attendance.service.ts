@@ -21,7 +21,8 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type { ResolveSchoolDayDto } from '@aibrains/shared-types';
+import type { ResolveSchoolDayDto, WatchListRules } from '@aibrains/shared-types';
+import { countedStatus, isHalfDay, markHalfDays, type SchoolDayLike } from './counted-day';
 import { expectedAbsenceStanding, measureAbsence } from './absence-measure';
 import { DayStateKeys, seedDayState, type DayState } from '../attendance-day/day-state';
 import { planSchoolDayResolution } from './school-day-resolution';
@@ -80,11 +81,12 @@ import {
 } from '../common/mappers';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { meetsOn } from '../common/school-calendar';
+import { calendarMonthOf, meetsOn } from '../common/school-calendar';
 import { registersToRemind, type RegisterReminderTarget } from './register-reminders';
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { listAttendance } from './attendance-list';
+import { withoutStaffNotes } from '../common/mappers/enrollment.mapper';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { attendanceDue } from './attendance-due';
 import { attendanceBacklog } from './attendance-backlog';
@@ -219,14 +221,14 @@ export function dayBeforeUTC(date: string): string {
  * is absent. The rate is attended ÷ recorded, never above 100.
  */
 export function weighSchoolDays(
-  records: ReadonlyArray<Pick<SchoolAttendance, 'status'>>,
+  records: ReadonlyArray<SchoolDayLike>,
   policy: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
   weigh: (status: string, policy: AttendanceCountingPolicy) => number = attendanceRateWeight,
 ): { attended: number; absent: number; recorded: number; rate: number } {
   let attended = 0;
   let absent = 0;
   for (const r of records) {
-    attended += weigh(r.status, policy);
+    attended += weigh(countedStatus(r), policy);
     if (r.status === 'absent') absent++;
   }
   return { attended, absent, recorded: records.length, rate: attendanceRate(attended, records.length) ?? 0 };
@@ -246,7 +248,7 @@ export function weighSchoolDays(
  */
 export function computeStudentAttendanceRate(
   studentId: string,
-  records: ReadonlyArray<Pick<SchoolAttendance, 'date' | 'status'>>,
+  records: ReadonlyArray<SchoolDayLike & { date: string }>,
   policy: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
   mode?: AttendancePolicy,
 ): StudentListAttendanceRateDto {
@@ -256,7 +258,7 @@ export function computeStudentAttendanceRate(
   if (mode === 'daily_presence') {
     const bestByDate = new Map<string, number>();
     for (const r of records) {
-      const weight = attendanceRateWeight(r.status, policy);
+      const weight = attendanceRateWeight(countedStatus(r), policy);
       bestByDate.set(r.date, Math.max(bestByDate.get(r.date) ?? 0, weight));
     }
     let attended = 0;
@@ -601,16 +603,16 @@ export class AttendanceService {
    * caller's scope at `schoolId`, or at the student's own school when no
    * school was given. An unknown student is not readable.
    */
-  private async studentReadable(studentId: string, schoolId: string | undefined, context: RequestContext): Promise<boolean> {
+  private async studentReadable(studentId: string, schoolId: string | undefined, context: RequestContext): Promise<DataScope | null> {
     let school = schoolId || undefined;
     if (!school) {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
       school = student?.primarySchoolId || undefined;
-      if (!school) return false;
+      if (!school) return null;
     }
     const scope = await this.dataScopeService.resolveScope(context.userId, school, context);
-    return this.dataScopeService.checkStudentInScope(scope, studentId, context);
+    return (await this.dataScopeService.checkStudentInScope(scope, studentId, context)) ? scope : null;
   }
 
   async getStudentAttendance(
@@ -622,9 +624,13 @@ export class AttendanceService {
   ): Promise<AttendanceResponseDto[]> {
     this.logger.debug(`getStudentAttendance: entry, studentId=${studentId}, startDate=${startDate}, endDate=${endDate}, schoolId=${schoolId || 'not provided'}`);
     // Row-level security, always: without a schoolId the student's own school is the scope (#1891).
-    if (!(await this.studentReadable(studentId, schoolId, context))) {
+    const scope = await this.studentReadable(studentId, schoolId, context);
+    if (!scope) {
       return []; // Out of scope — return empty for graceful degradation
     }
+    // A parent or student reads the mark and the reason, not staff's notes.
+    const toRead = (a: SchoolAttendance) =>
+      scope.type === 'student' ? withoutStaffNotes(this.toAttendanceResponse(a)) : this.toAttendanceResponse(a);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -639,7 +645,7 @@ export class AttendanceService {
         );
         return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
       });
-      return rows.filter(a => a.date >= startDate && a.date <= endDate).map(a => this.toAttendanceResponse(a));
+      return rows.filter(a => a.date >= startDate && a.date <= endDate).map(toRead);
     }
 
     // Fallback: no date range — query all attendance records for this student
@@ -654,7 +660,7 @@ export class AttendanceService {
       365,
     );
 
-    return result.items.map(a => this.toAttendanceResponse(a));
+    return result.items.map(toRead);
   }
 
   /**
@@ -769,7 +775,7 @@ export class AttendanceService {
     const remoteStudents = new Set<string>();
 
     for (const attendance of scopedAttendance) {
-      attendingWeight += attendanceRateWeight(attendance.status, countingPolicy);
+      attendingWeight += attendanceRateWeight(countedStatus(attendance), countingPolicy);
 
       // present/absent/excused are the exclusive daily partition (one SCH_ATTEND
       // row per student). late/half_day/remote are informational overlays kept as
@@ -849,7 +855,7 @@ export class AttendanceService {
     // #1674: the shared metrics over the day's members only (no fallback denominator).
     if (enrolledStudents.length > 0) {
       const byStudent = new Map<string, Array<{ date: string; status: string }>>();
-      for (const r of scopedAttendance) byStudent.set(r.studentId, [...(byStudent.get(r.studentId) ?? []), { date, status: r.status }]);
+      for (const r of scopedAttendance) byStudent.set(r.studentId, [...(byStudent.get(r.studentId) ?? []), { date, status: countedStatus(r) }]);
       const day = sumAttendanceMetrics([...new Set(enrolledStudents.map((e) => e.studentId))]
         .map((id) => studentAttendanceMetrics([date], byStudent.get(id) ?? [], countingPolicy)));
       Object.assign(summary, {
@@ -969,7 +975,7 @@ export class AttendanceService {
       }
     }
 
-    let attending = present + lateDates.size + halfDayDates.size + remoteDates.size;
+    let countedRows = attendanceRecords;
     let totalDays = attendanceRecords.length;
     const classroomDays: Array<{ date: string; status: string }> = [];
 
@@ -989,6 +995,7 @@ export class AttendanceService {
       for (const d of sets.late) lateDates.add(d);
       for (const d of sets.halfDay) halfDayDates.add(d);
       for (const d of sets.remote) remoteDates.add(d);
+      countedRows = markHalfDays(attendanceRecords, inRange);
       const markedDays = new Set(attendanceRecords.map(r => r.date));
       const classroomOnly = new Map<string, string[]>();
       for (const r of inRange) {
@@ -997,12 +1004,11 @@ export class AttendanceService {
       for (const [date, statuses] of classroomOnly) {
         classroomDays.push({
           date,
-          status: statuses.some((st) => st !== 'absent' && st !== 'excused') ? 'present' : statuses.includes('excused') && !statuses.includes('absent') ? 'excused' : 'absent',
+          status: isHalfDay(statuses) ? 'half_day' : statuses.some((st) => st !== 'absent' && st !== 'excused') ? 'present' : statuses.includes('excused') && !statuses.includes('absent') ? 'excused' : 'absent',
         });
         totalDays++;
         if (statuses.some(st => st !== 'absent' && st !== 'excused')) {
-          present++;
-          attending++;
+          if (!isHalfDay(statuses)) present++;
         } else if (statuses.includes('excused') && !statuses.includes('absent')) excused++;
         else {
           absent++;
@@ -1013,15 +1019,17 @@ export class AttendanceService {
       this.logger.warn(`getStudentAttendanceSummary: section overlay read failed for student=${studentId}; using direct-only: ${(err as Error).message}`);
     }
 
+    const counting = await this.countingPolicy(schoolId, context);
+    const countedDays = [...countedRows.map((r) => ({ date: r.date, status: countedStatus(r) })), ...classroomDays];
+
     // #1673: the same days against the school days the student was expected at school.
     const expectedFields = await this.studentExpectedFields(
-      client, studentId, schoolId, academicYearId, startDate, endDate, await this.countingPolicy(schoolId, context),
-      [...attendanceRecords.map((r) => ({ date: r.date, status: r.status })), ...classroomDays], context,
+      client, studentId, schoolId, academicYearId, startDate, endDate, counting, countedDays, context,
     );
 
     // Overlays never feed the rate; a range with no marked day has no rate.
     const attendanceRate = totalDays > 0
-      ? Math.round((attending / totalDays) * 100 * 100) / 100
+      ? Math.round((weighSchoolDays(countedDays, counting).attended / totalDays) * 100 * 100) / 100
       : null;
 
     return {
@@ -1229,7 +1237,9 @@ export class AttendanceService {
    * rule (span-aware: a withdrawn student belongs up to their exit date), with
    * each student's grade and spans.
    */
-  private async yearMembers(client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext) {
+  private async yearMembers(
+    client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext, opts: { wholeSchool?: boolean } = {},
+  ) {
     const members = new Map<string, { gradeLevel: string; spans: MembershipSpan[] }>();
     if (!academicYearId) return members;
     const enrollments = await queryEveryPage<Enrollment>(async (startKey, limit) => {
@@ -1239,8 +1249,9 @@ export class AttendanceService {
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
-    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const scoped = this.dataScopeService.filterByStudentScope(scope, enrollments);
+    const scoped = opts.wholeSchool
+      ? enrollments
+      : this.dataScopeService.filterByStudentScope(await this.dataScopeService.resolveScope(context.userId, schoolId, context), enrollments);
     for (const m of resolveAttendanceMembership(scoped as unknown as Parameters<typeof resolveAttendanceMembership>[0]).students.values()) {
       members.set(m.studentId, { gradeLevel: m.gradeLevel || 'Unclassified', spans: m.spans });
     }
@@ -1303,6 +1314,67 @@ export class AttendanceService {
       if (earlier && out(earlier.status)) back.add(studentId);
     }
     return { date: today, recorded, partial, absent, back };
+  }
+
+  /**
+   * #2499 — what the watch list needs to know about a school today: who is
+   * enrolled, and whom each attendance line matches. The whole school, whatever
+   * the caller's class scope: the caller is authorized by the watch list itself.
+   * Attendance is read only when a line is set.
+   */
+  async watchListBasis(schoolId: string, rules: WatchListRules, context: RequestContext) {
+    const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null;
+    const today = localIsoDate(timeZone);
+    const unavailable = () => new ServiceUnavailableException({
+      code: 'WATCH_LIST_CALENDAR_UNAVAILABLE', message: 'The school year or calendar could not be read',
+    });
+    const years = await this.identityClient.getAcademicYears(schoolId, context).catch(() => { throw unavailable(); });
+    const year = years.find((y) => y.startDate && y.endDate && y.startDate.slice(0, 10) <= today && today <= y.endDate.slice(0, 10))
+      ?? years.find((y) => y.isCurrent);
+    if (!year) throw unavailable();
+    const yearId = year.yearId;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const members = await this.yearMembers(client, schoolId, yearId, context, { wholeSchool: true });
+    for (const [studentId, member] of members) {
+      if (expectedDatesFor([today], member.spans).length === 0) members.delete(studentId);
+    }
+
+    const attendanceBelow = new Map<string, number>();
+    const absentDays = new Map<string, number>();
+    let partial = false;
+    const wantsRate = rules.attendanceBelowPct !== undefined;
+    const wantsDays = rules.absentDaysThisMonth !== undefined;
+    if (members.size && (wantsRate || wantsDays)) {
+      const from = year.startDate?.slice(0, 10);
+      const schoolDays = from ? await this.instructionalDatesThroughToday(schoolId, yearId, from, today, context) : null;
+      if (!schoolDays) throw unavailable();
+      const system = wantsDays && this.schoolCalendar ? await this.schoolCalendar.calendarSystem(context.tenantId) : 'gregorian';
+      const month = calendarMonthOf(today, system);
+      const monthDays = schoolDays.filter((d) => calendarMonthOf(d, system) === month);
+      const read = wantsRate ? schoolDays : monthDays;
+      const records = await this.schoolDayRecords(client, schoolId, read, members, context);
+      partial = records.partial;
+      const policy = await this.countingPolicy(schoolId, context);
+      const inMonth = new Set(monthDays);
+      for (const [studentId, member] of members) {
+        const own = records.byStudent.get(studentId) ?? [];
+        if (wantsRate) {
+          const m = measureAbsence(expectedDatesFor(schoolDays, member.spans), own, policy);
+          if (m.recordedDays >= MIN_RECORDED_SCHOOL_DAYS && m.markedRate !== null && m.markedRate < rules.attendanceBelowPct!) {
+            attendanceBelow.set(studentId, m.markedRate);
+          }
+        }
+        if (wantsDays) {
+          const expected = new Set(expectedDatesFor(monthDays, member.spans));
+          const absent = new Set(own.filter((r) => r.status === 'absent' && inMonth.has(r.date) && expected.has(r.date)).map((r) => r.date)).size;
+          if (absent >= rules.absentDaysThisMonth!) absentDays.set(studentId, absent);
+        }
+      }
+    }
+    return {
+      date: today, academicYearId: yearId, members, attendanceBelow, absentDays, partial,
+      namesOf: (studentIds: string[]) => this.resolveStudentNames(client, context.tenantId, studentIds),
+    };
   }
 
   /**
@@ -1868,7 +1940,11 @@ export class AttendanceService {
       for (const studentId of wanted) {
         const member = basis.members.get(studentId);
         if (!member) continue;
-        const m = studentAttendanceMetrics(expectedDatesFor(basis.dates, member.spans), byStudent.get(studentId) ?? [], resolved.policy);
+        const m = studentAttendanceMetrics(
+          expectedDatesFor(basis.dates, member.spans),
+          (byStudent.get(studentId) ?? []).map((r) => ({ date: r.date, status: countedStatus(r) })),
+          resolved.policy,
+        );
         rates.set(studentId, {
           studentId,
           presentDays: m.attendedDays,

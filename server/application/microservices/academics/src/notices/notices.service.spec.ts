@@ -363,4 +363,92 @@ describe('NoticesService (#1779)', () => {
       expect(item).not.toHaveProperty('audienceStudentCount');
     });
   });
+
+  describe('a teacher sends to the families of their own classrooms (#2423)', () => {
+    const own = { ...post, sectionIds: [SECTION_A] };
+    const teacherOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadNotices: 'on', acadTeacherNotices: 'on' } }); };
+    const mine = (over: Partial<NoticeEntity> = {}) => notice({ audience: 'families', sectionIds: [SECTION_A], createdBy: 'teacher-1', ...over });
+
+    it('stays refused while acadTeacherNotices is off', async () => {
+      await expect(setup(teacherScope).service.create(SCHOOL, own, ctx('Teacher', 'teacher-1'))).rejects.toMatchObject({ response: { code: 'NOTICE_MANAGERS_ONLY' } });
+      await expect(setup(teacherScope, { stored: mine() }).service.update(SCHOOL, NOTICE, { action: 'withdraw', version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'NOTICE_MANAGERS_ONLY' } });
+    });
+
+    it('publishes a families notice to their own classroom and announces it', async () => {
+      teacherOn();
+      const { service, audit, announcer } = setup(teacherScope);
+      const out = await service.create(SCHOOL, own, ctx('Teacher', 'teacher-1'));
+      expect(out).toMatchObject({ status: 'published', audience: 'families', sectionIds: [SECTION_A], createdBy: 'teacher-1' });
+      expect(audit.commit).toHaveBeenCalledTimes(1);
+      expect(announcer.announce.mock.calls[0][0]).toMatchObject({ audience: 'families', sectionIds: [SECTION_A] });
+      expect(announcer.announce.mock.calls[0][0].gradeLevels).toBeUndefined();
+    });
+
+    it.each([
+      ['the whole school', { ...post, audience: 'school' as const, sectionIds: [SECTION_A] }],
+      ['staff', { ...post, audience: 'staff' as const }],
+      ['all families', post],
+      ['a classroom they do not teach', { ...post, sectionIds: [SECTION_A, SECTION_B] }],
+      ['a grade', { ...post, sectionIds: [SECTION_A], gradeLevels: ['5'] }],
+      ['a tag', { ...post, sectionIds: [SECTION_A], tagIds: ['t-1'] }],
+      ['a group', { ...post, sectionIds: [SECTION_A], groupIds: ['g-1'] }],
+    ])('refuses %s', async (_label, body) => {
+      teacherOn();
+      const { service, audit, peopleTags } = setup(teacherScope);
+      await expect(service.create(SCHOOL, body as never, ctx('Teacher', 'teacher-1'))).rejects.toMatchObject({ response: { code: 'NOTICE_TEACHER_OWN_CLASSES_ONLY' } });
+      expect(audit.commit).not.toHaveBeenCalled();
+      expect(peopleTags.tagStudentIds).not.toHaveBeenCalled();
+    });
+
+    it('refuses a teacher with no classroom, and other staff', async () => {
+      teacherOn();
+      const empty: DataScope = { ...teacherScope, sectionIds: [], studentIds: [] };
+      await expect(setup(empty).service.create(SCHOOL, own, ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'NOTICE_TEACHER_OWN_CLASSES_ONLY' } });
+      const accountant: DataScope = { type: 'school', schoolId: SCHOOL, role: 'Accountant' };
+      await expect(setup(accountant).service.create(SCHOOL, own, ctx('Accountant'))).rejects.toMatchObject({ response: { code: 'NOTICE_MANAGERS_ONLY' } });
+    });
+
+    it('edits and withdraws only their own notice', async () => {
+      teacherOn();
+      const out = await setup(teacherScope, { stored: mine() }).service.update(SCHOOL, NOTICE, { action: 'withdraw', version: 1 }, ctx('Teacher', 'teacher-1'));
+      expect(out.status).toBe('withdrawn');
+      await expect(setup(teacherScope, { stored: mine({ createdBy: 'teacher-2' }) }).service.update(SCHOOL, NOTICE, { title: 'Mine now', version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'NOTICE_TEACHER_OWN_ONLY' } });
+      await expect(setup(teacherScope, { stored: mine({ createdBy: 'teacher-2', status: 'draft', publishAt: undefined }) }).service.update(SCHOOL, NOTICE, { title: 'x', version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('cannot widen their own notice, but may withdraw it after leaving the classroom', async () => {
+      teacherOn();
+      await expect(setup(teacherScope, { stored: mine() }).service.update(SCHOOL, NOTICE, { gradeLevels: ['5'], version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'NOTICE_TEACHER_OWN_CLASSES_ONLY' } });
+      await expect(setup(teacherScope, { stored: mine() }).service.update(SCHOOL, NOTICE, { audience: 'school', version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'NOTICE_TEACHER_OWN_CLASSES_ONLY' } });
+      const moved = mine({ sectionIds: [SECTION_B] });
+      expect((await setup(teacherScope, { stored: moved }).service.update(SCHOOL, NOTICE, { action: 'withdraw', version: 1 }, ctx('Teacher', 'teacher-1'))).status).toBe('withdrawn');
+      await expect(setup(teacherScope, { stored: { ...moved, status: 'draft', publishAt: undefined } }).service.update(SCHOOL, NOTICE, { action: 'publish', version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'NOTICE_TEACHER_OWN_CLASSES_ONLY' } });
+    });
+
+    it('shows a teacher only their own notices in the manage view, and their own draft by id', async () => {
+      teacherOn();
+      const listed = [mine({ noticeId: 'n-mine', status: 'draft' }), notice({ noticeId: 'n-other', status: 'draft' })];
+      const out = await setup(teacherScope, { listed }).service.list({ schoolId: SCHOOL, view: 'manage' }, ctx('Teacher', 'teacher-1'));
+      expect(out.items.map((n) => n.noticeId)).toEqual(['n-mine']);
+      const draft = mine({ status: 'draft', publishAt: undefined });
+      expect((await setup(teacherScope, { stored: draft }).service.get(SCHOOL, NOTICE, ctx('Teacher', 'teacher-1'))).status).toBe('draft');
+      await expect(setup(teacherScope, { stored: draft }).service.get(SCHOOL, NOTICE, ctx('Teacher', 'teacher-2'))).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('shows receipts for their own class notice only', async () => {
+      teacherOn();
+      const receipts = [{ entityType: 'NOTICE_READ', userId: 'p1', readAt: '2026-12-16T08:00:00.000Z' }];
+      expect((await setup(teacherScope, { stored: mine(), receipts }).service.receipts(SCHOOL, NOTICE, ctx('Teacher', 'teacher-1'))).readCount).toBe(1);
+      expect((await setup(teacherScope, { stored: mine({ createdBy: 'principal-1' }), receipts }).service.receipts(SCHOOL, NOTICE, ctx('Teacher', 'teacher-1'))).readCount).toBe(1);
+      await expect(setup(teacherScope, { stored: notice({ audience: 'families', sectionIds: [SECTION_A], gradeLevels: ['5'] }) }).service.receipts(SCHOOL, NOTICE, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'NOTICE_MANAGERS_ONLY' } });
+      await expect(setup(teacherScope, { stored: notice() }).service.receipts(SCHOOL, NOTICE, ctx('Teacher', 'teacher-1'))).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
 });

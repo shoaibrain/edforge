@@ -1,27 +1,56 @@
 import { Logger } from '@nestjs/common';
+import { createHash } from 'crypto';
+import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { academicFlagOn, newOutboxItem, type OutboxItem } from '@app/common-utils';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery/message-delivery';
 import { endpointHash, isPushEndpoint, type MessagePrefsEntity, type PushSubscriptionEntity, MAX_PUSH_SUBSCRIPTIONS } from '../prefs/message-prefs.service';
-import { inQuietHours } from '../prefs/quiet-hours';
-import type { SystemMessageEntity } from '../system/system-messages.service';
+import { inQuietHours, quietHoursEnd } from '../prefs/quiet-hours';
+import { TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
 import { VAPID_SUBJECT, type VapidKeyStore } from './vapid-keys';
 import { encryptPushPayload, vapidAuthorization } from './web-push';
 import { testSinkActive, testSinkRow } from '@app/common-utils';
 
-type Ddb = Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'query' | 'deleteItem' | 'putItem'>;
+type Ddb = Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'query' | 'deleteItem' | 'putItem'> & Partial<Pick<DynamoDBClientService, 'getTableName'>>;
 type Fetch = (url: string, init: { method: 'POST'; headers: Record<string, string>; body: Buffer; redirect: 'manual'; signal: AbortSignal }) => Promise<{ status: number }>;
 
 const SEND_TIMEOUT_MS = 5000;
 /** A push the device was off for is dropped after this long: a stale "bus is late" does harm. */
 const PUSH_TTL_SECONDS = 6 * 3600;
 const BODY_MAX = 500;
+/** A held push is held again at most this often (the person moved their window meanwhile), then dropped. */
+const MAX_HOLDS = 2;
+
+export const PUSH_HELD = 'PUSH_HELD';
+
+export interface PushHeldPayload extends Record<string, unknown> {
+  schoolId: string;
+  sendRef: string;
+  party: string;
+  /** How many times this push has been held so far. */
+  holds: number;
+}
+
+/** The outbox row that sends a push held over quiet hours; its id is fixed per push and hold, so a repeat writes nothing new. */
+export function pushHeldItem(tenantId: string, payload: PushHeldPayload, at: Date, now: Date = new Date()): OutboxItem<PushHeldPayload> {
+  const h = createHash('sha256').update(`${tenantId}\u0000${payload.sendRef}\u0000${payload.party}\u0000${payload.holds}`).digest('hex');
+  const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+  const item = newOutboxItem<PushHeldPayload>(tenantId, PUSH_HELD, payload, now, id);
+  item.nextAttemptAt = at.toISOString();
+  item.gsi15sk = item.nextAttemptAt;
+  return item;
+}
 
 /**
  * The `push` channel (#1798): one browser push per registered device of the
  * party, for system messages. A person who turned push off, muted the
  * category, is in quiet hours, or has no device is `skipped` (the message
- * still waits in their inbox). A device whose push service answers 404 or 410
+ * still waits in their inbox). With `acadPushQuietHold` on when the message
+ * was sent (#2370, `quietHold` on the row), a push in quiet hours is held and
+ * sent when the window ends (`PUSH_HELD`), except a time-critical one (a bus or
+ * same-day attendance alert), which is never held and goes out at once. Any
+ * push past the message's `staleAfter` is dropped, not sent late. A device whose push service answers 404 or 410
  * is gone and its subscription is removed. Nothing is retried: the delivery
  * marker already stops a second send, and a push service outage must not turn
  * into repeats.
@@ -43,7 +72,8 @@ export class PushAdapter implements ChannelAdapter {
     private readonly tenantTag: (tenantId: string) => Promise<string | undefined> = async () => undefined,
   ) {}
 
-  async deliver(target: DeliveryTarget): Promise<ChannelOutcome> {
+  /** `holds`: how often this push was already held over quiet hours (the held-push job passes it). */
+  async deliver(target: DeliveryTarget, holds = 0): Promise<ChannelOutcome> {
     if (!target.sendRef.startsWith('send:')) return { status: 'skipped', reason: 'not_a_system_message' };
     if (target.party.startsWith('family:')) return { status: 'skipped', reason: 'whatsapp_only' };
     const client = this.ddb.getSystemClient();
@@ -51,15 +81,24 @@ export class PushAdapter implements ChannelAdapter {
     if (prefs && prefs.push === false) return { status: 'skipped', reason: 'push_off' };
 
     const sendId = target.sendRef.slice('send:'.length);
-    const message = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
-    if (!message) return { status: 'skipped', reason: 'message_missing' };
-    if (prefs?.mutedCategories?.includes(message.category)) return { status: 'skipped', reason: 'category_muted' };
-    if (inQuietHours(prefs?.quietHours, prefs?.timeZone, this.now())) return { status: 'skipped', reason: 'quiet_hours' };
+    const item = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
+    if (!item) return { status: 'skipped', reason: 'message_missing' };
+    if (prefs?.mutedCategories?.includes(item.category)) return { status: 'skipped', reason: 'category_muted' };
+    if (item.staleAfter && this.now().getTime() >= Date.parse(item.staleAfter)) return { status: 'skipped', reason: 'stale' };
+    if (inQuietHours(prefs?.quietHours, prefs?.timeZone, this.now())) {
+      const timeCritical = item.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(item.category);
+      if (!(item.quietHold && timeCritical)) {
+        const end = item.quietHold && holds < MAX_HOLDS ? quietHoursEnd(prefs?.quietHours, prefs?.timeZone, this.now()) : undefined;
+        if (!end) return { status: 'skipped', reason: 'quiet_hours' };
+        await this.hold(client, target, end, holds + 1);
+        return { status: 'skipped', reason: 'quiet_hours_held' };
+      }
+    }
 
     const subs = await this.ddb.query<PushSubscriptionEntity>(client, target.tenantId, EntityKeyBuilder.pushSubscriptionPrefix(target.party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 5);
     if (await testSinkActive('acadTestSinkPush', target.tenantId, () => this.tenantTag(target.tenantId))) {
       await this.ddb.putItem(client, testSinkRow(target.tenantId, {
-        channel: 'push', to: target.party, template: message.category, ref: message.sendId, subject: message.title, devices: subs.items.length,
+        channel: 'push', to: target.party, template: item.category, ref: item.sendId, subject: item.title, devices: subs.items.length,
       }, this.now()));
       return { status: 'sent' };
     }
@@ -68,13 +107,18 @@ export class PushAdapter implements ChannelAdapter {
     const keys = await this.keys.get();
     if (!keys) return { status: 'skipped', reason: 'push_not_configured' };
 
-    const payload = Buffer.from(JSON.stringify({
-      title: message.title,
-      body: message.body.length > BODY_MAX ? `${message.body.slice(0, BODY_MAX - 1)}…` : message.body,
-      ...(message.link ? { link: message.link } : {}),
-      category: message.category,
-      tag: message.sendId,
-    }));
+    // A lock screen is public: with acadPushTitleOnly the push carries the title, the link and the collapse tag, never the body.
+    const payload = Buffer.from(JSON.stringify(
+      (await academicFlagOn('acadPushTitleOnly', item.tenantId))
+        ? { title: item.title, ...(item.link ? { link: item.link } : {}), tag: item.sendId }
+        : {
+            title: item.title,
+            body: item.body.length > BODY_MAX ? `${item.body.slice(0, BODY_MAX - 1)}…` : item.body,
+            ...(item.link ? { link: item.link } : {}),
+            category: item.category,
+            tag: item.sendId,
+          },
+    ));
 
     let sent = 0;
     let lastFailure = 'push_failed';
@@ -108,7 +152,59 @@ export class PushAdapter implements ChannelAdapter {
     return sent > 0 ? { status: 'sent' } : { status: 'failed', reason: lastFailure };
   }
 
+  /** Writes the held-push row; a row already there for this hold is the same push, so it is left alone. */
+  private async hold(client: ReturnType<Ddb['getSystemClient']>, target: DeliveryTarget, at: Date, holds: number): Promise<void> {
+    const item = pushHeldItem(target.tenantId, { schoolId: target.schoolId, sendRef: target.sendRef, party: target.party, holds }, at, this.now());
+    try {
+      await client.send(new PutCommand({ TableName: this.ddb.getTableName!(), Item: item, ConditionExpression: 'attribute_not_exists(entityKey)' }));
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') throw err;
+    }
+    this.logger.log({ action: 'messaging.push_held', sendRef: target.sendRef, until: item.nextAttemptAt });
+  }
+
   private async drop(client: ReturnType<Ddb['getSystemClient']>, target: DeliveryTarget, sub: PushSubscriptionEntity): Promise<void> {
     await this.ddb.deleteItem(client, target.tenantId, EntityKeyBuilder.pushSubscription(target.party, endpointHash(sub.endpoint))).catch(() => undefined);
+  }
+}
+
+/**
+ * Sends a push held over quiet hours when the window ends, through the same
+ * checks as any push (switch, muted kinds, quiet hours again, devices), and
+ * records the result on the person's delivery record.
+ */
+export class PushHeldHandler {
+  private readonly logger = new Logger('PushHeldHandler');
+
+  constructor(
+    private readonly ddb: Ddb & Pick<DynamoDBClientService, 'getTableName'>,
+    private readonly push: Pick<PushAdapter, 'deliver'>,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  async handle(item: OutboxItem): Promise<ChannelOutcome> {
+    const p = item.payload as Partial<PushHeldPayload>;
+    if (!p.schoolId || !p.sendRef || !p.party || typeof p.holds !== 'number') {
+      this.logger.error({ action: 'messaging.push_held_malformed', outboxKey: item.entityKey });
+      return { status: 'skipped', reason: 'malformed' };
+    }
+    const target: DeliveryTarget = { tenantId: item.tenantId, schoolId: p.schoolId, sendRef: p.sendRef, party: p.party };
+    let outcome: ChannelOutcome;
+    try {
+      outcome = await this.push.deliver(target, p.holds);
+    } catch (err) {
+      outcome = { status: 'failed', reason: err instanceof Error ? err.message.slice(0, 200) : 'error' };
+    }
+    await this.ddb.getSystemClient().send(new UpdateCommand({
+      TableName: this.ddb.getTableName(),
+      Key: { tenantId: item.tenantId, entityKey: EntityKeyBuilder.messageDelivery(p.schoolId, p.sendRef, p.party) },
+      UpdateExpression: 'SET outcomes.#push = :o',
+      ConditionExpression: 'attribute_exists(outcomes)',
+      ExpressionAttributeNames: { '#push': 'push' },
+      ExpressionAttributeValues: { ':o': { ...outcome, at: this.now().toISOString() } },
+    })).catch((err: unknown) => {
+      this.logger.warn({ action: 'messaging.push_held_outcome_write_failed', error: err instanceof Error ? err.message : String(err) });
+    });
+    return outcome;
   }
 }

@@ -4,11 +4,12 @@
  * - COVER_OFFER: the period offered to one or more teachers. One per school,
  *   date, classroom and period (a deterministic key), so two offers for the
  *   same period cannot both be accepted. `open` → `taken` (first accept) or
- *   `withdrawn` (the offerer, before anyone accepts); a withdrawn offer can be
- *   offered again.
+ *   `withdrawn` (a leader, before anyone accepts; or `release` of an accepted
+ *   cover, which records who had it); a withdrawn offer can be offered again.
  * - COVER_LINK: the substitute's dated staff-section link, valid for `date`
  *   only. Keyed by teacher and period, so a teacher cannot hold two classes in
- *   the same period. The classroom's own `staff[]` is never changed.
+ *   the same period. The classroom's own `staff[]` is never changed. A released
+ *   link is kept with `releasedAt` and no longer counts.
  *
  * Both live on the main table under the tenant partition; the day's rows are
  * read by key prefix, so no index is added.
@@ -42,6 +43,8 @@ export interface CoverOfferEntity extends BaseEntity {
   offeredAt: string;
   withdrawnAt?: string;
   withdrawnBy?: string;
+  releasedAt?: string;
+  releasedBy?: string;
 }
 
 export interface CoverLinkEntity extends BaseEntity {
@@ -54,6 +57,7 @@ export interface CoverLinkEntity extends BaseEntity {
   classPeriodId: string;
   offerId: string;
   absentStaffId: string | null;
+  releasedAt?: string;
 }
 
 /** What the timetable needs of a cover link. */
@@ -104,6 +108,9 @@ export function toCoverOfferDto(o: CoverOfferEntity): CoverOfferResponseDto {
       : null,
     offeredAt: o.offeredAt,
     withdrawnAt: o.withdrawnAt ?? null,
+    released: o.releasedAt && o.substituteStaffId && o.acceptedAt
+      ? { staffId: o.substituteStaffId, name: o.substituteName ?? null, acceptedAt: o.acceptedAt, releasedAt: o.releasedAt }
+      : null,
     version: o.version,
   };
 }
@@ -117,12 +124,12 @@ export async function readCoverLinks(
   date: string,
   staffId?: string,
 ): Promise<CoverLinkRow[]> {
-  const rows = await queryEveryPage<CoverLinkRow & { entityType?: string }>(async (startKey, pageSize) => {
-    const r = await dynamo.query<CoverLinkRow & { entityType?: string }>(
+  const rows = await queryEveryPage<CoverLinkRow & { entityType?: string; releasedAt?: string }>(async (startKey, pageSize) => {
+    const r = await dynamo.query<CoverLinkRow & { entityType?: string; releasedAt?: string }>(
       client, tenantId, CoverKeys.linkPrefix(schoolId, date, staffId), undefined, undefined, undefined, pageSize, startKey,
     );
     return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
   });
-  return rows.filter((r) => r.entityType === 'COVER_LINK');
+  return rows.filter((r) => r.entityType === 'COVER_LINK' && !r.releasedAt);
 }
 

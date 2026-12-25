@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import {
   CourseRulesService,
   normalizeCourseName,
@@ -423,6 +423,22 @@ describe('CourseRulesService', () => {
       db.queryGSI.mockImplementation(rows({ 'COURSE#': [{ courseId: 'c-1', academicSessionId: 'gone' }] }));
       identity.getAcademicSession.mockResolvedValue(null);
       await expect(service.usage(SCHOOL, YEAR, context)).resolves.toEqual({ academicYearId: YEAR, items: [] });
+    });
+
+    it('warns once for each session it cannot find, with the session id and nothing about the school', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [
+        { courseId: 'c-1', academicSessionId: 'gone' }, { courseId: 'c-2', academicSessionId: 'gone' },
+        { courseId: 'c-3', academicSessionId: 'term-1' },
+      ] }));
+      identity.getAcademicSession.mockImplementation(async (_s: string, id: string) =>
+        id === 'gone' ? null : { academicSessionId: id, academicYearId: YEAR });
+
+      const result = await service.usage(SCHOOL, YEAR, context);
+
+      expect(result.items.map((i) => i.courseId)).toEqual(['c-3']);
+      expect(warn.mock.calls).toEqual([['course usage: academic session gone not found; its offerings are left out']]);
+      warn.mockRestore();
     });
   });
 

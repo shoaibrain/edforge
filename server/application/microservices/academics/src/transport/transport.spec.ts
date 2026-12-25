@@ -66,7 +66,7 @@ describe('TransportService', () => {
     };
     const fees: any = { feeStructure: jest.fn().mockResolvedValue(opts.fee ?? null) };
     const feeSync: any = { check: jest.fn(async () => { if (opts.checkError) throw opts.checkError; }), send: jest.fn().mockResolvedValue(opts.sendOk ?? true) };
-    return { service: new TransportService(ddb, scope, audit, identity, fees, feeSync), ddb, scope, audit, fees, feeSync };
+    return { service: new TransportService(ddb, scope, audit, identity, fees, feeSync, {} as any), ddb, scope, audit, fees, feeSync };
   }
   const at = (iso: string) => { jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); };
 

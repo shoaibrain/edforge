@@ -24,6 +24,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const BASE = requireApiBase('API_BASE');
@@ -101,6 +102,7 @@ async function main(): Promise<void> {
   };
 
   console.log(`POST ${BASE}/schools  (start=ECD, end=10)`);
+  await requireDevTenant(BASE, TOKEN);
   const created = await call('POST', '/schools', payload);
   check('POST /schools returns 2xx for ECD-starting school', ok2xx(created.status), {
     status: created.status,

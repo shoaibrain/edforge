@@ -63,6 +63,7 @@
 import axios, { AxiosInstance } from 'axios';
 import { randomUUID } from 'crypto';
 import { examCourseFixture } from './lib/exam-fixtures';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================================================
 // Configuration
@@ -147,6 +148,7 @@ async function main() {
   // ──────────────────────────────────────────────────────────
   console.log('--- Pre-flight: fetch existing courses + enrollments ---');
 
+  await requireDevTenant(BASE_URL, TOKEN);
   const fixture = await examCourseFixture(client, SCHOOL_ID, 2, SYNTHETIC_RUN_LABEL);
   const courseIds = fixture.courseIds;
   console.log(`  exam grades ${fixture.gradeLevels.join(', ')}; ${courseIds.length} courses teaching them (${fixture.createdCourseIds.length} created for this run)`);

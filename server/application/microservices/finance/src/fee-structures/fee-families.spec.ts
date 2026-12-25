@@ -4,6 +4,9 @@
  */
 
 import { buildFeeFamilies, feeFamilyOf, type FeeFamilyRow } from './fee-families';
+import { findPossibleDuplicates } from './fee-reports';
+import { feeRuleFromCatalog, findBilledTwice } from '../invoices/billed-twice';
+import { findPeriodDuplicate } from '../invoices/invoices.service';
 
 const fee = (feeStructureId: string, over: Partial<FeeFamilyRow> = {}): FeeFamilyRow => ({
   feeStructureId,
@@ -33,10 +36,25 @@ describe('buildFeeFamilies', () => {
     expect(ids(buildFeeFamilies(rows, ['b']).get('b'))).toEqual(['a', 'b']);
   });
 
-  it('an inactive row with the same key is not a copy by key alone', () => {
+  it('a retired fee and an identical live one are one family', () => {
     const rows = [fee('a'), fee('b', { isActive: false })];
 
-    expect(ids(buildFeeFamilies(rows, ['a']).get('a'))).toEqual(['a']);
+    expect(ids(buildFeeFamilies(rows, ['a']).get('a'))).toEqual(['a', 'b']);
+  });
+
+  it('a fee retired before its year was renamed and the one created after are one family', () => {
+    const rows = [
+      fee('old', { isActive: false, academicYearId: 'ay-1', amount: 2000 }),
+      fee('new', { academicYear: '2083-academic-year', academicYearId: 'ay-1' }),
+    ];
+
+    expect(ids(buildFeeFamilies(rows, ['new']).get('new'))).toEqual(['new', 'old']);
+  });
+
+  it('the same fee in two years stays two families', () => {
+    const rows = [fee('a', { academicYearId: 'ay-1' }), fee('b', { academicYear: '2084', academicYearId: 'ay-2' })];
+
+    expect(ids(buildFeeFamilies(rows, ['b']).get('b'))).toEqual(['b']);
   });
 
   it('a deleted fee and an identical one created after it are one family (F-10.3)', () => {
@@ -124,9 +142,42 @@ describe('feeFamilyOf', () => {
       expect(fam.get('a')!.has('b')).toBe(false);
     });
 
-    it('a deactivated (not deleted) fee is still not joined by name', () => {
+    it('a retired (not deleted) fee re-created with a corrected amount', () => {
       const fam = buildFeeFamilies([row('off', 500, { isActive: false }), row('new', 600)], ['new']);
-      expect(fam.get('new')!.has('off')).toBe(false);
+      expect(fam.get('new')!.has('off')).toBe(true);
     });
+  });
+});
+
+describe('a retired fee and its replacement: what is and is not blocked', () => {
+  const row = (id: string, over: Record<string, unknown> = {}) => ({
+    feeStructureId: id, schoolId: 's', academicYear: '2083', name: 'Library', feeType: 'lab',
+    amount: 500, frequency: 'monthly', isActive: true, ...over,
+  });
+  const invoice = (feeStructureId: string, billingPeriod: string) => ({
+    invoiceId: `inv-${feeStructureId}-${billingPeriod}`, invoiceNumber: `N-${feeStructureId}-${billingPeriod}`,
+    studentId: 'u1', status: 'issued', billingPeriod, lineItems: [{ feeStructureId, total: 500 }],
+  });
+  const retired = row('old', { isActive: false });
+  const duplicate = (next: ReturnType<typeof row>, period: string) =>
+    findPeriodDuplicate([invoice('old', 'Poush 2083')], ['new'], period, undefined, buildFeeFamilies([retired, next], ['new']));
+
+  it('blocks the same month, not a later one', () => {
+    expect(duplicate(row('new', { amount: 600 }), 'Poush 2083')).toBeDefined();
+    expect(duplicate(row('new', { amount: 600 }), 'Magh 2083')).toBeUndefined();
+  });
+
+  it('does not block a charge with another name, type, frequency or grade', () => {
+    for (const over of [{ name: 'Library deposit' }, { feeType: 'other' }, { frequency: 'quarterly' }, { gradeLevels: ['2'] }]) {
+      expect(duplicate(row('new', { amount: 600, ...over }), 'Poush 2083')).toBeUndefined();
+    }
+  });
+
+  it('families already billed twice show in both duplicate reports', () => {
+    const catalog = [retired, row('new', { amount: 600 })] as any;
+    const invoices = [invoice('old', 'Poush 2083'), invoice('new', 'Poush 2083')] as any;
+    expect(findPossibleDuplicates(catalog, invoices)).toHaveLength(1);
+    expect(findBilledTwice(invoices, feeRuleFromCatalog(catalog))).toHaveLength(1);
+    expect(findPossibleDuplicates(catalog, [invoices[0], invoice('new', 'Magh 2083')] as any)).toEqual([]);
   });
 });

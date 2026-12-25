@@ -64,6 +64,7 @@ import { FeeReminderMessagingClient } from '../collection-notes/fee-reminder-mes
 import { FeeRemindersController } from '../collection-notes/fee-reminders.controller';
 import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
+import { FinanceSwitchesModule } from '../flags/finance-switches.module';
 import { BilledTwiceModule } from '../billed-twice/billed-twice.module';
 import { MoneyRequestsModule } from '../money-requests/money-requests.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
@@ -91,6 +92,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { CounterMethodsEditorGuard } from '../payment-gateways/counter-methods-editor.guard';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { IdempotentInterceptor } from '../common/interceptors/idempotent.interceptor';
 // Phase E hotfix imports — needed for the new
@@ -201,6 +203,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       // mandatory because Nest can't resolve controller deps from
       // root-module exports.
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      // FinanceSwitchesService reads the caller's school roles to refuse families.
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(consumerModules)(
@@ -297,6 +301,13 @@ describe('Finance module wiring — DI graph completeness', () => {
 
     it.each(consumers)('$name.providers contains FinanceStaffGuard', ({ module }) => {
       expect(getModuleProviders(module)).toContain(FinanceStaffGuard);
+    });
+  });
+
+  // #2358 — the counter-methods save route's editor guard.
+  describe('PaymentGatewaysModule declares CounterMethodsEditorGuard and its IdentityClientService', () => {
+    it('providers contain both', () => {
+      expect(getModuleProviders(PaymentGatewaysModule)).toEqual(expect.arrayContaining([CounterMethodsEditorGuard, IdentityClientService]));
     });
   });
 
@@ -695,6 +706,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(expectedFeatureModules)(

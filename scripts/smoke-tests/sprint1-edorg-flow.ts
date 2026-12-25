@@ -20,6 +20,7 @@ import { requireApiBase } from './lib/api-base';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -545,6 +546,7 @@ async function main() {
   const logFile = path.join(__dirname, '..', '..', 'logs', `sprint1-smoke-${Date.now()}.log`);
   const api = new ApiClient(BASE_URL, ID_TOKEN, logFile, LOG_LEVEL);
 
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   try {
     const runner = new Sprint1TestRunner(api);
     await runner.run();

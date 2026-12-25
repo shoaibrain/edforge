@@ -26,6 +26,15 @@ import {
 export const SYSTEM_MESSAGE_CATEGORIES = ['attendance', 'transport', 'reminder', 'notice', 'billing', 'general'] as const;
 export type SystemMessageCategory = (typeof SYSTEM_MESSAGE_CATEGORIES)[number];
 export const SYSTEM_MESSAGE_CHANNELS = ['in_app', 'push', 'whatsapp'] as const satisfies readonly DeliveryChannel[];
+/**
+ * Kinds whose push is time-critical (#2370): a bus alert or a same-day
+ * attendance alert is never held over quiet hours. It goes out at once, or not
+ * at all once it is out of date (`staleAfter`).
+ */
+export const TIME_CRITICAL_CATEGORIES: readonly SystemMessageCategory[] = ['transport', 'attendance'];
+/** How long a time-critical push stays worth sending when the sender names no `staleAfter`. */
+export const TIME_CRITICAL_STALE_MINUTES: Partial<Record<SystemMessageCategory, number>> = { transport: 30, attendance: 6 * 60 };
+const DEFAULT_STALE_MINUTES = 60;
 export type SystemMessageChannel = (typeof SYSTEM_MESSAGE_CHANNELS)[number];
 export const SYSTEM_TITLE_MAX = 120;
 export const SYSTEM_BODY_MAX = 1000;
@@ -50,8 +59,16 @@ export interface SystemMessageInput {
   channels?: SystemMessageChannel[];
   /** Hold delivery until then (quiet hours); the outbox sweep sends it. */
   notBefore?: Date;
+  /** The push is never held over quiet hours. Defaults to true for the TIME_CRITICAL_CATEGORIES. */
+  timeCritical?: boolean;
+  /** A push not sent by then is dropped, not sent late (the inbox row still arrives). */
+  staleAfter?: Date;
   /** Keep the message this many days instead of the default; the inbox shows nothing once it is gone. */
   retentionDays?: number;
+  /** The one student the message is about, when the sender knows it (a child's own bus ride). Never for an audience send. */
+  studentId?: string;
+  /** That student's first (or preferred) name, so a family with two children can tell notes apart. */
+  studentFirstName?: string;
 }
 
 export type SystemSendStatus = 'queued' | 'duplicate' | 'disabled';
@@ -68,10 +85,18 @@ export interface SystemMessageEntity {
   title: string;
   body: string;
   link?: string;
+  studentId?: string;
+  studentFirstName?: string;
   channels: SystemMessageChannel[];
   recipientCount: number;
   createdAt: string;
   notBefore?: string;
+  /** Set on push sends: the push is never held over quiet hours. */
+  timeCritical?: boolean;
+  /** Set on push sends: a push not sent by then is dropped. */
+  staleAfter?: string;
+  /** Set on push sends while `acadPushQuietHold` is on: a push in quiet hours is held, not dropped. */
+  quietHold?: true;
   ttl: number;
 }
 
@@ -93,6 +118,9 @@ export interface SystemInboxItem {
   title: string;
   body: string;
   link?: string;
+  /** Only with acadInboxStudent on, and only a student the reader is linked to. */
+  studentId?: string;
+  studentFirstName?: string;
   deliveredAt: string;
   readAt?: string;
 }
@@ -108,6 +136,8 @@ const SOURCE_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,3}$/;
 const LINK_RE = /^\/(?!\/)[A-Za-z0-9\-._~/?=&%#]{0,300}$/;
 const ALLOWED_PARTIES = /^(guardian|student|staff|family):/;
 const SEND_ID_RE = /^[0-9a-f]{32}$/;
+const STUDENT_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+export const SYSTEM_STUDENT_NAME_MAX = 60;
 
 /** The send's id: the same (tenant, school, source, dedupeKey) always gives the same id. */
 export function systemSendId(tenantId: string, schoolId: string, source: string, dedupeKey: string): string {
@@ -131,12 +161,18 @@ export function validateSystemMessage(input: SystemMessageInput): void {
   if (!title || title.length > SYSTEM_TITLE_MAX) bad('SYSTEM_MESSAGE_TITLE_INVALID', `title is required, at most ${SYSTEM_TITLE_MAX} characters`);
   if (!body || body.length > SYSTEM_BODY_MAX) bad('SYSTEM_MESSAGE_BODY_INVALID', `body is required, at most ${SYSTEM_BODY_MAX} characters`);
   if (input.link !== undefined && !LINK_RE.test(input.link)) bad('SYSTEM_MESSAGE_LINK_INVALID', 'link must be an in-app path starting with a single /');
+  if (input.studentId !== undefined && !STUDENT_ID_RE.test(input.studentId)) bad('SYSTEM_MESSAGE_STUDENT_INVALID', 'studentId must be a student id');
+  if (input.studentFirstName !== undefined && (input.studentId === undefined || clean(input.studentFirstName).length > SYSTEM_STUDENT_NAME_MAX)) {
+    bad('SYSTEM_MESSAGE_STUDENT_NAME_INVALID', `studentFirstName goes with a studentId, at most ${SYSTEM_STUDENT_NAME_MAX} characters`);
+  }
   const recipients = input.recipients ?? [];
   if (recipients.length === 0) bad('SYSTEM_MESSAGE_NO_RECIPIENTS', 'at least one recipient');
   if (new Set(recipients).size > MAX_FANOUT_RECIPIENTS) bad('SYSTEM_MESSAGE_TOO_MANY_RECIPIENTS', `at most ${MAX_FANOUT_RECIPIENTS} recipients`);
   if (!recipients.every((r) => isPartyKey(r) && ALLOWED_PARTIES.test(r))) bad('SYSTEM_MESSAGE_RECIPIENT_INVALID', 'recipients must be guardian:, student:, staff: or family: party keys');
   const channels = input.channels ?? ['in_app'];
   if (channels.length === 0 || !channels.every((c) => (SYSTEM_MESSAGE_CHANNELS as readonly string[]).includes(c))) bad('SYSTEM_MESSAGE_CHANNEL_INVALID', 'channels are in_app, push or whatsapp');
+  if (input.timeCritical !== undefined && typeof input.timeCritical !== 'boolean') bad('SYSTEM_MESSAGE_TIME_CRITICAL_INVALID', 'timeCritical is true or false');
+  if (input.staleAfter !== undefined && !(input.staleAfter instanceof Date && Number.isFinite(input.staleAfter.getTime()))) bad('SYSTEM_MESSAGE_STALE_AFTER_INVALID', 'staleAfter is a date');
   if (recipients.some((r) => r.startsWith('family:')) && channels.some((c) => c !== 'whatsapp')) bad('SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', 'a family: recipient can only be reached on whatsapp');
 }
 
@@ -166,6 +202,7 @@ export class SystemMessagesService {
     }
     const channels: SystemMessageChannel[] = [...new Set<SystemMessageChannel>(input.channels ?? ['in_app'])];
     const notBefore = input.notBefore && input.notBefore > now ? input.notBefore : undefined;
+    const pushFields = channels.includes('push') ? await this.pushFields(context, input, notBefore ?? now) : {};
     const message: SystemMessageEntity = {
       tenantId,
       entityKey: EntityKeyBuilder.systemMessage(input.schoolId, sendId),
@@ -177,10 +214,13 @@ export class SystemMessagesService {
       title: clean(input.title),
       body: clean(input.body),
       ...(input.link ? { link: input.link } : {}),
+      ...(input.studentId ? { studentId: input.studentId } : {}),
+      ...(input.studentId && input.studentFirstName && clean(input.studentFirstName) ? { studentFirstName: clean(input.studentFirstName) } : {}),
       channels,
       recipientCount: recipients.length,
       createdAt: now.toISOString(),
       ...(notBefore ? { notBefore: notBefore.toISOString() } : {}),
+      ...pushFields,
       ttl: expiresAt(now.toISOString(), input.retentionDays),
     };
     const item = fanoutItem(tenantId, { schoolId: input.schoolId, sendRef: `send:${sendId}`, recipients, channels }, now, notBefore);
@@ -199,8 +239,20 @@ export class SystemMessagesService {
     return { status: 'queued', sendId, recipients: recipients.length };
   }
 
-  /** One person's system messages at a school, newest first. */
-  async inbox(tenantId: string, party: string, schoolId: string, cursor?: string): Promise<{ items: SystemInboxItem[]; cursor?: string }> {
+  /** How the push of this send treats quiet hours, decided once at send time with the verified tenant. */
+  private async pushFields(context: SystemMessageContext, input: SystemMessageInput, from: Date): Promise<Pick<SystemMessageEntity, 'timeCritical' | 'staleAfter' | 'quietHold'>> {
+    const timeCritical = input.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(input.category);
+    const staleAfter = input.staleAfter
+      ?? (timeCritical ? new Date(from.getTime() + (TIME_CRITICAL_STALE_MINUTES[input.category] ?? DEFAULT_STALE_MINUTES) * 60_000) : undefined);
+    const quietHold = await academicFlagOn('acadPushQuietHold', context.tenantId);
+    return { timeCritical, ...(staleAfter ? { staleAfter: staleAfter.toISOString() } : {}), ...(quietHold ? { quietHold: true as const } : {}) };
+  }
+
+  /**
+   * One person's system messages at a school, newest first. A message's
+   * student is returned only when `linkedStudents` is given and holds it.
+   */
+  async inbox(tenantId: string, party: string, schoolId: string, cursor?: string, linkedStudents?: ReadonlySet<string>): Promise<{ items: SystemInboxItem[]; cursor?: string }> {
     const client = this.ddb.getSystemClient();
     const prefix = EntityKeyBuilder.systemInboxPrefix(party, schoolId);
     const start = decodeKey(cursor);
@@ -214,7 +266,8 @@ export class SystemMessagesService {
     for (const row of page.items) {
       const m = messages.get(row.sendId);
       if (!m) continue;
-      items.push({ sendId: m.sendId, category: m.category, title: m.title, body: m.body, ...(m.link ? { link: m.link } : {}), deliveredAt: row.deliveredAt, ...(row.readAt ? { readAt: row.readAt } : {}) });
+      const student = m.studentId && linkedStudents?.has(m.studentId) ? { studentId: m.studentId, ...(m.studentFirstName ? { studentFirstName: m.studentFirstName } : {}) } : {};
+      items.push({ sendId: m.sendId, category: m.category, title: m.title, body: m.body, ...(m.link ? { link: m.link } : {}), ...student, deliveredAt: row.deliveredAt, ...(row.readAt ? { readAt: row.readAt } : {}) });
     }
     return { items, ...(page.hasMore && page.lastEvaluatedKey ? { cursor: page.lastEvaluatedKey } : {}) };
   }

@@ -88,11 +88,21 @@ describe('validateSystemMessage', () => {
     ['SYSTEM_MESSAGE_CHANNEL_INVALID', { channels: [] }],
     ['SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', { recipients: [`family:${SCHOOL}`], channels: ['in_app', 'whatsapp'] as never }],
     ['SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', { recipients: [`family:${SCHOOL}`] }],
+    ['SYSTEM_MESSAGE_TIME_CRITICAL_INVALID', { timeCritical: 'yes' as never }],
+    ['SYSTEM_MESSAGE_STALE_AFTER_INVALID', { staleAfter: '2026-12-17T10:30:00Z' as never }],
+    ['SYSTEM_MESSAGE_STALE_AFTER_INVALID', { staleAfter: new Date('not a date') }],
   ])('refuses %s', (expected, over) => expect(code(() => validateSystemMessage(input(over)))).toBe(expected));
 });
 
 it('accepts a family: recipient on whatsapp alone', () => {
   expect(() => validateSystemMessage(input({ recipients: [`family:${SCHOOL}`], channels: ['whatsapp'] }))).not.toThrow();
+});
+
+it('checks the student fields', () => {
+  expect(code(() => validateSystemMessage(input({ studentId: 'stu-1', studentFirstName: 'Asha' })))).toBe('ok');
+  expect(code(() => validateSystemMessage(input({ studentId: 'STUDENT#x' })))).toBe('SYSTEM_MESSAGE_STUDENT_INVALID');
+  expect(code(() => validateSystemMessage(input({ studentFirstName: 'Asha' })))).toBe('SYSTEM_MESSAGE_STUDENT_NAME_INVALID');
+  expect(code(() => validateSystemMessage(input({ studentId: 'stu-1', studentFirstName: 'x'.repeat(61) })))).toBe('SYSTEM_MESSAGE_STUDENT_NAME_INVALID');
 });
 
 describe('SystemMessagesService.send', () => {
@@ -146,6 +156,52 @@ describe('SystemMessagesService.send', () => {
     expect([...rows.values()].find((x) => x.entityType === 'OUTBOX')!.nextAttemptAt).toBe(later.toISOString());
   });
 
+  describe('how the push treats quiet hours is fixed at send time (#2370)', () => {
+    const both = (hold: string) => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadSystemMessages: 'on', [`acadPushQuietHold@tenant:${TENANT}`]: hold } });
+    };
+    const sent = async (over: Partial<SystemMessageInput>, hold = 'on', tenant = TENANT) => {
+      const { svc, rows } = build();
+      both(hold);
+      const r = await svc.send({ tenantId: tenant }, input({ channels: ['in_app', 'push'], ...over }), NOW);
+      return rows.get(`SYS_MSG#${SCHOOL}#${r.sendId}`)!;
+    };
+
+    it('a bus alert is time-critical and goes stale after 30 minutes; the switch, read for the verified tenant, is recorded', async () => {
+      expect(await sent({})).toMatchObject({ timeCritical: true, staleAfter: '2026-12-17T10:30:00.000Z', quietHold: true });
+    });
+
+    it('a same-day attendance alert is time-critical and goes stale after 6 hours', async () => {
+      expect(await sent({ category: 'attendance', source: 'attendance.absence_alert' })).toMatchObject({ timeCritical: true, staleAfter: '2026-12-17T16:00:00.000Z' });
+    });
+
+    it('a notice is not time-critical and never goes stale', async () => {
+      const msg = await sent({ category: 'notice', source: 'notices.published' });
+      expect(msg.timeCritical).toBe(false);
+      expect(msg.staleAfter).toBeUndefined();
+      expect(msg.quietHold).toBe(true);
+    });
+
+    it('the sender may set both explicitly; a deferred send counts its stale time from notBefore', async () => {
+      const stale = new Date('2026-12-17T10:05:00.000Z');
+      expect(await sent({ category: 'general', source: 'today.nudge', timeCritical: true, staleAfter: stale })).toMatchObject({ timeCritical: true, staleAfter: stale.toISOString() });
+      expect((await sent({ timeCritical: false })).staleAfter).toBeUndefined();
+      expect((await sent({ notBefore: new Date('2026-12-17T12:00:00.000Z') })).staleAfter).toBe('2026-12-17T12:30:00.000Z');
+    });
+
+    it('with the switch off for this tenant, or on only for another, nothing says hold', async () => {
+      expect((await sent({}, 'off')).quietHold).toBeUndefined();
+      expect((await sent({}, 'on', 'tenant-2')).quietHold).toBeUndefined();
+    });
+
+    it('an in-app-only send carries none of it', async () => {
+      const msg = await sent({ channels: ['in_app'] });
+      expect(msg).not.toHaveProperty('timeCritical');
+      expect(msg).not.toHaveProperty('staleAfter');
+      expect(msg).not.toHaveProperty('quietHold');
+    });
+  });
+
   it('refuses a send without a tenant and passes other errors through', async () => {
     const { svc, ddb } = build();
     flags('on');
@@ -187,6 +243,26 @@ describe('in-app delivery and the inbox', () => {
     const inboxRow = [...rows.values()].find((r) => r.entityType === 'SYS_INBOX' && r.sendId === first.sendId && r.party === G(1))!;
     expect(inboxRow.ttl).toBe(Math.floor(Date.parse('2026-12-17T10:01:00.000Z') / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400);
     expect(marker.outcomes.push).toMatchObject({ status: 'skipped', reason: 'channel_unavailable' });
+  });
+
+  it('keeps the student on the message row and returns it only to a reader linked to that student', async () => {
+    const { svc, ddb, rows } = build();
+    flags('on');
+    const sent = await svc.send({ tenantId: TENANT }, input({ studentId: 'stu-1', studentFirstName: ' Asha ' }), NOW);
+    const plain = await svc.send({ tenantId: TENANT }, input({ dedupeKey: 'route-1:near' }), NOW);
+    expect(rows.get(`SYS_MSG#${SCHOOL}#${sent.sendId}`)).toMatchObject({ studentId: 'stu-1', studentFirstName: 'Asha' });
+    expect(rows.get(`SYS_MSG#${SCHOOL}#${plain.sendId}`)).not.toHaveProperty('studentId');
+    const adapter = new SystemInboxAdapter(ddb, () => NOW, 0);
+    for (const id of [sent.sendId, plain.sendId]) {
+      await processDeliveryChunk(ddb, { version: 1, jobType: 'messaging_chunk', tenantId: TENANT, schoolId: SCHOOL, sendRef: `send:${id}`, chunk: 0, recipients: [G(1)], channels: ['in_app'] }, { in_app: adapter }, () => NOW);
+    }
+    const about = (items: Array<{ sendId: string }>) => items.find((i) => i.sendId === sent.sendId);
+    expect(about((await svc.inbox(TENANT, G(1), SCHOOL, undefined, new Set(['stu-1']))).items)).toMatchObject({ studentId: 'stu-1', studentFirstName: 'Asha' });
+    const other = about((await svc.inbox(TENANT, G(1), SCHOOL, undefined, new Set(['stu-2']))).items)!;
+    expect(other).not.toHaveProperty('studentId');
+    expect(other).not.toHaveProperty('studentFirstName');
+    expect(about((await svc.inbox(TENANT, G(1), SCHOOL)).items)).not.toHaveProperty('studentId');
+    expect((await svc.inbox(TENANT, G(1), SCHOOL, undefined, new Set(['stu-1']))).items.find((i) => i.sendId === plain.sendId)).not.toHaveProperty('studentId');
   });
 
   it('refuses a cursor from another inbox', async () => {

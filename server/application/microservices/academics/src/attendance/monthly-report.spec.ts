@@ -76,6 +76,26 @@ describe('MonthlyReportService', () => {
     expect(out).toMatchObject({ calendarMonth: '2083-07', calendarSystem: 'bikram_sambat', startDate: '2026-10-17', endDate: '2026-10-21', rowCount: 1, schoolDays: 3, throughDate: '2026-10-21' });
   });
 
+  it('a day saved before `halfDay` was recorded is a half day when its classroom marks say so', async () => {
+    const { svc } = make({
+      records: { '2026-10-18': [{ studentId: 's1', date: '2026-10-18', status: 'present', derivedFrom: 'section_attendance', academicYearId: 'ay' }] },
+      sectionRecords: { '2026-10-18': [{ studentId: 's1', date: '2026-10-18', status: 'half_day', sectionId: 'home' }] },
+    });
+    const out = await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
+    expect(out.rows[0]).toMatchObject({ halfDays: 1, attendedDays: 0.5 });
+  });
+
+  it('the IEMIS monthly return counts a flagged half day whole, while the school\'s own figures count it half', async () => {
+    const day = (date: string) => ({ studentId: 's1', date, status: 'present', halfDay: true, academicYearId: 'ay' });
+    const { svc } = make({ records: { '2026-10-18': [day('2026-10-18')], '2026-10-19': [day('2026-10-19')] }, archetype: 'PABSON' });
+    const out = await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07', format: 'auto' }, ctx);
+    expect(out.rows[0]).toMatchObject({ halfDays: 2, attendedDays: 1, iemisAttendanceDays: 2 });
+    expect(out.file!.content.split('\r\n')[1].split(',')[5]).toBe('2');
+    const filed = await svc.iemisExport(SCHOOL, '2026-10', 'ay', ctx);
+    expect(filed.rows[0]).toMatchObject({ presentDays: 2, attendedDays: 2 });
+    expect(filed.totals.iemisAttendanceDays).toBe(2);
+  });
+
   it('ACAD-7.B02: "through today" is today in the tenant timezone, not the UTC day', async () => {
     jest.useFakeTimers({ now: new Date('2026-10-18T20:30:00.000Z'), doNotFake: ['nextTick', 'setImmediate'] }); // 02:15 on 19 October in Kathmandu
     try {

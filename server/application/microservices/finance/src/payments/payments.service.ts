@@ -1,9 +1,11 @@
 import { csvCell } from '@aibrains/shared-types';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
+import type { RefundRequestEntity } from '../common/entities/refund-request.entity';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import type { TransactItem } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
@@ -340,6 +342,15 @@ function reversalLegsOf(existing: PaymentEntity): { invoiceLegs: InvoiceLeg[]; o
   return { invoiceLegs, openingLegs };
 }
 
+/** #655 — the refund request a refund closes, written in the refund's own transaction. */
+export interface RefundRequestClose {
+  refundRequestId: string;
+  closedPaisa: number;
+  /** The count read on the payment; absent before the first close. */
+  closedBeforePaisa?: number;
+  writes: TransactItem[];
+}
+
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
@@ -395,6 +406,9 @@ export class PaymentsService {
     // FIN-3.3 — after the replay check, so a retry of an accepted payment
     // still replays across the school's midnight.
     await this.assertPaidDateNotInFuture(dto.paidDate, context);
+    if (await financeFlagOn('finCounterMethods', context.tenantId)) {
+      await this.gatewayConfigService.assertCounterMethodAllowed(schoolId, dto.gateway, context);
+    }
     await this.assertCounterDiscountsAllowed(schoolId, dto, context);
 
     if (dto.applications) {
@@ -3028,8 +3042,30 @@ export class PaymentsService {
   ): Promise<Payment> {
     if (await moneyRulesOn(context)) {
       await actDirectly(this.identityClient, schoolId, context, 'refund');
+      await this.assertNoOpenRefundRequest(schoolId, paymentId, context);
     }
     return this.refund(schoolId, paymentId, dto, context);
+  }
+
+  /** #655 — money a request is open for goes back by completing the request, not beside it. */
+  private async assertNoOpenRefundRequest(schoolId: string, paymentId: string, context: RequestContext): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const open = new Set(['pending_approval', 'approved', 'processing']);
+    const { items } = await queryGSIMatches<RefundRequestEntity>(
+      this.dynamoDBClient, client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+      {
+        skPrefix: 'REFUND#',
+        match: (r) => r.entityType === 'REFUND_REQUEST' && r.schoolId === schoolId && r.paymentId === paymentId && open.has(r.status),
+        limit: 1,
+      },
+    );
+    if (items.length) {
+      throw new ConflictException({
+        code: FinanceErrors.REFUND_REQUEST_OPEN,
+        message: 'A refund request is open on this payment. Complete, decline or withdraw it first.',
+        params: { refundRequestId: items[0].refundId },
+      });
+    }
   }
 
   /**
@@ -3639,7 +3675,7 @@ export class PaymentsService {
     paymentId: string,
     dto: CreateRefundWithModeDto,
     context: RequestContext,
-    options: { invoiceLegs?: Array<{ invoiceId: string; amount: number }> } = {},
+    options: { invoiceLegs?: Array<{ invoiceId: string; amount: number }>; closes?: RefundRequestClose } = {},
   ): Promise<Payment> {
     const priceReduced = dto.mode === 'price_reduced';
     if (priceReduced && !(await financeSwitchOn('finChargeAdjustments', context.tenantId))) {
@@ -3763,6 +3799,7 @@ export class PaymentsService {
       refundedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
       ...(namedLegs ? { legs: namedLegs } : {}),
+      ...(options.closes ? { refundRequestId: options.closes.refundRequestId } : {}),
     };
     const chargeAdjustment: InvoiceAdjustment | undefined = priceReduced
       ? {
@@ -3814,6 +3851,7 @@ export class PaymentsService {
       context,
       dto.idempotencyKey ? { key: dto.idempotencyKey, hash: refundHash } : undefined,
       chargeAdjustment,
+      options.closes,
     );
   }
 
@@ -3851,6 +3889,7 @@ export class PaymentsService {
     context: RequestContext,
     idempotency?: { key: string; hash: string },
     chargeAdjustment?: InvoiceAdjustment,
+    closes?: RefundRequestClose,
   ): Promise<Payment> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -3887,16 +3926,23 @@ export class PaymentsService {
           TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: existing.tenantId, entityKey: existing.entityKey },
           UpdateExpression:
-            'SET #status = :newStatus, refunds = :refunds, updatedAt = :now, #v = #v + :one',
+            'SET #status = :newStatus, refunds = :refunds, updatedAt = :now, #v = #v + :one'
+            + (closes ? ', refundRequestsClosedPaisa = :closed' : ''),
           ExpressionAttributeValues: {
             ':newStatus': newStatus,
             ':refunds': newRefunds,
             ':now': now,
             ':one': 1,
             ':currentVersion': existing.version,
+            ...(closes ? { ':closed': closes.closedPaisa } : {}),
+            ...(closes?.closedBeforePaisa !== undefined ? { ':before': closes.closedBeforePaisa } : {}),
           },
           ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
-          ConditionExpression: '#v = :currentVersion',
+          ConditionExpression: !closes
+            ? '#v = :currentVersion'
+            : closes.closedBeforePaisa !== undefined
+              ? '#v = :currentVersion AND refundRequestsClosedPaisa = :before'
+              : '#v = :currentVersion AND attribute_not_exists(refundRequestsClosedPaisa)',
         },
       },
       ...reversal.items,
@@ -3906,6 +3952,7 @@ export class PaymentsService {
           refundId: refund.id,
           receiptNumber: existing.receiptNumber ?? undefined,
           ...(chargeAdjustment ? { adjustmentId: chargeAdjustment.id } : {}),
+          ...(closes ? { refundRequestId: closes.refundRequestId } : {}),
         },
         before: { status: existing.status },
         after: { status: newStatus, ...(chargeAdjustment ? { mode: 'price_reduced' } : {}) },
@@ -3940,6 +3987,7 @@ export class PaymentsService {
             },
           }, context)]
         : []),
+      ...(closes?.writes ?? []),
     ];
     // FIN-3.6 — the sentinel goes LAST, so its CancellationReasons index is known.
     if (idempotency) {

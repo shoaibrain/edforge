@@ -29,6 +29,11 @@ describe('day state: one owner per student per day (ATT-S1.01, #1657)', () => {
     }
   });
 
+  it('the owning class\'s half day makes the school day a half day', () => {
+    expect(run(daily(), set('math', 'half_day', '08:00')).schoolDay).toMatchObject({ status: 'present', halfDay: true });
+    expect(run(daily(), set('math', 'present', '08:00')).schoolDay).not.toHaveProperty('halfDay');
+  });
+
   it('two attending candidates have exactly one deterministic owner', () => {
     const first = run(daily(), set('zeta', 'present', '08:00'), set('alpha', 'late', '08:00'));
     expect(first.ownerSectionId).toBe('zeta');

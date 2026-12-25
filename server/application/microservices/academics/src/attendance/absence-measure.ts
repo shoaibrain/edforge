@@ -9,6 +9,7 @@ import {
   attendanceRateWeight,
   type AttendanceCountingPolicy,
 } from '@aibrains/shared-types';
+import { countedStatus, type SchoolDayLike } from './counted-day';
 
 export interface AbsenceMeasure {
   expectedDays: number;
@@ -28,7 +29,7 @@ export const KNOWN_COVERAGE_PCT = 50;
 
 export function measureAbsence(
   expectedDates: ReadonlyArray<string>,
-  records: ReadonlyArray<{ date: string; status: string }>,
+  records: ReadonlyArray<SchoolDayLike & { date: string }>,
   policy: AttendanceCountingPolicy,
   weigh: (status: string, policy: AttendanceCountingPolicy) => number = attendanceRateWeight,
 ): AbsenceMeasure {
@@ -37,7 +38,7 @@ export function measureAbsence(
   for (const r of records) {
     const date = r.date.slice(0, 10);
     if (!expected.has(date)) continue;
-    const w = weigh(r.status, policy);
+    const w = weigh(countedStatus(r), policy);
     if (!best.has(date) || w > best.get(date)!) best.set(date, w);
   }
   const recordedDays = best.size;

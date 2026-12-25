@@ -22,6 +22,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
@@ -74,6 +75,7 @@ async function main() {
 
   console.log(`Sprint 4 S4.1 + S4.6 smoke @ ${BASE}\n`);
 
+  await requireDevTenant(BASE, TOKEN);
   // 1. Create — POST /staff
   const create = await call('POST', '/staff', staffPayload);
   check('POST /staff — 200 or 201 on create with 5 IEMIS fields populated',

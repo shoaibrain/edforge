@@ -43,6 +43,7 @@
 
 import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.PROD_ADMIN_TOKEN ?? '';
 const TENANT_ID = process.env.TENANT_ID ?? '';
@@ -84,6 +85,7 @@ async function main() {
 
   const createdRuleIds: string[] = [];
 
+  await requireDevTenant(BASE_URL, TOKEN);
   // ──────────────────────────────────────────────────────────
   // R1 — Reachability + lazy-seed: GET with gradeLevel
   //

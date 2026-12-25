@@ -73,6 +73,12 @@ export function resolveRowPermissions(row: Pick<RoleAssignment, 'role' | 'roles'
   return out;
 }
 
+/** A role that asks for, approves or records money. Only the tenant admin gives one. */
+export const handlesMoney = (role: RoleAssignment['role']): boolean =>
+  ['billing', 'expenses', 'payroll'].some((resource) =>
+    ['create', 'update', 'manage', 'approve'].some((action) =>
+      (DEFAULT_ROLE_PERMISSIONS[role] ?? []).some((p) => matchesPermission(p, resource, action))));
+
 @Injectable()
 export class RolesService {
   private readonly logger = new Logger(RolesService.name);
@@ -123,6 +129,7 @@ export class RolesService {
 
     await this.assertCanDelegate('assign', userId, assignRoleDto.schoolId, context, {
       permissionOverrides: !!assignRoleDto.permissionOverrides?.length,
+      givingRole: assignRoleDto.role,
     });
 
     // Only TenantAdmin can assign Principal
@@ -436,6 +443,8 @@ export class RolesService {
     await this.assertCanDelegate('update', userId, schoolId, context, {
       permissionOverrides: updateRoleDto.permissionOverrides !== undefined,
       reactivation: !existingRole.isActive && updateRoleDto.isActive === true,
+      // A later end date gives the role again.
+      givingRole: updateRoleDto.role ?? (updateRoleDto.expiresAt !== undefined ? effectiveSchoolRoles(existingRole).find(handlesMoney) : undefined),
     });
 
     // Only TenantAdmin can set Principal role
@@ -589,7 +598,7 @@ export class RolesService {
       }
     }
 
-    await this.assertCanDelegate('change', userId, schoolId, context);
+    await this.assertCanDelegate('change', userId, schoolId, context, { givingRole: changeDto.newRole });
 
     // Only TenantAdmin can assign Principal
     if (changeDto.newRole === 'Principal' && context.globalRole !== 'TenantAdmin') {
@@ -735,7 +744,7 @@ export class RolesService {
     targetUserId: string,
     schoolId: string,
     context: RequestContext,
-    opts: { permissionOverrides?: boolean; reactivation?: boolean } = {},
+    opts: { permissionOverrides?: boolean; reactivation?: boolean; givingRole?: RoleAssignment['role'] } = {},
   ): Promise<void> {
     if (context.globalRole === 'TenantAdmin') return;
 
@@ -758,6 +767,8 @@ export class RolesService {
       reason = 'REACTIVATION_ADMIN_ONLY';
     } else if (opts.permissionOverrides) {
       reason = 'OVERRIDES_ADMIN_ONLY';
+    } else if (opts.givingRole && handlesMoney(opts.givingRole)) {
+      reason = 'MONEY_ROLE_ADMIN_ONLY';
     }
     if (!reason) return;
 
