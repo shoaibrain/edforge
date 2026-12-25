@@ -17,6 +17,8 @@ export const HEALTH_VISIT_NEXT = ['back_to_class', 'stays_to_rest', 'going_home'
 const written = {
   why: z.enum(HEALTH_VISIT_REASONS).optional(),
   whyNote: text(300).optional(),
+  /** The reading in degrees Celsius; seen only by those who see the reason. */
+  temperatureC: z.number().min(30).max(45).optional(),
   done: z.array(z.enum(HEALTH_VISIT_ACTIONS)).max(HEALTH_VISIT_ACTIONS.length).optional(),
   then: z.enum(HEALTH_VISIT_NEXT).optional(),
   expectedPickupAt: isoDateTime.optional(),
@@ -74,6 +76,7 @@ export interface HealthVisitSummary {
 export interface HealthVisit extends HealthVisitSummary {
   why: (typeof HEALTH_VISIT_REASONS)[number] | null;
   whyNote: string | null;
+  temperatureC: number | null;
   done: Array<(typeof HEALTH_VISIT_ACTIONS)[number]>;
   then: (typeof HEALTH_VISIT_NEXT)[number] | null;
   expectedPickupAt: string | null;

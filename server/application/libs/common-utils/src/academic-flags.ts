@@ -60,6 +60,8 @@ export const ACADEMIC_FLAGS = {
   acadAbsenceQueueRoles: 'academics',
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
+  /** A student may write to the school office (needs acadOfficeInbox; each school can turn it off). */
+  acadStudentOfficeMessages: 'academics',
   acadInboxStudent: 'academics',
   acadPushTitleOnly: 'academics',
   acadConversationRecipients: 'academics',
@@ -108,6 +110,8 @@ export const ACADEMIC_FLAGS = {
   acadLibrary: 'academics',
   acadExamSetupPreview: 'academics',
   acadRolloverSections: 'academics',
+  /** `POST /academics/sections?mode=add-class`: a whole class in one save. */
+  acadAddClass: 'academics',
   acadRolloverOfferings: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',

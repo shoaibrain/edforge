@@ -27,6 +27,7 @@ import { ChildTeachersService } from './child-teachers.service';
 import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
 import { guardianRecipients, isOpenGuardian, studentIsCurrent } from '../family-recipients';
+import type { MessagingSettingsEntity } from '../staff-messages.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -64,6 +65,7 @@ const leadParty = (schoolId: string) => `lead:${schoolId}`;
 /** Who answers families at the school office: the leaders and office staff, never teachers. */
 const OFFICE_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 const officeParty = (schoolId: string) => `office:${schoolId}`;
+const STUDENT_OFFICE_REFUSED = { code: 'STUDENT_OFFICE_MESSAGES_OFF', message: 'Students cannot write to the school office here' };
 const OFFICE_LABEL = 'School office';
 /** Staff record roles that map to an office role at the school (identity's staff-role to school-role table). */
 const OFFICE_STAFF_ROLES = new Set(['principal', 'vice_principal', 'admin_staff', 'support_staff', 'it_staff', 'librarian', 'contractor', ...OFFICE_ROLES]);
@@ -489,7 +491,9 @@ export class ConversationsService {
     const items = new Map<string, ConversationRecipientDto>();
     let partial = false;
     const me = partyOf(who.party).id;
-    const office = who.kind === 'guardian' && (await academicFlagOn('acadOfficeInbox', context.tenantId));
+    const office = who.kind === 'guardian'
+      ? await academicFlagOn('acadOfficeInbox', context.tenantId)
+      : await this.studentOfficeOpen(schoolId, context);
     const wanted: Array<{ teacherId: string; about: { studentId: string; name: string } }> = [];
     for (const studentId of who.studentIds) {
       const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
@@ -497,7 +501,7 @@ export class ConversationsService {
       if (who.kind === 'guardian' && !student.guardians?.some((g) => g.userId === me)) continue;
       if (who.kind === 'student' && me !== studentId) continue;
       const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
-      if (office) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
+      if (office && (who.kind === 'guardian' || studentIsCurrent(student, schoolId))) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
       if (who.kind === 'guardian' && !isOpenGuardian(student, me)) continue;
       for (const teacherId of await this.childTeachers.teachingStaffIds(studentId, schoolId, context)) {
         if (UUID_RE.test(teacherId)) wanted.push({ teacherId, about });
@@ -634,7 +638,7 @@ export class ConversationsService {
    * is open to staff at the school. A family or student conversation is always
    * one to one with a teacher of the child today, about that child, and never
    * between families, students, or a family and a student. A student's
-   * conversation is watched read-only by their guardians.
+   * conversation with a teacher is watched read-only by their guardians.
    */
   private async plan(dto: StartConversationDto, who: Caller, context: RequestContext): Promise<{
     labels: Map<string, string | undefined>; callerLabel?: string; watchers: Array<{ party: string; label?: string }>; studentId?: string;
@@ -689,21 +693,47 @@ export class ConversationsService {
     return { labels, callerLabel: staffCaller ? teacherLabel : familyLabel, watchers, studentId };
   }
 
-  /** A guardian writes to the school office about one of their own children. Students and staff do not start office conversations. */
+  private async studentOfficeSwitchedOn(context: RequestContext): Promise<boolean> {
+    return (await academicFlagOn('acadStudentOfficeMessages', context.tenantId)) && (await academicFlagOn('acadOfficeInbox', context.tenantId));
+  }
+
+  /** Students may write to the office: the tenant switch and the office inbox are on, and the school has not turned it off. */
+  private async studentOfficeOpen(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (!(await this.studentOfficeSwitchedOn(context))) return false;
+    const row = await this.ddb.getItem<MessagingSettingsEntity>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.messagingSettings(schoolId));
+    return row?.studentOfficeMessagesEnabled !== false;
+  }
+
+  /**
+   * A guardian writes to the school office about one of their own children, and
+   * a student about themself where the school allows it. No guardian watches a
+   * student's office conversation: the student may be writing about home, and
+   * the approved Supervised view is for school leaders only. Staff do not start
+   * office conversations.
+   */
   private async planOffice(dto: StartConversationDto, who: Caller, context: RequestContext, notAllowed: () => ForbiddenException): Promise<{
     labels: Map<string, string | undefined>; callerLabel?: string; watchers: Array<{ party: string; label?: string }>; studentId?: string;
   }> {
     const other = dto.parties[0];
-    if (who.kind !== 'guardian' || dto.parties.length !== 1 || other.id !== dto.schoolId || !(await academicFlagOn('acadOfficeInbox', context.tenantId))) throw notAllowed();
+    if (who.kind === 'staff' || dto.parties.length !== 1 || other.id !== dto.schoolId) throw notAllowed();
+    if (who.kind === 'guardian' && !(await academicFlagOn('acadOfficeInbox', context.tenantId))) throw notAllowed();
+    if (who.kind === 'student' && !(await this.studentOfficeSwitchedOn(context))) throw notAllowed();
+    if (who.kind === 'student' && !(await this.studentOfficeOpen(dto.schoolId, context))) throw new ForbiddenException(STUDENT_OFFICE_REFUSED);
     const studentId = dto.studentId;
     if (!studentId) throw new BadRequestException({ code: 'CONVERSATION_STUDENT_REQUIRED', message: 'Say which child this is about' });
     if (!who.studentIds.includes(studentId)) throw new ForbiddenException({ code: 'CONVERSATION_NOT_YOUR_CHILD', message: 'That child is not linked to you' });
     const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student || student.status === 'inactive') throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That child is not at this school' });
+    const labels = new Map([[partyKey(other), OFFICE_LABEL]]);
+    if (who.kind === 'student') {
+      if (partyOf(who.party).id !== studentId) throw notAllowed();
+      if (!studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'You are not enrolled at this school' });
+      return { labels, callerLabel: `${student.firstName} ${student.lastName}`.trim(), watchers: [], studentId };
+    }
     const guardian = student.guardians?.find((g) => g.userId === partyOf(who.party).id);
     if (!guardian) throw notAllowed();
     return {
-      labels: new Map([[partyKey(other), OFFICE_LABEL]]),
+      labels,
       callerLabel: `${guardian.firstName} ${guardian.lastName}`.trim(),
       watchers: [],
       studentId,
@@ -739,6 +769,8 @@ export class ConversationsService {
         const teachers = await this.childTeachers.teachingStaffIds(conv.studentId, schoolId, context);
         if (!teachers.has(caller.slice('staff:'.length))) throw new ForbiddenException({ code: 'CONVERSATION_NOT_CHILDS_TEACHER', message: 'You no longer teach this child' });
       }
+      // Turned off later: the student keeps the history and the office can still answer, but the student writes no more.
+      if (!checked && who.kind === 'student' && isOfficeConversation(conv) && !(await this.studentOfficeOpen(schoolId, context))) throw new ForbiddenException(STUDENT_OFFICE_REFUSED);
       checked = true;
       if (dto.replyToSeq !== undefined && dto.replyToSeq > conv.lastSeq) throw new BadRequestException({ code: 'CONVERSATION_REPLY_INVALID', message: 'That message does not exist' });
       if (dto.attachmentIds?.length && !attached) attached = await this.loadAttachments(schoolId, conversationId, dto.attachmentIds, caller, context);
