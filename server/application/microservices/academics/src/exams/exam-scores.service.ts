@@ -428,6 +428,8 @@ export class ExamScoresService {
         gate.assertWritable(examCourse, existing.studentId, markOf(existing), { rawScore, componentScores, notTaking, isActive: true });
       }
       fields.source = 'typed';
+    } else if (dto.expectedVersion !== undefined && dto.expectedVersion !== existing.version) {
+      throw scoreVersionConflict(existing, dto.expectedVersion);
     }
 
     const updated = await this.applyUpdate(client, context, existing, fields, false, sheetsOn);
@@ -456,7 +458,9 @@ export class ExamScoresService {
     const now = new Date().toISOString();
     const update = 'SET isActive = :false, deletedAt = :now, deletedBy = :by, updatedAt = :now, updatedBy = :by, version = version + :inc';
     const values = { ':false': false, ':now': now, ':by': context.userId, ':inc': 1, ':currentVersion': existing.version };
-    if (await this.sheetsOn(context)) {
+    const sheetsOn = await this.sheetsOn(context);
+    if (!sheetsOn && expectedVersion !== undefined && expectedVersion !== existing.version) throw scoreVersionConflict(existing, expectedVersion);
+    if (sheetsOn) {
       if (expectedVersion === undefined) throw versionRequired();
       if (expectedVersion !== existing.version) throw scoreVersionConflict(existing, expectedVersion);
       const examCourse = await this.dynamoDBClient.getItem<ExamCourse>(client, context.tenantId, EntityKeyBuilder.examCourse(examId, existing.examCourseId));

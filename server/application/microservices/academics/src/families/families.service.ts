@@ -108,6 +108,27 @@ function fillMissing(primary: FamilyPrimaryContactDto, g: Pick<Guardian, 'phone'
   };
 }
 
+/** A Teacher keeps the number to call and gets no email. */
+function withoutEmail(dto: FamilyResponseDto): FamilyResponseDto {
+  const { email: _, ...primaryContact } = dto.primaryContact ?? ({} as FamilyPrimaryContactDto);
+  return { ...dto, ...(dto.primaryContact && { primaryContact: primaryContact as FamilyPrimaryContactDto }) };
+}
+
+/**
+ * A guardian's copy: no staff notes, and the contact's phone and email only
+ * when it names a guardian of one of the reader's own children who is not
+ * contact-restricted (the reader themselves always counts).
+ */
+function forFamilyReader(dto: FamilyResponseDto, userId: string, children: Student[]): FamilyResponseDto {
+  const named = children
+    .filter((c) => c.guardians?.some((g) => g.userId === userId))
+    .flatMap((c) => c.guardians ?? [])
+    .filter((g) => matchesPrimaryContact(dto.primaryContact, g));
+  const show = named.length > 0 && named.every((g) => g.userId === userId || !g.contactRestricted);
+  const { notes: _, ...rest } = dto;
+  return show || !dto.primaryContact ? rest : { ...rest, primaryContact: { name: dto.primaryContact.name } };
+}
+
 const samePrimaryContact = (a: FamilyPrimaryContactDto | undefined, b: FamilyPrimaryContactDto | undefined): boolean =>
   !!a && !!b && a.name.trim().toLowerCase() === b.name.trim().toLowerCase()
   && normalisePhone(a.phone) === normalisePhone(b.phone) && normaliseEmail(a.email) === normaliseEmail(b.email);
@@ -519,7 +540,7 @@ export class FamiliesService {
     studentId: string,
     schoolId: string,
     context: RequestContext,
-    opts: { siblingsLinkedTo?: string } = {},
+    opts: { siblingsLinkedTo?: string; fullContact?: boolean } = {},
   ): Promise<StudentFamilyViewDto> {
     this.logger.debug(`getStudentFamily: entry, studentId=${studentId} schoolId=${schoolId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -559,8 +580,12 @@ export class FamiliesService {
     const visibleSiblings = linkedTo
       ? siblingRows.filter((m) => siblingStudentById.get(m.studentId)?.guardians?.some((g) => g.userId === linkedTo))
       : siblingRows;
+    const dto = familyEntityToDto(family);
     return {
-      family: familyEntityToDto(family),
+      // Cut as the student record is for the same reader.
+      family: linkedTo
+        ? forFamilyReader(dto, linkedTo, await this.ownChildren(client, context.tenantId, studentId, siblingStudentById))
+        : opts.fullContact ? dto : withoutEmail(dto),
       siblings: visibleSiblings.map((m) => ({
         studentId: m.studentId,
         studentName: m.studentName,
@@ -570,6 +595,14 @@ export class FamiliesService {
         status: siblingStudentById.get(m.studentId)?.status,
       })),
     };
+  }
+
+  /** The rows of the guardian's own children in the family, the asked-for one included. */
+  private async ownChildren(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, tenantId: string, studentId: string, siblings: Map<string, Student>,
+  ): Promise<Student[]> {
+    const asked = await this.dynamoDBClient.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId));
+    return [...(asked ? [asked] : []), ...siblings.values()];
   }
 
   async listMembers(

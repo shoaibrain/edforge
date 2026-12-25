@@ -11,6 +11,7 @@ import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundExce
 import { renderIdCardPdf, type IdCardData } from '@aibrains/pdf-renderer';
 import { ID_CARDS_MAX, type IdCardsQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage, sniffContentType, DocumentObjectStorage } from '@app/common-utils';
+import { guardianToCall } from '../attendance/guardian-contact';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -110,7 +111,8 @@ export class IdCardsService {
     const cards: IdCardData[] = members.map((m) => {
       const s = students.get(m.studentId);
       const check = checks.get(m.studentId);
-      const guardian = s?.guardians?.find((g) => g.isPrimary) ?? s?.guardians?.[0];
+      // Never a guardian marked no contact: the next one, or none.
+      const guardian = s && guardianToCall(s);
       return {
         name: (s && studentName(s)) || m.studentName?.trim() || m.studentNumber || m.studentId,
         studentNumber: s?.studentNumber ?? m.studentNumber,

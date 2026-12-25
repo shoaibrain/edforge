@@ -417,3 +417,17 @@ describe('SequenceService.incrementSequenceBy — #344 metrics emission', () => 
     ).resolves.toEqual({ startValue: 41, endValue: 51 });
   });
 });
+
+describe('SequenceService — the number carries the school\'s month', () => {
+  it('uses the day it is given, not the UTC month', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-31T18:30:00Z') });
+    const client = makeClient(jest.fn().mockResolvedValue({ Attributes: { currentValue: 1 } }));
+    const service = new SequenceService();
+
+    await expect(service.nextInvoiceNumber(client, TENANT, SCHOOL, 'ABC', '2027-01-01')).resolves.toBe('INV-ABC-2701-0001');
+    await expect(service.nextReceiptNumber(client, TENANT, SCHOOL, 'ABC', '2027-01-01')).resolves.toBe('RCP-ABC-2701-0001');
+    expect(service.currentYYMM('2027-01-01')).toBe('2701');
+    expect(service.currentYYMM()).toBe('2612');
+    jest.useRealTimers();
+  });
+});

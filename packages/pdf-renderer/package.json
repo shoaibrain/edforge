@@ -48,7 +48,7 @@
     "prepublishOnly": "npm run clean && npm run build"
   },
   "dependencies": {
-    "@aibrains/shared-types": "^0.130.0",
+    "@aibrains/shared-types": "^0.131.0",
     "@react-pdf/renderer": "^3.4.5",
     "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4"
