@@ -4,7 +4,7 @@
  * changes.
  */
 import { describe, expect, it, jest } from '@jest/globals';
-import { canReadDocument, type DocumentActorRole, type DocumentRelation, type DocumentTypeId } from '@aibrains/shared-types';
+import { canReadDocument, documentTypesFor, type DocumentActorRole, type DocumentRelation, type DocumentTypeId } from '@aibrains/shared-types';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentsService } from '../students/students.service';
 
@@ -18,7 +18,13 @@ const PAPERS: [DocumentTypeId, DocumentActorRole[], DocumentRelation[]][] = [
   ['guardian_id', ['Principal', 'VicePrincipal'], []],
   ['medical', ['Nurse', 'Principal'], ['own_child']],
   ['counselor_note', ['Counselor', 'Principal'], []],
+  ['issued_document', ['Principal', 'VicePrincipal'], ['own_child', 'self']],
+  ['student_other', ['Principal', 'VicePrincipal'], []],
 ];
+
+it('has a row for every student paper type', () => {
+  expect(PAPERS.map(([type]) => type).sort()).toEqual([...documentTypesFor('student')].sort());
+});
 
 describe.each(PAPERS)('student paper: %s', (type, roles, relations) => {
   it('opens for these staff roles only', () => {
