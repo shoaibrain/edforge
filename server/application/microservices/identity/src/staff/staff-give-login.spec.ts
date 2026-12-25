@@ -3,9 +3,11 @@
  * member gets a login. A user of the tenant with the same email is linked;
  * otherwise a TenantUser is created and invited. Refused when a login is
  * already linked, when the user backs other staff, or when the staff member
- * is not employed. TenantAdmin only.
+ * is not employed. TenantAdmin, or a principal where the school's answer allows it.
  */
-import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ExecutionContext, Logger, NotFoundException } from '@nestjs/common';
+import { SignInGiverGuard } from '../common/guards/sign-in-giver.guard';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { createAccessHarness, PERSONAS, roleTable } from '../../../../test/access-harness';
 import { StaffAccountService } from './staff-account.service';
 import { StaffController } from './staff.controller';
@@ -34,10 +36,11 @@ function setup(staff: Record<string, unknown> = {}) {
     }),
   };
   const roleSync = { syncRoleAssignment: jest.fn().mockResolvedValue(undefined) };
-  const svc = new StaffAccountService(table as never, {} as never, usersService as never, roleSync as never);
+  const scope = { principalSchools: jest.fn().mockResolvedValue(new Set<string>()) };
+  const svc = new StaffAccountService(table as never, {} as never, usersService as never, roleSync as never, scope as never);
   const user = (userId: string, over: Record<string, unknown> = {}) =>
     table.rows.set(`${T}|USER#${userId}`, { tenantId: T, entityKey: `USER#${userId}`, entityType: 'USER', userId, email: 'asha@example.test', status: 'active', ...over });
-  return { svc, table, usersService, roleSync, user };
+  return { svc, table, usersService, roleSync, user, scope };
 }
 
 describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
@@ -94,9 +97,15 @@ describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
     await expect(setup().svc.giveLogin('nope', {}, ctx)).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('role table: TenantAdmin only', async () => {
-    const expected = Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : 403]));
-    const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
+  it('role table: the guard lets TenantAdmin and principals through to the service', async () => {
+    const expected = Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' || p === 'Principal' ? 'allow' : 403]));
+    const ref: { table?: any } = {};
+    const h = createAccessHarness({
+      service: 'identity',
+      includeClassGuards: true,
+      guards: new Map<any, any>([[SignInGiverGuard, () => ({ canActivate: (c: ExecutionContext) => new SignInGiverGuard(new StaffReadScopeService(ref.table)).canActivate(c) })]]),
+    });
+    ref.table = h.table;
     expect(await roleTable(h, { controller: StaffController, handler: StaffController.prototype.createStaffAccount, params: { staffId: 's1' } }, async () => undefined)).toEqual(expected);
   });
 });
@@ -112,5 +121,71 @@ describe('POST /staff/:staffId/account — placeholder email', () => {
     expect(err.getResponse()).toMatchObject({ code: 'EMAIL_NOT_DELIVERABLE' });
     expect(s.usersService.createUser).not.toHaveBeenCalled();
     expect(s.table.rows.get(`${T}|STAFF#s1`)?.userId).toBeUndefined();
+  });
+});
+
+describe("POST /staff/:staffId/account — a principal, by the school's answer", () => {
+  const principal = { tenantId: T, userId: 'p-1', email: '', globalRole: 'TenantUser', jwtToken: 'j' } as never;
+  const saved = process.env.CORE_FLAGS_JSON;
+  const allow = (s: ReturnType<typeof setup>, school: string, staffSignIns = 'principal') =>
+    s.table.rows.set(`${T}|SCHOOL#${school}#ACCESS_CHOICES`, { tenantId: T, entityKey: `SCHOOL#${school}#ACCESS_CHOICES`, answers: { staffSignIns } });
+  const ready = (staff: Record<string, unknown> = {}) => {
+    const s = setup({ schoolAssignments: [], ...staff });
+    s.scope.principalSchools.mockResolvedValue(new Set([SCHOOL]));
+    allow(s, SCHOOL);
+    return s;
+  };
+  const refused = async (s: ReturnType<typeof setup>, dto: Record<string, unknown> = {}, code = 'SIGN_IN_NOT_ALLOWED') => {
+    const err = await s.svc.giveLogin('s1', dto, principal).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code });
+    expect(s.usersService.createUser).not.toHaveBeenCalled();
+    expect(s.roleSync.syncRoleAssignment).not.toHaveBeenCalled();
+  };
+
+  beforeEach(() => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [`acadSchoolAccessChoices@tenant:${T}`]: 'on' } });
+    for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+  afterAll(() => { if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved; });
+
+  it('creates a sign-in for a teacher at their school', async () => {
+    await expect(ready().svc.giveLogin('s1', {}, principal)).resolves.toMatchObject({ outcome: 'created' });
+  });
+
+  it('refuses without an answer, with admins only, and while the switch is off', async () => {
+    const unanswered = ready();
+    unanswered.table.rows.delete(`${T}|SCHOOL#${SCHOOL}#ACCESS_CHOICES`);
+    await refused(unanswered);
+    const adminsOnly = ready();
+    allow(adminsOnly, SCHOOL, 'adminsOnly');
+    await refused(adminsOnly);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [`acadSchoolAccessChoices@tenant:${T}`]: 'off' } });
+    await refused(ready());
+  });
+
+  it('refuses a chosen password, another school, and a role not below the principal', async () => {
+    await refused(ready(), { temporaryPassword: 'Temp-pass-1' });
+    await refused(ready({ schoolAssignments: [{ schoolId: 'elsewhere', role: 'teacher' }] }));
+    const head = ready();
+    head.table.rows.set(`${T}|STAFF#s1#ASSIGN#a1`, { ...head.table.rows.get(`${T}|STAFF#s1#ASSIGN#a1`)!, role: 'principal' });
+    await refused(head);
+    const nowhere = ready();
+    nowhere.table.rows.delete(`${T}|STAFF#s1#ASSIGN#a1`);
+    await refused(nowhere);
+  });
+
+  it('answers the same refusal before saying anything about the record', async () => {
+    for (const staff of [{ userId: 'someone' }, { employmentStatus: 'terminated' }]) {
+      await refused(ready({ ...staff, schoolAssignments: [{ schoolId: 'elsewhere', role: 'teacher' }] }));
+    }
+    const s = ready();
+    await expect(s.svc.giveLogin('nope', {}, principal)).rejects.toMatchObject({ response: { code: 'SIGN_IN_NOT_ALLOWED' } });
+  });
+
+  it('never links an existing sign-in', async () => {
+    const s = ready();
+    s.user('owner');
+    await refused(s, {}, 'SIGN_IN_LINK_ADMIN_ONLY');
   });
 });

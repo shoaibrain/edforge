@@ -25,6 +25,8 @@ import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { noticeGoLiveItem } from './notice-go-live';
 import { onlyOwnClassrooms, ownClassItem, teacherNoticesOn } from '../common/teacher-class-audience';
 import { reviewLocked } from '../common/guards/read-only-access.guard';
+import { schoolLetsManageNotices } from './notice-manager';
+import { IdentityClientService } from '../common/services/identity-client.service';
 
 export interface NoticeEntity extends BaseEntity {
   entityType: 'NOTICE';
@@ -110,6 +112,7 @@ export class NoticesService {
     private readonly peopleTags: PeopleTagsService,
     private readonly peopleGroups: PeopleGroupsService,
     private readonly announcer: NoticeAnnouncerService,
+    private readonly identity: IdentityClientService,
   ) {}
 
   /** #2395 — not injected; tests replace it. */
@@ -425,7 +428,7 @@ export class NoticesService {
     if (scope.type === 'student' || role === 'Parent' || role === 'Student') {
       return { kind: 'family', scope, role, studentIds: scope.studentIds ?? [] };
     }
-    if (role && MANAGER_ROLES.has(role)) return { kind: 'manager', scope, role };
+    if (role && MANAGER_ROLES.has(role) && await schoolLetsManageNotices(this.identity, schoolId, role, context)) return { kind: 'manager', scope, role };
     if (role === 'Teacher' && scope.type === 'section') return { kind: 'teacher', scope, role };
     return { kind: 'staff', scope, role };
   }

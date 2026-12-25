@@ -30,6 +30,7 @@ import {
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
 import { liveGrants } from './role-sync.service';
+import { noticesAllowed, SCHOOL_NOTICES, schoolAnswers, withSchoolAnswers } from './school-answers';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget } from '../common/services/people-audit.service';
 import { PERMISSION_REGISTRY } from '../common/constants/permission-registry';
 import {
@@ -70,6 +71,26 @@ export function resolveRowPermissions(row: Pick<RoleAssignment, 'role' | 'roles'
     }
   }
   return out;
+}
+
+/** A role that asks for, approves or records money. Only the tenant admin gives one. */
+export const handlesMoney = (role: RoleAssignment['role']): boolean =>
+  ['billing', 'expenses', 'payroll'].some((resource) =>
+    ['create', 'update', 'manage', 'approve'].some((action) =>
+      (DEFAULT_ROLE_PERMISSIONS[role] ?? []).some((p) => matchesPermission(p, resource, action))));
+
+/**
+ * The role a write gives, preferring one that handles money. Removing the row's
+ * end date or moving it later gives every role the row keeps again.
+ */
+function givenRole(
+  row: RoleAssignment,
+  newRole: RoleAssignment['role'] | undefined,
+  expiresAt: string | null | undefined,
+): RoleAssignment['role'] | undefined {
+  const later = !!row.expiresAt && expiresAt !== undefined && (expiresAt === null || new Date(expiresAt) > new Date(row.expiresAt));
+  const kept = later ? effectiveSchoolRoles(row).filter((r) => !newRole || r !== row.role) : [];
+  return [...(newRole ? [newRole] : []), ...kept].find(handlesMoney) ?? newRole;
 }
 
 @Injectable()
@@ -122,6 +143,7 @@ export class RolesService {
 
     await this.assertCanDelegate('assign', userId, assignRoleDto.schoolId, context, {
       permissionOverrides: !!assignRoleDto.permissionOverrides?.length,
+      givingRole: assignRoleDto.role,
     });
 
     // Only TenantAdmin can assign Principal
@@ -435,6 +457,7 @@ export class RolesService {
     await this.assertCanDelegate('update', userId, schoolId, context, {
       permissionOverrides: updateRoleDto.permissionOverrides !== undefined,
       reactivation: !existingRole.isActive && updateRoleDto.isActive === true,
+      givingRole: givenRole(existingRole, updateRoleDto.role, updateRoleDto.expiresAt),
     });
 
     // Only TenantAdmin can set Principal role
@@ -588,7 +611,9 @@ export class RolesService {
       }
     }
 
-    await this.assertCanDelegate('change', userId, schoolId, context);
+    await this.assertCanDelegate('change', userId, schoolId, context, {
+      givingRole: givenRole(existingRole, changeDto.newRole, changeDto.expiresAt || null),
+    });
 
     // Only TenantAdmin can assign Principal
     if (changeDto.newRole === 'Principal' && context.globalRole !== 'TenantAdmin') {
@@ -734,7 +759,7 @@ export class RolesService {
     targetUserId: string,
     schoolId: string,
     context: RequestContext,
-    opts: { permissionOverrides?: boolean; reactivation?: boolean } = {},
+    opts: { permissionOverrides?: boolean; reactivation?: boolean; givingRole?: RoleAssignment['role'] } = {},
   ): Promise<void> {
     if (context.globalRole === 'TenantAdmin') return;
 
@@ -757,6 +782,8 @@ export class RolesService {
       reason = 'REACTIVATION_ADMIN_ONLY';
     } else if (opts.permissionOverrides) {
       reason = 'OVERRIDES_ADMIN_ONLY';
+    } else if (opts.givingRole && handlesMoney(opts.givingRole)) {
+      reason = 'MONEY_ROLE_ADMIN_ONLY';
     }
     if (!reason) return;
 
@@ -824,9 +851,13 @@ export class RolesService {
       };
     }
 
+    const answers = await schoolAnswers(this.dynamoDBClient, client, context, checkPermissionDto.schoolId);
+    if (checkPermissionDto.resource === SCHOOL_NOTICES) return noticesAllowed(role, answers);
+    const answered = withSchoolAnswers(role, answers);
+
     // Check permission overrides first (deny-wins: any deny beats all allows)
-    if (role.permissionOverrides) {
-      const matching = role.permissionOverrides.filter(
+    if (answered.permissionOverrides) {
+      const matching = answered.permissionOverrides.filter(
         o => matchesPermission(`${o.resource}:${o.action}`, checkPermissionDto.resource, checkPermissionDto.action)
       );
       if (matching.some(o => o.effect === 'deny')) {
@@ -891,14 +922,16 @@ export class RolesService {
     // together. `schoolPermissions` (primary role only) stays one release.
     const lock = await this.dynamoDBClient.getItem<{ mode?: string }>(client, context.tenantId, accessLockKey(userId));
     const readOnly = lock?.mode === 'read-only';
-    const schools = activeRoles.map((row) => ({
+    const answeredRoles = await Promise.all(activeRoles.map(async (row) =>
+      withSchoolAnswers(row, await schoolAnswers(this.dynamoDBClient, client, context, row.schoolId))));
+    const schools = answeredRoles.map((row) => ({
       schoolId: row.schoolId,
       roles: [...effectiveSchoolRoles(row)].sort((a, b) => (ROLE_SENIORITY[b] ?? 0) - (ROLE_SENIORITY[a] ?? 0)),
       permissions: resolveRowPermissions(row),
       ...((readOnly || row.readOnly === true) && { readOnly: true }),
     }));
 
-    const schoolPermissions = activeRoles.map(role => ({
+    const schoolPermissions = answeredRoles.map(role => ({
       schoolId: role.schoolId,
       role: role.role,
       departmentId: role.departmentId,

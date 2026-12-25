@@ -7,6 +7,9 @@ import { RolesController, RolesAdminController } from './roles.controller';
 import { RolesService } from './roles.service';
 import { ReviewAccessController } from './review-access.controller';
 import { ReviewAccessService } from './review-access.service';
+import { AccessChoicesController } from './access-choices.controller';
+import { AccessChoicesService } from './access-choices.service';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { RoleSyncService } from './role-sync.service';
 import { PeopleAuditController } from './people-audit.controller';
 import { PeopleAuditReader } from './people-audit.reader';
@@ -21,8 +24,8 @@ import {
 
 @Module({
   imports: [AuthModule],
-  controllers: [RolesController, RolesAdminController, PeopleAuditController, ReviewAccessController],
-  providers: [RolesService, ReviewAccessService, RoleSyncService, PeopleAuditReader, DynamoDBClientService, IdentityEventsService],
+  controllers: [RolesController, RolesAdminController, PeopleAuditController, ReviewAccessController, AccessChoicesController],
+  providers: [RolesService, AccessChoicesService, StaffReadScopeService, ReviewAccessService, RoleSyncService, PeopleAuditReader, DynamoDBClientService, IdentityEventsService],
   exports: [RolesService, RoleSyncService],
 })
 export class RolesModule implements OnModuleInit {

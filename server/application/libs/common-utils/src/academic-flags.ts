@@ -152,6 +152,7 @@ export const ACADEMIC_FLAGS = {
   acadStaffNamesRead: 'identity',
   acadCalendarAddEvent: 'identity',
   acadCalendarFamilyVisibility: 'identity',
+  acadSchoolAccessChoices: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;

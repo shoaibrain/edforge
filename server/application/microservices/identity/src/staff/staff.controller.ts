@@ -39,6 +39,7 @@ import { StaffAttendanceTodayService } from './staff-attendance-today.service';
 import { LeaveService } from '../leave/leave.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
+import { SignInGiverGuard } from '../common/guards/sign-in-giver.guard';
 import { StaffRecordWrite, StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
@@ -149,12 +150,13 @@ export class StaffController {
 
   /**
    * CORE-7.B02 (LC-08) — give an existing staff member a login: link the
-   * tenant's user with the same email, or create and invite one.
+   * tenant's user with the same email, or create and invite one. Not admin
+   * only: the service also lets a school's principal create one where the
+   * school's "Who can do what" answer says so.
    */
   @Post(':staffId/account')
   @HttpCode(HttpStatus.CREATED)
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
+  @UseGuards(SignInGiverGuard)
   async createStaffAccount(
     @Param('staffId') staffId: string,
     @Body() dto: CreateStaffAccountDtoZ,
