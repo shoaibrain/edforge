@@ -233,6 +233,7 @@ export class BellScheduleService {
       if (takesDefault) {
         await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
         entity.isDefault = true;
+        entity.version = (entity.version ?? 0) + 1;
       }
     } else if (marker) {
       await this.dynamoDBClient.transactWrite(client, [
@@ -467,6 +468,8 @@ export class BellScheduleService {
 
     if (updateDto.isDefault === true && !entity.isDefault) {
       await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
+      // The claim is itself a write, so the guard below expects the version it left.
+      entity.version = (entity.version ?? 0) + 1;
     }
 
     const updates: string[] = [];
@@ -717,7 +720,7 @@ export class BellScheduleService {
     if (entity.gradeLevels?.length) throw gradedDefault();
 
     await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
-    const updated = { ...entity, isDefault: true, updatedBy: context.userId };
+    const updated = { ...entity, isDefault: true, updatedBy: context.userId, version: (entity.version ?? 0) + 1 };
 
     this.logger.log(`BellSchedule set as default: ${bellScheduleId} for school ${schoolId}`);
     await this.auditedWrite.emit(context, {
@@ -1105,8 +1108,8 @@ export class BellScheduleService {
       ),
       holds: (row) => row.entityType === 'BELLSCHEDULE' && row.isDefault === true,
       clear: {
-        UpdateExpression: 'SET isDefault = :false, updatedAt = :now',
-        ExpressionAttributeValues: { ':false': false, ':now': new Date().toISOString() },
+        UpdateExpression: 'SET isDefault = :false, updatedAt = :now, version = if_not_exists(version, :v0) + :v1',
+        ExpressionAttributeValues: { ':false': false, ':now': new Date().toISOString(), ':v0': 0, ':v1': 1 },
       },
     });
   }
@@ -1116,8 +1119,8 @@ export class BellScheduleService {
       Update: {
         TableName: this.dynamoDBClient.getTableName(),
         Key: { tenantId: context.tenantId, entityKey },
-        UpdateExpression: 'SET isDefault = :true, updatedAt = :now, updatedBy = :by',
-        ExpressionAttributeValues: { ':true': true, ':now': new Date().toISOString(), ':by': context.userId },
+        UpdateExpression: 'SET isDefault = :true, updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :v0) + :v1',
+        ExpressionAttributeValues: { ':true': true, ':now': new Date().toISOString(), ':by': context.userId, ':v0': 0, ':v1': 1 },
         ConditionExpression: 'attribute_exists(entityKey)',
       },
     };

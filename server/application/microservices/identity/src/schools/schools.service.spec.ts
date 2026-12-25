@@ -763,6 +763,16 @@ describe('SchoolsService', () => {
       expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     });
 
+    it('writes on the version read, conditioned on it', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...withGrades(['PG']), version: 4 });
+      mockDynamoDBClient.updateItem.mockClear();
+      await service.updateGradeLevels('school-123', { enabledGradeLevels: ['PG', '1'], expectedVersion: 4 } as any, mockContext);
+      const [, , , , values, condition] = mockDynamoDBClient.updateItem.mock.calls[0];
+      expect(condition).toBe('#version = :expectedVersion');
+      expect(values).toMatchObject({ ':expectedVersion': 4 });
+    });
+
     it('off: saves without judging', async () => {
       setMode();
       mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG']));

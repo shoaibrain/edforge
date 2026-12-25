@@ -707,7 +707,8 @@ export class FeeStructuresService {
       throw new NotFoundException(`Fee structure ${feeStructureId} has been deleted`);
     }
     // A page that says which version it read never writes over a later one.
-    if (dto.expectedVersion !== undefined && dto.expectedVersion !== existing.version) {
+    const replaced = !existing.isActive && !!existing.replacedByFeeStructureId;
+    if (dto.expectedVersion !== undefined && (dto.expectedVersion !== existing.version || replaced)) {
       throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
 
@@ -793,7 +794,7 @@ export class FeeStructuresService {
             Update: {
               TableName: this.dynamoDBClient.getTableName(),
               Key: { tenantId: context.tenantId, entityKey: existing.entityKey },
-              UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId',
+              UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId, replacedByFeeStructureId = :newId',
               ConditionExpression: '#v = :currentVersion AND isActive = :true',
               ExpressionAttributeNames: { '#v': 'version' },
               ExpressionAttributeValues: {
@@ -802,6 +803,7 @@ export class FeeStructuresService {
                 ':now': now,
                 ':userId': context.userId,
                 ':currentVersion': existing.version,
+                ':newId': newId,
               },
             },
           },
@@ -881,7 +883,7 @@ export class FeeStructuresService {
       entityKey,
       `SET ${setParts.join(', ')}`,
       exprValues,
-      '#v = :currentVersion',
+      dto.expectedVersion === undefined ? '#v = :currentVersion' : '#v = :currentVersion AND attribute_not_exists(replacedByFeeStructureId)',
       exprNames,
       buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
         action: 'fee_structure.updated',

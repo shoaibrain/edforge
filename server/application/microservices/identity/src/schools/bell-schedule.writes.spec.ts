@@ -824,3 +824,26 @@ describe('a bell update that names the version the page read', () => {
     expect(values).toMatchObject({ ':expectedVersion': 4 });
   });
 });
+
+describe('moving the default bell raises the version of both rows', () => {
+  it('on the cleared row and the new one, so a page read before cannot take the default back', async () => {
+    const { svc, ddb } = build({ row: stored('b', { version: 4 }) });
+    ddb.query.mockResolvedValue({ items: [stored('a', { isDefault: true, version: 2 })] } as never);
+    const out = await svc.setDefaultSchedule(SCHOOL, 'b', ctx);
+    const writes = JSON.stringify([ddb.transactWrite.mock.calls, ddb.updateItem.mock.calls]);
+    expect(writes).toContain('SET isDefault = :true, updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :v0) + :v1');
+    expect(out.version).toBe(5);
+  });
+
+  it('a save that also makes it the default is conditioned on the version the claim left', async () => {
+    const { svc, ddb } = build({ row: stored('a', { version: 4 }) });
+    await svc.updateBellSchedule(SCHOOL, 'a', { isDefault: true, alternateDayName: 'B day', expectedVersion: 4 } as never, ctx);
+    expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':expectedVersion': 5 });
+  });
+
+  it('a save of the default flag alone answers with the version the claim left', async () => {
+    const { svc } = build({ row: stored('a', { version: 4 }) });
+    const out = await svc.updateBellSchedule(SCHOOL, 'a', { isDefault: true, expectedVersion: 4 } as never, ctx);
+    expect(out.version).toBe(5);
+  });
+});
