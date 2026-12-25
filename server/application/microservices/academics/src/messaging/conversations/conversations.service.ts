@@ -1186,7 +1186,7 @@ export class ConversationsService {
       if (recipients.length === 0) return;
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId, source: 'messages.new', dedupeKey: `${conversationId}:${seq}`, category: 'general', recipients,
-        title: senderLabel.slice(0, 120), body: 'New message', link: `/messages/${conversationId}`, channels: ['push'], ...(studentId ? { studentId } : {}),
+        title: senderLabel.slice(0, 120), pushTitle: 'New message', body: 'New message', link: `/messages/${conversationId}`, channels: ['push'], ...(studentId ? { studentId } : {}),
       });
     } catch (err) {
       this.logger.warn({ action: 'conversations.notify_failed', conversationId, seq, error: err instanceof Error ? err.message : 'unknown' });

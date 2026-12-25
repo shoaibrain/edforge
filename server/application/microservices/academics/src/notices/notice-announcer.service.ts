@@ -57,6 +57,7 @@ export class NoticeAnnouncerService {
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId: notice.schoolId, source: 'notices.published', dedupeKey: `${notice.noticeId}:${i}`, category: 'notice',
         recipients: recipients.slice(i * SEND_CAP, (i + 1) * SEND_CAP),
+        pushTitle: 'New notice from school',
         title: notice.title.slice(0, 120), body: notice.body.slice(0, 1000), link: `/notices/${notice.noticeId}`,
         channels: ['in_app', 'push'],
       });

@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, newOutboxItem, type OutboxItem } from '@app/common-utils';
+import { newOutboxItem, type OutboxItem } from '@app/common-utils';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery/message-delivery';
@@ -9,7 +9,7 @@ import { endpointHash, isPushEndpoint, type MessagePrefsEntity, type PushSubscri
 import { inQuietHours, quietHoursEnd } from '../prefs/quiet-hours';
 import { isRestrictedGuardian } from '../family-recipients';
 import type { Student } from '../../common/entities/student.entity';
-import { TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
+import { PUSH_TITLES, TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
 import { VAPID_SUBJECT, type VapidKeyStore } from './vapid-keys';
 import { encryptPushPayload, vapidAuthorization } from './web-push';
 import { testSinkActive, testSinkRow } from '@app/common-utils';
@@ -20,7 +20,6 @@ type Fetch = (url: string, init: { method: 'POST'; headers: Record<string, strin
 const SEND_TIMEOUT_MS = 5000;
 /** A push the device was off for is dropped after this long: a stale "bus is late" does harm. */
 const PUSH_TTL_SECONDS = 6 * 3600;
-const BODY_MAX = 500;
 /** A held push is held again at most this often (the person moved their window meanwhile), then dropped. */
 const MAX_HOLDS = 2;
 
@@ -103,6 +102,7 @@ export class PushAdapter implements ChannelAdapter {
     }
 
     const subs = await this.ddb.query<PushSubscriptionEntity>(client, target.tenantId, EntityKeyBuilder.pushSubscriptionPrefix(target.party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 5);
+    const lockTitle = item.pushTitle && PUSH_TITLES.includes(item.pushTitle) ? item.pushTitle : PUSH_TITLES[0];
     if (await testSinkActive('acadTestSinkPush', target.tenantId, () => this.tenantTag(target.tenantId))) {
       await this.ddb.putItem(client, testSinkRow(target.tenantId, {
         channel: 'push', to: target.party, template: item.category, ref: item.sendId, subject: item.title, devices: subs.items.length,
@@ -114,18 +114,8 @@ export class PushAdapter implements ChannelAdapter {
     const keys = await this.keys.get();
     if (!keys) return { status: 'skipped', reason: 'push_not_configured' };
 
-    // A lock screen is public: with acadPushTitleOnly the push carries the title, the link and the collapse tag, never the body.
-    const payload = Buffer.from(JSON.stringify(
-      (await academicFlagOn('acadPushTitleOnly', item.tenantId))
-        ? { title: item.title, ...(item.link ? { link: item.link } : {}), tag: item.sendId }
-        : {
-            title: item.title,
-            body: item.body.length > BODY_MAX ? `${item.body.slice(0, BODY_MAX - 1)}…` : item.body,
-            ...(item.link ? { link: item.link } : {}),
-            category: item.category,
-            tag: item.sendId,
-          },
-    ));
+    // A lock screen is public: the push carries fixed words, the link and the collapse tag. The message's own title and body stay behind sign-in.
+    const payload = Buffer.from(JSON.stringify({ title: lockTitle, ...(item.link ? { link: item.link } : {}), tag: item.sendId }));
 
     let sent = 0;
     let lastFailure = 'push_failed';

@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import type { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type BaseEntity } from '../../common/entities/base.entity';
-import type { SystemMessageCategory, SystemMessageChannel, SystemMessagesService } from './system-messages.service';
+import type { SystemMessageCategory, PushTitle, SystemMessageChannel, SystemMessagesService } from './system-messages.service';
 
 export interface RemindedPartyEntity extends BaseEntity {
   entityType: 'REMINDED_PARTY';
@@ -26,6 +26,7 @@ export interface RecentReminderInput {
   source: string;
   category: SystemMessageCategory;
   title: string;
+  pushTitle: PushTitle;
   body: string;
   link: string;
   /** Each group goes on its own channels (families in-app and push, staff in-app only). */
@@ -74,7 +75,7 @@ export async function remindNotRecently(
       const r = await systemMessages.send({ tenantId: input.tenantId }, {
         schoolId: input.schoolId, source: input.source, category: input.category,
         dedupeKey: `${input.refId}:${input.date}:${group.tag}:${digest}`,
-        recipients: chunk, title: input.title.slice(0, 120), body: input.body, link: input.link, channels: group.channels,
+        recipients: chunk, title: input.title.slice(0, 120), pushTitle: input.pushTitle, body: input.body, link: input.link, channels: group.channels,
       }, now);
       if (r.status === 'disabled') return { status: 'disabled', sent: 0, skipped: 0 };
       if (r.status === 'duplicate') skipped += chunk.length;

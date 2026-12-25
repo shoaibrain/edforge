@@ -89,6 +89,7 @@ export class BusAlertsService {
           dedupeKey: `${trip.tripId}:${stop.stopId}:near`,
           recipients,
           title: 'Bus near your stop',
+          pushTitle: 'Bus near your stop',
           body: `${route.name} is close to ${stop.name}.`,
           retentionDays: RIDE_RETENTION_DAYS,
         });
@@ -106,7 +107,7 @@ export class BusAlertsService {
     await this.systemMessages.send(context, { ...alert, channels: ['in_app'] });
     if (!(await academicFlagOn('acadTransportPush', context.tenantId))) return;
     await this.systemMessages.send(context, {
-      ...alert, dedupeKey: `${alert.dedupeKey}:push`, title: 'School bus', body: 'There is an update about the school bus.', channels: ['push'],
+      ...alert, dedupeKey: `${alert.dedupeKey}:push`, title: 'School bus', pushTitle: 'School bus', body: 'There is an update about the school bus.', channels: ['push'],
     });
   }
 
