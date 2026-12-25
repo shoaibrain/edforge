@@ -62,7 +62,7 @@ function build(rows: Record<string, any>, opts: { scope?: any; history?: TripSto
   };
   const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
   const updates = () => send.mock.calls.map((c: any[]) => c[0]).filter((c: any) => c.type === 'UpdateCommand').map((c: any) => c.params);
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any), ddb, audit, send, updates, identity };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any, {} as any), ddb, audit, send, updates, identity };
 }
 
 describe('stop time rules', () => {

@@ -58,7 +58,7 @@ function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string,
   };
   const calendar: any = { range: jest.fn(async (_school: string, query: { from: string; to: string }) => (opts.calendar ? opts.calendar(query) : Promise.reject(new Error('no calendar')))) };
   const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, calendar), ddb, audit, send, identity, scope, alerts };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, calendar, {} as any), ddb, audit, send, identity, scope, alerts };
 }
 
 describe('rules and bodies', () => {

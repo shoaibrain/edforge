@@ -30,7 +30,7 @@ describe('AbsenceWhatsappHandler', () => {
     expect(item().kind).toBe(ABSENCE_WHATSAPP_QUEUE);
     expect(await new AbsenceWhatsappHandler(ddb() as never, { send } as never).handle(item())).toBe(2);
     expect(send.mock.calls[0][0]).toEqual({ tenantId: 'tenant-a' });
-    expect(send.mock.calls[1][1]).toMatchObject({ source: 'attendance.absence_text', dedupeKey: `abc:${S2}`, recipients: [`family:${S2}`], channels: ['whatsapp'], body: 'Hi Bina 2026-12-18', category: 'attendance' });
+    expect(send.mock.calls[1][1]).toMatchObject({ source: 'attendance.absence_text', dedupeKey: `abc:${S2}`, recipients: [`family:${S2}`], channels: ['whatsapp'], body: 'Hi Bina 2026-12-18', category: 'attendance', studentId: S2 });
 
     const bsSend = jest.fn().mockResolvedValue({ status: 'queued' });
     const bsItem = absenceWhatsappItem('tenant-a', { schoolId: SCHOOL, sendId: 'abc', date: '2026-12-18', displayDate: '2083-09-03', body: 'Hi {studentFirstName} {date}', studentIds: [S2] });
