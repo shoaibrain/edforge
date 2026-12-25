@@ -17,6 +17,7 @@ const YEARS: Record<string, any[]> = {
   [A]: [
     { yearId: 'a-2025', status: 'completed', startDate: '2025-04-14', endDate: '2026-04-13' },
     { yearId: 'a-2026', status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' },
+    { yearId: 'a-2027', status: 'planning', startDate: '2027-04-14', endDate: '2028-04-12' },
   ],
   [B]: [{ yearId: 'b-2026', status: 'active', startDate: '2026-04-01', endDate: '2027-03-31' }],
 };
@@ -84,6 +85,10 @@ describe('one main school at a time', () => {
 
   it('allows it when the other school year ended before the start date, though never closed', async () => {
     await harness([at(A, 'a-2025')]).enroll();
+  });
+
+  it('allows it when the other school place starts after this year ends', async () => {
+    await harness([at(A, 'a-2027')]).enroll();
   });
 
   it('allows the next year at the same school', async () => {
