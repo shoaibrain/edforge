@@ -149,3 +149,50 @@ describe('listAttendance by saved group (#1948)', () => {
     await expect(listAttendance(bare, { schoolId: 's', date: DATE, groupId: U(50) }, ctx)).rejects.toBeInstanceOf(BadRequestException);
   });
 });
+
+describe('listAttendance by studentId', () => {
+  /** A date partition that honours the sort-key condition and the value filters the list sends. */
+  function table(scope?: any) {
+    const rows = [
+      ...[1, 2].map((n) => ({ ...schoolRow(n, 'absent'), gsi3sk: `SCH_ATTEND#${U(n)}` })),
+      ...['sec-1', 'sec-2'].flatMap((sec) => [1, 2].map((n) => ({ ...sectionRow(n, sec, 'absent'), gsi3sk: `SEC_ATTEND#${sec}#${U(n)}` }))),
+    ];
+    const sections = ['sec-1', 'sec-2'].map((sectionId) => ({ entityType: 'SECTION', sectionId, staff: [{ staffId: 'me', classroomPosition: 'TeacherOfRecord' }] }));
+    const made = make({ scope, staffId: 'me' });
+    const read = (sk: string, op: string, filter?: string, values: Record<string, unknown> = {}) => ({
+      items: rows.filter((r) =>
+        (op === 'eq' ? r.gsi3sk === sk : r.gsi3sk.startsWith(sk))
+        && (!filter?.includes('studentId = :studentId') || r.studentId === values[':studentId'])),
+      hasMore: false,
+    });
+    made.ddb.queryGSI.mockImplementation((async (_c: unknown, index: string, _pk: string, sk: string, op: string, filter?: string, values?: Record<string, unknown>) =>
+      index === 'GSI1' ? { items: sections, hasMore: false } : read(sk, op, filter, values)) as any);
+    made.ddb.queryGSIFilled.mockImplementation((async (_c: unknown, _i: string, _pk: string, sk: string, op: string, filter?: string, values?: Record<string, unknown>) =>
+      read(sk, op, filter, values)) as any);
+    return made;
+  }
+  const marks = (out: { items: Array<{ studentId: string; sectionId?: string }> }) => out.items.map((i) => [i.studentId, i.sectionId]);
+
+  it.each([
+    ['the school day', {}, [[U(2), undefined]]],
+    ['the school day with a status', { status: 'absent' }, [[U(2), undefined]]],
+    ['one classroom', { sectionId: 'sec-1' }, [[U(2), 'sec-1']]],
+    ['several classrooms', { teacher: 'me' as const }, [[U(2), 'sec-1'], [U(2), 'sec-2']]],
+  ])('returns only that student\'s marks: %s', async (_name, extra, expected) => {
+    const { deps } = table();
+    const out = await listAttendance(deps, { schoolId: 's', date: DATE, studentId: U(2), ...extra }, ctx);
+    expect(marks(out)).toEqual(expected);
+    expect(out.hasMore).toBe(false);
+  });
+
+  it('reads the school day of one student by its whole key, so another id that starts the same cannot match', async () => {
+    const { deps } = table();
+    const out = await listAttendance(deps, { schoolId: 's', date: DATE, studentId: U(2).slice(0, -1) }, ctx);
+    expect(out.items).toEqual([]);
+  });
+
+  it('never widens what the caller may read', async () => {
+    const { deps } = table({ type: 'section', sectionIds: ['sec-1'], studentIds: [U(1)] });
+    expect((await listAttendance(deps, { schoolId: 's', date: DATE, studentId: U(2) }, ctx)).items).toEqual([]);
+  });
+});
