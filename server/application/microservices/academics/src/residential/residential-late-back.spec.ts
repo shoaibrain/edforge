@@ -1,4 +1,4 @@
-import { ResidentialLateBackHandler, lateBackItem } from './residential-late-back';
+import { ResidentialLateBackHandler, lateBackItems } from './residential-late-back';
 import { SCHOOL, S1, ROOM_A, build, code, ctx, flags, setUp } from './residential.test-kit';
 
 const COLLECTOR = 'dddddddd-0000-4000-8000-000000000001';
@@ -48,34 +48,56 @@ describe('not back from a pass', () => {
     const made = await t.pass();
     await t.leaves.decide(SCHOOL, made.leaveId, { decision: 'approve' }, ctx);
     await t.leaves.markOut(SCHOOL, made.leaveId, {}, ctx);
-    const item = [...t.ddb.rows.values()].find((r) => r.kind === 'RESIDENTIAL_LATE_BACK');
+    const items = () => [...t.ddb.rows.values()].filter((r) => r.kind === 'RESIDENTIAL_LATE_BACK');
+    const residenceKey = [...t.ddb.rows.keys()].find((k) => k.startsWith(`RESIDENCE#${SCHOOL}#`))!;
+    t.ddb.rows.set(residenceKey, { ...t.ddb.rows.get(residenceKey), wardenStaffIds: ['w1'] });
     const student = t.ddb.rows.get(`STUDENT#${S1}`);
     t.ddb.rows.set(`STUDENT#${S1}`, { ...student, guardians: [{ userId: 'g1' }, { userId: 'g2', contactRestricted: true }] });
     const messages = { send: jest.fn().mockResolvedValue({ status: 'sent' }) };
-    const run = (at: string) => new ResidentialLateBackHandler(
+    const handler = (at: string) => new ResidentialLateBackHandler(
       { getSystemClient: () => ({}) as never, getItem: t.ddb.getItem, updateItem: t.ddb.updateItem } as never, messages, () => new Date(at),
-    ).handle(item);
-    return { ...t, made, item, messages, run };
+    );
+    const run = (stage: string, at: string) => handler(at).handle(items().find((r) => r.payload.stage === stage));
+    const safe = () => handler(soon(4)).backSafe([...t.ddb.rows.values()].find((r) => r.kind === 'RESIDENTIAL_BACK_SAFE'));
+    const told = () => messages.send.mock.calls.map((c) => c[1]);
+    return { ...t, made, items, run, safe, told };
   }
 
-  it('is watched from the exit and tells the unrestricted guardians once', async () => {
+  it('tells the warden at the due time and the unrestricted guardian an hour later, through quiet hours', async () => {
     const t = await out();
-    expect(t.item.nextAttemptAt).toBe(t.made.expectedReturn);
-    await expect(t.run(soon(0))).rejects.toThrow('not yet');
-    expect(await t.run(soon(3))).toBe('told');
-    expect(t.messages.send.mock.calls[0][1]).toMatchObject({ recipients: ['guardian:g1'], dedupeKey: t.made.leaveId, category: 'reminder' });
-    expect(await t.run(soon(3))).toBe('skipped');
-    expect(t.messages.send).toHaveBeenCalledTimes(1);
+    expect(t.items().map((r) => Date.parse(r.nextAttemptAt) - Date.parse(t.made.expectedReturn))).toEqual([0, 3_600_000]);
+    await expect(t.run('family', soon(2.5))).rejects.toThrow('not yet');
+    expect(await t.run('warden', soon(2.1))).toBe('told');
+    expect(await t.run('family', soon(3.5))).toBe('told');
+    expect(t.told().map((m) => m.recipients)).toEqual([['staff:w1'], ['guardian:g1']]);
+    expect(t.told().every((m) => m.timeCritical === true)).toBe(true);
   });
 
-  it('says nothing once the student is back', async () => {
+  it('sends back safely to those alerted and no others', async () => {
+    const t = await out();
+    await t.run('warden', soon(2.1));
+    await t.leaves.markReturned(SCHOOL, t.made.leaveId, {}, ctx);
+    expect(await t.run('family', soon(3.5))).toBe('skipped');
+    expect(await t.safe()).toBe('told');
+    expect(t.told()[1]).toMatchObject({ recipients: ['staff:w1'], source: 'residential.back_safe' });
+  });
+
+  it('says nothing when the student is back in time', async () => {
     const t = await out();
     await t.leaves.markReturned(SCHOOL, t.made.leaveId, {}, ctx);
-    expect(await t.run(soon(3))).toBe('skipped');
-    expect(t.messages.send).not.toHaveBeenCalled();
+    expect(await t.run('warden', soon(2.1))).toBe('skipped');
+    expect([...t.ddb.rows.values()].some((r) => r.kind === 'RESIDENTIAL_BACK_SAFE')).toBe(false);
   });
 
-  it('keys one item to the pass', () => {
-    expect(lateBackItem('t', { schoolId: SCHOOL, leaveId: 'l1', dueAt: soon(1) }).entityKey).toContain('late-back:l1');
+  it('moves the checks with an extended pass', async () => {
+    const t = await out();
+    expect(await code(t.leaves.extend(SCHOOL, t.made.leaveId, { expectedReturn: soon(1) }, ctx))).toBe('RETURN_NOT_LATER');
+    await t.leaves.extend(SCHOOL, t.made.leaveId, { expectedReturn: soon(8) }, ctx);
+    expect(await t.run('warden', soon(2.1))).toBe('skipped');
+    expect(t.items()).toHaveLength(4);
+  });
+
+  it('keys each check to its pass, stage and return', () => {
+    expect(lateBackItems('t', { schoolId: SCHOOL, leaveId: 'l1', expectedReturn: soon(1) }).map((i) => i.entityKey.includes('late-back:l1:'))).toEqual([true, true]);
   });
 });

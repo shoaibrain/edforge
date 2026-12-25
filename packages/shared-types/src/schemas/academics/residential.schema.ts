@@ -317,6 +317,9 @@ export const residentialLeaveMovementSchema = z.object({
 });
 export type ResidentialLeaveMovementDto = z.infer<typeof residentialLeaveMovementSchema>;
 
+export const extendResidentialLeaveSchema = z.object({ expectedReturn: instant, note: note.optional() }).strict();
+export type ExtendResidentialLeaveDto = z.infer<typeof extendResidentialLeaveSchema>;
+
 export const cancelResidentialLeaveSchema = z.object({ note: note.optional() });
 export type CancelResidentialLeaveDto = z.infer<typeof cancelResidentialLeaveSchema>;
 
@@ -340,8 +343,9 @@ export const residentialLeaveResponseSchema = z.object({
   destination: z.string().optional(),
   collectedBy: z.string().optional(),
   collectorId: z.string().optional(),
-  /** When the wardens and guardians were told the student was not back. */
+  /** When the wardens, then the guardians, were told the student was not back. */
   lateNoticeAt: z.string().optional(),
+  familyLateNoticeAt: z.string().optional(),
   expectedOut: z.string(),
   expectedReturn: z.string(),
   actualOut: z.string().optional(),

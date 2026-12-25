@@ -14,6 +14,7 @@ import type {
   CancelResidentialLeaveDto,
   CreateResidentialLeaveDto,
   DecideResidentialLeaveDto,
+  ExtendResidentialLeaveDto,
   ListResidentialLeavesQueryDto,
   ResidentialLeaveMovementDto,
   ResidentialLeaveResponseDto,
@@ -26,7 +27,7 @@ import type { Student } from '../common/entities/student.entity';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { CollectorsService } from '../collectors/collectors.service';
-import { lateBackItem } from './residential-late-back';
+import { backSafeItem, lateBackItems } from './residential-late-back';
 import { ResidentialKeys, ResidentialService, failedAt, type Client, type ResidencyRow } from './residential.service';
 
 type LeaveStatus = ResidentialLeaveResponseDto['status'];
@@ -46,6 +47,7 @@ export interface ResidentialLeaveRow {
   collectedBy?: string;
   collectorId?: string;
   lateNoticeAt?: string;
+  familyLateNoticeAt?: string;
   expectedOut: string;
   expectedReturn: string;
   actualOut?: string;
@@ -203,7 +205,7 @@ export class ResidentialLeaveService {
     const next: ResidentialLeaveRow = { ...leave, status: 'returned', actualReturn: at, updatedAt: now, updatedBy: context.userId, ...(dto.note && { returnNote: dto.note }) };
     await this.transition(client, leave, next, true, context, {
       action: 'RESIDENTIAL_LEAVE_RETURNED', after: { leaveId, actualReturn: at, late: Date.parse(at) > Date.parse(leave.expectedReturn) },
-    });
+    }, this.backSafe(leave, context));
     return toLeave(next, Date.now());
   }
 
@@ -264,7 +266,34 @@ export class ResidentialLeaveService {
   /** The check that runs at the expected return, written with the exit itself. */
   private async lateWatch(leave: ResidentialLeaveRow, context: RequestContext): Promise<Parameters<AcademicAuditService['commit']>[2]> {
     if (!(await this.lateBackOn(context))) return [];
-    return [new AcademicsOutbox(this.dynamoDb).transactPut(lateBackItem(context.tenantId, { schoolId: leave.schoolId, leaveId: leave.leaveId, dueAt: leave.expectedReturn }))];
+    const outbox = new AcademicsOutbox(this.dynamoDb);
+    return lateBackItems(context.tenantId, leave).map((item) => outbox.transactPut(item));
+  }
+
+  /** Written with the return, for whoever was told the student was late. */
+  private backSafe(leave: ResidentialLeaveRow, context: RequestContext): Parameters<AcademicAuditService['commit']>[2] {
+    if (!leave.lateNoticeAt && !leave.familyLateNoticeAt) return [];
+    return [new AcademicsOutbox(this.dynamoDb).transactPut(backSafeItem(context.tenantId, { schoolId: leave.schoolId, leaveId: leave.leaveId }))];
+  }
+
+  /** A later return for a student already out; the late checks move with it. Before the exit, the pass is the school's decision. */
+  async extend(schoolId: string, leaveId: string, dto: ExtendResidentialLeaveDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+    const access = await this.residential.access(schoolId, context);
+    const leave = await this.leave(access.client, schoolId, leaveId, context);
+    const client = this.residential.keeps(access, leave.residenceId);
+    if (!(await this.lateBackOn(context))) {
+      throw new ConflictException({ code: 'RESIDENTIAL_LATE_BACK_DISABLED', message: 'Late-back checks are not turned on for this tenant', meta: { flag: 'acadResidentialLateBack' } });
+    }
+    this.expect(leave, ['out']);
+    const expectedReturn = iso(dto.expectedReturn);
+    if (Date.parse(expectedReturn) <= Math.max(Date.now(), Date.parse(leave.expectedReturn))) {
+      throw new BadRequestException({ code: 'RETURN_NOT_LATER', message: 'The new return must be later than the old one and still ahead', meta: { expectedReturn: leave.expectedReturn } });
+    }
+    const next: ResidentialLeaveRow = { ...leave, expectedReturn, updatedAt: new Date().toISOString(), updatedBy: context.userId };
+    await this.transition(client, leave, next, false, context, {
+      action: 'RESIDENTIAL_LEAVE_EXTENDED', after: { leaveId, expectedReturn }, ...(dto.note && { reason: dto.note }),
+    }, await this.lateWatch(next, context));
+    return toLeave(next, Date.now());
   }
 
   /**
@@ -303,7 +332,7 @@ export class ResidentialLeaveService {
         {
           Put: {
             TableName: this.table, Item: next,
-            ConditionExpression: '#s = :was', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':was': leave.status },
+            ConditionExpression: '#s = :was AND updatedAt = :read', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':was': leave.status, ':read': leave.updatedAt },
           },
         },
         ...(closes ? [{
@@ -379,6 +408,7 @@ function toLeave(r: ResidentialLeaveRow, now: number, studentName?: string): Res
     ...(r.collectedBy && { collectedBy: r.collectedBy }),
     ...(r.collectorId && { collectorId: r.collectorId }),
     ...(r.lateNoticeAt && { lateNoticeAt: r.lateNoticeAt }),
+    ...(r.familyLateNoticeAt && { familyLateNoticeAt: r.familyLateNoticeAt }),
     ...(r.actualOut && { actualOut: r.actualOut }),
     ...(r.actualReturn && { actualReturn: r.actualReturn }),
     ...(r.decidedBy && { decidedBy: r.decidedBy }),
