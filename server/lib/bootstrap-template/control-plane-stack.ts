@@ -8,6 +8,7 @@ import { ControlPlaneNag } from '../cdknag/control-plane-nag';
 import { addTemplateTag } from '../utilities/helper-functions';
 import { isProdAccount } from '../utilities/account-guards';
 import * as sbt from '@cdklabs/sbt-aws';
+import { configureOperatorPool, type OperatorMfaMode } from './operator-pool';
 import { StaticSiteDistro } from '../shared-infra/static-site-distro';
 import { EventDlqStack } from '../shared-infra/event-dlq-stack';
 import { TenantSeederLambda } from './tenant-seeder-lambda';
@@ -21,6 +22,7 @@ import { applyLogRetentionToFunctions } from '../utilities/log-retention';
 
 interface ControlPlaneStackProps extends cdk.StackProps {
   systemAdminEmail: string
+  operatorMfa: OperatorMfaMode
   accessLogsBucket: cdk.aws_s3.Bucket
   distro: StaticSiteDistro
   adminSiteUrl: string
@@ -76,6 +78,8 @@ export class ControlPlaneStack extends cdk.Stack {
       const systemAdminPoolCfn = cognitoAuth.userPool.node.defaultChild as cognito.CfnUserPool;
       systemAdminPoolCfn.deletionProtection = 'ACTIVE';
     }
+
+    configureOperatorPool(cognitoAuth, props.operatorMfa);
 
     const controlPlane = new sbt.ControlPlane(this, 'controlplane-sbt', {
       systemAdminEmail: props.systemAdminEmail,
