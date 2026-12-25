@@ -503,41 +503,44 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
           }
         />
 
-        {totalDue && totalDueLabels && (
-          <View style={styles.totalDueNoteBlock} wrap={false}>
-            {totalDueLabels.note.map((line) => (
+        {/* Kept together, so the signature never lands on a page by itself. */}
+        <View wrap={false}>
+          {totalDue && totalDueLabels && (
+            <View style={styles.totalDueNoteBlock} wrap={false}>
+              {totalDueLabels.note.map((line) => (
+                <Text
+                  key={line}
+                  hyphenationCallback={keepWordsWhole}
+                  style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}
+                >
+                  {line}
+                </Text>
+              ))}
+            </View>
+          )}
+
+          {data.notes && (
+            <View style={styles.notesBlock} wrap={false}>
+              <DualLabel
+                primary={buildPrimary('notes', langs)}
+                secondary={buildSecondary('notes', langs)}
+              />
               <Text
-                key={line}
-                hyphenationCallback={keepWordsWhole}
-                style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}
+                style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}
               >
-                {line}
+                {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
               </Text>
-            ))}
-          </View>
-        )}
+            </View>
+          )}
 
-        {data.notes && (
-          <View style={styles.notesBlock} wrap={false}>
-            <DualLabel
-              primary={buildPrimary('notes', langs)}
-              secondary={buildSecondary('notes', langs)}
+          {template.footer.showSignatureLine && (
+            <SignatureLine
+              caption={schoolNameIn(branding, langs[0])}
+              signatureSrc={principalSignatureOf(branding)}
+              align="right"
             />
-            <Text
-              style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}
-            >
-              {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
-            </Text>
-          </View>
-        )}
-
-        {template.footer.showSignatureLine && (
-          <SignatureLine
-            caption={schoolNameIn(branding, langs[0])}
-            signatureSrc={principalSignatureOf(branding)}
-            align="right"
-          />
-        )}
+          )}
+        </View>
 
         {!hasLetterhead && (
           <BrandedFooter
