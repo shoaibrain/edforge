@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { decodeKey } from '@app/common-utils';
+import { academicFlagOn, decodeKey } from '@app/common-utils';
 import type {
   MessageChannel,
   MessageInboxDto,
@@ -55,6 +55,8 @@ export interface MessagingSettingsEntity extends BaseEntity {
   entityType: 'MESSAGING_SETTINGS';
   schoolId: string;
   staffEmailEnabled: boolean;
+  /** Unset: the school has not chosen, which allows it. */
+  studentOfficeMessagesEnabled?: boolean;
 }
 
 const INBOX_PAGE = 50;
@@ -256,14 +258,22 @@ export class StaffMessagesService {
   async settings(schoolId: string, context: RequestContext): Promise<MessagingSettingsDto> {
     await this.dataScope.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
-    return settingsDto(schoolId, await this.settingsRow(client, schoolId, context));
+    return settingsDto(schoolId, await this.settingsRow(client, schoolId, context), await academicFlagOn('acadStudentOfficeMessages', context.tenantId));
   }
 
   async updateSettings(schoolId: string, dto: UpdateMessagingSettingsDto, context: RequestContext): Promise<MessagingSettingsDto> {
-    await requireMessaging('acadStaffMessages', context.tenantId, 'STAFF_MESSAGES_DISABLED', 'Messaging classroom staff');
+    const studentOfficeOn = await academicFlagOn('acadStudentOfficeMessages', context.tenantId);
+    const studentChoice = dto.studentOfficeMessagesEnabled;
+    if (studentChoice !== undefined && !studentOfficeOn) {
+      throw new ConflictException({ code: 'STUDENT_OFFICE_MESSAGES_DISABLED', message: 'Students writing to the office is not turned on for this tenant', meta: { flag: 'acadStudentOfficeMessages' } });
+    }
     await this.dataScope.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const existing = await this.settingsRow(client, schoolId, context);
+    // The student choice alone does not need staff messaging; touching the staff email choice does.
+    if (studentChoice === undefined || dto.staffEmailEnabled !== (existing?.staffEmailEnabled === true)) {
+      await requireMessaging('acadStaffMessages', context.tenantId, 'STAFF_MESSAGES_DISABLED', 'Messaging classroom staff');
+    }
     const now = new Date().toISOString();
     const row: MessagingSettingsEntity = {
       tenantId: context.tenantId,
@@ -271,6 +281,7 @@ export class StaffMessagesService {
       entityType: 'MESSAGING_SETTINGS',
       schoolId,
       staffEmailEnabled: dto.staffEmailEnabled,
+      ...((studentChoice ?? existing?.studentOfficeMessagesEnabled) !== undefined ? { studentOfficeMessagesEnabled: studentChoice ?? existing?.studentOfficeMessagesEnabled } : {}),
       createdAt: existing?.createdAt ?? now, createdBy: existing?.createdBy ?? context.userId,
       updatedAt: now, updatedBy: context.userId, version: (existing?.version ?? 0) + 1,
     };
@@ -283,8 +294,8 @@ export class StaffMessagesService {
         schoolId,
         action: 'MESSAGING_SETTINGS_UPDATED',
         target: { type: 'MessagingSettings', id: schoolId },
-        before: { staffEmailEnabled: existing?.staffEmailEnabled ?? false },
-        after: { staffEmailEnabled: dto.staffEmailEnabled },
+        before: { staffEmailEnabled: existing?.staffEmailEnabled ?? false, ...(studentChoice !== undefined ? { studentOfficeMessagesEnabled: existing?.studentOfficeMessagesEnabled !== false } : {}) },
+        after: { staffEmailEnabled: dto.staffEmailEnabled, ...(studentChoice !== undefined ? { studentOfficeMessagesEnabled: studentChoice } : {}) },
       }]);
     } catch (error) {
       if (conditionFailedAt(error, 0)) {
@@ -292,7 +303,7 @@ export class StaffMessagesService {
       }
       throw error;
     }
-    return settingsDto(schoolId, row);
+    return settingsDto(schoolId, row, studentOfficeOn);
   }
 
   private async load(client: DynamoDBDocumentClient, schoolId: string, sendId: string, context: RequestContext): Promise<StaffMessageSendEntity | null> {
@@ -305,10 +316,11 @@ export class StaffMessagesService {
   }
 }
 
-function settingsDto(schoolId: string, row: MessagingSettingsEntity | null): MessagingSettingsDto {
+function settingsDto(schoolId: string, row: MessagingSettingsEntity | null, studentOfficeOn: boolean): MessagingSettingsDto {
   return {
     schoolId,
     staffEmailEnabled: row?.staffEmailEnabled === true,
+    ...(studentOfficeOn ? { studentOfficeMessagesEnabled: row?.studentOfficeMessagesEnabled !== false } : {}),
     ...(row && { updatedAt: row.updatedAt, updatedBy: row.updatedBy }),
   };
 }

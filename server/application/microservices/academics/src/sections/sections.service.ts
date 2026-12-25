@@ -1077,7 +1077,7 @@ export class SectionsService {
 
 /** #1720 — the classroom changed since the editor read it. */
 /** Only a person still employed can be newly given a classroom; one already on it is left as the school set it. */
-function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
+export function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
   if (!ENDED_EMPLOYMENT.has(staff.employmentStatus)) return;
   throw new ConflictException({
     code: 'STAFF_EMPLOYMENT_ENDED',

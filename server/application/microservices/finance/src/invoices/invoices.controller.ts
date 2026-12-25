@@ -360,6 +360,10 @@ export class InvoicesController {
     // &gradeLevel=X previously leaked every grade-X invoice school-wide
     // to a parent who owned any one student).
     const scopedStudentId = studentId;
+    const labels = await this.invoicesService.yearLabels?.(schoolId, academicYear, context);
+    const year = { academicYear, ...(labels && { academicYearLabels: labels }) };
+    const named = async <P extends { items: Invoice[] }>(page: P): Promise<P> =>
+      ({ ...page, items: (await this.invoicesService.inCurrentYearNames?.(schoolId, page.items, context)) ?? page.items });
     const { invoiceNumber: numberPrefix, search: nameTerm } = listSearch(search, invoiceNumber);
     if (tenant.globalRole !== 'TenantAdmin') {
       const access = await this.identityClient.getFinanceAccess(schoolId, context);
@@ -373,11 +377,11 @@ export class InvoicesController {
       if (access === 'family') {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
-          return familyPage(await this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
-            status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
+          return familyPage(await named(await this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
+            status, ...year, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
             limit: limit ? parseInt(limit, 10) : 50,
             cursor,
-          }));
+          })));
         }
         const linked = await this.identityClient.getLinkedStudentIds(
           tenant.userId, schoolId, context,
@@ -389,11 +393,11 @@ export class InvoicesController {
           return { items: [], hasMore: false };
         }
         // Query per-student via GSI2 and merge results
-        return familyPage(await this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
-          status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
+        return familyPage(await named(await this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
+          status, ...year, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
           limit: limit ? parseInt(limit, 10) : 50,
           cursor,
-        }));
+        })));
       }
 
       if (scopedStudentId) {
@@ -409,11 +413,11 @@ export class InvoicesController {
       let ids = await this.groupStudentIds(schoolId, groupId, context);
       if (nameTerm && ids.length) ids = await this.invoicesService.studentsMatchingSearch(nameTerm, ids, context);
       if (ids.length === 0) return { items: [], hasMore: false };
-      return this.invoicesService.listForStudents(schoolId, ids, context, {
-        status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
+      return named(await this.invoicesService.listForStudents(schoolId, ids, context, {
+        status, ...year, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
-      });
+      }));
     }
 
     // Sprint B.1 — gradeLevel filter routes to the dedicated GSI14
@@ -425,19 +429,19 @@ export class InvoicesController {
     // A name search reads each matched student's own partition, where the
     // grade is a filter, so it does not route to GSI14.
     if (readsGradeIndex({ gradeLevel, studentId: scopedStudentId, search: nameTerm })) {
-      return this.invoicesService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
-        status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, ...dates,
+      return named(await this.invoicesService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
+        status, ...year, billingSource, agreementChainId, invoiceNumber: numberPrefix, ...dates,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
-      });
+      }));
     }
 
-    return this.invoicesService.list(schoolId, context, {
-      status, studentId: scopedStudentId, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
+    return named(await this.invoicesService.list(schoolId, context, {
+      status, studentId: scopedStudentId, ...year, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
       search: nameTerm, ...dates,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
-    });
+    }));
   }
 
   /** #1948 — a saved group's students today, read from academics under the caller. */
@@ -1002,7 +1006,8 @@ export class InvoicesController {
     @Req() req: Request,
   ): Promise<Invoice> {
     const context = buildRequestContext(tenant, req, schoolId);
-    const invoice = await this.invoicesService.get(schoolId, invoiceId, context);
+    const stored = await this.invoicesService.get(schoolId, invoiceId, context);
+    const invoice = (await this.invoicesService.inCurrentYearNames?.(schoolId, [stored], context))?.[0] ?? stored;
 
     // Entity-level ownership enforcement
     await this.identityClient.enforceStudentOwnership(invoice.studentId, schoolId, context);
