@@ -24,6 +24,7 @@ import { footerTextOf, letterheadOf } from '../core/school-paper';
 import { SignatureBlock } from '../components/SignatureBlock';
 import { VerifyQr } from '../components/VerifyQr';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
+import { closingFitsOnePage } from '../core/measure';
 import { signatoriesFor } from './CertificatePdf';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
 
@@ -201,6 +202,8 @@ function Paper({
   const statement = data.statement ?? (ne ? template.statementNe ?? template.statement : template.statement ?? template.statementNe) ?? label('statement', lang);
   const duplicate = data.duplicateNumber !== undefined ? label('duplicate', lang, { n: data.duplicateNumber }) : undefined;
 
+  const closingWords = [data.remarks ? `${label('remarks', lang)}: ${data.remarks}` : '', statement].filter(Boolean);
+
   return (
     <Document title={`${title} ${data.serialNumber}`} subject={title}>
       <Page size={template.pageSize} orientation={template.orientation} margins={template.margins} typeface={typeface}>
@@ -232,16 +235,18 @@ function Paper({
           ))}
         </View>
         {children}
-        <View wrap={false}>
+        <View wrap={!closingFitsOnePage(template, closingWords, DEFAULT_FONT_SIZE.sm, 1.4)}>
           {data.remarks && <Text style={[styles.statement, font(data.remarks)]}>{`${label('remarks', lang)}: ${toPrintable(data.remarks)}`}</Text>}
           <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
-          <SignatureBlock
-            signatories={signatoriesFor(branding, template, data.signatoryName)}
-            sealSrc={template.showSeal === false ? undefined : branding.sealSrc}
-            script={letterhead.config.script}
-            typeface={typeface}
-          />
-          {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+          <View wrap={false}>
+            <SignatureBlock
+              signatories={signatoriesFor(branding, template, data.signatoryName)}
+              sealSrc={template.showSeal === false ? undefined : branding.sealSrc}
+              script={letterhead.config.script}
+              typeface={typeface}
+            />
+            {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+          </View>
         </View>
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>

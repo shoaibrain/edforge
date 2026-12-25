@@ -25,6 +25,7 @@ import { SignatureBlock } from '../components/SignatureBlock';
 import { VerifyQr } from '../components/VerifyQr';
 import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
+import { closingFitsOnePage } from '../core/measure';
 import type { DocumentComponentProps, PdfBranding, PdfSignatory, PdfTemplateConfig } from '../descriptors/types';
 
 export type CertificateKind = 'transfer_certificate' | 'character_certificate' | 'bonafide_certificate';
@@ -162,11 +163,14 @@ export const CertificatePdf: React.FC<DocumentComponentProps<CertificateDocument
           ))}
         </View>
 
-        {/* Kept together, so the signatures and check code never leave the statement behind. */}
-        <View wrap={false}>
+        {/* Kept together, so the signatures and check code never leave the statement
+            behind; a statement too long for that flows onto the next page. */}
+        <View wrap={!closingFitsOnePage(template, [statement], DEFAULT_FONT_SIZE.md, 1.5)}>
           <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
-          <SignatureBlock signatories={signatories} sealSrc={sealSrc} script={letterhead.config.script} typeface={typeface} />
-          {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+          <View wrap={false}>
+            <SignatureBlock signatories={signatories} sealSrc={sealSrc} script={letterhead.config.script} typeface={typeface} />
+            {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+          </View>
         </View>
 
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />

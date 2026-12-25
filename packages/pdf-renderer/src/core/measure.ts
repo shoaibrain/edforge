@@ -81,3 +81,32 @@ export function contentHeightPt(
   const pageHeight = orientation === 'landscape' ? page.width : page.height;
   return pageHeight - (margins.top + margins.bottom) * PT_PER_MM;
 }
+
+/** What follows the words at the foot of a paper: signature lines and the check code. */
+const SIGNED_FOOT_PT = 230;
+/** Room a page's footer takes from the content height. */
+const FOOTER_PT = 40;
+
+/**
+ * Whether a paper's closing words, signatures and check code fit on one page.
+ * A block held together when it cannot fit is drawn over itself and off the
+ * paper, so it has to be left to flow. Errs towards flowing.
+ */
+export function closingFitsOnePage(
+  template: {
+    pageSize: PageSize;
+    orientation: Orientation;
+    margins: { top: number; right: number; bottom: number; left: number };
+  },
+  words: string[],
+  fontSize: number,
+  lineHeight: number,
+): boolean {
+  const { pageSize, orientation, margins } = template;
+  const width = contentWidthPt(pageSize, orientation, margins);
+  const lines = words
+    .flatMap((w) => w.split('\n'))
+    .reduce((n, w) => n + Math.max(1, Math.ceil(textWidthPt(w, fontSize) / width)), 0);
+  const height = lines * fontSize * lineHeight + words.length * 12 + SIGNED_FOOT_PT;
+  return height <= contentHeightPt(pageSize, orientation, margins) - FOOTER_PT;
+}
