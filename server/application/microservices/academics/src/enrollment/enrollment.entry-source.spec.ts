@@ -92,3 +92,24 @@ describe('enrollment entry source', () => {
     );
   });
 });
+
+describe('an enrollment changes the student record, so it raises its version', () => {
+  const bumped = (ddb: ReturnType<typeof harness>['ddb']) =>
+    ddb.updateItem.mock.calls.filter((c: unknown[]) => String(c[3]).includes('#version = if_not_exists(#version, :zero) + :inc'));
+
+  it('on enrollment', async () => {
+    const { service, ddb } = harness();
+    await service
+      .createEnrollment({ studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '6', enrollmentDate: '2026-06-01' } as any, ctx)
+      .catch(() => undefined);
+    expect(bumped(ddb)).toHaveLength(1);
+  });
+
+  it('on an imported enrollment', async () => {
+    const { service, ddb } = harness();
+    await service
+      .createEnrollmentForImport({ studentId: STUDENT, studentName: 'A B', schoolId: TO, gradeLevel: '6', year: { yearId: YEAR, startDate: '2026-01-01', endDate: '2099-12-31' }, context: ctx, sharedClient: {} } as any)
+      .catch(() => undefined);
+    expect(bumped(ddb)).toHaveLength(1);
+  });
+});
