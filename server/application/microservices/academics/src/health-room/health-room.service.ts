@@ -36,7 +36,7 @@ export const HealthKeys = {
   sort: (date: string, arrivedAt: string, visitId: string) => `HEALTH_VISIT#${date}#${arrivedAt}#${visitId}`,
 };
 
-type VisitRow = Pick<HealthVisit, 'visitId' | 'studentId' | 'arrivedAt' | 'leftAt' | 'why' | 'whyNote' | 'done' | 'then' | 'expectedPickupAt' | 'sentBy' | 'recordedBy' | 'family' | 'voided'> & {
+type VisitRow = Pick<HealthVisit, 'visitId' | 'studentId' | 'arrivedAt' | 'leftAt' | 'why' | 'whyNote' | 'temperatureC' | 'done' | 'then' | 'expectedPickupAt' | 'sentBy' | 'recordedBy' | 'family' | 'voided'> & {
   tenantId: string;
   entityKey: string;
   entityType: 'SICK_BAY_STAY';
@@ -155,7 +155,7 @@ export class HealthRoomService {
       gsi1pk: GSIKeyBuilder.schoolScope(context.tenantId, dto.schoolId),
       gsi1sk: HealthKeys.sort(date, arrivedAt, visitId),
       visitId, schoolId: dto.schoolId, studentId: dto.studentId, date, arrivedAt, leftAt: null,
-      why: null, whyNote: null, done: [], then: null, expectedPickupAt: null,
+      why: null, whyNote: null, temperatureC: null, done: [], then: null, expectedPickupAt: null,
       sentBy: dto.sentByStaffId ? await this.sender(context, dto.schoolId, dto.sentByStaffId) : null,
       recordedBy: by, family: null, voided: null,
       isActive: true, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
@@ -249,6 +249,7 @@ export class HealthRoomService {
       ...row,
       ...(dto.why && { why: dto.why }),
       ...(dto.whyNote && { whyNote: dto.whyNote }),
+      ...(dto.temperatureC !== undefined && { temperatureC: dto.temperatureC }),
       ...(dto.done && { done: [...new Set(dto.done)] }),
       ...(dto.then && { then: dto.then }),
       ...(dto.expectedPickupAt && { expectedPickupAt: dto.expectedPickupAt }),
@@ -470,7 +471,7 @@ function toSummary(row: VisitRow, students: Map<string, StudentRow>): HealthVisi
 function toVisit(row: VisitRow, students: Map<string, StudentRow>): HealthVisit {
   return {
     ...toSummary(row, students),
-    why: row.why, whyNote: row.whyNote, done: row.done, then: row.then, expectedPickupAt: row.expectedPickupAt,
+    why: row.why, whyNote: row.whyNote, temperatureC: row.temperatureC ?? null, done: row.done, then: row.then, expectedPickupAt: row.expectedPickupAt,
     sentBy: row.sentBy, recordedBy: row.recordedBy, family: row.family, voided: row.voided,
   };
 }

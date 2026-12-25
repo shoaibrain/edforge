@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Health room: `temperatureC` on a visit.
 - Academics transport: `landmark` on a route stop.
 
 ## [0.130.0] — prepared 2026-12-25 (publish is an owner action)
