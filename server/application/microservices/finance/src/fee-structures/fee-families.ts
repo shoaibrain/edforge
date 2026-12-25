@@ -24,6 +24,7 @@ export interface FeeFamilyRow extends FeeStructureIdentityFields {
   deletedAt?: string;
   versionParentId?: string;
   duplicateOfFeeStructureId?: string;
+  academicYearId?: string;
 }
 
 /** Requested fee structure id → every id that counts as the same fee, itself included. */
@@ -60,6 +61,12 @@ export function buildFeeFamilies(rows: readonly FeeFamilyRow[], requestedIds: re
     const rb = find(b);
     if (ra !== rb) parent.set(ra, rb);
   };
+
+  // Year identity is the id: a fee created after a year was renamed carries
+  // the new label, the one it replaces the old. A row without an id takes the
+  // id other rows with its label carry.
+  const idOfLabel = new Map(rows.flatMap((r) => (r.academicYearId ? [[r.academicYear, r.academicYearId] as const] : [])));
+  rows = rows.map((r) => ({ ...r, academicYear: r.academicYearId ?? idOfLabel.get(r.academicYear) ?? r.academicYear }));
 
   for (const id of requestedIds) if (!parent.has(id)) parent.set(id, id);
   const firstByKey = new Map<string, string>();

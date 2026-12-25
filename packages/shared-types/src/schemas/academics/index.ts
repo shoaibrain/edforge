@@ -40,6 +40,7 @@ export * from './learning-standard.schema';
 export * from './student-document.schema';
 export * from './issued-document.schema';
 export * from './student-leave.schema';
+export * from './collectors.schema';
 export * from './residential.schema';
 export * from './guardian-consent.schema';
 export * from './inquiry.schema';

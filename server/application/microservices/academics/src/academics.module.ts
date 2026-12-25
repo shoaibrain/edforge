@@ -57,6 +57,7 @@ import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { RecordDocumentsModule } from './record-documents/record-documents.module';
 import { IssuedDocumentsModule } from './issued-documents/issued-documents.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
+import { CollectorsModule } from './collectors/collectors.module';
 import { IncidentsModule } from './incidents/incidents.module';
 import { HealthRoomModule } from './health-room/health-room.module';
 import { FeatureSwitchesModule } from './flags/flags.module';
@@ -111,6 +112,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     RecordDocumentsModule,
     IssuedDocumentsModule,
     StudentLeaveModule,
+    CollectorsModule,
     IncidentsModule,
     HealthRoomModule,
     FeatureSwitchesModule,
