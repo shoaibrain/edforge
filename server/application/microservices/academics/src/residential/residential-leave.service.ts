@@ -142,6 +142,9 @@ export class ResidentialLeaveService {
     const access = await this.residential.headAccess(schoolId, context);
     const leave = await this.leave(access.client, schoolId, leaveId, context);
     const client = this.residential.keeps(access, leave.residenceId);
+    if (access.wardenOf) {
+      this.residential.refuseOwnChild(await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(leave.studentId)), context);
+    }
     this.expect(leave, ['requested']);
     const now = new Date().toISOString();
     const status: LeaveStatus = dto.decision === 'approve' ? 'approved' : 'rejected';

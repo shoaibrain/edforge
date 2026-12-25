@@ -90,6 +90,11 @@ describe('wardens', () => {
     const bed = { studentId: 'student-3', roomId: ROOM_A, bed: 'B', startDate: '2026-04-02' };
     expect(await code(t.svc.start(SCHOOL, { ...bed, residenceId: t.other }, ctx))).toBe('NOT_YOUR_RESIDENCE');
     expect(await code(t.svc.start(SCHOOL, { ...bed, residenceId: t.mine }, ctx))).toBe('STUDENT_NOT_FOUND');
+    const child = `STUDENT#${S1}`;
+    t.ddb.rows.set(child, { ...t.ddb.rows.get(child), guardians: [{ userId: ctx.userId }] });
+    await ask(t.mineLeave.leaveId);
+    expect(await code(t.leaves.decide(SCHOOL, t.mineLeave.leaveId, { decision: 'approve' }, ctx))).toBe('RESIDENTIAL_OWN_CHILD');
+    expect(await code(t.svc.start(SCHOOL, { ...bed, studentId: S1, residenceId: t.mine }, ctx))).toBe('RESIDENTIAL_OWN_CHILD');
     t.identity.checkPermission = jest.fn(() => Promise.resolve({ allowed: false, reason: 'SCHOOL_ARCHIVED' }));
     expect(await code(t.svc.start(SCHOOL, { ...bed, residenceId: t.mine }, ctx))).toBe('SCHOOL_ARCHIVED');
   });

@@ -407,11 +407,13 @@ export class ResidentialService {
   }
 
   async start(schoolId: string, dto: StartResidencyDto, context: RequestContext): Promise<ResidencyResponseDto> {
-    const client = this.keeps(await this.headAccess(schoolId, context), dto.residenceId);
+    const access = await this.headAccess(schoolId, context);
+    const client = this.keeps(access, dto.residenceId);
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(dto.studentId));
     if (!student || student.gsi1pk !== GSIKeyBuilder.schoolScope(context.tenantId, schoolId) || student.mergedIntoStudentId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: `Student ${dto.studentId} not found at the school` });
     }
+    if (access.wardenOf) this.refuseOwnChild(student, context);
     const { bed, unchanged, residence, warnings } = await this.checkBed(client, schoolId, dto, student, context);
     const now = new Date().toISOString();
     const row = this.newStay(schoolId, dto.studentId, { ...dto, bed }, dto.startDate, now, context, { reason: dto.reason });
@@ -566,6 +568,13 @@ export class ResidentialService {
       throw new ForbiddenException({ code: 'SCHOOL_SCOPE_REQUIRED', message: 'Residential life needs whole-school access' });
     }
     return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  /** A residence head never acts on their own child: that stays with the administration. */
+  refuseOwnChild(student: Pick<Student, 'guardians'> | null, context: RequestContext): void {
+    if (student?.guardians?.some((g) => g.userId === context.userId)) {
+      throw new ForbiddenException({ code: 'RESIDENTIAL_OWN_CHILD', message: 'Someone else must do this for your own child' });
+    }
   }
 
   /**
