@@ -902,20 +902,20 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(TransportModule);
       for (const dep of [TransportService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(TransportController);
-      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader, TransportFeesService]);
+      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader, TransportFeesService, CollectorsService]);
     });
 
     it('TransportModule provides live bus location with its scope, audit and identity readers (#1935 C4.8)', () => {
       expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
-      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService, SchoolCalendarService]);
+      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService, SchoolCalendarService, CollectorsService]);
       expect(getModuleProviders(TransportModule)).toContain(TenantMetadataReaderService);
     });
 
     it('TransportModule provides families\' bus plan changes with scope, audit and identity readers (#2432)', () => {
       expect(getModuleProviders(TransportModule)).toContain(PlanChangesService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(PlanChangesController);
-      expect(Reflect.getMetadata('design:paramtypes', PlanChangesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+      expect(Reflect.getMetadata('design:paramtypes', PlanChangesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, CollectorsService]);
     });
 
     it('TransportModule sends bus alerts through the messaging module\'s system messages (#1935 C4.5)', () => {
