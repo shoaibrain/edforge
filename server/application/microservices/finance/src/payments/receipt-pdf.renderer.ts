@@ -37,6 +37,7 @@ import {
   type ReceiptDocumentData,
   type PdfBranding,
   type PdfLocaleSettings,
+  formatDate,
 } from '@aibrains/pdf-renderer';
 import { localIsoDate } from '@app/common-utils';
 import type { PaymentEntity } from '../common/entities/payment.entity';
@@ -269,12 +270,9 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
   const multiAllocated = allocationRows.reduce((s, b) => s + b.amount, 0);
   // A date entered by hand is already a day; a recorded instant is read on the school's clock.
   const schoolDay = (at: string) => (at.includes('T') ? localIsoDate(input.timeZone, new Date(at)) : at);
+  // Void and refund days read as the payment date does, in the school's calendar.
   const stateNote = input.state
-    ? receiptStateNote({
-      ...input.state,
-      ...(input.state.voidedAt ? { voidedAt: schoolDay(input.state.voidedAt) } : {}),
-      ...(input.state.refundedAt ? { refundedAt: schoolDay(input.state.refundedAt) } : {}),
-    }, formatAmount)
+    ? receiptStateNote(input.state, formatAmount, (at) => formatDate(schoolDay(at), input.templateConfig.dateFormat, locale))
     : undefined;
   // #1484 — fee-line discounts given with this payment; not money received.
   const discountsNote = payment.discounts && payment.discounts.length > 0

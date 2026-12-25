@@ -304,8 +304,8 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
   it.each([
     [undefined, 'paid', undefined],
     [{ status: 'completed' as const }, 'paid', undefined],
-    [{ status: 'cancelled' as const, voidedAt: '2026-05-03T09:00:00.000Z', voidReason: 'keyed twice' }, 'voided', /^Voided on 2026-05-03 — keyed twice$/],
-    [{ status: 'refunded' as const, refundedAmount: 5000, refundedAt: '2026-05-04T00:00:00.000Z' }, 'refunded', /^Refunded .*5,000.* on 2026-05-04$/],
+    [{ status: 'cancelled' as const, voidedAt: '2026-05-03T09:00:00.000Z', voidReason: 'keyed twice' }, 'voided', /^Voided on B\.S\. 2083-01-20 \(2026-05-03\) — keyed twice$/],
+    [{ status: 'refunded' as const, refundedAmount: 5000, refundedAt: '2026-05-04T00:00:00.000Z' }, 'refunded', /^Refunded .*5,000.* on B\.S\. 2083-01-21 \(2026-05-04\)$/],
     [{ status: 'partially_refunded' as const, refundedAmount: 100 }, 'paid', /^Partially refunded .*100/],
   ])('receipt state %j renders as %s with its note', (state, status, note) => {
     const data = buildReceiptDocumentData({
@@ -584,7 +584,7 @@ describe('who the printed receipt names', () => {
     const paidAt = '2026-03-20T20:00:00Z';
     const voided = onDay({ paidAt }, 'Asia/Kathmandu', { state: { status: 'cancelled', voidedAt: paidAt } });
     expect(voided.paidDate).toBe('2026-03-21');
-    expect(voided.notes).toContain('Voided on 2026-03-21');
+    expect(voided.notes).toContain('Voided on B.S. 2082-12-07 (2026-03-21)');
   });
 
   it('keeps a back-dated payment on the date that was entered', () => {
