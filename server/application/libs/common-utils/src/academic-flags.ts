@@ -63,7 +63,6 @@ export const ACADEMIC_FLAGS = {
   /** A student may write to the school office (needs acadOfficeInbox; each school can turn it off). */
   acadStudentOfficeMessages: 'academics',
   acadInboxStudent: 'academics',
-  acadPushTitleOnly: 'academics',
   acadConversationRecipients: 'academics',
   acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
