@@ -194,6 +194,11 @@ describe('SchoolsService', () => {
       calendarSystem: 'gregorian',
     };
 
+    beforeEach(() => {
+      // A provisioned tenant always has its METADATA row.
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) => (key === 'METADATA' ? {} : null));
+    });
+
     it('should create a new school successfully', async () => {
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [] }); // No existing school with code
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);

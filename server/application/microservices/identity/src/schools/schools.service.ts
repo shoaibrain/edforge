@@ -12,6 +12,7 @@ import {
   InternalServerErrorException,
   Optional,
 } from '@nestjs/common';
+import { tenantSetupIncomplete } from '../common/errors/tenant-setup-incomplete';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
@@ -380,7 +381,8 @@ export class SchoolsService {
       context.tenantId,
       EntityKeyBuilder.tenantMetadata(),
     );
-    const archetype = tenantRow?.archetype?.toUpperCase();
+    if (!tenantRow) throw tenantSetupIncomplete();
+    const archetype = tenantRow.archetype?.toUpperCase();
     // GB1.1 — the governance body is the source of regional defaults, not the
     // school's address country. Fail soft to GENERIC for an unrecognized or
     // missing archetype, matching getActivationRequirements: a Cognito-claim

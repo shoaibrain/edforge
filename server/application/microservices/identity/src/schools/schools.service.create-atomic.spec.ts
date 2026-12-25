@@ -56,4 +56,14 @@ describe('createSchool — the school and its config are written together', () =
 
     await expect(service.createSchool(dto, ctx)).resolves.toMatchObject({ schoolCode: 'NEW' });
   });
+
+  it('refuses while the tenant record is missing, and writes nothing', async () => {
+    const write = jest.fn();
+    const { service, db } = build(write);
+    db.getItem.mockResolvedValue(null);
+
+    await expect(service.createSchool(dto, ctx)).rejects.toMatchObject({ response: { errorCode: 'TENANT_SETUP_INCOMPLETE' } });
+    expect(write).not.toHaveBeenCalled();
+    expect(db.putItem).not.toHaveBeenCalled();
+  });
 });
