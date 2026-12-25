@@ -165,6 +165,8 @@ export interface TripView {
 }
 
 export interface Ride {
+  /** Set while a boarding stands on the office's word alone. */
+  officeBoarded?: boolean;
   tenantId: string;
   entityKey: string;
   entityType: 'TRANSPORT_RIDE';
@@ -618,9 +620,14 @@ export class BusTrackingService {
       if (!rider) { results.push(refused('TRANSPORT_SCAN_NOT_ON_ROUTE', studentId)); continue; }
       const extra = scan.event === 'notAtStop' || scan.event === 'staysOnBus' || scan.event === 'undo' || scan.handedToCollectorId || scan.handedTo;
       if (!handovers && extra) { results.push(refused('TRANSPORT_HANDOVERS_DISABLED', studentId)); continue; }
+      // The office takes back only what it recorded: a crew tap says the child is on the bus.
+      if (gate && scan.event === 'undo'
+        && !(await this.dynamoDb.getItem<Ride>(client, context.tenantId, BusKeys.ride(schoolId, tripId, studentId), true))?.officeBoarded) {
+        results.push(refused('TRANSPORT_GATE_OWN_ONLY', studentId)); continue;
+      }
       const handover = handovers && scan.event === 'dropped' ? await this.handover(client, trip, rider, scan, { date: log?.date, office: after }, context) : undefined;
       if (typeof handover === 'string') { results.push(refused(handover, studentId)); continue; }
-      const result = await this.writeRide(client, trip, studentId, scan, crew, handovers, handover, context);
+      const result = await this.writeRide(client, trip, studentId, scan, crew, handovers, handover, after, context);
       results.push({ mutationId: scan.mutationId, studentId, result });
       // The first scan at a rider's own stop says the bus reached it, unless the phone already said so earlier.
       const stopId = trip.direction === 'to_school' && scan.event === 'boarded' ? rider.pickupStopId
@@ -657,9 +664,9 @@ export class BusTrackingService {
 
   private async writeRide(
     client: DynamoDBDocumentClient, trip: LiveTrip, studentId: string,
-    scan: BoardingScansDto['scans'][number], crew: Crew | 'office', handovers: boolean, handover: Pick<Ride, 'handedTo' | 'handedToCollectorId' | 'handedToName' | 'handedStopId'> | undefined, context: RequestContext,
+    scan: BoardingScansDto['scans'][number], crew: Crew | 'office', handovers: boolean, handover: Pick<Ride, 'handedTo' | 'handedToCollectorId' | 'handedToName' | 'handedStopId'> | undefined, late: boolean, context: RequestContext,
   ): Promise<'recorded' | 'kept'> {
-    if (scan.event === 'undo') return this.undoRide(client, trip, studentId, scan, crew, context);
+    if (scan.event === 'undo') return this.undoRide(client, trip, studentId, scan, crew, late, context);
     const event = scan.event;
     const at = new Date(scan.at).toISOString();
     const field = SCAN_FIELD[event];
@@ -671,17 +678,22 @@ export class BusTrackingService {
       ? (await this.dynamoDb.getItem<Ride & Record<string, string>>(client, context.tenantId, key, true))?.[`undone_${field}`] as string | undefined
       : undefined;
     const extra = Object.entries(handover ?? {});
+    const office = crew === 'office';
+    // Whose boarding it is: the office's mark never replaces a crew tap, and any crew tap takes the mark off.
+    const mark = event !== 'boarded' ? '' : office ? ', officeBoarded = :yes' : ' REMOVE officeBoarded';
+    const free = office ? 'attribute_not_exists(#f)' : `attribute_not_exists(#f) OR ${keeps}`;
     try {
       const outcome = await this.audit.commit(client, context, [{ Update: {
         TableName: this.table(),
         Key: this.key(context, key),
-        UpdateExpression: `SET #f = :at, ${extra.map(([k]) => `${k} = :${k}, `).join('')}entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, driverUserId = :driver, #ttl = :ttl`,
-        ConditionExpression: handovers ? `(attribute_not_exists(#f) OR ${keeps}) AND (attribute_not_exists(#u) OR #u < :at)` : `attribute_not_exists(#f) OR ${keeps}`,
+        UpdateExpression: `SET #f = :at, ${extra.map(([k]) => `${k} = :${k}, `).join('')}entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, driverUserId = :driver, #ttl = :ttl${mark}`,
+        ConditionExpression: handovers ? `(${free}) AND (attribute_not_exists(#u) OR #u < :at)` : free,
         ExpressionAttributeNames: { '#f': field, '#ttl': 'ttl', ...(handovers && { '#u': `undone_${field}` }) },
         ExpressionAttributeValues: {
           ':at': at, ':type': 'TRANSPORT_RIDE', ':school': trip.schoolId, ':route': trip.routeId, ':trip': trip.tripId,
           ':student': studentId, ':dir': trip.direction, ':driver': trip.driverUserId, ':ttl': rideExpiry(trip.startedAt),
           ...Object.fromEntries(extra.map(([k, v]) => [`:${k}`, v])),
+          ...(office && event === 'boarded' && { ':yes': true }),
         },
       } }], [{
         schoolId: trip.schoolId, mutationId: scan.mutationId,
@@ -692,16 +704,30 @@ export class BusTrackingService {
       }]);
       if (outcome !== 'committed') return 'kept';
     } catch (error) {
-      if (failedAt(error, 0)) return 'kept';
-      throw error;
+      if (!failedAt(error, 0)) throw error;
+      if (event === 'boarded' && !office) await this.confirmByCrew(client, key, context);
+      return 'kept';
     }
-    await this.alerts.rideRecorded(client, context, trip, studentId, event, at, ...(undone ? [undone] : []));
+    // A correction made after the trip would read to the family as today's news, so it is not pushed.
+    if (!late) await this.alerts.rideRecorded(client, context, trip, studentId, event, at, ...(undone ? [undone] : []));
     return 'recorded';
+  }
+
+  /** The crew saw a child the office had already recorded, so the boarding is theirs now. */
+  private async confirmByCrew(client: DynamoDBDocumentClient, key: string, context: RequestContext): Promise<void> {
+    try {
+      await this.audit.commit(client, context, [{ Update: {
+        TableName: this.table(), Key: this.key(context, key),
+        UpdateExpression: 'REMOVE officeBoarded', ConditionExpression: 'attribute_exists(officeBoarded)',
+      } }], []);
+    } catch (error) {
+      if (!failedAt(error, 0)) throw error;
+    }
   }
 
   /** Takes back a tap made no later than this undo; a tap made after it stands. */
   private async undoRide(
-    client: DynamoDBDocumentClient, trip: LiveTrip, studentId: string, scan: BoardingScansDto['scans'][number], crew: Crew | 'office', context: RequestContext,
+    client: DynamoDBDocumentClient, trip: LiveTrip, studentId: string, scan: BoardingScansDto['scans'][number], crew: Crew | 'office', late: boolean, context: RequestContext,
   ): Promise<'recorded' | 'kept'> {
     const at = new Date(scan.at).toISOString();
     const undoes = scan.undoes!;
@@ -712,8 +738,8 @@ export class BusTrackingService {
       const outcome = await this.audit.commit(client, context, [{ Update: {
         TableName: this.table(),
         Key: this.key(context, key),
-        UpdateExpression: `SET #u = :at, entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, driverUserId = :driver, #ttl = :ttl REMOVE #f${undoes === 'dropped' ? ', handedTo, handedToCollectorId, handedToName, handedStopId' : ''}`,
-        ConditionExpression: '(attribute_not_exists(#f) OR #f <= :at) AND (attribute_not_exists(#u) OR #u < :at)',
+        UpdateExpression: `SET #u = :at, entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, driverUserId = :driver, #ttl = :ttl REMOVE #f${undoes === 'dropped' ? ', handedTo, handedToCollectorId, handedToName, handedStopId' : ', officeBoarded'}`,
+        ConditionExpression: `(attribute_not_exists(#f) OR #f <= :at) AND (attribute_not_exists(#u) OR #u < :at)${crew === 'office' ? ' AND attribute_exists(officeBoarded)' : ''}`,
         ExpressionAttributeNames: { '#f': field, '#u': `undone_${field}`, '#ttl': 'ttl' },
         ExpressionAttributeValues: {
           ':at': at, ':type': 'TRANSPORT_RIDE', ':school': trip.schoolId, ':route': trip.routeId, ':trip': trip.tripId,
@@ -731,7 +757,7 @@ export class BusTrackingService {
       if (failedAt(error, 0)) return 'kept';
       throw error;
     }
-    if (had?.[field]) await this.alerts.rideUndone(client, context, trip, studentId, undoes, at);
+    if (had?.[field] && !late) await this.alerts.rideUndone(client, context, trip, studentId, undoes, at);
     return 'recorded';
   }
 
@@ -834,10 +860,11 @@ export class BusTrackingService {
     } });
     const writes = [
       ...(running ? [update(BusKeys.live(schoolId, routeId), 'SET emptyCheckedAt = :at', {})] : []),
-      ...(log ? [update(log.entityKey, `SET emptyCheckedAt = :at, checkedByUserId = :user, checkedByRole = :role${after ? ', recordedLateAt = :now' : ''}`, { ':user': context.userId, ':role': crew, ...(after && { ':now': now.toISOString() }) })] : []),
-      { Put: { TableName: this.table(), Item: {
+      ...(log ? [update(log.entityKey, `SET emptyCheckedAt = :at, checkedByUserId = :user, checkedByRole = :role${running ? '' : ', recordedLateAt = :now'}`, { ':user': context.userId, ':role': crew, ...(!running && { ':now': now.toISOString() }) })] : []),
+      // Families read the last check as the bus's latest: a check received after the trip closed stays on that trip's record.
+      ...(running ? [{ Put: { TableName: this.table(), Item: {
         tenantId: context.tenantId, entityKey: BusKeys.lastCheck(schoolId, routeId), entityType: 'TRANSPORT_LAST_CHECK', schoolId, routeId, checkedAt: at, checkedByUserId: context.userId,
-      } } },
+      } } }] : []),
     ];
     try {
       await this.audit.commit(client, context, writes, [{ schoolId, mutationId: body.mutationId, action: 'TRANSPORT_BUS_CHECKED_EMPTY', target: { type: 'transport_route', id: routeId }, after: { tripId, at, by: crew } }]);

@@ -738,9 +738,43 @@ describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
     expect(await code(office.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('ok');
     expect(office.audit.commit.mock.calls.at(-1)![3][0].after.by).toBe('office');
     expect(office.audit.commit.mock.calls.at(-1)![2][0].Update.UpdateExpression).toContain('recordedLateAt');
+    const items = office.audit.commit.mock.calls.at(-1)![2];
+    expect(items.some((i: any) => i.Put?.Item.entityType === 'TRANSPORT_LAST_CHECK')).toBe(false);
+    expect(office.alerts.rideRecorded).not.toHaveBeenCalled();
+    const lateCrew = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300) }) }), { collectors, timeZone: 'UTC' });
+    expect(await code(lateCrew.service.emptyCheck(ROUTE, TRIP, { ...check, checkedAt: secondsAgo(600) }, ctx))).toBe('ok');
+    expect(lateCrew.audit.commit.mock.calls[0][2][0].Update.UpdateExpression).toContain('recordedLateAt');
     const nobody = build(closed, { collectors, timeZone: 'UTC', staffId: null });
     expect(await code(nobody.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
     const stillRunning = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }) }), { collectors, manager: true, staffId: null });
     expect(await code(stillRunning.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
+
+  it('the office takes back only its own boarding, and a crew tap makes it the crew\'s', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadTransportGateBoarding: 'on' });
+    const ride = BusKeys.ride(SCHOOL, TRIP, STUDENT);
+    const atGate = (row: object, scans: any[]) => {
+      const built = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }), [ride]: row }), { collectors, manager: true, staffId: null });
+      return built.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans }, ctx).then((r) => ({ results: r.results.map((x) => x.code ?? x.result), audit: built.audit }));
+    };
+    const undo = [drop({ event: 'undo', undoes: 'boarded' })];
+    const crews = await atGate({ boardedAt: secondsAgo(600) }, undo);
+    expect(crews.results).toEqual(['TRANSPORT_GATE_OWN_ONLY']);
+    expect(crews.audit.commit).not.toHaveBeenCalled();
+    const own = await atGate({ boardedAt: secondsAgo(600), officeBoarded: true }, undo);
+    expect(own.results).toEqual(['recorded']);
+    expect(own.audit.commit.mock.calls[0][2][0].Update.ConditionExpression).toContain('attribute_exists(officeBoarded)');
+    const record = await atGate({}, [drop({ event: 'boarded' })]);
+    const written = record.audit.commit.mock.calls[0][2][0].Update;
+    expect(written.UpdateExpression).toContain('officeBoarded = :yes');
+    expect(written.ConditionExpression).toMatch(/^\(attribute_not_exists\(#f\)\) AND /);
+
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadBusAides: 'on' });
+    const crew = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home(), [ride]: { boardedAt: secondsAgo(600), officeBoarded: true } }), { collectors });
+    crew.audit.commit.mockRejectedValueOnce(cancelled(0));
+    const said = await crew.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ event: 'boarded' })] }, ctx);
+    expect(said.results).toEqual([expect.objectContaining({ result: 'kept' })]);
+    expect(crew.audit.commit.mock.calls[0][2][0].Update.UpdateExpression).toContain('REMOVE officeBoarded');
+    expect(crew.audit.commit.mock.calls[1][2][0].Update).toMatchObject({ UpdateExpression: 'REMOVE officeBoarded' });
   });
 });
