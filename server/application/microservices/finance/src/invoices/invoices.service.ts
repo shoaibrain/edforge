@@ -1262,6 +1262,16 @@ const forecastRow = (i: Invoice) => ({
   dueDate: (i.dueDate ?? '').slice(0, 10),
 });
 
+/**
+ * The school index is sorted by status, so these are the only runs that can
+ * hold the asked statuses. Overdue also covers past-due part-paid bills.
+ */
+function statusSortPrefixes(status: string | string[]): string[] {
+  const asked = new Set([status].flat());
+  if (asked.has('overdue')) asked.add('partially_paid');
+  return [...asked].map((s) => GSIKeyBuilder.entitySort('INVOICE', `${s}#`));
+}
+
 @Injectable()
 export class InvoicesService {
   private readonly logger = new Logger(InvoicesService.name);
@@ -1621,9 +1631,11 @@ export class InvoicesService {
     limit: number,
     cursor: string | undefined,
     skPrefix = 'INVOICE',
+    skPrefixes?: string[],
   ) {
     return queryGSIMatches<InvoiceEntity>(this.dynamoDBClient, client, indexName, pkValue, {
       skPrefix,
+      skPrefixes,
       filterExpression: filter.expression,
       expressionAttributeValues: filter.values,
       expressionAttributeNames: filter.names,
@@ -3724,7 +3736,10 @@ export class InvoicesService {
     }
 
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const result = await this.queryInvoicesPage(client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor);
+    const result = await this.queryInvoicesPage(
+      client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor,
+      'INVOICE', options.status ? statusSortPrefixes(options.status) : undefined,
+    );
     return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })) };
   }
 

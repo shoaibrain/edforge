@@ -11,7 +11,8 @@ import { paidPerInvoice, refundWouldStrandMoney, refundedFromInvoice } from '../
 import { PaymentsService } from '../payments/payments.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { assertMayAsk, assertMayDecide, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
-import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { AuditLoggerService, AuditAction } from '@app/logger';
@@ -299,7 +300,7 @@ export class RefundsService {
     schoolId: string,
     context: RequestContext,
     options: { status?: string; limit?: number; cursor?: string } = {},
-  ): Promise<{ items: RefundRequest[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: RefundRequest[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
@@ -315,24 +316,24 @@ export class RefundsService {
       ? { '#s': 'status' }
       : undefined;
 
-    const result = await this.dynamoDBClient.queryGSI<RefundRequestEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'REFUND',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      filterExprNames,
-      options.limit || 50,
-      true,
-      decodeCursor(options.cursor),
-    );
+    const result = await queryGSIMatches<RefundRequestEntity>(this.dynamoDBClient, client, 'GSI1', gsi1pk, {
+      skPrefix: 'REFUND',
+      ...(options.status
+        ? {
+            filterExpression: filterParts.join(' AND '),
+            expressionAttributeValues: filterValues,
+            expressionAttributeNames: filterExprNames,
+          }
+        : {}),
+      limit: options.limit || 50,
+      cursor: options.cursor,
+    });
 
     return {
       items: result.items.map(refundRequestEntityToDto),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 
