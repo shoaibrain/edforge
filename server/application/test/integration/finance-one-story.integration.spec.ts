@@ -29,6 +29,8 @@ import { CreditNotesService } from '../../microservices/finance/src/credit-notes
 import { DashboardService } from '../../microservices/finance/src/dashboard/dashboard.service';
 import { FeeStructuresService } from '../../microservices/finance/src/fee-structures/fee-structures.service';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
+import { PaymentsSummaryService } from '../../microservices/finance/src/payments/payments-summary.service';
+import { DrawerClosesService } from '../../microservices/finance/src/payments/drawer-closes.service';
 import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
 import { StatementsService } from '../../microservices/finance/src/statements/statements.service';
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
@@ -66,6 +68,8 @@ describe('one term, every Finance read (DynamoDB Local)', () => {
   let payments: PaymentsService;
   let accounts: StudentAccountsService;
   let statements: StatementsService;
+  let tiles: PaymentsSummaryService;
+  let drawer: DrawerClosesService;
   const taken: Record<string, any> = {};
 
   beforeAll(async () => {
@@ -121,6 +125,8 @@ describe('one term, every Finance read (DynamoDB Local)', () => {
       identity, logo,
     );
     statements = new StatementsService(ddb, accounts, identity, logo);
+    tiles = new PaymentsSummaryService(ddb, identity);
+    drawer = new DrawerClosesService(ddb, identity);
     const credits = new CreditNotesService(ddb, events, identity, invoices);
     dashboard = new DashboardService(ddb, identity, { getCalendarSystem: jest.fn().mockResolvedValue('bikram_sambat') } as any);
 
@@ -240,6 +246,22 @@ describe('one term, every Finance read (DynamoDB Local)', () => {
     expect([r.receiptNumber, r.invoiceNumber, r.amount, r.status]).toEqual([p.receiptNumber, b.invoiceNumber, p.amount, p.status]);
     expect(r.grandTotal).toBe(b.grandTotal);
     expect(r.refundedAmount ?? 0).toBe(sum((p.refunds ?? []).map((x: any) => x.amount)));
+  });
+
+  it('the Payments page tiles add up to the same money', async () => {
+    const t = await tiles.getSummary(SCHOOL, admin);
+    expect({ net: t.netCollected, refunded: t.totalRefunded, voided: t.voided.amount, truncated: t.truncated })
+      .toEqual({ net: TRUTH.kept, refunded: 500, voided: 12_000, truncated: false });
+  });
+
+  it('the overdue ages add up to what is late', async () => {
+    const d = (await summary()) as any;
+    expect(sum(d.agingReport.map((b: any) => b.amount))).toBe(d.overdue);
+  });
+
+  it('the cashier’s drawer expects the cash that was taken less what went back', async () => {
+    const d = await drawer.close(SCHOOL, { day: localIsoDate(STUB_TIME_ZONE), countedCash: 0 }, admin);
+    expect(d.expectedCash).toBe(12_000 + 5_000 + 11_000 - 500);
   });
 
   // Differences that stand today. Each test starts to fail once its read is fixed; then it becomes `it`.

@@ -15,12 +15,16 @@ import type {
   CreateResidentialLeaveDto,
   DecideResidentialLeaveDto,
   ListResidentialLeavesQueryDto,
+  ResidentialLeaveExitDto,
   ResidentialLeaveMovementDto,
   ResidentialLeaveResponseDto,
 } from '@aibrains/shared-types';
-import { decodeKey, queryEveryPage } from '@app/common-utils';
+import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { CollectorKeys, type CollectorRow, type NeverHandToRow } from '../collectors/collectors.service';
+import { checkCollector, type CollectorCheck, type Person } from './leave-collector-rules';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { ResidentialKeys, ResidentialService, failedAt, type Client, type ResidencyRow } from './residential.service';
@@ -66,6 +70,7 @@ export class ResidentialLeaveService {
     private readonly dynamoDb: DynamoDBClientService,
     private readonly audit: AcademicAuditService,
     private readonly residential: ResidentialService,
+    private readonly identity: IdentityClientService,
   ) {}
 
   /** Open leaves by default (one guard row per student); history and other statuses need a student. */
@@ -91,7 +96,8 @@ export class ResidentialLeaveService {
       .filter((r) => query.overdue === undefined || isOverdue(r, now) === query.overdue)
       .sort((a, b) => b.expectedOut.localeCompare(a.expectedOut) || b.createdAt.localeCompare(a.createdAt));
     const names = await this.studentNames(client, views.map((r) => r.studentId), context);
-    return views.map((r) => toLeave(r, now, names.get(r.studentId)));
+    const checks = await Promise.all(views.map((r) => (r.status === 'requested' || r.status === 'approved' ? this.collectorCheck(client, r, context) : undefined)));
+    return views.map((r, i) => toLeave(r, now, names.get(r.studentId), checks[i]));
   }
 
   async create(schoolId: string, dto: CreateResidentialLeaveDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
@@ -113,6 +119,7 @@ export class ResidentialLeaveService {
       ...(dto.destination && { destination: dto.destination }),
       ...(dto.collectedBy && { collectedBy: dto.collectedBy }),
     };
+    const check = await this.allowedToCollect(client, row, context);
     try {
       await this.audit.commit(client, context, [
         { Put: { TableName: this.table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -135,7 +142,7 @@ export class ResidentialLeaveService {
       if (at.length) throw this.changedMeanwhile();
       throw e;
     }
-    return toLeave(row, Date.now());
+    return toLeave(row, Date.now(), undefined, check);
   }
 
   async decide(schoolId: string, leaveId: string, dto: DecideResidentialLeaveDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
@@ -148,22 +155,27 @@ export class ResidentialLeaveService {
       ...leave, status, decidedBy: context.userId, decidedAt: now, updatedAt: now, updatedBy: context.userId,
       ...(dto.note && { decisionNote: dto.note }),
     };
+    const check = status === 'approved' ? await this.allowedToCollect(client, leave, context) : undefined;
     await this.transition(client, leave, next, status === 'rejected', context, {
       action: `RESIDENTIAL_LEAVE_${status.toUpperCase()}`, after: { leaveId, status }, ...(dto.note && { reason: dto.note }),
     });
-    return toLeave(next, Date.now());
+    return toLeave(next, Date.now(), undefined, check);
   }
 
-  async markOut(schoolId: string, leaveId: string, dto: ResidentialLeaveMovementDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+  async markOut(schoolId: string, leaveId: string, dto: ResidentialLeaveExitDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
     const access = await this.residential.access(schoolId, context);
     const leave = await this.leave(access.client, schoolId, leaveId, context);
     const client = this.residential.keeps(access, leave.residenceId);
     this.expect(leave, ['approved']);
     const at = this.when(dto.at);
     const now = new Date().toISOString();
-    const next: ResidentialLeaveRow = { ...leave, status: 'out', actualOut: at, updatedAt: now, updatedBy: context.userId, ...(dto.note && { outNote: dto.note }) };
+    const next: ResidentialLeaveRow = {
+      ...leave, status: 'out', actualOut: at, updatedAt: now, updatedBy: context.userId,
+      ...(dto.collectedBy && { collectedBy: dto.collectedBy }), ...(dto.note && { outNote: dto.note }),
+    };
+    const check = await this.allowedToCollect(client, next, context);
     await this.transition(client, leave, next, false, context, { action: 'RESIDENTIAL_LEAVE_OUT', after: { leaveId, actualOut: at } });
-    return toLeave(next, Date.now());
+    return toLeave(next, Date.now(), undefined, check);
   }
 
   async markReturned(schoolId: string, leaveId: string, dto: ResidentialLeaveMovementDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
@@ -194,6 +206,44 @@ export class ResidentialLeaveService {
   }
 
   // ── helpers ─────────────────────────────────────────────────────────
+
+  /** Refuses, and records the attempt, when the person named must not collect this student. */
+  private async allowedToCollect(client: Client, leave: ResidentialLeaveRow, context: RequestContext): Promise<CollectorCheck | undefined> {
+    const check = await this.collectorCheck(client, leave, context);
+    if (check !== 'blocked') return check;
+    await this.audit.commit(client, context, [], [{
+      schoolId: leave.schoolId, action: 'RESIDENTIAL_LEAVE_COLLECTOR_REFUSED', target: { type: 'student', id: leave.studentId }, after: { leaveId: leave.leaveId },
+    }]);
+    throw new ConflictException({ code: 'RESIDENTIAL_COLLECTOR_BLOCKED', message: 'This person may not collect this student. Ask the school office.' });
+  }
+
+  /** No name on the pass, nothing to check. A guardian marked no-contact and the never-hand-to list both block. */
+  private async collectorCheck(client: Client, leave: ResidentialLeaveRow, context: RequestContext): Promise<CollectorCheck | undefined> {
+    if (!leave.collectedBy) return undefined;
+    const [student, added, never, timezone] = await Promise.all([
+      this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(leave.studentId), true),
+      this.all<CollectorRow>(client, CollectorKeys.collectorPrefix(leave.schoolId, leave.studentId), context),
+      this.all<NeverHandToRow>(client, CollectorKeys.neverHandToPrefix(leave.schoolId, leave.studentId), context),
+      this.identity.getTenantTimezone(context).catch(() => null),
+    ]);
+    const guardians = student?.guardians ?? [];
+    const person = (g: (typeof guardians)[number]): Person => ({ first: g.firstName, last: g.lastName, relationship: g.relationship });
+    const restricted = new Set(guardians.filter((g) => g.contactRestricted && g.userId).map((g) => g.userId));
+    const day = localIsoDate(timezone ?? null, new Date(leave.expectedOut));
+    const named = (name: string): Person => {
+      const at = name.trim().lastIndexOf(' ');
+      return at < 0 ? { first: name, last: '' } : { first: name.slice(0, at), last: name.slice(at + 1) };
+    };
+    const blocked = [
+      ...guardians.filter((g) => g.contactRestricted).map(person),
+      ...never.filter((n) => n.isActive !== false).flatMap((n) => [named(n.name), ...guardians.filter((g) => g.guardianId === n.contactId).map(person)]),
+    ];
+    const allowed = [
+      ...guardians.filter((g) => g.canPickup && !g.contactRestricted).map(person),
+      ...added.filter((c) => c.isActive !== false && c.status === 'active' && (!c.validOn || c.validOn.includes(day)) && !restricted.has(c.addedBy.userId)).map((c) => named(c.name)),
+    ];
+    return checkCollector(leave.collectedBy, allowed, blocked);
+  }
 
   private get table(): string {
     return this.dynamoDb.getTableName();
@@ -274,12 +324,13 @@ function isOverdue(r: ResidentialLeaveRow, now: number): boolean {
   return r.status === 'out' && Date.parse(r.expectedReturn) < now;
 }
 
-function toLeave(r: ResidentialLeaveRow, now: number, studentName?: string): ResidentialLeaveResponseDto {
+function toLeave(r: ResidentialLeaveRow, now: number, studentName?: string, collectorCheck?: CollectorCheck): ResidentialLeaveResponseDto {
   return {
     leaveId: r.leaveId, schoolId: r.schoolId, studentId: r.studentId, residencyId: r.residencyId, residenceId: r.residenceId,
     status: r.status, reason: r.reason, expectedOut: r.expectedOut, expectedReturn: r.expectedReturn,
     overdue: isOverdue(r, now), requestedBy: r.requestedBy, createdAt: r.createdAt, updatedAt: r.updatedAt,
     ...(studentName && { studentName }),
+    ...(collectorCheck && { collectorCheck }),
     ...(r.destination && { destination: r.destination }),
     ...(r.collectedBy && { collectedBy: r.collectedBy }),
     ...(r.actualOut && { actualOut: r.actualOut }),

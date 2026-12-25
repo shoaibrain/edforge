@@ -113,6 +113,9 @@ export class RefundsService {
     // #1879: a request is capped by what the payment can still give back:
     // its amount, less refunds already made, less requests still in flight.
     const refundedAlready = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    // Every ask moves a count on the payment, so two asks that both read the
+    // same open requests cannot both be saved.
+    const asks = payment.refundAsks ?? 0;
     const inFlight = await this.openOnPayment(schoolId, dto.paymentId, context);
     const refundable = subMoney(subMoney(payment.amount, refundedAlready), inFlight.total);
     if (cmpMoney(amount, refundable) > 0) {
@@ -210,10 +213,25 @@ export class RefundsService {
           after: { status: entity.status },
         }, context),
         bodyHash ? 'attribute_not_exists(entityKey)' : undefined,
+        [{
+          Update: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Key: { tenantId: context.tenantId, entityKey: paymentKey },
+            UpdateExpression: 'SET refundAsks = :next',
+            ConditionExpression: asks ? 'refundAsks = :seen' : 'attribute_not_exists(refundAsks)',
+            ExpressionAttributeValues: { ':next': asks + 1, ...(asks ? { ':seen': asks } : {}) },
+          },
+        }],
       );
     } catch (err) {
       const replayed = bodyHash && (await this.replay(client, context, schoolId, refundId, bodyHash));
       if (replayed) return replayed;
+      if ((err as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({
+          code: FinanceErrors.CONCURRENT_UPDATE,
+          message: 'Another refund was asked for on this payment at the same moment. Check it, then try again.',
+        });
+      }
       throw err;
     }
 
