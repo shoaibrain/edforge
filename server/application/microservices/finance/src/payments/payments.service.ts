@@ -272,13 +272,15 @@ const ADJUSTABLE_BY_REFUND = new Set(['issued', 'partially_paid', 'overdue', 'pa
  */
 export function refundRequestHash(
   paymentId: string,
-  dto: { amount: number; reason: string; mode?: CreateRefundWithModeDto['mode'] },
+  dto: Pick<CreateRefundWithModeDto, 'amount' | 'reason' | 'mode' | 'bills' | 'returnMethod'>,
 ): string {
   return requestHash({
     paymentId,
     amount: dto.amount,
     reason: dto.reason,
     mode: dto.mode === 'price_reduced' ? dto.mode : undefined,
+    bills: dto.bills,
+    returnMethod: dto.returnMethod,
   });
 }
 
@@ -3396,11 +3398,29 @@ export class PaymentsService {
     dto: CreateRefundWithModeDto,
     context: RequestContext,
   ): Promise<Payment> {
-    if (await moneyRulesOn(context)) {
+    const rules = await moneyRulesOn(context);
+    if (!rules && (dto.bills || dto.returnMethod)) {
+      throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finMoneyApprovals' } });
+    }
+    if (rules) {
       await actDirectly(this.identityClient, schoolId, context, 'refund');
       await this.assertNoOpenRefundRequest(schoolId, paymentId, context);
     }
-    return this.refund(schoolId, paymentId, dto, context);
+    if (dto.bills) this.assertDirectBills(dto);
+    return this.refund(schoolId, paymentId, dto, context, { invoiceLegs: dto.bills });
+  }
+
+  /** #2672 — the shape a refund request holds its bills to; what each bill has left is checked with the legs. */
+  private assertDirectBills(dto: CreateRefundWithModeDto): void {
+    const bills = dto.bills!;
+    const problem = !dto.returnMethod
+      ? 'Say how the money goes back.'
+      : new Set(bills.map(b => b.invoiceId)).size !== bills.length
+        ? 'Each bill appears once.'
+        : cmpMoney(dto.amount, sumMoney(bills, b => b.amount)) !== 0
+          ? 'The amount must equal the bills added up.'
+          : null;
+    if (problem) throw new BadRequestException({ code: FinanceErrors.REFUND_REQUEST_SHAPE_INVALID, message: problem });
   }
 
   /** #655 — money a request is open for goes back by completing the request, not beside it. */
@@ -4022,9 +4042,9 @@ export class PaymentsService {
   }
 
   /**
-   * `options.invoiceLegs` (#2363, from an approved refund request only, never
-   * the client) names how much each invoice gets back, so a multi-invoice
-   * payment can be refunded in part.
+   * `options.invoiceLegs` (an approved refund request's bills, #2363, or a
+   * direct refund's, #2672) names how much each invoice gets back, so a
+   * multi-invoice payment can be refunded in part.
    */
   async refund(
     schoolId: string,
@@ -4146,6 +4166,14 @@ export class PaymentsService {
       });
     }
 
+    // After a refund that took part of a bill, "the rest" is each bill's
+    // remainder, not what the payment first put on it.
+    const restLegs = isMultiTargetRefund && !namedLegs && totalRefunded > 0
+      ? [...paidPerInvoice(existing)]
+          .map(([invoiceId, paid]) => ({ invoiceId, amount: subMoney(paid, refundedFromInvoice(existing, invoiceId)) }))
+          .filter(l => l.amount > 0)
+      : undefined;
+
     const refund: RefundData = {
       id: uuid(),
       paymentId: existing.paymentId,
@@ -4154,7 +4182,8 @@ export class PaymentsService {
       status: 'completed',
       refundedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
-      ...(namedLegs ? { legs: namedLegs } : {}),
+      ...(namedLegs ?? restLegs ? { legs: namedLegs ?? restLegs } : {}),
+      ...(dto.returnMethod ? { returnMethod: dto.returnMethod } : {}),
       ...(options.closes ? { refundRequestId: options.closes.refundRequestId } : {}),
     };
     const chargeAdjustment: InvoiceAdjustment | undefined = priceReduced
@@ -4184,11 +4213,12 @@ export class PaymentsService {
       newStatus,
     });
 
-    // Every refund is ONE transaction. A payment applied to several invoices
-    // or to a previous balance is refunded in full (the guards above), so its
-    // legs come back whole; a single-invoice payment returns what was asked.
-    const invoiceLegs: InvoiceLeg[] = namedLegs && !isSplitPayment
-      ? namedLegs.map(l => ({ targetType: 'invoice' as const, invoiceId: l.invoiceId, amount: l.amount }))
+    // Every refund is ONE transaction. Without named bills, a payment applied
+    // to several invoices or to a previous balance returns all that is left
+    // (the guards above); a single-invoice payment returns what was asked.
+    const chosenLegs = isSplitPayment ? undefined : namedLegs ?? restLegs;
+    const invoiceLegs: InvoiceLeg[] = chosenLegs
+      ? chosenLegs.map(l => ({ targetType: 'invoice' as const, invoiceId: l.invoiceId, amount: l.amount }))
       : isMultiTargetRefund || isSplitPayment
       ? refundInvoiceApps
       : [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: dto.amount }];
@@ -4311,7 +4341,11 @@ export class PaymentsService {
           ...(closes ? { refundRequestId: closes.refundRequestId } : {}),
         },
         before: { status: existing.status },
-        after: { status: newStatus, ...(chargeAdjustment ? { mode: 'price_reduced' } : {}) },
+        after: {
+          status: newStatus,
+          ...(chargeAdjustment ? { mode: 'price_reduced' } : {}),
+          ...(refund.returnMethod ? { returnMethod: refund.returnMethod } : {}),
+        },
       }, context),
       // FIN-5.7 — the invoice's own trail shows its charge coming down.
       ...(adjusted && chargeAdjustment
