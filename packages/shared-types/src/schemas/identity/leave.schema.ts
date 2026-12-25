@@ -239,6 +239,10 @@ export const schoolLeaveQuerySchema = z
   .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= SCHOOL_LEAVE_MAX_RANGE_DAYS, {
     message: `the range can span at most ${SCHOOL_LEAVE_MAX_RANGE_DAYS} days`,
     path: ['to'],
+  })
+  .refine((q) => q.view !== 'cover' || (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 < 7, {
+    message: 'view=cover spans at most 7 days',
+    path: ['to'],
   });
 export type SchoolLeaveQueryDto = z.infer<typeof schoolLeaveQuerySchema>;
 

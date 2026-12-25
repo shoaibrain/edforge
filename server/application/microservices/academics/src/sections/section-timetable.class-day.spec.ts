@@ -9,7 +9,7 @@ const room = (sectionId: string, courseName: string, sectionNumber: string, teac
 });
 const ROOMS = [room('math-b', 'Math', '7B', 't-math'), room('eng-b', 'English', '7B', 't-eng'), room('math-a', 'Math', '7A', 't-other')];
 
-function build(opts: { leader?: boolean; staffId?: string } = {}) {
+function build(opts: { leader?: boolean; staffId?: string; extra?: object[] } = {}) {
   const identity = {
     getShiftDay: jest.fn().mockResolvedValue({ isInstructionalDay: true, bell: null }),
     getOwnStaffId: jest.fn().mockResolvedValue({ staffId: opts.staffId ?? 't-eng' }),
@@ -20,7 +20,7 @@ function build(opts: { leader?: boolean; staffId?: string } = {}) {
     getClient: jest.fn().mockResolvedValue({}),
     getSystemClient: jest.fn().mockReturnValue({}),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => ROOMS.find((r) => key.endsWith(r.sectionId))),
-    queryGSI: jest.fn().mockResolvedValue({ items: ROOMS }),
+    queryGSI: jest.fn().mockResolvedValue({ items: [...ROOMS, ...(opts.extra ?? [])] }),
     query: jest.fn().mockResolvedValue({ items: [] }),
     batchGetItems: jest.fn().mockResolvedValue([]),
   };
@@ -52,6 +52,15 @@ describe("a class's day (acadClassDay)", () => {
   it('refuses a teacher of another class', async () => {
     const { service } = build({ staffId: 't-other' });
     await expect(service.timetable(query, ctx)).rejects.toMatchObject({ response: { code: 'TIMETABLE_SCOPE' } });
+  });
+
+  it('leaves out a closed or removed classroom of the class', async () => {
+    const { service } = build({ extra: [
+      { ...room('old-b', 'Art', '7B', 't-art'), status: 'closed', endDate: '2026-10-30' },
+      { ...room('gone-b', 'Music', '7B', 't-music'), isActive: false },
+    ] });
+    const res = await service.timetable(query, ctx);
+    expect(res.periods.map((p) => p.sectionId).sort()).toEqual(['eng-b', 'math-b']);
   });
 
   it('is off by default', async () => {
