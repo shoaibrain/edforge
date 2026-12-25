@@ -92,3 +92,28 @@ describe('InvoicesService.draftDuplicates — #2361', () => {
     expect(identityClient.listFamilies).not.toHaveBeenCalled();
   });
 });
+
+describe('draft duplicates across a renamed year', () => {
+  it('reads the run\u2019s drafts under every name the year has had', async () => {
+    const { service, dynamoDBClient } = makeService([invoice('run-a', 'a', { academicYear: 'Old name' })], {});
+    jest.spyOn(service, 'yearLabels').mockResolvedValue(['2083', 'Old name']);
+
+    await service.draftDuplicates(SCHOOL, { gradeLevel: '4', billingPeriod: 'Mangsir 2083', academicYear: '2083' }, ctx);
+
+    expect(Object.values(dynamoDBClient.queryGSI.mock.calls[0][6] as object)).toContain('Old name');
+  });
+
+  it.each([
+    ['an earlier label', { academicYear: 'Old name' }],
+    ['the year id under a label nothing lists', { academicYear: 'Older still', academicYearId: '2083-id' }],
+  ])('counts a bill already issued under %s', async (_how, stored) => {
+    const draft = invoice('run-a', 'a', { academicYearId: '2083-id' });
+    const issued = invoice('issued-a', 'a', { status: 'issued', issuedDate: '2026-11-01', ...stored });
+    const { service } = makeService([draft], { a: [issued, draft] });
+    jest.spyOn(service, 'yearLabels').mockResolvedValue(['2083', 'Old name']);
+
+    const out = await service.draftDuplicates(SCHOOL, { gradeLevel: '4', billingPeriod: 'Mangsir 2083' }, ctx);
+
+    expect(out.pairCount).toBe(1);
+  });
+});

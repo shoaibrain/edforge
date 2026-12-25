@@ -117,12 +117,16 @@ export type MessageInboxDto = z.infer<typeof messageInboxSchema>;
 export const updateMessagingSettingsSchema = z.object({
   /** The school's choice to email its staff as well as the in-app message. */
   staffEmailEnabled: z.boolean(),
+  /** The school's choice to let students write to the school office. Left out: unchanged. A school that never chose allows it. */
+  studentOfficeMessagesEnabled: z.boolean().optional(),
 });
 export type UpdateMessagingSettingsDto = z.infer<typeof updateMessagingSettingsSchema>;
 
 export const messagingSettingsSchema = z.object({
   schoolId: z.string().uuid(),
   staffEmailEnabled: z.boolean(),
+  /** Present only while students writing to the office is turned on for the tenant. */
+  studentOfficeMessagesEnabled: z.boolean().optional(),
   updatedAt: isoDateSchema.optional(),
   updatedBy: z.string().optional(),
 });
@@ -545,6 +549,8 @@ export const conversationSummarySchema = z.object({
   muted: z.boolean().optional(),
   /** A family conversation with the school office, for office staff (#2371). */
   office: conversationOfficeSchema.optional(),
+  /** For office staff: the school has stopped contact with this guardian about this child. Show it before they reply. */
+  guardianContactRestricted: z.literal(true).optional(),
 });
 export type ConversationSummaryDto = z.infer<typeof conversationSummarySchema>;
 
@@ -577,6 +583,8 @@ export const conversationMessagesSchema = z.object({
   nextBefore: z.number().int().optional(),
   /** A family conversation with the school office, for office staff (#2371). */
   office: conversationOfficeSchema.optional(),
+  /** For office staff: the school has stopped contact with this guardian about this child. Show it before they reply. */
+  guardianContactRestricted: z.literal(true).optional(),
 });
 export type ConversationMessagesDto = z.infer<typeof conversationMessagesSchema>;
 

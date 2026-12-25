@@ -8,6 +8,8 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ### Added
 - Academics transport handovers: `notAtStop` and `staysOnBus` scan events, `handedToCollectorId`, `waitedSeconds`, the empty-bus check, and the matching ride and trip fields.
+- Health room: `temperatureC` on a visit.
+- Academics transport: `landmark` on a route stop.
 
 ## [0.130.0] — prepared 2026-12-25 (publish is an owner action)
 
@@ -29,6 +31,7 @@ Contracts for backend release 4. No export is removed. Every new feature is behi
 - Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
 - Identity: optional `familiesSee` on a calendar event (`calendarEventSchema`). `false` hides the event from parents and students; absent reads as before.
 - Academics transport: `crew.busLabel` on the student bus view; `driverFirstName` and `aideFirstName` per trip and `today` on the my-trips response.
+- Academics: optional `studentId` on the day attendance list query (`attendanceListQuerySchema`).
 
 ## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
 

@@ -51,6 +51,7 @@ export class DirectReads {
         ? [{
             yearId: y.yearId,
             name: y.name,
+            ...(typeof y.shortName === 'string' && y.shortName ? { shortName: y.shortName } : {}),
             startDate: typeof y.startDate === 'string' ? y.startDate : undefined,
             endDate: typeof y.endDate === 'string' ? y.endDate : undefined,
           }]

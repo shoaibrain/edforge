@@ -218,3 +218,24 @@ describe('invoiceTotalsCacheKey', () => {
     expect(invoiceTotalsCacheKey(TENANT, SCHOOL, { gradeLevel: '4', status: ['issued', 'overdue'] }, 'issued')).not.toBe(a);
   });
 });
+
+describe('totals and export of a renamed year', () => {
+  const setup = () => {
+    const h = build([entity(0, { academicYear: 'Old name' })]);
+    const identity = (h.service as any).identityClient;
+    identity.getAcademicYears = jest.fn().mockResolvedValue([{ yearId: 'ay-1', name: 'Year now' }]);
+    (h.service as any).feeStructuresService.yearLabels = jest.fn().mockResolvedValue(['Old name']);
+    (h.service as any).feeStructuresService.getByIds = jest.fn().mockResolvedValue([]);
+    return h;
+  };
+
+  it('reads every label of the year, and names the rows as the year is named now', async () => {
+    const { service, dynamoDBClient } = setup();
+    const named = jest.spyOn(service, 'inCurrentYearNames');
+
+    await service.totals(SCHOOL, ctx, { academicYear: 'Year now' });
+
+    expect(dynamoDBClient.queryGSI.mock.calls[0][6]).toEqual(expect.objectContaining({ ':academicYear2': 'Old name' }));
+    expect(named).toHaveBeenCalled();
+  });
+});

@@ -1602,3 +1602,20 @@ describe('BulkInvoiceGenerateWorker — enrollment types', () => {
     expect(mocks.invoicesService.generateForBulkWorker).not.toHaveBeenCalled();
   });
 });
+
+describe('BulkInvoiceGenerateWorker — the academic year', () => {
+  it('writes the year id the request was resolved to on every bill', async () => {
+    const { worker, mocks } = makeWorker();
+
+    await worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL, resolvedStudentIds: studentIds(2), feeStructureIds: ['fs-1'],
+        academicYear: '2026-2027', academicYearId: 'ay-1', dueDate: '2026-08-15',
+      } as any,
+      ctx(),
+    );
+
+    expect(mocks.invoicesService.generateForBulkWorker.mock.calls.map((c: any[]) => c[1].academicYearId)).toEqual(['ay-1', 'ay-1']);
+  });
+});
