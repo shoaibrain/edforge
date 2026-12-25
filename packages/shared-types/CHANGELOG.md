@@ -6,6 +6,9 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added
+- Finance: `receivedDate` on a statement line, the day a back-dated payment was received.
+
 ## [0.131.0] — prepared 2026-12-25 (publish is an owner action)
 
 ### Added

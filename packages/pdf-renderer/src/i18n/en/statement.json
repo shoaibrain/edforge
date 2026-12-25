@@ -10,6 +10,7 @@
   "date": "Date",
   "description": "Description",
   "effectiveAsOf": "Amount as of {date}",
+  "receivedRecorded": "Received {received}, recorded {recorded}",
   "charges": "Charges",
   "payments": "Payments",
   "balance": "Balance",

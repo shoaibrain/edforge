@@ -399,6 +399,14 @@ describe('<StatementPdf> — FIN-8.4 dates', () => {
     expect(text).not.toContain('Amount as of 2026-11-11');
   });
 
+  it('says under a back-dated payment when it was received and when it was recorded', () => {
+    const text = render({
+      ...base(),
+      lines: [{ date: '2026-11-10', receivedDate: '2026-11-04', description: 'Payment', debit: 0, credit: 100, balance: 0 }],
+    }, template(), settingsGENERIC);
+    expect(text).toContain('Received 2026-11-04, recorded 2026-11-10');
+  });
+
   it('prints the as-of date in Nepali for a Nepali-first template', () => {
     const text = render({
       ...base(),

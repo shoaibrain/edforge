@@ -97,6 +97,7 @@ describe('StatementsService.getStatement', () => {
     ddb = {
       getClient: jest.fn().mockResolvedValue({}),
       queryGSI: jest.fn().mockResolvedValue(page([])),
+      batchGetItems: jest.fn().mockResolvedValue([]),
     };
     accounts = { getByAccountId: jest.fn().mockResolvedValue(account()) };
     identity = {
@@ -115,6 +116,25 @@ describe('StatementsService.getStatement', () => {
       // PdfLogoOptimizerService — only the PDF path uses it.
       { optimize: jest.fn() } as any,
     );
+  });
+
+  it('says the day a back-dated payment was received, on its payment and discount lines only', async () => {
+    mockLedger(ddb, [
+      entry({ entryId: 'p', entryType: 'payment', referenceId: 'late', date: '2026-11-10', credit: 100 }),
+      entry({ entryId: 'd', entryType: 'discount', referenceId: 'late', date: '2026-11-10', debit: -10 }),
+      entry({ entryId: 's', entryType: 'payment', referenceId: 'same-day', date: '2026-11-10', credit: 50 }),
+      entry({ entryId: 'v', entryType: 'adjustment', referenceId: 'late', date: '2026-11-10', credit: -100 }),
+    ]);
+    ddb.batchGetItems.mockResolvedValue([
+      { paymentId: 'late', paidAt: '2026-11-04' },
+      { paymentId: 'same-day', paidAt: '2026-11-10T09:00:00Z' },
+    ]);
+
+    const statement = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    expect(Object.fromEntries(statement.lines.map((line) => [line.entryId, line.receivedDate]))).toEqual({
+      p: '2026-11-04', d: '2026-11-04', s: undefined, v: undefined,
+    });
   });
 
   it("restates the pilot's arrears instead of re-charging them", async () => {
