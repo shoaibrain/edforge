@@ -104,7 +104,7 @@ describe('year dues wiring', () => {
     const other = '44444444-4444-4444-8444-444444444444';
     const { ddb, totals } = await run([
       inv(1, { academicYear: 'Something else', academicYearId: YEAR_ID }),
-      inv(2, { studentId: 'st2', academicYear: 'Year now', academicYearId: other }),
+      inv(2, { studentId: 'st2', academicYear: 'Year now', academicYearId: other, amountDue: 70 }),
     ]);
 
     expect(totals).toMatchObject({ students: 1, yearDue: 100 });
