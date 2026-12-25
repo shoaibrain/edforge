@@ -1739,7 +1739,8 @@ export class InvoicesService {
     label: string,
     context: RequestContext,
   ): Promise<{ academicYear: string; academicYearId?: string }> {
-    const years = label ? await this.identityClient.getAcademicYears(schoolId, context) : null;
+    // Spec-harness tolerance, as in planAgreementPricing: production always reads years.
+    const years = label ? await this.identityClient.getAcademicYears?.(schoolId, context) : null;
     if (!years?.length) return { academicYear: label };
     const shortNamed = years.filter(y => y.shortName && sameYear(y.shortName, label));
     const year = years.find(y => y.yearId === label)
