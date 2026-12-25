@@ -24,6 +24,9 @@ import type { AcademicSubjectDescriptor, CourseSubjectArea, ExamComponentDto } f
 export interface ExamCourse extends BaseEntity {
   entityType: 'EXAM_COURSE';
 
+  /** Who writes this paper (#2426). */
+  setterStaffId?: string;
+
   // Identity
   examCourseId: string;
   examId: string;

@@ -9,14 +9,8 @@
  * @see docs/pilot-greenlight/a3-sprint-plan.md §4 A.3.6
  */
 
-import {
-  Injectable,
-  Logger,
-  Optional,
-  NotFoundException,
-  BadRequestException,
-  ConflictException,
-} from '@nestjs/common';
+import { Injectable, Logger, Optional, NotFoundException, BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { academicFlagOn } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { getArchetypeDefaults } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -320,6 +314,22 @@ export class ExamCoursesService {
     };
   }
 
+  /** Behind `acadExamPaperSetters`; the setter must be on the school's current staff. */
+  private async assertMaySetSetter(schoolId: string, staffId: string | null, context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn('acadExamPaperSetters', context.tenantId))) {
+      throw new ConflictException({ errorCode: 'EXAM_PAPER_SETTERS_DISABLED', message: 'Choosing who writes a paper is not turned on' });
+    }
+    if (staffId === null) return;
+    if (!this.identityClient) throw new ServiceUnavailableException({ errorCode: 'STAFF_UNAVAILABLE', message: 'Unable to check the staff list; please retry' });
+    let cursor: string | undefined;
+    do {
+      const page = await this.identityClient.getSchoolStaff(schoolId, context, { employmentStatus: 'active', limit: 100, ...(cursor && { cursor }) });
+      if ((page.items ?? []).some((s) => s.staffId === staffId)) return;
+      cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+    } while (cursor);
+    throw new BadRequestException({ errorCode: 'STAFF_NOT_FOUND', message: "This person is not on the school's current staff" });
+  }
+
   /** The papers are read by exam id alone, so the exam must be found at the school the caller was checked at. */
   private async assertExamAtSchool(client: any, examId: string, context: RequestContext, schoolId?: string): Promise<void> {
     if (!schoolId) {
@@ -423,6 +433,14 @@ export class ExamCoursesService {
       }
     }
     const removeParts: string[] = [];
+    if (dto.setterStaffId !== undefined) {
+      await this.assertMaySetSetter(existing.schoolId, dto.setterStaffId, context);
+      if (dto.setterStaffId === null) removeParts.push('setterStaffId');
+      else {
+        updateParts.push('setterStaffId = :setterStaffId');
+        expressionValues[':setterStaffId'] = dto.setterStaffId;
+      }
+    }
     let sittingAfter: PaperSitting | undefined;
     const sittingFields = ['sittingDate', 'startTime', 'endTime'] as const;
     if (sittingFields.some((f) => dto[f] !== undefined)) {

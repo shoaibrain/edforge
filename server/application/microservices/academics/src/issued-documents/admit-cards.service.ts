@@ -7,8 +7,8 @@
  */
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { renderAdmitCardPdf, type AdmitCardData, type AdmitCardPaper } from '@aibrains/pdf-renderer';
-import type { AdmitCardsQueryDto } from '@aibrains/shared-types';
-import { academicFlagOn } from '@app/common-utils';
+import type { AdmitCardsQueryDto, AdmitCardPrintStatusDto } from '@aibrains/shared-types';
+import { academicFlagOn, decodeKey } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -43,6 +43,14 @@ export function lastSittingDay(papers: readonly AdmitCardPaper[]): string | unde
   return papers.map((p) => p.date as string).sort().at(-1);
 }
 
+interface AdmitPrint {
+  sectionId: string;
+  studentIds: string[];
+  printedAt: string;
+}
+
+const printKey = (schoolId: string, examId: string, sectionId: string): string => `ADMIT_PRINT#${schoolId}#${examId}#${sectionId}`;
+
 @Injectable()
 export class AdmitCardsService {
   private readonly logger = new Logger(AdmitCardsService.name);
@@ -59,13 +67,7 @@ export class AdmitCardsService {
 
   async render(examId: string, query: AdmitCardsQueryDto, context: RequestContext): Promise<AdmitCardsPdf> {
     const { schoolId, sectionId } = query;
-    if (!(await academicFlagOn('acadAdmitCards', context.tenantId))) {
-      throw new ConflictException({ code: 'ADMIT_CARDS_DISABLED', message: 'Admit cards are not turned on for this tenant', meta: { flag: 'acadAdmitCards' } });
-    }
-    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
-    if (!scope.role || !PRINTERS.has(scope.role)) {
-      throw new ForbiddenException({ code: 'ADMIT_CARDS_FORBIDDEN', message: 'Only the school administration prints admit cards' });
-    }
+    const scope = await this.assertPrinter(schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const [exam, section] = await Promise.all([
       this.dynamoDb.getItem<Exam>(client, context.tenantId, EntityKeyBuilder.exam(schoolId, examId)),
@@ -134,9 +136,58 @@ export class AdmitCardsService {
       branding: look.branding,
       settings: look.settings,
     });
+    await this.markPrinted(client, schoolId, examId, sectionId, members.map((m) => m.studentId), context);
     this.logger.log(JSON.stringify({ event: 'pdf_generated', docType: 'ADMIT_CARDS', schoolId, examId, sectionId, cards: cards.length, papers: papers.length, photos: photos.size, checkCodes: checks.size, sizeBytes: buffer.length }));
     const slug = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
     return { buffer, fileName: `${slug(className) || 'classroom'}_${slug(exam.examName) || 'exam'}_admit-cards.pdf` };
+  }
+
+  /** #2689 — which classrooms have their cards, for the school administration. */
+  async printStatus(examId: string, schoolId: string, context: RequestContext): Promise<AdmitCardPrintStatusDto> {
+    await this.assertPrinter(schoolId, context);
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const exam = await this.dynamoDb.getItem<Exam>(client, context.tenantId, EntityKeyBuilder.exam(schoolId, examId));
+    if (!exam || exam.isActive === false) {
+      throw new NotFoundException({ code: 'EXAM_NOT_FOUND', message: `Exam ${examId} not found at the school` });
+    }
+    const rows: AdmitPrint[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDb.query<AdmitPrint>(client, context.tenantId, printKey(schoolId, examId, ''), undefined, undefined, undefined, undefined, startKey);
+      rows.push(...page.items);
+      startKey = decodeKey(page.lastEvaluatedKey);
+    } while (startKey);
+    return {
+      printed: rows.map((r) => ({ sectionId: r.sectionId, students: r.studentIds.length, printedAt: r.printedAt })),
+      students: new Set(rows.flatMap((r) => r.studentIds)).size,
+    };
+  }
+
+  private async assertPrinter(schoolId: string, context: RequestContext) {
+    if (!(await academicFlagOn('acadAdmitCards', context.tenantId))) {
+      throw new ConflictException({ code: 'ADMIT_CARDS_DISABLED', message: 'Admit cards are not turned on for this tenant', meta: { flag: 'acadAdmitCards' } });
+    }
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (!scope.role || !PRINTERS.has(scope.role)) {
+      throw new ForbiddenException({ code: 'ADMIT_CARDS_FORBIDDEN', message: 'Only the school administration prints admit cards' });
+    }
+    return scope;
+  }
+
+  /** Keeps who has a card. Never stops the PDF: the audit row is the record of the print. */
+  private async markPrinted(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, schoolId: string, examId: string, sectionId: string, studentIds: string[], context: RequestContext,
+  ): Promise<void> {
+    const entityKey = printKey(schoolId, examId, sectionId);
+    try {
+      const before = await this.dynamoDb.getItem<AdmitPrint>(client, context.tenantId, entityKey);
+      await this.dynamoDb.putItem(client, {
+        tenantId: context.tenantId, entityKey, entityType: 'ADMIT_CARD_PRINT', schoolId, examId, sectionId,
+        studentIds: [...new Set([...(before?.studentIds ?? []), ...studentIds])], printedAt: new Date().toISOString(), printedBy: context.userId,
+      });
+    } catch (error) {
+      this.logger.warn(`admit cards: could not record the print for exam ${examId} (${(error as Error).message})`);
+    }
   }
 
   /** The classroom's grade, or its course's only grade. */
