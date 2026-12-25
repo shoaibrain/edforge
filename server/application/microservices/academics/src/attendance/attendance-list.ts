@@ -1,7 +1,8 @@
 /**
  * #1628 R4B-3: `GET /academics/attendance` — a day's records, optionally only
  * some statuses (absent, late, …), one classroom's or the caller's classrooms,
- * paged, with the guardian to call, or only a saved group's students (#1948).
+ * paged, with the guardian to call, only a saved group's students (#1948), or
+ * only one student's marks.
  * Leaders see the school; a teacher's scope (DataScopeService) keeps them to
  * their own students.
  */
@@ -110,6 +111,7 @@ export async function listAttendance(
   const values: Record<string, unknown> = {};
   const names: Record<string, string> = {};
   const filters: string[] = [];
+  const { studentId } = query;
   if (statuses.length) {
     names['#status'] = 'status';
     filters.push(`#status IN (${statuses.map((s, i) => { values[`:st${i}`] = s; return `:st${i}`; }).join(', ')})`);
@@ -124,17 +126,26 @@ export async function listAttendance(
     sectionIds = sectionIds.filter((id) => dataScope.isSectionInScope(scope, id));
   }
   if (sectionIds && sectionIds.length === 0) return { items: [], hasMore: false };
+  // One student's row has a whole sort key, except across several classrooms, where it is filtered.
+  const oneSection = sectionIds?.length === 1 ? sectionIds[0] : undefined;
+  const byWholeKey = !!studentId && (!bySection || !!oneSection);
+  if (studentId && !byWholeKey) {
+    values[':studentId'] = studentId;
+    filters.push('studentId = :studentId');
+  }
   if (sectionIds && sectionIds.length > 1) {
     filters.push(`sectionId IN (${sectionIds.map((id, i) => { values[`:sec${i}`] = id; return `:sec${i}`; }).join(', ')})`);
   }
 
   const pk = GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date);
-  const sk = bySection ? (sectionIds!.length === 1 ? `SEC_ATTEND#${sectionIds![0]}#` : 'SEC_ATTEND#') : 'SCH_ATTEND#';
+  const prefix = bySection ? (oneSection ? `SEC_ATTEND#${oneSection}#` : 'SEC_ATTEND#') : 'SCH_ATTEND#';
+  const sk = byWholeKey ? `${prefix}${studentId}` : prefix;
+  const skOperator = byWholeKey ? 'eq' : 'begins_with';
   const filter = filters.length ? filters.join(' AND ') : undefined;
   type Row = SchoolAttendance | SectionAttendance;
   const page = filter
-    ? await ddb.queryGSIFilled<Row>(client, 'GSI3', pk, sk, 'begins_with', filter, values, Object.keys(names).length ? names : undefined, limit, true, startKey)
-    : await ddb.queryGSI<Row>(client, 'GSI3', pk, sk, 'begins_with', undefined, undefined, undefined, limit, true, startKey);
+    ? await ddb.queryGSIFilled<Row>(client, 'GSI3', pk, sk, skOperator, filter, values, Object.keys(names).length ? names : undefined, limit, true, startKey)
+    : await ddb.queryGSI<Row>(client, 'GSI3', pk, sk, skOperator, undefined, undefined, undefined, limit, true, startKey);
 
   // A group narrows after the read, so a page can come back short while `hasMore` is still true.
   const live = page.items.filter((r) => (r as { isActive?: boolean }).isActive !== false && (!groupMembers || groupMembers.has(r.studentId)));
