@@ -47,6 +47,7 @@ function world(answer: () => Promise<unknown>, over: Record<string, unknown> = {
     getClient: jest.fn().mockResolvedValue(client),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.includes('SESSION') ? { paymentId: 'p1', schoolId: SCHOOL, invoiceId: 'inv-1' } : read(key))),
     updateItem: jest.fn(),
+    putItem: jest.fn(),
     transactWrite: jest.fn(async (_c: unknown, items: any[]) => {
       if (payment.status !== 'pending') throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' });
       transactions.push(items);
@@ -63,7 +64,8 @@ function world(answer: () => Promise<unknown>, over: Record<string, unknown> = {
     buildLedgerEntryTransactItems: jest.fn().mockResolvedValue({ items: [{ Put: { marker: 'ledger' } }], ledgerEntry: { entryId: 'le-1' } }),
   };
   const verifyPayment = jest.fn(answer);
-  const registry = { hasAdapter: () => true, getAdapter: () => ({ verifyPayment }) };
+  const registry: any = { hasAdapter: () => true };
+  registry.getAdapter = () => ({ verifyPayment, initiatePayment: registry.initiatePayment });
   const events = { publishPaymentCompleted: jest.fn().mockResolvedValue(undefined) };
   const service = new PaymentsService(
     dynamo as any, events as any, { nextReceiptNumber: jest.fn().mockResolvedValue('RCP-1') } as any, invoices as any,
@@ -71,7 +73,7 @@ function world(answer: () => Promise<unknown>, over: Record<string, unknown> = {
   );
   jest.spyOn(service, 'getReceipt').mockResolvedValue({} as never);
   const sweep = new PaymentSweepService(dynamo as any, registry as any, { getForJob: jest.fn().mockResolvedValue({ secretKey: 'k' }) } as any, service);
-  return { service, sweep, dynamo, payment, transactions, verifyPayment };
+  return { service, sweep, dynamo, payment, transactions, verifyPayment, registry };
 }
 
 const unknown: Array<[string, () => Promise<unknown>]> = [
@@ -149,5 +151,90 @@ describe('what a provider adapter calls unknown', () => {
   it.each([['Expired', 'failed'], ['User canceled', 'cancelled']])('Khalti answering %s with an error code is still its answer', async (status, expected) => {
     const adapter = new KhaltiAdapter(failing(Object.assign(new Error('400'), { response: { status: 400, data: { status } } })));
     expect(await adapter.verifyPayment(input, config as any)).toMatchObject({ success: false, status: expected });
+  });
+});
+
+describe('a second online payment for a bill whose first is unconfirmed', () => {
+  const start = { gateway: 'khalti', invoiceId: 'inv-1', amount: 100, returnUrl: 'https://x/ok', cancelUrl: 'https://x/no' } as any;
+  const old = { createdAt: '2025-01-01T00:00:00.000Z' };
+
+  function withEarlier(answer: () => Promise<unknown>, over: Record<string, unknown> = {}) {
+    const w = world(answer, { ...old, ...over });
+    Object.assign(w.dynamo, {
+      queryGSI: jest.fn(async () => ({ items: w.payment.status === 'pending' ? [{ ...w.payment }] : [] })),
+    });
+    w.dynamo.transactWrite.mockImplementation(async (_c: unknown, items: any[]) => {
+      w.transactions.push(items);
+      if (items[0].Update) w.payment.status = 'completed';
+    });
+    Object.assign(w.registry, {
+      initiatePayment: jest.fn().mockResolvedValue({ redirectUrl: 'https://provider.example/pay', method: 'redirect' }),
+    });
+    return w;
+  }
+  const started = (w: ReturnType<typeof withEarlier>) => w.transactions.filter((items) => items[0].Put);
+
+  it.each(unknown)('however old, is refused when %s', async (_label, answer) => {
+    const w = withEarlier(answer);
+    await expect(w.service.initiatePayment(SCHOOL, start, ctx)).rejects.toMatchObject({
+      response: { code: 'PAYMENT_CONFIRMING', params: { paymentId: 'p1', paymentSessionId: 'sess-1' } },
+    });
+    expect(started(w)).toHaveLength(0);
+  });
+
+  it('names no payment to a payer who was not checked for every child in it', async () => {
+    const w = withEarlier(async () => ({ success: false, status: 'pending' }));
+    jest.spyOn(w.service, 'resolveSessionContext').mockResolvedValue({ schoolId: SCHOOL, studentId: 'st-1', studentIds: ['st-1', 'st-other'] } as never);
+    const error = await w.service.initiatePayment(SCHOOL, start, ctx).catch((e) => e);
+    expect(error.response.code).toBe('PAYMENT_CONFIRMING');
+    expect(error.response.params).toBeUndefined();
+  });
+
+  it('records the first when the provider now confirms it, and starts no other', async () => {
+    const w = withEarlier(async () => ({ success: true, status: 'completed' }));
+    await expect(w.service.initiatePayment(SCHOOL, start, ctx)).rejects.toMatchObject({
+      response: { code: 'PAYMENT_ALREADY_CONFIRMED', params: { paymentSessionId: 'sess-1' } },
+    });
+    expect(w.payment.status).toBe('completed');
+    expect(started(w)).toHaveLength(0);
+  });
+
+  it('starts, claiming the bill, once the provider says the first did not happen', async () => {
+    const w = withEarlier(async () => ({ success: false, status: 'failed' }));
+    await w.service.initiatePayment(SCHOOL, start, ctx);
+    expect(w.dynamo.updateItem).toHaveBeenCalled();
+    expect(started(w)[0][1].Update.UpdateExpression).toBe('SET onlinePaymentId = :new');
+  });
+
+  it('answers still confirming when another start claimed the bill first', async () => {
+    const w = withEarlier(async () => ({ success: false, status: 'failed' }));
+    w.dynamo.transactWrite.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+    await expect(w.service.initiatePayment(SCHOOL, start, ctx)).rejects.toMatchObject({ response: { code: 'PAYMENT_CONFIRMING' } });
+  });
+
+  it('starts after the office released the first, which stays pending', async () => {
+    const w = withEarlier(async () => ({ success: false, status: 'pending' }), { metadata: { gatewayPidx: 'pidx-1', releasedAt: '2026-01-02' } });
+    await w.service.initiatePayment(SCHOOL, start, ctx);
+    expect(started(w)).toHaveLength(1);
+    expect(w.payment.status).toBe('pending');
+  });
+
+  it('release keeps the payment pending and audits who and why', async () => {
+    const w = withEarlier(async () => ({ success: false, status: 'pending' }));
+    const audited = jest.fn();
+    Object.assign(w.dynamo, { updateItemWithAudit: audited });
+    const released = await w.service.releasePendingPayment(SCHOOL, 'p1', 'Provider cannot say', { ...ctx, userId: 'office-1' });
+    expect(released.status).toBe('pending');
+    expect(audited.mock.calls[0][4][':metadata']).toMatchObject({ releasedBy: 'office-1', releaseReason: 'Provider cannot say' });
+    expect(audited.mock.calls[0][7].Put.Item.action).toBe('payment.released');
+  });
+
+  it('leaves a confirmed payment its bill can no longer take pending, with an error line', async () => {
+    const logged = jest.spyOn(Logger.prototype, 'error');
+    const w = withEarlier(async () => ({ success: true, status: 'completed' }), { amount: 500 });
+    await w.sweep.sweep();
+    expect(w.payment.status).toBe('pending');
+    expect(w.dynamo.transactWrite).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledWith(expect.objectContaining({ action: 'payment.confirmed_not_applied' }));
   });
 });

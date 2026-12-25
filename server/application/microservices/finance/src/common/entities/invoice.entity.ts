@@ -105,6 +105,8 @@ export interface StatusHistoryEntry {
 
 export interface InvoiceEntity extends BaseEntity {
   entityType: 'INVOICE';
+  /** The last online payment started for this bill; a new start must have seen it. */
+  onlinePaymentId?: string;
   invoiceId: string;
   invoiceNumber: string;
   studentAccountId: string;
