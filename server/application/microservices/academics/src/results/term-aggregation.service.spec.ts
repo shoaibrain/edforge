@@ -22,7 +22,8 @@ import {
   deriveLetterForPercentage,
   resolveNotGradedLetter,
 } from './term-aggregation.service';
-import type { LetterGradeEntryDto } from '@aibrains/shared-types';
+import { getArchetypeDefaults, type LetterGradeEntryDto } from '@aibrains/shared-types';
+import { evaluatePromotion } from '../promotion/promotion-evaluator.service';
 import { Exam } from '../common/entities/exam.entity';
 import { ExamCourse } from '../common/entities/exam-course.entity';
 import { ExamScore } from '../common/entities/exam-score.entity';
@@ -933,5 +934,82 @@ describe('TermAggregationService — EXM-3 not-taking papers', () => {
       isTerminalExam: false,
     });
     expect(out.perEnrollment).toHaveLength(0);
+  });
+});
+
+describe('Nepal default scale: below 35% and a failed part are not graded', () => {
+  const seeded: LetterGradeEntryDto[] = getArchetypeDefaults('PABSON').letterGrades.map(
+    ({ minPct, maxPct, ...band }) => ({ ...band, minPercentage: minPct, maxPercentage: maxPct }),
+  );
+  const nepalPolicy = () => buildGradingPolicy({ letterGrades: seeded, schemeType: 'division', divisions: [] });
+  const split = [
+    { code: 'TH', label: 'Theory', fullMarks: 75, passMarks: 27 },
+    { code: 'PR', label: 'Practical', fullMarks: 25, passMarks: 10 },
+  ];
+
+  function run(scores: ExamScore[], paper: Partial<ExamCourse> = {}, policy = nepalPolicy(), enrollmentIds = ['enroll-1']) {
+    return new TermAggregationService().aggregateTermResults({
+      exam: buildExam(),
+      examCourses: [buildExamCourse('ec-1', 'c-sci', 100, { passingMarks: 35, ...paper })],
+      examScores: scores,
+      enrollments: new Map(enrollmentIds.map((id) => [id, buildEnrollment(id, `student-${id}`)])),
+      gradingPolicy: policy,
+      isTerminalExam: true,
+    }).perEnrollment;
+  }
+  const score = (raw: number, parts?: Record<string, number>, enrollmentId = 'enroll-1') =>
+    buildExamScore(`s-${enrollmentId}`, 'ec-1', enrollmentId, raw, { componentScores: parts });
+  const NOT_GRADED = { grade: 'NG', gpa: 0, pass: false, isPassing: false };
+
+  it('gives 34 of 100 NG with no points, and 35 to 39 a D', () => {
+    expect(run([score(34)])[0]).toMatchObject({ overallGrade: 'NG', termGpa: 0, result: 'fail', courseScores: [NOT_GRADED] });
+    for (const raw of [35, 39]) {
+      expect(run([score(raw)])[0]).toMatchObject({ overallGrade: 'D', termGpa: 1.6, result: 'pass', courseScores: [{ grade: 'D', gpa: 1.6, pass: true }] });
+    }
+  });
+
+  it('never counts an NG paper as passed, even under a lower pass mark', () => {
+    expect(run([score(33)], { passingMarks: 32 })[0].courseScores[0]).toMatchObject(NOT_GRADED);
+  });
+
+  it.each([
+    ['theory', { TH: 26, PR: 24 }],
+    ['practical', { TH: 70, PR: 9 }],
+  ])('gives a paper with a failed %s part NG with no points, while the overall letter follows the percentage', (_part, parts) => {
+    const total = parts.TH + parts.PR;
+    const [row] = run([score(total, parts)], { components: split });
+    expect(row.courseScores[0]).toMatchObject({ ...NOT_GRADED, rawScore: total });
+    expect(row).toMatchObject({ termGpa: 0, result: 'fail', division: null, totalScore: total });
+    expect(row.overallGrade).not.toBe('NG');
+  });
+
+  it('leaves a school on the earlier seeded scale as it was, terminal NG and all', () => {
+    const [row] = run([score(34)], {}, buildGradingPolicy());
+    expect(row.courseScores[0]).toMatchObject({ grade: 'D', gpa: 1.6 });
+    const [part] = run([score(96, { TH: 26, PR: 70 })], { components: split }, buildGradingPolicy());
+    expect(part.courseScores[0]).toMatchObject({ grade: 'A+', gpa: 4, pass: false });
+  });
+
+  it('still ranks a student with an NG by total, and suggests they be retained', () => {
+    const rows = run(
+      [score(96, { TH: 26, PR: 70 }), score(60, { TH: 45, PR: 15 }, 'enroll-2')],
+      { components: split }, nepalPolicy(), ['enroll-1', 'enroll-2'],
+    );
+    expect(rows.map((r) => [r.enrollmentId, r.classRank, r.result])).toEqual([
+      ['enroll-1', 1, 'fail'],
+      ['enroll-2', 2, 'pass'],
+    ]);
+    const suggestion = evaluatePromotion({
+      enrollmentId: 'enroll-1',
+      studentId: rows[0].studentId,
+      attendancePct: 100,
+      rule: { ruleId: 'r-1', passingThresholdPct: 35, minAttendancePct: 75, subjectsRequired: [] },
+      resultCards: [{
+        cardId: 'card-1', enrollmentId: 'enroll-1', examId: 'exam-1', isTerminalExam: true,
+        totalScore: rows[0].totalScore, totalMaxMarks: rows[0].totalMaxMarks,
+        courseScores: rows[0].courseScores.map((c) => ({ courseId: c.courseId, academicSubject: c.academicSubject, isPassing: c.pass })),
+      }],
+    });
+    expect(suggestion).toMatchObject({ suggestedDecision: 'retained', retainedReasons: ['subject_failure'] });
   });
 });
