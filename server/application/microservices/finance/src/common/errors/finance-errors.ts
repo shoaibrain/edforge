@@ -7,6 +7,8 @@
 export const FinanceErrors = {
   // Access: the route needs TenantAdmin or a finance-staff role at the school.
   FINANCE_STAFF_REQUIRED: 'FINANCE_STAFF_REQUIRED',
+  // #2366 — a several-bill online payment is the family's own.
+  FINANCE_FAMILY_PAYER_REQUIRED: 'FINANCE_FAMILY_PAYER_REQUIRED',
   // The student belongs to another school than the one in the URL (F-19).
   STUDENT_NOT_IN_SCHOOL: 'STUDENT_NOT_IN_SCHOOL',
   // Identity or academics could not be reached; nothing was written. Retry.
@@ -139,6 +141,10 @@ export const FinanceErrors = {
   GATEWAY_AMOUNT_MISMATCH: 'GATEWAY_AMOUNT_MISMATCH',
   GATEWAY_CONFIG_INVALID: 'GATEWAY_CONFIG_INVALID',
   GATEWAY_CREDENTIALS_MISSING: 'GATEWAY_CREDENTIALS_MISSING',
+  // #2358 — a counter payment by a method the school switched off.
+  COUNTER_METHOD_DISABLED: 'COUNTER_METHOD_DISABLED',
+  // #2358 — a school payment setting only TenantAdmin, Principal or Accountant changes.
+  FINANCE_SETTINGS_EDITOR_REQUIRED: 'FINANCE_SETTINGS_EDITOR_REQUIRED',
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',

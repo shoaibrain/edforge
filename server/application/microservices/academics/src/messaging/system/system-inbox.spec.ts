@@ -71,6 +71,39 @@ describe('SystemInboxService party', () => {
   });
 });
 
+describe('SystemInboxService student on inbox items (acadInboxStudent)', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadInboxStudent: 'on' } }); };
+
+  it('off: the inbox is read without any linked students, so no student comes back', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: {} });
+    const { svc, messages } = build({ role: 'Parent', studentIds: ['kid-1'] });
+    await svc.inbox({ schoolId: SCHOOL }, context);
+    expect(messages.inbox).toHaveBeenCalledWith(TENANT, 'guardian:user-1', SCHOOL, undefined);
+  });
+
+  it('on: a parent passes their own linked children; a student only themself', async () => {
+    on();
+    const parent = build({ role: 'Parent', studentIds: ['kid-1', 'kid-2'] });
+    await parent.svc.inbox({ schoolId: SCHOOL }, context);
+    expect(parent.messages.inbox).toHaveBeenCalledWith(TENANT, 'guardian:user-1', SCHOOL, undefined, new Set(['kid-1', 'kid-2']));
+    const student = build({ role: 'Student', studentIds: ['stu-9'] });
+    await student.svc.inbox({ schoolId: SCHOOL }, context);
+    expect(student.messages.inbox).toHaveBeenCalledWith(TENANT, 'student:stu-9', SCHOOL, undefined, new Set(['stu-9']));
+  });
+
+  it('on: staff are linked to no student', async () => {
+    on();
+    const { svc, messages } = build({ role: 'Teacher' });
+    await svc.inbox({ schoolId: SCHOOL }, context);
+    expect(messages.inbox).toHaveBeenCalledWith(TENANT, 'staff:staff-1', SCHOOL, undefined, new Set());
+  });
+});
+
 describe('SystemInboxService.markRead', () => {
   it('marks the caller\'s own message read', async () => {
     const { svc, messages } = build({ role: 'Parent' });

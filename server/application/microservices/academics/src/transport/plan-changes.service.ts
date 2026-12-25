@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { PLAN_CHANGE_MAX_DAYS_AHEAD, type BusTripDirection, type CreatePlanChangeDto, type NotRidingEntryDto, type PlanChangeResponseDto } from '@aibrains/shared-types';
+import { PLAN_CHANGE_MAX_DAYS_AHEAD, type BusTripDirection, type CreatePlanChangeDto, type NotRidingEntryDto, type OtherCollectorEntryDto, type PlanChangeResponseDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -12,6 +12,7 @@ import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment } from './transport.service';
 import type { LiveTrip } from './bus-tracking.service';
 import { BusKeys } from './bus-tracking-rules';
+import { CollectorsService } from '../collectors/collectors.service';
 import {
   PlanKeys, addIsoDays, byDateThenDirection, notRidingEntries, planChangeId, planExpiry, tripStarted,
   type PlanAuthor, type PlanChange, type PlanRouteDay,
@@ -21,31 +22,109 @@ type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[numb
 
 const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 
+async function studentChanges(
+  dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, schoolId: string, studentId: string,
+): Promise<PlanChange[]> {
+  return queryEveryPage<PlanChange>(async (startKey, pageSize) => {
+    const r = await dynamoDb.query<PlanChange>(client, tenantId, PlanKeys.changePrefix(schoolId, studentId), undefined, undefined, undefined, pageSize, startKey);
+    return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+  }, 100);
+}
+
+async function routeDayRows(
+  dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, schoolId: string, routeId: string, date: string,
+): Promise<PlanRouteDay[]> {
+  return queryEveryPage<PlanRouteDay>(async (startKey, pageSize) => {
+    const r = await dynamoDb.query<PlanRouteDay>(client, tenantId, PlanKeys.routeDayPrefix(schoolId, routeId, date), undefined, undefined, undefined, pageSize, startKey);
+    return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+  }, 500);
+}
+
+const LEADERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+const isNotRiding = (c: { kind?: PlanChange['kind'] }) => c.kind !== 'otherCollector';
+
 /** The trips from `from` on that a child is not riding. */
 export async function notRidingForStudent(
   dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, schoolId: string, studentId: string, from: string,
 ): Promise<NotRidingEntryDto[]> {
-  const changes = await queryEveryPage<PlanChange>(async (startKey, pageSize) => {
-    const r = await dynamoDb.query<PlanChange>(client, tenantId, PlanKeys.changePrefix(schoolId, studentId), undefined, undefined, undefined, pageSize, startKey);
-    return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
-  }, 100);
-  return changes.flatMap((c) => notRidingEntries(c, from)).sort(byDateThenDirection);
+  const changes = await studentChanges(dynamoDb, client, tenantId, schoolId, studentId);
+  return changes.filter(isNotRiding).flatMap((c) => notRidingEntries(c, from)).sort(byDateThenDirection);
 }
 
 /** One route's riders who are not riding on `date`, by student. */
 export async function notRidingOnRoute(
   dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, schoolId: string, routeId: string, date: string,
 ): Promise<Map<string, NotRidingEntryDto[]>> {
-  const rows = await queryEveryPage<PlanRouteDay>(async (startKey, pageSize) => {
-    const r = await dynamoDb.query<PlanRouteDay>(client, tenantId, PlanKeys.routeDayPrefix(schoolId, routeId, date), undefined, undefined, undefined, pageSize, startKey);
-    return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
-  }, 500);
+  const rows = await routeDayRows(dynamoDb, client, tenantId, schoolId, routeId, date);
   const byStudent = new Map<string, NotRidingEntryDto[]>();
-  for (const row of rows) {
+  for (const row of rows.filter(isNotRiding)) {
     const entries = row.directions.map((direction) => ({ changeId: row.changeId, direction, date: row.date, by: row.by }));
     byStudent.set(row.studentId, [...(byStudent.get(row.studentId) ?? []), ...entries].sort(byDateThenDirection));
   }
   return byStudent;
+}
+
+type CollectorReads = Pick<CollectorsService, 'listCollectorsForRiders'>;
+type Named = { studentId: string; changeId: string; date: string; collectorId: string; by: PlanAuthor };
+
+/**
+ * Names each day's collector from the hand-over view as it stands now, so one
+ * who was removed, withheld or barred since is not shown; none while
+ * `acadCollectors` is off.
+ */
+async function named(collectors: CollectorReads, schoolId: string, wanted: Named[], context: RequestContext): Promise<Map<string, OtherCollectorEntryDto[]>> {
+  const out = new Map<string, OtherCollectorEntryDto[]>();
+  for (const date of [...new Set(wanted.map((w) => w.date))].sort()) {
+    const day = wanted.filter((w) => w.date === date);
+    const views = await collectors.listCollectorsForRiders(schoolId, day.map((w) => w.studentId), date, context);
+    for (const w of day) {
+      const person = views[w.studentId]?.items.find((i) => i.collectorId === w.collectorId);
+      if (!person) continue;
+      out.set(w.studentId, [...(out.get(w.studentId) ?? []), { changeId: w.changeId, date, collectorId: w.collectorId, name: person.name, relationship: person.relationship, by: w.by }]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The students whose collector's name this caller may read: their unrestricted
+ * guardians, the school's leaders and the transport office. The crew read it on
+ * my-trips. Everyone else, and a check that fails, gets none.
+ */
+export async function collectorNameReaders(
+  dataScope: DataScopeService, identityClient: IdentityClientService, dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient,
+  schoolId: string, studentIds: string[], context: RequestContext,
+): Promise<Set<string>> {
+  const scope = await dataScope.resolveScope(context.userId, schoolId, context);
+  const role = scope.role ?? context.role;
+  if (role === 'Parent' && scope.type === 'student') {
+    const mine = studentIds.filter((id) => scope.studentIds?.includes(id));
+    const students = await Promise.all(mine.map((id) => dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(id))));
+    return new Set(mine.filter((_, i) => students[i] && !students[i]!.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)));
+  }
+  if (scope.type === 'school' && LEADERS.has(role)) return new Set(studentIds);
+  const office = await identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context).then((r) => r.allowed, () => false);
+  return new Set(office ? studentIds : []);
+}
+
+/** The days from `from` on that someone else collects the child. */
+export async function otherCollectorsForStudent(
+  dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, collectors: CollectorReads, schoolId: string, studentId: string, from: string, context: RequestContext,
+): Promise<OtherCollectorEntryDto[]> {
+  const changes = await studentChanges(dynamoDb, client, context.tenantId, schoolId, studentId);
+  const wanted = changes.filter((c) => !isNotRiding(c) && c.collectorId)
+    .flatMap((c) => c.dates.filter((d) => d >= from).map((date) => ({ studentId, changeId: c.changeId, date, collectorId: c.collectorId!, by: c.by })));
+  return (await named(collectors, schoolId, wanted, context)).get(studentId) ?? [];
+}
+
+/** One route's riders someone else collects on `date`, by student. */
+export async function otherCollectorsOnRoute(
+  dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, collectors: CollectorReads, schoolId: string, routeId: string, date: string, context: RequestContext,
+): Promise<Map<string, OtherCollectorEntryDto[]>> {
+  const rows = await routeDayRows(dynamoDb, client, context.tenantId, schoolId, routeId, date);
+  const wanted = rows.filter((r) => !isNotRiding(r) && r.collectorId)
+    .map((r) => ({ studentId: r.studentId, changeId: r.changeId, date: r.date, collectorId: r.collectorId!, by: r.by }));
+  return named(collectors, schoolId, wanted, context);
 }
 
 /**
@@ -61,6 +140,7 @@ export class PlanChangesService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly identityClient: IdentityClientService,
+    private readonly collectors: CollectorsService,
   ) {}
 
   async create(studentId: string, body: CreatePlanChangeDto, context: RequestContext): Promise<PlanChangeResponseDto> {
@@ -86,24 +166,34 @@ export class PlanChangesService {
     const directions = [...body.directions].sort() as BusTripDirection[];
     if (dates.includes(today)) await this.refuseIfStarted(client, schoolId, assignment.routeId, today, directions, timeZone, now, context);
 
+    const { kind, collectorId } = body;
+    if (collectorId) {
+      for (const date of dates) {
+        const views = await this.collectors.listCollectorsForRiders(schoolId, [studentId], date, context);
+        if (!views[studentId]?.items.some((i) => i.collectorId === collectorId)) {
+          throw new ConflictException({ code: 'TRANSPORT_PLAN_COLLECTOR_NOT_ALLOWED', message: 'This person is not on the list of who can collect for that day', meta: { date } });
+        }
+      }
+    }
+
     const ttl = planExpiry(dates);
     const row: PlanChange = {
       tenantId: context.tenantId, entityKey: PlanKeys.change(schoolId, studentId, changeId), entityType: 'TRANSPORT_PLAN',
-      schoolId, studentId, routeId: assignment.routeId, changeId, kind: 'notRiding', directions, dates, by,
+      schoolId, studentId, routeId: assignment.routeId, changeId, kind, ...(collectorId && { collectorId }), directions, dates, by,
       createdBy: context.userId, createdAt: now.toISOString(), ttl,
     };
     const items: TransactItem[] = [
       { Put: { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       ...dates.map((date): TransactItem => ({ Put: { TableName: this.table(), Item: {
         tenantId: context.tenantId, entityKey: PlanKeys.routeDay(schoolId, assignment.routeId, date, studentId, changeId), entityType: 'TRANSPORT_PLAN_ROUTE',
-        schoolId, routeId: assignment.routeId, studentId, changeId, date, directions, by, ttl,
+        schoolId, routeId: assignment.routeId, studentId, changeId, date, kind, ...(collectorId && { collectorId }), directions, by, ttl,
       } satisfies PlanRouteDay } })),
     ];
     let result: 'committed' | 'already-recorded';
     try {
       result = await this.audit.commit(client, context, items, [{
         schoolId, action: 'transport.plan_change_created', target: { type: 'transport_plan_change', id: changeId },
-        after: { studentId, kind: 'notRiding', directions, dates }, mutationId: changeId,
+        after: { studentId, kind, ...(collectorId && { collectorId }), directions, dates }, mutationId: changeId,
       }]);
     } catch (error) {
       if (!failedAt(error, 0)) throw error;
@@ -201,5 +291,5 @@ export class PlanChangesService {
 }
 
 function toDto(c: PlanChange): PlanChangeResponseDto {
-  return { changeId: c.changeId, studentId: c.studentId, routeId: c.routeId, kind: c.kind, directions: c.directions, dates: c.dates, by: c.by, createdAt: c.createdAt };
+  return { changeId: c.changeId, studentId: c.studentId, routeId: c.routeId, kind: c.kind, ...(c.collectorId && { collectorId: c.collectorId }), directions: c.directions, dates: c.dates, by: c.by, createdAt: c.createdAt };
 }

@@ -55,6 +55,7 @@ export class BusAlertsService {
         title: event === 'boarded' ? 'On the bus' : 'Off the bus',
         body: event === 'boarded' ? `${name} got on ${routeName} at ${time}.` : `${name} got off ${routeName} at ${time}.`,
         link: `/transport/students/${studentId}/bus`,
+        studentId, ...(name ? { studentFirstName: name } : {}),
         retentionDays: RIDE_RETENTION_DAYS,
       });
     } catch (error) {
