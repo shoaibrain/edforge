@@ -76,6 +76,23 @@ describe('#2380 list', () => {
   });
 });
 
+describe('names on the sheet list', () => {
+  it('names the classroom teachers, who submitted and who checked; leaves out what has no name', async () => {
+    const section = table.get(`SECTION#${S}#${SEC_A}`)!;
+    table.seed({ ...section, primaryTeacherId: 't-1', primaryTeacherName: 'Elena Cooper' });
+    const key = { examCourseId: MATH, sectionId: SEC_A, part: 'whole' };
+    await svc.sheets.transition(EXAM, S, 'submit', { ...key, expectedVersion: 0, acknowledgeMissing: true }, ctx('teacherA'));
+    await svc.sheets.transition(EXAM, S, 'check', { ...key, expectedVersion: 1 }, ctx('vp'));
+
+    const { items } = await svc.sheets.list(EXAM, S, ctx('vp'), MATH);
+    const a = items.find((i) => i.sectionId === SEC_A)!;
+    expect(a).toMatchObject({ teachers: [{ staffId: 't-1', name: 'Elena Cooper' }], submittedByName: `User ${users.teacherA}`, checkedByName: `User ${users.vp}` });
+    const b = items.find((i) => i.sectionId === SEC_B)!;
+    expect(b).not.toHaveProperty('teachers');
+    expect(b).not.toHaveProperty('submittedByName');
+  });
+});
+
 describe('#2380 lifecycle: entering -> submitted -> checked -> locked, with who and when', () => {
   it('runs the whole way and records each step', async () => {
     await fillA();
