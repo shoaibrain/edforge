@@ -1,6 +1,7 @@
 /**
  * #1935 (C4.8) — live bus location: consent, trips, location ingest and who reads it.
  */
+import { lapsedPapers } from './vehicle-papers';
 import { TransportKeys } from './transport-rules';
 import { TripEventKeys } from './trip-events-rules';
 import { BusKeys, RIDE_RETENTION_DAYS, TRIP_MAX_HOURS, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
@@ -150,6 +151,21 @@ describe('BusTrackingService', () => {
       [BusKeys.consent(SCHOOL, DRIVER)]: consent(),
     };
     expect(await code(build(rows).service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'from_school' }, ctx))).toBe('ok');
+  });
+
+  it('refuses a bus with a lapsed paper only under the switch', async () => {
+    on();
+    const rows = {
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE },
+      [BusKeys.consent(SCHOOL, DRIVER)]: consent(),
+    };
+    const lapsed = { schoolId: SCHOOL, documentType: 'vehicle_insurance', expiresOn: '2020-01-01', status: 'ready', isActive: true };
+    const queryByPrefix = { [`RECORD_DOCUMENT#vehicle#${VEHICLE}#`]: [lapsed] };
+    const body = { schoolId: SCHOOL, direction: 'to_school' as const };
+    expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('ok');
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadVehiclePaperGate: 'on' });
+    expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_VEHICLE_PAPER_LAPSED');
   });
 
   it('start refusals: not the driver, no consent, withdrawn or old consent, a trip running, a retired route', async () => {
@@ -566,5 +582,23 @@ describe('bus aides (#2403)', () => {
     expect(await build({}, { timeZone: 'UTC' }).service.myTrips(SCHOOL, ctx)).toEqual({ items: [] });
     const noClock = build({}, { calendar: async () => ({ days: [] }) });
     expect(await noClock.service.myTrips(SCHOOL, ctx)).toEqual({ items: [] });
+  });
+});
+
+describe('a bus with a lapsed paper', () => {
+  const doc = (documentType: string, expiresOn: string, extra: object = {}) => ({ schoolId: SCHOOL, documentType, expiresOn, status: 'ready', isActive: true, ...extra }) as never;
+
+  it('counts the newest dated paper of each kind, and only what is on file', () => {
+    expect(lapsedPapers(SCHOOL, [], [], '2027-02-10')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [], '2027-02-10')).toEqual([{ kind: 'vehicle_insurance', expiredOn: '2027-02-09' }]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09'), doc('vehicle_insurance', '2028-02-09')], [], '2027-02-10')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-10'), doc('vehicle_other', '2020-01-01')], [], '2027-02-10')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_permit', '2027-01-01'), doc('vehicle_permit', '2028-01-01', { status: 'quarantined' })], [], '2027-02-10')).toHaveLength(1);
+  });
+
+  it('lets an override run until its date', () => {
+    const override = { kind: 'vehicle_insurance', until: '2027-02-12' } as never;
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [override], '2027-02-12')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [override], '2027-02-13')).toHaveLength(1);
   });
 });

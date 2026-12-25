@@ -17,6 +17,8 @@ import {
   stopsInTripOrder, tripDone, tripExpiry,
   type LearnedStopTime, type TripStopTimes,
 } from './bus-tracking-rules';
+import { recordDocumentPrefix, type RecordDocumentEntity } from '../record-documents/record-documents.service';
+import { lapsedPapers, paperOverrideKey, paperOverridePrefix, type PaperOverride } from './vehicle-papers';
 import { BusAlertsService } from './bus-alerts.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { addDaysUTC } from '../common/school-calendar';
@@ -26,7 +28,7 @@ import { TripEventKeys, firstNameOf, standInExpiry } from './trip-events-rules';
 import { tripEventsOn } from './trip-events-gate';
 import {
   BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type ClearStandInDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type MyTripsResponseDto,
-  type NotRidingEntryDto, type OtherCollectorEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
+  type NotRidingEntryDto, type OtherCollectorEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type PaperOverrideDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
   type TripStopEventsDto,
 } from '@aibrains/shared-types';
 
@@ -96,6 +98,9 @@ export interface TransportStandIn {
   updatedBy: string;
   ttl: number;
 }
+
+/** How long the office may let a lapsed paper run while the renewal is uploaded. */
+const PAPER_OVERRIDE_MAX_DAYS = 30;
 
 export interface TransportSettings {
   tenantId: string;
@@ -291,6 +296,9 @@ export class BusTrackingService {
       : null;
     if (standIn) seatsFor(standInVehicle, route);
     const tripVehicle = standInVehicle ?? vehicle;
+    if (tripVehicle && (await academicFlagOn('acadVehiclePaperGate', context.tenantId))) {
+      await this.refuseLapsed(client, schoolId, tripVehicle.vehicleId, context);
+    }
     const consent = await this.dynamoDb.getItem<BusConsent>(client, context.tenantId, BusKeys.consent(schoolId, staffId), true);
     if (consent?.status !== 'granted' || consent.consentVersion !== BUS_LOCATION_CONSENT_VERSION) {
       throw new ConflictException({ code: 'TRANSPORT_CONSENT_NEEDED', message: 'Agree to share your location before starting a trip', meta: { consentVersion: BUS_LOCATION_CONSENT_VERSION } });
@@ -452,6 +460,46 @@ export class BusTrackingService {
       if (failedAt(error, 0)) throw new NotFoundException({ code: 'TRANSPORT_STANDIN_NOT_FOUND', message: 'No stand-in bus is set for this day and direction', meta: { routeId } });
       throw error;
     }
+  }
+
+  private async refuseLapsed(client: DynamoDBDocumentClient, schoolId: string, vehicleId: string, context: RequestContext): Promise<void> {
+    const every = <T>(prefix: string) => queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.dynamoDb.query<T>(client, context.tenantId, prefix, undefined, undefined, undefined, limit, startKey);
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const [documents, overrides, today] = await Promise.all([
+      every<RecordDocumentEntity>(recordDocumentPrefix('vehicle', vehicleId)),
+      every<PaperOverride>(paperOverridePrefix(schoolId, vehicleId)),
+      this.schoolToday(context),
+    ]);
+    const lapsed = lapsedPapers(schoolId, documents, overrides, today);
+    if (lapsed.length) {
+      throw new ConflictException({ code: 'TRANSPORT_VEHICLE_PAPER_LAPSED', message: 'A paper of this bus has lapsed; ask the transport office', meta: { vehicleId, ...lapsed[0], lapsed } });
+    }
+  }
+
+  async overridePaper(vehicleId: string, body: PaperOverrideDto, context: RequestContext): Promise<{ vehicleId: string; kind: string; until: string }> {
+    const { schoolId, kind, until, reason } = body;
+    const client = await this.open(context);
+    if (!(await academicFlagOn('acadVehiclePaperGate', context.tenantId))) {
+      throw new NotFoundException({ code: 'TRANSPORT_PAPER_GATE_DISABLED', message: 'The paper check is not turned on for this school', meta: { flag: 'acadVehiclePaperGate' } });
+    }
+    if (!(await this.dynamoDb.getItem<TransportVehicle>(client, context.tenantId, TransportKeys.vehicle(schoolId, vehicleId), true))) {
+      throw new NotFoundException({ code: 'TRANSPORT_VEHICLE_NOT_FOUND', message: 'No such vehicle at this school', meta: { vehicleId } });
+    }
+    const today = await this.schoolToday(context);
+    const last = new Date(Date.parse(`${today}T00:00:00Z`) + PAPER_OVERRIDE_MAX_DAYS * 86_400_000).toISOString().slice(0, 10);
+    if (until < today || until > last) {
+      throw new BadRequestException({ code: 'TRANSPORT_PAPER_OVERRIDE_RANGE', message: `An override runs from today for at most ${PAPER_OVERRIDE_MAX_DAYS} days`, meta: { from: today, to: last } });
+    }
+    const row: PaperOverride = {
+      tenantId: context.tenantId, entityKey: paperOverrideKey(schoolId, vehicleId, kind), entityType: 'TRANSPORT_PAPER_OVERRIDE',
+      schoolId, vehicleId, kind, until, reason, updatedAt: new Date().toISOString(), updatedBy: context.userId,
+    };
+    await this.audit.commit(client, context, [{ Put: { TableName: this.table(), Item: row } }], [{
+      schoolId, action: 'TRANSPORT_PAPER_OVERRIDDEN', target: { type: 'transport_vehicle', id: vehicleId }, after: { kind, until }, reason,
+    }]);
+    return { vehicleId, kind, until };
   }
 
   /** The number a driver calls for help; null goes back to the school's own phone. */

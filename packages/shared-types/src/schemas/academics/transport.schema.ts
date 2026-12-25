@@ -408,6 +408,16 @@ export const standInSchema = z.object({
   vehicleId: uuid,
   driverStaffId: uuid.optional(),
 }).strict();
+export const VEHICLE_PAPER_GATE_KINDS = ['vehicle_registration', 'vehicle_inspection', 'vehicle_insurance', 'vehicle_permit'] as const;
+/** The office lets a bus run although the paper on file has lapsed, for one renewed but not yet uploaded. */
+export const paperOverrideSchema = z.object({
+  schoolId: uuid,
+  kind: z.enum(VEHICLE_PAPER_GATE_KINDS),
+  until: isoDate,
+  reason: z.string().trim().min(3).max(300),
+}).strict();
+export type PaperOverrideDto = z.infer<typeof paperOverrideSchema>;
+
 export const clearStandInSchema = z.object({
   schoolId: uuid,
   date: isoDate,
