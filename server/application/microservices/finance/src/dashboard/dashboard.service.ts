@@ -31,6 +31,7 @@ import { dailyCollections, type DailyCollection } from './daily-collections';
 import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
 import { addDraftRun, sortDraftRuns, type DraftRun, type DraftRunTally } from './draft-runs';
 import { addLate, addToSection, lateRows, sectionRows, type LateInSection, type LateTally, type SectionBreakdown, type SectionTally } from './by-section';
+import { addNotDue, feeShare, notDueRows, type NotDueFee, type NotDueTally } from './by-fee';
 import { financeFlagOn } from '../common/flags/finance-flags';
 import { nameByCurrentYear } from '../common/utils/year-names';
 import { sameYear } from '../fee-structures/fee-billable';
@@ -43,6 +44,8 @@ export interface CashTodaySummary {
   paymentCount: number;
   byMethod: Record<string, number>;
   lastPaymentAt: string | null;
+  /** When the day's first payment was taken; with flag `finPageReads` on. */
+  firstPaymentAt?: string | null;
 }
 
 export interface DashboardFilters {
@@ -63,6 +66,8 @@ export interface DashboardFilters {
    * legacy view).
    */
   excludeDrafts?: boolean;
+  /** One fee type: narrows `bySection` and `lateBySection` to its share of each bill (flag `finPageReads`). */
+  feeType?: string;
 }
 
 export interface GradeLevelBreakdown {
@@ -251,6 +256,13 @@ export interface DashboardSummary {
    * with flag `finOwedBySection` on and the sections readable.
    */
   bySection?: SectionBreakdown[];
+  /** The fee type `bySection` and `lateBySection` were narrowed to; absent when they cover every fee. */
+  bySectionFeeType?: string;
+  /**
+   * Billed and not yet due, per fee; adds up to the `notDue` amount of the
+   * first `agingReport` bucket. With flag `finPageReads` on.
+   */
+  notDueByFee?: NotDueFee[];
   /** Who is past due in each section of `bySection`, over the same invoices; absent with `bySection`. */
   lateBySection?: LateInSection[];
   /** For each month of `months` with bills unpaid: how many, and the days the oldest is past due (0 when none is). */
@@ -347,9 +359,12 @@ export class DashboardService {
     const includeDrafts = filters.excludeDrafts === false;
     filters = await this.resolvePeriod(schoolId, context, filters);
     const bySectionOn = await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
+    const pageReadsOn = await financeFlagOn('finPageReads', context.tenantId).catch(() => false);
+    const feeType = bySectionOn && pageReadsOn ? filters.feeType : undefined;
     const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`
       // #2365: bySection is read with the caller's own academics scope, so one caller's copy is never another's.
-      + (bySectionOn ? `:bySection:${context.userId}` : '');
+      + (bySectionOn ? `:bySection:${context.userId}` : '')
+      + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '');
     const cached = this.cache.get(cacheKey);
 
     if (cached && cached.expiresAt > Date.now()) {
@@ -471,6 +486,7 @@ export class DashboardService {
     ];
     const bucketAccounts = agingBuckets.map(() => new Set<string>());
     const notDue: AgingSubTotal = { count: 0, amount: 0 };
+    const notDueFees: NotDueTally = new Map();
     const dueToday: AgingSubTotal = { count: 0, amount: 0 };
     const dueSoon: DueSoonBucket = { from: todayLocal, to: addDays(todayLocal, 6), count: 0, accountCount: 0, amount: 0 };
     const dueSoonAccounts = new Set<string>();
@@ -547,9 +563,17 @@ export class DashboardService {
 
         if (sectionLookup) {
           const section = inv.academicYear === sectionLookup.year.name ? sectionLookup.sections.get(inv.studentId) ?? null : null;
-          addToSection(sectionMap, grade, section, { invoicedPaisa: billedPaisa, collectedPaisa: paidPaisa, outstandingPaisa: owedPaisa });
-          if (owedPaisa > 0 && inv.dueDate && inv.dueDate.slice(0, 10) < todayLocal) {
-            addLate(lateMap, grade, section, { studentId: inv.studentId, studentName: inv.studentName ?? '', paisa: owedPaisa });
+          const lines = inv.lineItems ?? [];
+          if (!feeType || lines.some((li) => (li.feeType || 'other') === feeType)) {
+            const share = (paisa: number) => (feeType ? feeShare(paisa, lines, feeType) : paisa);
+            const owed = share(owedPaisa);
+            const collected = share(paidPaisa);
+            // Billed is built from its parts, so a fee's row balances as the bill does.
+            const billed = collected + owed + share(billedPaisa - paidPaisa - owedPaisa);
+            addToSection(sectionMap, grade, section, { invoicedPaisa: billed, collectedPaisa: collected, outstandingPaisa: owed });
+            if (owed > 0 && inv.dueDate && inv.dueDate.slice(0, 10) < todayLocal) {
+              addLate(lateMap, grade, section, { studentId: inv.studentId, studentName: inv.studentName ?? '', paisa: owed });
+            }
           }
         }
       }
@@ -590,6 +614,7 @@ export class DashboardService {
           const sub = daysPastDue < 0 ? notDue : dueToday;
           sub.count++;
           sub.amount += inv.amountDue;
+          if (sub === notDue) addNotDue(notDueFees, this.paisaOrZero(inv.amountDue, inv), inv.lineItems ?? [], inv.dueDate);
         }
         if (daysPastDue <= 0 && daysPastDue > -7) {
           dueSoon.count++;
@@ -720,6 +745,7 @@ export class DashboardService {
     let cashTodayTotal = 0;
     let cashTodayCount = 0;
     let cashTodayLastAt: string | null = null;
+    let cashTodayFirstAt: string | null = null;
     for (const pay of allPayments) {
       if (pay.status !== 'completed' && pay.status !== 'partially_refunded') continue;
       const ts = pay.paidAt || pay.createdAt;
@@ -734,6 +760,7 @@ export class DashboardService {
       cashTodayCount += 1;
       cashTodayByMethod[method] = roundMoney((cashTodayByMethod[method] || 0) + net);
       if (!cashTodayLastAt || ts > cashTodayLastAt) cashTodayLastAt = ts;
+      if (!cashTodayFirstAt || ts < cashTodayFirstAt) cashTodayFirstAt = ts;
     }
 
     const period = filters.month && filters.from && filters.to
@@ -799,7 +826,9 @@ export class DashboardService {
         paymentCount: cashTodayCount,
         byMethod: cashTodayByMethod,
         lastPaymentAt: cashTodayLastAt,
+        ...(pageReadsOn ? { firstPaymentAt: cashTodayFirstAt } : {}),
       },
+      ...(pageReadsOn ? { notDueByFee: notDueRows(notDueFees) } : {}),
       paymentsByGateway,
       paymentsByGatewayAmount: Object.fromEntries(
         Object.entries(paymentsByGatewayAmount).map(([gateway, amount]) => [gateway, roundMoney(amount)]),
@@ -815,6 +844,7 @@ export class DashboardService {
       ...(sectionLookup ? {
         bySection: sectionRows(sectionMap),
         lateBySection: lateRows(lateMap),
+        ...(feeType ? { bySectionFeeType: feeType } : {}),
         bySectionYear: { academicYearId: sectionLookup.year.yearId, academicYear: sectionLookup.year.name },
       } : {}),
       byFeeType: [...feeTypeMap.values()]
