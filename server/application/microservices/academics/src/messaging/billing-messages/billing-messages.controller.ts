@@ -6,7 +6,7 @@ import { TenantContext, TenantCredentials } from '@app/auth';
 import type { RequestContext } from '../../common/entities';
 import { BillingMessagesFlagGuard } from './billing-messages-flag.guard';
 import {
-  BillingMessagesService, billingDeliveryQuerySchema, billingMessageSchema, type BillingMessageAnswer, type SendDelivery,
+  BillingMessagesService, billingDeliveryQuerySchema, billingMessageSchema, billingPreviewSchema, type BillingMessageAnswer, type BillingPreview, type SendDelivery,
 } from './billing-messages.service';
 
 /**
@@ -28,6 +28,15 @@ export class BillingMessagesController {
     const parsed = billingMessageSchema.safeParse(body);
     if (!parsed.success) throw invalid(parsed.error);
     return this.billing.send(parsed.data, contextOf(tenant, req));
+  }
+
+  /** POST /messages/billing-documents/preview — #2671, sends nothing. */
+  @Post('preview')
+  @HttpCode(200)
+  async preview(@Body() body: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<BillingPreview> {
+    const parsed = billingPreviewSchema.safeParse(body);
+    if (!parsed.success) throw invalid(parsed.error);
+    return this.billing.preview(parsed.data, contextOf(tenant, req));
   }
 
   /** GET /messages/billing-documents/delivery?schoolId=&sendIds= */
