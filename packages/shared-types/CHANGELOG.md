@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Health room: `setHealthRoomSchema`, `place` on a visit, `readings` and `removeReadingAt`, `room` on the day view.
 - Health room: `temperatureC` on a visit.
 - Academics transport: `landmark` on a route stop.
 
