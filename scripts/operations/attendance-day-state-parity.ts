@@ -71,6 +71,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, DeleteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { markAttendanceDay } from './attendance-day-mark';
 import type { AttendancePolicy } from '@aibrains/shared-types';
 import {
   dayStateMatchesMarks,
@@ -409,6 +410,8 @@ async function runMonth(doc: DynamoDBDocumentClient, args: Args, month: string):
     if (args.apply && c.rederive) {
       const now = new Date().toISOString();
       try {
+        const date = /^SCH_ATTEND#(\d{4}-\d{2}-\d{2})#/.exec(c.rederive.entityKey)?.[1];
+        if (date) await markAttendanceDay(doc, args.table, args.tenant, date);
         await doc.send(new UpdateCommand({
           TableName: args.table, Key: { tenantId: args.tenant, entityKey: c.rederive.entityKey },
           UpdateExpression: 'SET #s = :s, derivedAt = :now, updatedAt = :now, updatedBy = :by, #v = #v + :one',

@@ -113,6 +113,45 @@ describe('attendance day sheets', () => {
     expect(got).toEqual(t.rows());
   });
 
+  it('fails the write when the mark cannot be changed', async () => {
+    const real = t.client.send.getMockImplementation();
+    t.client.send.mockImplementation(async (command: any) => {
+      if ((command.input ?? command.params ?? command).Key?.entityKey?.startsWith('ATTDAYMARK#')) throw new Error('mark refused');
+      return real(command);
+    });
+    await expect(svc.putItem(t.client, row('c'))).rejects.toThrow('mark refused');
+  });
+
+  it('does not use a sheet stored in another format', async () => {
+    settle();
+    await read();
+    t.items.get(`ATTDAYSHEET#${SCHOOL}#${DATE}`).format += 1;
+    expect((await sheetRead()).fromRows).toBe(true);
+  });
+
+  it('reads the rows when the marks and sheets cannot be read', async () => {
+    settle();
+    await read();
+    const real = t.client.send.getMockImplementation();
+    t.client.send.mockImplementation(async (command: any) => {
+      if ((command.type ?? command.constructor.name) === 'QueryCommand') throw new Error('throttled');
+      return real(command);
+    });
+    const { got, fromRows } = await sheetRead();
+    expect(fromRows).toBe(true);
+    expect(got).toEqual(t.rows());
+  });
+
+  it('keeps the test-record and soft-delete flags', async () => {
+    await svc.putItem(t.client, row('c', { isTestRecord: true, isActive: false }));
+    for (const m of t.items.values()) if (m.changedAt) m.changedAt = new Date(now).toISOString();
+    settle();
+    await read();
+    const { got, fromRows } = await sheetRead();
+    expect(fromRows).toBe(false);
+    expect(got.find((r) => r.studentId === 'c')).toMatchObject({ isTestRecord: true, isActive: false });
+  });
+
   it('does not trust a sheet after the mark was removed and counted again', async () => {
     settle();
     await read();

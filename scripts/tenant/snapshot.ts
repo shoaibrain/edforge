@@ -201,6 +201,17 @@ export function readSnapshotDir(dir: string, tenantId: string, tables: string[])
   return snapshots;
 }
 
+/** Stored attendance days are copies of the rows: a restore writes none and removes all, to be built again. */
+const isDaySheet = (item: Item): boolean => !!item.entityKey?.S?.startsWith('ATTDAYSHEET#');
+
+export function restorePlan(snapshot: Item[], current: Item[], extra: string[]): { write: Item[]; remove: Item[] } {
+  const gone = new Set(extra);
+  return {
+    write: snapshot.filter((i) => !isDaySheet(i)),
+    remove: current.filter((k) => isDaySheet(k) || gone.has(keyOf(k))),
+  };
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const db = new DynamoDBClient({});
@@ -231,12 +242,12 @@ async function main(): Promise<void> {
     console.error(`${table}: ${items.length} items in the snapshot, ${extra.length} rows in the table that the snapshot does not hold`);
     if (extra.length > 0) console.error(extra.slice(0, 20).map((k) => `  extra ${k.split('|')[1]}`).join('\n') + (extra.length > 20 ? `\n  ... and ${extra.length - 20} more` : ''));
     if (!args.execute) continue;
-    await importItems(db, table, items);
-    console.error(`wrote ${items.length} items to ${table}`);
-    if (args.deleteExtra && extra.length > 0) {
-      const gone = new Set(extra);
-      await deleteKeys(db, table, keys.filter((k) => gone.has(keyOf(k))));
-      console.error(`deleted ${extra.length} rows from ${table}`);
+    const { write, remove } = restorePlan(items, keys, args.deleteExtra ? extra : []);
+    await importItems(db, table, write);
+    console.error(`wrote ${write.length} items to ${table}`);
+    if (remove.length > 0) {
+      await deleteKeys(db, table, remove);
+      console.error(`deleted ${remove.length} rows from ${table}`);
     }
   }
 }
