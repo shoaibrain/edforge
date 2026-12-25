@@ -12,8 +12,6 @@ import { DashboardService } from './dashboard.service';
 /** A family is phoned once it is more than 30 days late, as the overview draws it. */
 const LATE_FROM_DAYS = 31;
 const LATEST = 5;
-const PAYMENTS_READ = 100;
-const KEPT = new Set(['completed', 'partially_refunded']);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface OverviewLists {
@@ -77,14 +75,7 @@ export class OverviewListsService {
         }));
       }),
       list('today', () => this.paymentsSummary.getSummary(schoolId, context, { from: today, to: today })),
-      list('latest', async () => {
-        const page = await this.payments.listBySchool(schoolId, context, { limit: PAYMENTS_READ });
-        const when = (p: { paidAt?: string | null; createdAt: string }) => p.paidAt ?? p.createdAt;
-        return page.items
-          .filter((p) => KEPT.has(p.status) && localIsoDate(zone, new Date(when(p))) === today)
-          .sort((a, b) => when(b).localeCompare(when(a)))
-          .slice(0, LATEST);
-      }),
+      list('latest', () => this.payments.listKeptOnDay(schoolId, today, zone, context, LATEST)),
       askTerm ? list('term', () => this.dashboard.getSummary(schoolId, context, { from: term.from, to: term.to })) : Promise.resolve(undefined),
     ]);
     if (late) out.late = late;

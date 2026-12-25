@@ -20,9 +20,7 @@ function build() {
   };
   const paymentsSummary = { getSummary: jest.fn<(...a: unknown[]) => Promise<unknown>>().mockResolvedValue({ netCollected: 30, totalCount: 2 }) };
   const payments = {
-    listBySchool: jest.fn<(...a: unknown[]) => Promise<unknown>>().mockResolvedValue({
-      items: [pay('old', 'completed', '2020-01-01T10:00:00Z'), pay('void', 'voided', now), pay('new', 'completed', now)],
-    }),
+    listKeptOnDay: jest.fn<(...a: unknown[]) => Promise<unknown>>().mockResolvedValue([pay('new', 'completed', now)]),
   };
   const identity = { getTenantTimezone: jest.fn<() => Promise<string>>().mockResolvedValue('UTC') };
   const service = new OverviewListsService(dashboard as never, studentAccounts as never, paymentsSummary as never, payments as never, identity as never);
@@ -40,16 +38,17 @@ describe('OverviewListsService', () => {
     const { service, studentAccounts, payments } = build();
     expect(await service.read(S, CTX)).toBeUndefined();
     expect(studentAccounts.list).not.toHaveBeenCalled();
-    expect(payments.listBySchool).not.toHaveBeenCalled();
+    expect(payments.listKeptOnDay).not.toHaveBeenCalled();
   });
 
   it('takes each list from the service behind its own page', async () => {
-    const { service, dashboard, studentAccounts, paymentsSummary } = build();
+    const { service, dashboard, studentAccounts, paymentsSummary, payments } = build();
     const lists = await service.read(S, CTX, { from: '2026-01-04', to: '2026-03-19' });
     const today = now.slice(0, 10);
     expect(studentAccounts.list).toHaveBeenCalledWith(S, CTX, { sort: 'owed', minDaysLate: 31, include: 'payerContact', unpaged: true });
     expect(paymentsSummary.getSummary).toHaveBeenCalledWith(S, CTX, { from: today, to: today });
     expect(dashboard.getSummary).toHaveBeenCalledWith(S, CTX, { from: '2026-01-04', to: '2026-03-19' });
+    expect(payments.listKeptOnDay).toHaveBeenCalledWith(S, today, 'UTC', CTX, 5);
     expect(lists?.late).toEqual([{ id: 'acc-a', studentId: 'a', studentName: 'A', familyId: undefined, oldestDaysLate: 40, overdueAmount: 12.5, payerContact: { name: 'P', phone: '1' } }]);
     expect(lists?.today).toEqual({ netCollected: 30, totalCount: 2 });
     expect((lists?.latest as Array<{ id: string }>).map((p) => p.id)).toEqual(['new']);
@@ -60,7 +59,7 @@ describe('OverviewListsService', () => {
   it('names a list it could not read and leaves it absent, never empty', async () => {
     const { service, studentAccounts, payments } = build();
     studentAccounts.list.mockResolvedValue({ items: [], partial: true });
-    payments.listBySchool.mockRejectedValue(new Error('boom'));
+    payments.listKeptOnDay.mockRejectedValue(new Error('boom'));
     const lists = await service.read(S, CTX);
     expect(lists?.unread.sort()).toEqual(['late', 'latest']);
     expect(lists).not.toHaveProperty('late');
