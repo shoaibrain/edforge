@@ -18,7 +18,6 @@ jest.mock('../../microservices/finance/src/common/flags/finance-flags', () => {
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { SequenceService } from '../../microservices/finance/src/common/services/sequence.service';
 import { CreditNotesService } from '../../microservices/finance/src/credit-notes/credit-notes.service';
-import { DashboardService } from '../../microservices/finance/src/dashboard/dashboard.service';
 import { FeeStructuresService } from '../../microservices/finance/src/fee-structures/fee-structures.service';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
 import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
@@ -56,7 +55,6 @@ describe('money writes killed part way and run again (DynamoDB Local)', () => {
   let invoices: InvoicesService;
   let payments: PaymentsService;
   let accounts: StudentAccountsService;
-  let dashboard: DashboardService;
   let credits: CreditNotesService;
   let refunds: RefundsService;
   let enrolments: EnrollmentBillingService;
@@ -116,7 +114,6 @@ describe('money writes killed part way and run again (DynamoDB Local)', () => {
     );
     credits = new CreditNotesService(ddb, events, identity, invoices);
     refunds = new RefundsService(ddb, payments, identity);
-    dashboard = new DashboardService(ddb, identity, settings);
     enrolments = new EnrollmentBillingService(fees, invoices, accounts, new ProRateService(), events, identity);
     admissionId = (await fees.create(SCHOOL, {
       name: 'Admission', feeType: 'admission', amount: 2_000, frequency: 'one_time', academicYear: '2083', academicYearId: YEAR_ID,
