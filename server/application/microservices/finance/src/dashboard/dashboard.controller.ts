@@ -30,6 +30,7 @@ export class DashboardController {
     @Query('month') month: string,
     @Query('excludeDrafts') excludeDrafts: string,
     @Query('feeType') feeType: string,
+    @Query('termId') termId: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<DashboardSummary> {
@@ -41,6 +42,7 @@ export class DashboardController {
       academicYearId: academicYearId || undefined,
       month: month || undefined,
       feeType: feeType || undefined,
+      termId: termId || undefined,
       // FB-0.3(b) — default TRUE; only the literal 'false' opts drafts back
       // into the headline figures.
       excludeDrafts: excludeDrafts !== 'false',
