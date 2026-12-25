@@ -3,7 +3,7 @@
  * real result, promotion, gradebook and attendance code. Every figure is compared with
  * the answer build_year.py worked out on its own. See README.md.
  */
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import { studentAttendanceMetrics } from '@aibrains/shared-types';
 import { aggregateTermResults, buildPaperEligibility } from '../../../../../../lib/result-generation/lambda/shared/term-aggregation';
 import { AttendanceService } from '../../attendance/attendance.service';
@@ -50,7 +50,6 @@ function cardDifferences(school: any, copy: 'batch' | 'service', fields: string[
         const same = f === 'gpa' ? Math.abs(actual[f] - want[f]) < 1e-9 : actual[f] === want[f];
         if (!same) wrong.push(`${exam.examId} ${id} ${f}: got ${actual[f]}, expected ${want[f]}`);
       }
-      if (!fields.includes('total')) continue;
       expect(got.courseScores.map((c: any) => c.examCourseId).sort()).toEqual(Object.keys(want.courses).sort());
       for (const c of got.courseScores) {
         const w = want.courses[c.examCourseId];

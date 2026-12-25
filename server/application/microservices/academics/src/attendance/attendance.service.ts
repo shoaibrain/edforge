@@ -32,6 +32,7 @@ import { decodeKey, encodeKey, localIsoDate, queryEveryPage, academicFlagOn } fr
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
+import { filterByWorkScope } from '../common/services/work-scope';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { drainSectionAttendanceForDate, granularStudentSets, drainStudentSectionAttendance, granularDateSets } from '../common/services/section-attendance-granular.util';
 import {
@@ -700,7 +701,7 @@ export class AttendanceService {
     // Row-level security: filter attendance records by user's data scope
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     // #1796: a status outside the enum is an anomaly, never counted as present or absent.
-    const inScope = this.dataScopeService.filterByStudentScope(scope, result.items);
+    const inScope = filterByWorkScope(this.dataScopeService, scope, result.items, context.userId);
     const scopedAttendance = inScope.filter((a) => KNOWN_ATTENDANCE_STATUSES.has(a.status));
     const unknownStatusRecords = inScope.length - scopedAttendance.length;
 
@@ -830,7 +831,7 @@ export class AttendanceService {
     if (includeSectionGranular) {
       try {
         const secRows = await drainSectionAttendanceForDate(this.dynamoDBClient, client, context.tenantId, schoolId, date, this.logger);
-        const scopedSec = this.dataScopeService.filterByStudentScope(scope, secRows);
+        const scopedSec = filterByWorkScope(this.dataScopeService, scope, secRows, context.userId);
         const sets = granularStudentSets(scopedSec);
         for (const id of sets.late) lateStudents.add(id);
         for (const id of sets.halfDay) halfDayStudents.add(id);

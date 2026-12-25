@@ -9,6 +9,7 @@ import type { RequestContext } from '../../common/entities';
 import { isPartyKey } from '../delivery/message-delivery';
 import { academicFlagOn } from '@app/common-utils';
 import { SystemMessageError, SystemMessagesService, systemSendId, type SystemSendResult } from '../system/system-messages.service';
+import { loadContactBlock } from '../contact-block';
 import { familyGuardian, whatsappReach, type WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
 import { FinanceFeeReminderReader, type FinanceFeeReminder } from './finance-fee-reminder-reader';
 
@@ -86,7 +87,8 @@ export class FeeReminderDeliveryService {
     const guardians = student.guardians ?? [];
     if (guardians.length === 0) return { status: 'no_family' };
 
-    const withLogin = [...new Set(guardians.filter((g) => g.userId && !g.contactRestricted).map((g) => `guardian:${g.userId}`))].filter(isPartyKey);
+    const block = await loadContactBlock(this.ddb, context.tenantId);
+    const withLogin = [...new Set(guardians.filter((g) => g.userId && !g.contactRestricted && !block.login(g.userId)).map((g) => `guardian:${g.userId}`))].filter(isPartyKey);
     const studentName = `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim();
     const body = feeReminderText(studentName, reminder);
     const base = { schoolId: dto.schoolId, source: FEE_REMINDER_SOURCE, category: 'billing' as const };
@@ -100,7 +102,7 @@ export class FeeReminderDeliveryService {
         return { status: answer(inbox, push), reach: { inApp: withLogin.length, push: withLogin.length, whatsapp: 0 } };
       }
       if (!(await academicFlagOn('acadWhatsappQueue', context.tenantId))) return { status: 'not_reachable', reason: 'whatsapp_off' };
-      const { blocked } = await whatsappReach(this.ddb, client, context.tenantId, dto.studentId, familyGuardian(student)!);
+      const { blocked } = await whatsappReach(this.ddb, client, context.tenantId, dto.studentId, familyGuardian(student)!, block);
       if (blocked) return { status: 'not_reachable', reason: blocked };
       const tap = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.noteId}:whatsapp`, recipients: [`family:${dto.studentId}`], title: 'Fee reminder', body, channels: ['whatsapp'] });
       if (tap.status === 'disabled') return { status: 'disabled' };

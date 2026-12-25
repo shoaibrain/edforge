@@ -4,6 +4,7 @@ import { PutCommand, UpdateCommand, type TransactWriteCommandInput } from '@aws-
 import { newOutboxItem, type OutboxItem } from '@app/common-utils';
 import type { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
+import { loadContactBlock } from '../contact-block';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -209,7 +210,7 @@ function conditionFailed(err: unknown): boolean {
  * chunk; people already marked are skipped then.
  */
 export async function processDeliveryChunk(
-  ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getTableName'>,
+  ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getTableName' | 'query'>,
   msg: DeliveryChunkMessage,
   adapters: Partial<Record<DeliveryChannel, ChannelAdapter>>,
   now: () => Date = () => new Date(),
@@ -217,6 +218,8 @@ export async function processDeliveryChunk(
   const client = ddb.getSystemClient();
   const table = ddb.getTableName();
   const result: ChunkResult = { delivered: 0, skippedAlreadyHandled: 0 };
+  // A chunk can wait in the queue, so a "no contact" mark set since the send was made counts. Read before any marker: a failure redelivers the chunk.
+  const block = msg.recipients.some((p) => p.startsWith('guardian:')) ? await loadContactBlock(ddb, msg.tenantId) : undefined;
   for (const party of msg.recipients) {
     const entityKey = EntityKeyBuilder.messageDelivery(msg.schoolId, msg.sendRef, party);
     const marker: DeliveryMarkerEntity = {
@@ -234,7 +237,9 @@ export async function processDeliveryChunk(
     for (const channel of msg.channels) {
       const adapter = adapters[channel];
       let outcome: ChannelOutcome;
-      if (!adapter) {
+      if (party.startsWith('guardian:') && block?.login(party.slice('guardian:'.length))) {
+        outcome = { status: 'skipped', reason: 'contact_restricted' };
+      } else if (!adapter) {
         outcome = { status: 'skipped', reason: 'channel_unavailable' };
       } else {
         try {

@@ -125,6 +125,7 @@ The "warn" and "on" columns describe what each mode does.
 | acadFamilyHomeroomName | academics | — | The child's homeroom teacher's name on a guardian's leave list (`GET /academics/students/:studentId/leave-requests`). Off = field absent | Yes. Read only |
 | acadFamilyCount | academics | — | `GET /academics/dashboard/overview?include=families` adds `familyCount`, the households with a child enrolled on the day (#2404). School-wide staff only. Off = 404 FAMILY_COUNT_DISABLED for that include; the overview without it is unchanged. Clients read the switch from `GET /academics/flags/my` before asking. Per tenant at the finest: there is no per-school override | Yes (read-time only) |
 | acadAddClass | academics | — | A whole class in one save (`POST /academics/sections?mode=add-class`): one classroom per subject of another class of the grade, with its subject teachers, all written or none. Tenant admin and principal only; a repeat of the same `requestId` returns the first answer. Off = 404 ADD_CLASS_DISABLED. Per tenant at the finest | Yes. Classrooms it made are ordinary classrooms and stay |
+| acadHealthAlert | academics | — | The nurse can write a student's short health alert (`PUT /academics/students/:id/health-alert`). Reading alerts (`GET /academics/schools/:schoolId/health-alerts`) is not switched | Yes (written alerts stay readable) |
 
 ## Holds that depend on analytics-stack, which is not deployed this wave
 

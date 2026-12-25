@@ -8,6 +8,7 @@ import {
   MAX_FANOUT_RECIPIENTS, MessagingQueue, fanoutItem, fanoutTransactPut, isPartyKey,
   type ChannelAdapter, type ChannelOutcome, type DeliveryChannel, type DeliveryTarget,
 } from '../delivery/message-delivery';
+import { loadContactBlock } from '../contact-block';
 
 /**
  * #1798 slice 3 — system messages: one-way notes from the platform or a
@@ -60,6 +61,8 @@ export interface SystemMessageInput {
   category: SystemMessageCategory;
   /** Party keys: `guardian:{userId}`, `student:{studentId}`, `staff:{staffId}`. */
   recipients: string[];
+  /** Parties the caller already left out as "no contact"; recorded on the message with any this service drops. */
+  withheld?: string[];
   title: string;
   body: string;
   /** What the lock screen says; `title` and `body` are read only after sign-in. */
@@ -100,6 +103,8 @@ export interface SystemMessageEntity {
   studentFirstName?: string;
   channels: SystemMessageChannel[];
   recipientCount: number;
+  /** Parties not sent to because they are marked "no contact". */
+  withheldNoContact?: string[];
   createdAt: string;
   notBefore?: string;
   /** Set on push sends: the push is never held over quiet hours. */
@@ -206,11 +211,14 @@ export class SystemMessagesService {
     const tenantId = context?.tenantId;
     if (!tenantId) throw new SystemMessageError('SYSTEM_MESSAGE_TENANT_REQUIRED', 'tenantId is required');
     validateSystemMessage(input);
-    const recipients = [...new Set(input.recipients)];
+    let recipients = [...new Set(input.recipients)];
     const sendId = systemSendId(tenantId, input.schoolId, input.source, input.dedupeKey);
     if (!(await academicFlagOn('acadSystemMessages', context.tenantId))) {
       return { status: 'disabled', sendId, recipients: 0 };
     }
+    const open = await this.withoutBlocked(tenantId, recipients);
+    const withheld = [...new Set([...(input.withheld ?? []), ...recipients.filter((r) => !open.includes(r))])];
+    recipients = open;
     const channels: SystemMessageChannel[] = [...new Set<SystemMessageChannel>(input.channels ?? ['in_app'])];
     const notBefore = input.notBefore && input.notBefore > now ? input.notBefore : undefined;
     const pushFields = channels.includes('push') ? await this.pushFields(context, input, notBefore ?? now) : {};
@@ -230,6 +238,7 @@ export class SystemMessagesService {
       ...(input.studentId && input.studentFirstName && clean(input.studentFirstName) ? { studentFirstName: clean(input.studentFirstName) } : {}),
       channels,
       recipientCount: recipients.length,
+      ...(withheld.length ? { withheldNoContact: withheld } : {}),
       createdAt: now.toISOString(),
       ...(notBefore ? { notBefore: notBefore.toISOString() } : {}),
       ...pushFields,
@@ -240,15 +249,22 @@ export class SystemMessagesService {
     try {
       await this.ddb.transactWrite(this.ddb.getSystemClient(), [
         { Put: { TableName: table, Item: message, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-        fanoutTransactPut(table, item),
+        ...(recipients.length ? [fanoutTransactPut(table, item)] : []),
       ]);
     } catch (err) {
       if (cancelledByCondition(err)) return { status: 'duplicate', sendId, recipients: recipients.length };
       throw err;
     }
-    await this.queue.dispatch(item, now);
-    this.logger.log({ action: 'system_message.queued', source: input.source, category: input.category, sendId, recipients: recipients.length, channels, deferred: !!notBefore });
+    if (recipients.length) await this.queue.dispatch(item, now);
+    this.logger.log({ action: 'system_message.queued', source: input.source, category: input.category, sendId, recipients: recipients.length, withheldNoContact: withheld.length, channels, deferred: !!notBefore });
     return { status: 'queued', sendId, recipients: recipients.length };
+  }
+
+  /** Drops a guardian stopped on any child's record. A failed read throws, so nothing is sent. */
+  private async withoutBlocked(tenantId: string, recipients: string[]): Promise<string[]> {
+    if (!recipients.some((r) => r.startsWith('guardian:'))) return recipients;
+    const block = await loadContactBlock(this.ddb, tenantId);
+    return recipients.filter((r) => !(r.startsWith('guardian:') && block.login(r.slice('guardian:'.length))));
   }
 
   /** How the push of this send treats quiet hours, decided once at send time with the verified tenant. */

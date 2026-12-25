@@ -201,6 +201,12 @@ export interface BrandingAssetUrls {
   signatories?: Record<string, string>;
 }
 
+/** Identity adds the signature, seal and letterhead images only for our own services. */
+function paperAssetHeaders(): Record<string, string> {
+  const key = process.env.INTERNAL_API_KEY;
+  return key ? { 'x-internal-api-key': key } : {};
+}
+
 /** Identity-side response for `GET /schools/:schoolId/branding`. Sprint C.1.5. */
 export interface BrandingFetchResponse {
   branding: SchoolBrandingResponse | null;
@@ -465,7 +471,7 @@ export class IdentityClientService {
       `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/branding`;
     const response = await this.httpClient.get<BrandingFetchResponse>(
       url,
-      {},
+      { headers: paperAssetHeaders() },
       { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
     );
     return response.data;

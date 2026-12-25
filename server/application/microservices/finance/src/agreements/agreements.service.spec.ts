@@ -415,6 +415,19 @@ describe('AgreementsService.create', () => {
     }
   });
 
+  it('refuses a student who has moved to another school, which academics still answers for', async () => {
+    const identity = makeMockIdentity({
+      getStudentInfo: jest.fn().mockImplementation(async (studentId: string) => ({
+        studentId, schoolId: studentId === STUDENT_B ? 'ffffffff-6666-4666-8666-666666666666' : SCHOOL, firstName: 'X', lastName: 'Y', gradeLevel: '5',
+      })),
+    });
+    const { svc, ddb } = makeService({ identity });
+    await expect(svc.create(SCHOOL, makeCreateDto(), ctx)).rejects.toMatchObject({
+      response: { code: FinanceErrors.AGREEMENT_STUDENT_NOT_ENROLLED, studentIds: [STUDENT_B] },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
   it('400s with AGREEMENT_STUDENT_NOT_IN_FAMILY when familyId membership fails', async () => {
     const identity = makeMockIdentity({
       getStudentFamily: jest

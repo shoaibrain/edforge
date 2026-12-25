@@ -588,7 +588,9 @@ export class RolesService {
       }
     }
 
-    await this.assertCanDelegate('change', userId, schoolId, context);
+    await this.assertCanDelegate('change', userId, schoolId, context, {
+      permissionOverrides: changeDto.permissionOverrides !== undefined,
+    });
 
     // Only TenantAdmin can assign Principal
     if (changeDto.newRole === 'Principal' && context.globalRole !== 'TenantAdmin') {
@@ -609,7 +611,8 @@ export class RolesService {
       EntityKeyBuilder.roleAssignment(userId, schoolId),
       'SET #role = :role, #roles = :roles, previousRole = :previousRole, previousRoleDeactivatedAt = :now, ' +
       'assignedAt = :now, assignedBy = :assignedBy, ' +
-      'departmentId = :departmentId, permissionOverrides = :permissionOverrides, expiresAt = :expiresAt, ' +
+      'departmentId = :departmentId, expiresAt = :expiresAt, ' +
+      (changeDto.permissionOverrides ? 'permissionOverrides = :permissionOverrides, ' : '') +
       'gsi3sk = :gsi3sk, ' +
       'updatedAt = :now, updatedBy = :updatedBy, #version = #version + :inc' +
       ', grants = :grants',
@@ -620,7 +623,7 @@ export class RolesService {
         ':now': now,
         ':assignedBy': context.userId,
         ':departmentId': changeDto.departmentId || null,
-        ':permissionOverrides': changeDto.permissionOverrides || null,
+        ...(changeDto.permissionOverrides && { ':permissionOverrides': changeDto.permissionOverrides }),
         ':expiresAt': changeDto.expiresAt || null,
         ':gsi3sk': GSIKeyBuilder.schoolUserRole(next.role, userId),
         ':updatedBy': context.userId,
@@ -1040,6 +1043,7 @@ export class RolesService {
       assignedAt: role.assignedAt,
       assignedBy: role.assignedBy,
       expiresAt: role.expiresAt,
+      ...(role.readOnly === true && { readOnly: true }),
     };
   }
 }

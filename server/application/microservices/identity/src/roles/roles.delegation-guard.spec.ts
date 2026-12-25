@@ -32,6 +32,10 @@ const HOLES: Array<[string, string, (r: Awaited<ReturnType<typeof world>>) => Pr
   ['a Principal deactivates their own role', 'SELF_MUTATION', (r) => r.deactivateRole('principal-a', SCHOOL, { reason: 'x' } as never, as('principal-a'))],
   ['a Principal deactivates a peer Principal', 'TARGET_NOT_JUNIOR', (r) => r.deactivateRole('principal-b', SCHOOL, { reason: 'x' } as never, as('principal-a'))],
   ['a Principal changes a peer Principal to Teacher', 'TARGET_NOT_JUNIOR', (r) => r.changeRole('principal-b', SCHOOL, { newRole: 'Teacher' } as never, as('principal-a'))],
+  ['a Principal sends a billing allow with a role change', 'OVERRIDES_ADMIN_ONLY', (r) => r.changeRole('teacher-1', SCHOOL, { newRole: 'VicePrincipal', permissionOverrides: [{ resource: 'billing', action: 'create', effect: 'allow' }] } as never, as('principal-a'))],
+  ['a Principal sends a student export allow with a role change', 'OVERRIDES_ADMIN_ONLY', (r) => r.changeRole('teacher-1', SCHOOL, { newRole: 'VicePrincipal', permissionOverrides: [{ resource: 'students', action: 'export', effect: 'allow' }] } as never, as('principal-a'))],
+  ['a Principal sends a deny with a role change', 'OVERRIDES_ADMIN_ONLY', (r) => r.changeRole('teacher-1', SCHOOL, { newRole: 'VicePrincipal', permissionOverrides: [{ resource: 'grades', action: 'view', effect: 'deny' }] } as never, as('principal-a'))],
+  ['a Principal sends an empty override list with a role change', 'OVERRIDES_ADMIN_ONLY', (r) => r.changeRole('teacher-1', SCHOOL, { newRole: 'VicePrincipal', permissionOverrides: [] } as never, as('principal-a'))],
   ['a Principal reactivates a deactivated role', 'REACTIVATION_ADMIN_ONLY', (r) => r.assignRole('teacher-old', { schoolId: SCHOOL, role: 'Teacher' } as never, as('principal-a'))],
   [
     'a Principal grants permission overrides',
@@ -62,5 +66,23 @@ describe('delegation guard (CORE-3.B04)', () => {
     const r = await world();
     await expect(r.assignRole('teacher-old', { schoolId: SCHOOL, role: 'Teacher' } as never, admin)).resolves.toBeDefined();
     await expect(r.deactivateRole('principal-b', SCHOOL, { reason: 'x' } as never, admin)).resolves.toBeUndefined();
+  });
+
+  it('a Principal changing a role keeps the overrides the admin set', async () => {
+    const r = await world();
+    const overrides = [{ resource: 'grades', action: 'view', effect: 'deny' }, { resource: 'students', action: 'export', effect: 'allow' }];
+    await r.assignRole('teacher-2', { schoolId: SCHOOL, role: 'Teacher', permissionOverrides: overrides } as never, admin);
+    await expect(r.changeRole('teacher-2', SCHOOL, { newRole: 'Counselor' } as never, as('principal-a'))).resolves.toMatchObject({
+      role: 'Counselor',
+      permissionOverrides: overrides,
+    });
+  });
+
+  it('TenantAdmin replaces or clears overrides with a role change, and keeps them by leaving the list out', async () => {
+    const r = await world();
+    const deny = [{ resource: 'grades', action: 'view', effect: 'deny' }];
+    await r.assignRole('teacher-3', { schoolId: SCHOOL, role: 'Teacher', permissionOverrides: deny } as never, admin);
+    await expect(r.changeRole('teacher-3', SCHOOL, { newRole: 'Accountant' } as never, admin)).resolves.toMatchObject({ permissionOverrides: deny });
+    await expect(r.changeRole('teacher-3', SCHOOL, { newRole: 'Teacher', permissionOverrides: [] } as never, admin)).resolves.toMatchObject({ permissionOverrides: [] });
   });
 });

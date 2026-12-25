@@ -24,12 +24,18 @@ describe('academics RevokedSessionGuard (CORE-9.B02)', () => {
     expect(cmd.params ?? cmd.input).toMatchObject({ TableName: 'edforge-identity-basic', Key: { tenantId: 't1', entityKey: `SESSION#${sessionIdForOrigin('u1', 'o-1')}` } });
   });
 
-  it('a token without origin_jti passes without a read', async () => {
-    const reader = new IdentitySessionReader();
-    const send = jest.fn();
+  it('refuses a sign-in that never registered a session, made before access was removed', async () => {
+    const reader = new IdentitySessionReader({});
+    const send = jest.fn().mockImplementation(async (cmd) => {
+      const { entityKey } = (cmd.params ?? cmd.input).Key;
+      return { Item: entityKey === 'USER#u1' ? { accessEndedAt: 1000 } : undefined };
+    });
     Object.assign(reader, { doc: { send } });
-    await expect(reader.isRevoked({ userId: 'u1', tenantId: 't1', tokenHash: 'h', bearer: 'b' })).resolves.toBe(false);
-    expect(send).not.toHaveBeenCalled();
+    const claims = { userId: 'u1', tenantId: 't1', tokenHash: 'h', bearer: 'b' };
+    for (const originJti of [undefined, 'o-1']) {
+      await expect(reader.isRevoked({ ...claims, originJti, authTime: 999 })).resolves.toBe(true);
+      await expect(reader.isRevoked({ ...claims, originJti, authTime: 1001 })).resolves.toBe(false);
+    }
   });
 
   it('a revoked session is 401; a live one passes', async () => {

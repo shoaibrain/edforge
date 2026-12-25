@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { formatCurrency } from '@aibrains/shared-types';
 import { decodeKey } from '@app/common-utils';
@@ -11,6 +11,7 @@ import { isPartyKey, type ChannelOutcome, type DeliveryChannel, type DeliveryMar
 import { SystemMessageError, SystemMessagesService, type SystemMessageEntity, type SystemSendResult } from '../system/system-messages.service';
 import type { WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
 import { FinanceBillingMessageReader, type FinanceBillingMessage } from './finance-billing-message-reader';
+import { loadContactBlock } from '../contact-block';
 
 /** Finance staff. Sending a bill or a receipt moves no money, so the vice principal may. */
 /** Who may read delivery: finance staff at the school. */
@@ -85,6 +86,8 @@ export function billingMessageText(studentName: string, dto: Pick<FinanceBilling
  */
 @Injectable()
 export class BillingMessagesService {
+  private readonly logger = new Logger(BillingMessagesService.name);
+
   constructor(
     private readonly ddb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
@@ -113,10 +116,11 @@ export class BillingMessagesService {
     const guardians = student.guardians ?? [];
     if (guardians.length === 0) return { status: 'no_family' };
 
+    const block = await loadContactBlock(this.ddb, context.tenantId);
     const recipients: BillingRecipient[] = [];
     for (const g of guardians) {
       const party = `guardian:${g.userId}`;
-      if (!g.userId || g.contactRestricted || !isPartyKey(party) || recipients.some((r) => r.party === party)) continue;
+      if (!g.userId || g.contactRestricted || block.login(g.userId) || !isPartyKey(party) || recipients.some((r) => r.party === party)) continue;
       recipients.push({ party, name: `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim() });
     }
     const studentName = `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim();
@@ -127,13 +131,18 @@ export class BillingMessagesService {
     try {
       if (recipients.length > 0) {
         const parties = recipients.map((r) => r.party);
-        const inbox = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.messageId}:inbox`, recipients: parties, title, body, channels: ['in_app'] });
+        const withheld = [...new Set(guardians.filter((g) => g.userId && (g.contactRestricted || block.login(g.userId))).map((g) => `guardian:${g.userId}`))];
+        const inbox = await this.messages.send(ctx, { ...base, withheld, dedupeKey: `${dto.messageId}:inbox`, recipients: parties, title, body, channels: ['in_app'] });
         if (inbox.status === 'disabled') return { status: 'disabled' };
         const push = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.messageId}:push`, recipients: parties, title: BILLING_PUSH_TITLE, body: BILLING_PUSH_BODY, channels: ['push'] });
         return { status: answer(inbox, push), sendIds: [inbox.sendId, push.sendId], reach: { inApp: parties.length, push: parties.length, whatsapp: 0 }, recipients };
       }
-      const primary = guardians.find((g) => g.isPrimary && !g.contactRestricted) ?? guardians.find((g) => !g.contactRestricted);
-      if (!primary) return { status: 'no_family' };
+      const open = guardians.filter((g) => !g.contactRestricted && !block.login(g.userId) && !block.number(g.phone));
+      const primary = open.find((g) => g.isPrimary) ?? open[0];
+      if (!primary) {
+        this.logger.warn({ action: 'billing_message.withheld', reason: 'contact_restricted', studentId: dto.studentId });
+        return { status: 'no_family' };
+      }
       const family = { party: `family:${dto.studentId}`, name: `${primary.firstName ?? ''} ${primary.lastName ?? ''}`.trim() };
       const tap = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.messageId}:whatsapp`, recipients: [family.party], title, body, channels: ['whatsapp'] });
       if (tap.status === 'disabled') return { status: 'disabled' };
@@ -175,6 +184,10 @@ export class BillingMessagesService {
           if (done) outcomes.whatsapp.staff = { status: done.status, at: done.at };
         }
         people.push({ party: m.party, claimedAt: m.claimedAt, outcomes });
+      }
+      for (const party of message.withheldNoContact ?? []) {
+        const skipped = { status: 'skipped' as const, reason: 'contact_restricted', at: message.createdAt };
+        people.push({ party, claimedAt: message.createdAt, outcomes: Object.fromEntries(message.channels.map((c) => [c, skipped])) });
       }
       items.push({
         sendId, found: true, createdAt: message.createdAt, channels: message.channels,

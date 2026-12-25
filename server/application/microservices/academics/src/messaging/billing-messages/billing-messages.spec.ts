@@ -24,6 +24,7 @@ const doc = (over: Partial<FinanceBillingMessage> = {}): FinanceBillingMessage =
 function build(role = 'Accountant', rows: Record<string, any> = {}, recorded: FinanceBillingMessage | null = doc()) {
   const ddb: any = {
     getClient: jest.fn(async () => ({})),
+    getSystemClient: () => ({}),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
     batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => keys.map((k) => rows[k.entityKey]).filter(Boolean)),
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: Object.values(rows).filter((r) => r.entityKey?.startsWith(prefix)), hasMore: false })),
@@ -181,6 +182,13 @@ describe('BillingMessagesService.delivery', () => {
     const { items } = await svc.delivery({ schoolId: SCHOOL, sendIds: [S1, S2] }, context);
     expect(items[0]).toMatchObject({ sendId: S1, found: true, people: [{ party: `guardian:${U1}`, outcomes: { in_app: { status: 'sent', readAt: '2026-12-23T10:00:00.000Z' } } }] });
     expect(items[1].people[0].outcomes.whatsapp).toEqual({ status: 'sent', reason: 'queued_for_staff', at: '2026-12-23T09:00:06.000Z', staff: { status: 'opened', at: '2026-12-23T09:30:00.000Z' } });
+  });
+
+  it('names a person withheld as "no contact" and why', async () => {
+    const rows = sys(S1, 'finance.invoice');
+    Object.assign(Object.values(rows)[0], { withheldNoContact: [`guardian:${U1}`] });
+    const { items } = await build('Principal', rows).svc.delivery({ schoolId: SCHOOL, sendIds: [S1] }, context);
+    expect(items[0].people).toEqual([{ party: `guardian:${U1}`, claimedAt: '2026-12-23T09:00:00.000Z', outcomes: { in_app: { status: 'skipped', reason: 'contact_restricted', at: '2026-12-23T09:00:00.000Z' } } }]);
   });
 
   it('a send that is not a finance send, or unknown, reads as not found', async () => {

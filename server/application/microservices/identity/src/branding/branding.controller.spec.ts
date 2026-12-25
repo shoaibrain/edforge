@@ -23,7 +23,7 @@ function build(contentType = 'image/png') {
     getLogoVersion: jest.fn().mockResolvedValue({ key: `k/${V}.png`, version: V }),
     getLogo: jest.fn().mockResolvedValue({ bytes: Buffer.from('img'), contentType, version: V }),
   };
-  return { controller: new BrandingController(service as any), service };
+  return { controller: new BrandingController(service as any, {} as any), service };
 }
 
 describe('GET /schools/:schoolId/logo (R4B-7)', () => {

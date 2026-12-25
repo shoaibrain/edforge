@@ -181,7 +181,7 @@ describe('academics workerHandler — messaging chunks (#1798)', () => {
         return {};
       }),
     };
-    const ddb = { getTableName: () => 't', getSystemClient: () => system };
+    const ddb = { getTableName: () => 't', getSystemClient: () => system, query: async () => ({ items: [] }) };
     return { app: { get: jest.fn((t: unknown) => (t === DynamoDBClientService ? ddb : undefined)) }, marks };
   }
 

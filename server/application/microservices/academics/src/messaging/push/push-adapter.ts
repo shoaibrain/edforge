@@ -8,6 +8,7 @@ import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery
 import { endpointHash, isPushEndpoint, type MessagePrefsEntity, type PushSubscriptionEntity, MAX_PUSH_SUBSCRIPTIONS } from '../prefs/message-prefs.service';
 import { inQuietHours, quietHoursEnd } from '../prefs/quiet-hours';
 import { isRestrictedGuardian } from '../family-recipients';
+import { loadContactBlock } from '../contact-block';
 import type { Student } from '../../common/entities/student.entity';
 import { PUSH_TITLES, TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
 import { VAPID_SUBJECT, type VapidKeyStore } from './vapid-keys';
@@ -188,7 +189,8 @@ export class PushHeldHandler {
     const target: DeliveryTarget = { tenantId: item.tenantId, schoolId: p.schoolId, sendRef: p.sendRef, party: p.party };
     let outcome: ChannelOutcome;
     try {
-      outcome = await this.push.deliver(target, p.holds);
+      const marked = p.party.startsWith('guardian:') && (await loadContactBlock(this.ddb, item.tenantId)).login(p.party.slice('guardian:'.length));
+      outcome = marked ? { status: 'skipped', reason: 'contact_restricted' } : await this.push.deliver(target, p.holds);
     } catch (err) {
       outcome = { status: 'failed', reason: err instanceof Error ? err.message.slice(0, 200) : 'error' };
     }

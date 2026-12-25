@@ -6,6 +6,8 @@
  * School validation requires Identity service call.
  */
 
+import { loadContactBlock } from '../messaging/contact-block';
+import { createHash } from 'crypto';
 import { PeopleTagsService } from '../people-tags/people-tags.service';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import {
@@ -70,7 +72,7 @@ import {
   forStaffReader,
   studentListItemForRole,
   studentEntityToProfileDto,
-  studentResponseForPortal,
+  staffWithheldFields,
   createStudentDtoToEntity,
   updateStudentDtoToEntity,
 } from '../common/mappers';
@@ -84,6 +86,7 @@ import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { rosterMatchesSearch } from './student-search';
 import { primaryGuardianPhone, seesFullContact } from './guardian-directory';
+import { RECORD_FIELDS, healthChanged, readableRecordFields, withoutFields } from './health-fields';
 import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
@@ -180,6 +183,33 @@ function sanitizeForAudit(value: unknown): unknown {
  */
 export async function registrationLoginEmail(email: string | undefined): Promise<string | undefined> {
   return (await flag('academics', 'studentLoginExplicit')) === 'on' ? undefined : email;
+}
+
+const GROUP_NAMES: Record<string, string> = {
+  ...Object.fromEntries(['ethnicity', 'ethnicityDescriptor', 'primaryLanguage', 'homeLanguage', 'languageDescriptor', 'motherTongueDescriptor', 'countryOfBirth'].map((key) => [key, 'demographics'])),
+  scholarshipCategory: 'scholarship',
+  scholarshipAmountNpr: 'scholarship',
+  belowPovertyLine: 'povertyStatus',
+};
+/** What a reply calls the keys it left out: a record field by its own key, the rest by group. */
+const withheldNames = (keys: string[]): string[] => [...new Set(keys.map((key) => GROUP_NAMES[key] ?? key))];
+
+/** What a write sent and did not save, by name only, so no page shows it as saved. */
+const notSavedNames = (sent: object, hidden: string[]): { notSavedFields?: string[] } => {
+  const names = hidden.filter((field) => (sent as Record<string, unknown>)[field] !== undefined);
+  return names.length ? { notSavedFields: withheldNames(names) } : {};
+};
+
+/** What decides one caller's copy of a student record: `recordScope` is absent where care records stay closed. */
+type RecordReader = { recordScope: DataScope | undefined; scopeRole: string | undefined; portal: boolean };
+
+const CONTACT_RESTRICTED = 'CONTACT_RESTRICTED';
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 @Injectable()
@@ -280,13 +310,33 @@ export class StudentsService {
     guardians: Guardian[],
     context: RequestContext,
   ): Promise<OutboxItem[] | undefined> {
+    let allowed: Guardian[];
+    try {
+      allowed = await this.openToInvite(guardians, context.tenantId);
+    } catch (err: unknown) {
+      this.logger.error(`portal provisioning: "no contact" could not be checked, nobody invited (${err instanceof Error ? err.message : String(err)})`);
+      return [];
+    }
     try {
       const job = this.jobRunner.issue(context, [GUARDIAN_PROVISION_SCOPE]);
-      return provisionItems(context.tenantId, studentId, schoolId, guardians, job);
+      return provisionItems(context.tenantId, studentId, schoolId, allowed, job);
     } catch (err: unknown) {
       this.logger.error(`portal provisioning: cannot queue (${err instanceof Error ? err.message : String(err)}); provisioning inline`);
       return undefined;
     }
+  }
+
+  /** Guardians asking for a login who are not marked "no contact" on any child. A marked one records why on their entry. */
+  private async openToInvite(guardians: Guardian[], tenantId: string): Promise<Guardian[]> {
+    if (!guardians.some((g) => g.portalIntent && g.email)) return guardians;
+    const block = await loadContactBlock(this.dynamoDBClient, tenantId);
+    return guardians.filter((g) => {
+      if (!g.portalIntent || !block.person(g)) return true;
+      g.linkStatus = 'failed';
+      g.linkFailureCode = CONTACT_RESTRICTED;
+      this.logger.warn({ action: 'guardian.invite_withheld', reason: CONTACT_RESTRICTED, guardianId: g.guardianId });
+      return false;
+    });
   }
 
   /**
@@ -297,31 +347,73 @@ export class StudentsService {
    * what happens if the student already exists?
    * What happens if School does not exist?
    */
+  /**
+   * POST /students: the same request from the same person within ten minutes
+   * (a double tap, a resend) answers with the student the first one made.
+   */
+  async createStudentOnce(createStudentDto: CreateStudentDto, context: RequestContext): Promise<StudentResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const entityKey = `STUDENT_CREATE#${createHash('sha256').update(`${context.userId}|${canonical(createStudentDto)}`).digest('hex')}`;
+    let replaced: string | undefined;
+    const made = async (): Promise<StudentResponseDto | undefined> => {
+      const lock = await this.dynamoDBClient.getItem<{ studentId: string; expiresAt: string }>(client, context.tenantId, entityKey, true);
+      if (!lock || lock.expiresAt <= new Date().toISOString()) return undefined;
+      const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(lock.studentId), true);
+      if (student && student.status !== 'inactive') return this.toStudentResponse(student, context);
+      replaced = lock.studentId;
+      return undefined;
+    };
+    const earlier = await made();
+    if (earlier) return earlier;
+    try {
+      return await this.createStudent(createStudentDto, context, undefined, (studentId) => ({
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: {
+            tenantId: context.tenantId, entityKey, entityType: 'STUDENT_CREATE', studentId,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), ttl: Math.floor(Date.now() / 1000) + 86_400,
+          },
+          ConditionExpression: `attribute_not_exists(entityKey) OR expiresAt <= :now${replaced ? ' OR studentId = :replaced' : ''}`,
+          ExpressionAttributeValues: { ':now': new Date().toISOString(), ...(replaced && { ':replaced': replaced }) },
+        },
+      }));
+    } catch (error) {
+      // The other copy of this request may have won while this one was being checked.
+      const winner = await made();
+      if (winner) return winner;
+      throw error;
+    }
+  }
+
   async createStudent(
     createStudentDto: CreateStudentDto,
     context: RequestContext,
     schoolCache?: RequestScopedSchoolCache,
+    once?: (studentId: string) => ContactTransactItem,
   ): Promise<StudentResponseDto> {
     this.logger.debug(`createStudent: entry, schoolId=${createStudentDto.schoolId}`);
     const { client, student, guardians, queued, contactItems } = await this.planStudent(createStudentDto, context, schoolCache);
+    const lock = once ? [once(student.studentId)] : [];
 
     if (contactItems.length) {
-      assertTransactionFits(1 + (queued?.length ?? 0) + contactItems.length + 1, student.studentId);
+      assertTransactionFits(1 + (queued?.length ?? 0) + contactItems.length + lock.length + 1, student.studentId);
       await this.academicAudit().commit(client, context, [
         { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
         ...(queued ?? []).map((item) => this.outbox.transactPut(item)),
         ...contactItems,
+        ...lock,
       ], [contactsEvent(student, guardians)]);
-    } else if (queued?.length) {
+    } else if (queued?.length || lock.length) {
       await this.dynamoDBClient.transactWrite(client, [
         { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
-        ...queued.map((item) => this.outbox.transactPut(item)),
+        ...(queued ?? []).map((item) => this.outbox.transactPut(item)),
+        ...lock,
       ]);
     } else {
       await this.dynamoDBClient.putItem(client, student);
     }
     await this.afterStudentCreated(student, guardians, queued, createStudentDto, context);
-    return this.toStudentResponse(student);
+    return this.toStudentResponse(student, context);
   }
 
   /**
@@ -469,6 +561,7 @@ export class StudentsService {
         useMailingAddress: entityData.useMailingAddress,
         emergencyContacts: entityData.emergencyContacts,
         medicalInfo: entityData.medicalInfo,
+        ...((healthChanged(undefined, entityData.medicalInfo) || healthChanged(undefined, entityData.disabilities)) && (await this.healthStamp(context))),
         specialPrograms: entityData.specialPrograms,
         accommodations: entityData.accommodations,
         ethnicity: entityData.ethnicity,
@@ -538,7 +631,7 @@ export class StudentsService {
     if (!student || student.primarySchoolId !== dto.schoolId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found at this school', meta: { studentId } });
     }
-    if (!!student.isTestRecord === dto.isTestRecord) return this.toStudentResponse(student);
+    if (!!student.isTestRecord === dto.isTestRecord) return this.toStudentResponse(student, context);
 
     const enrollments = await queryEveryPage<Enrollment>(async (startKey, pageSize) => {
       const r = await this.dynamoDBClient.queryGSI<Enrollment>(
@@ -585,7 +678,7 @@ export class StudentsService {
       throw error;
     }
     this.logger.log(`test record: studentId=${studentId} isTestRecord=${dto.isTestRecord} associations=${enrollments.length}`);
-    return this.toStudentResponse({ ...student, isTestRecord: dto.isTestRecord || undefined, updatedAt: now });
+    return this.toStudentResponse({ ...student, isTestRecord: dto.isTestRecord || undefined, updatedAt: now }, context);
   }
 
   private academicAudit(): AcademicAuditService {
@@ -685,6 +778,7 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
     let portalReader = false;
+    let readerScope: DataScope | undefined;
     let scopeRole: string | undefined;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
@@ -698,6 +792,8 @@ export class StudentsService {
       }
       // A student-level scope is a guardian's or the student's own (portal) view.
       portalReader = scope.type === 'student';
+      // A role at a school the student has left does not open their health fields.
+      if (!pastEnrollments) readerScope = scope;
     }
 
     this.logger.debug(`getStudent: found, studentId=${studentId}`);
@@ -706,9 +802,9 @@ export class StudentsService {
     if (pastEnrollments && (await flag('academics', 'historicalStudentView')) === 'on') {
       return this.historicalView(student, schoolId!, pastEnrollments);
     }
-    if (portalReader) return studentResponseForPortal(student, context.userId);
-    const response = this.forStaff(this.toStudentResponse(student), scopeRole, context);
-    return resolvedSchoolId ? (await this.withEntrySource(client, resolvedSchoolId, context, [response]))[0] : response;
+    const view = this.recordView(studentEntityToDto(student), student, context, { recordScope: readerScope, scopeRole, portal: portalReader });
+    if (portalReader) return view;
+    return resolvedSchoolId ? (await this.withEntrySource(client, resolvedSchoolId, context, [view]))[0] : view;
   }
 
   /**
@@ -928,7 +1024,9 @@ export class StudentsService {
       : undefined;
     const toItem = (s: Student) => {
       const item = this.toStudentListItem(s, scope.role, phoneView);
-      return scope.type === 'student' ? forPortalReader(item, s, context.userId) : item;
+      const view = scope.type === 'student' ? forPortalReader(item, s, context.userId) : forStaffReader(item as StudentResponseDto, this.staffReader(scope.role, context));
+      const readable = readableRecordFields(s, context.userId, context.role, scope);
+      return withoutFields(view, RECORD_FIELDS.filter((field) => !readable.has(field)));
     };
 
     let pageResult: PaginatedResult<StudentListItemDto>;
@@ -1637,6 +1735,17 @@ export class StudentsService {
 
     // Convert DTO to entity fields using mapper
     const entityUpdates = updateStudentDtoToEntity(updateStudentDto);
+    // A field the writer cannot see is not theirs to change, whatever the page sends back.
+    const hidden = await this.withheldFromWriter(student, context);
+    const notSaved = notSavedNames(entityUpdates, hidden);
+    for (const field of hidden) delete (entityUpdates as Record<string, unknown>)[field];
+    if (entityUpdates.medicalInfo) {
+      const sent = Object.fromEntries(Object.entries(entityUpdates.medicalInfo).filter(([, v]) => v !== undefined));
+      entityUpdates.medicalInfo = { ...student.medicalInfo, ...sent };
+    }
+    if (entityUpdates.medicalInfo && healthChanged(student.medicalInfo, entityUpdates.medicalInfo)) {
+      Object.assign(entityUpdates, await this.healthStamp(context));
+    }
     
     const updates: string[] = [];
     const values: Record<string, any> = {};
@@ -1710,7 +1819,7 @@ export class StudentsService {
     }
 
     if (updates.length === 0) {
-      return this.toStudentResponse(student);
+      return { ...(await this.toStudentResponse(student, context)), ...notSaved };
     }
 
     // Add audit fields
@@ -1745,7 +1854,10 @@ export class StudentsService {
       : undefined;
     const outboxItems = [...(queued ?? []), ...this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, unlinkedUserIds)];
     // CORE-13.B02 (DATA-08) — with `versionCheck` on, the write needs the version read above.
-    const guard = expectedVersion !== undefined ? versionGuard(student) : await versionGuardIfOn('academics', student);
+    // The guardians list is written whole, so it lands only on the record it was built from, whatever the caller sends.
+    const guard = expectedVersion !== undefined || updates.includes('guardians = :guardians')
+      ? versionGuard(student)
+      : await versionGuardIfOn('academics', student);
     Object.assign(values, guard?.values);
     let studentCondition = withGuard('attribute_exists(entityKey)', guard);
     if (emisCorrection) {
@@ -1830,7 +1942,7 @@ export class StudentsService {
       updatedFields
     ).catch(err => this.logger.error('Failed to publish StudentUpdated event', err));
 
-    return this.toStudentResponse(updatedStudent);
+    return { ...(await this.toStudentResponse(updatedStudent, context)), ...notSaved };
   }
 
   /**
@@ -1883,6 +1995,9 @@ export class StudentsService {
     const before: Record<string, unknown> = {};
     const after: Record<string, unknown> = {};
     const changedFields: string[] = [];
+    const hidden = await this.withheldFromWriter(student, context);
+    const notSaved = notSavedNames(patch, hidden);
+    patch = withoutFields(patch, hidden);
     for (const key of descriptorKeys) {
       if (!(key in patch) || patch[key] === undefined) continue;
       const beforeVal = (student as any)[key];
@@ -1895,7 +2010,7 @@ export class StudentsService {
     }
 
     if (changedFields.length === 0) {
-      return this.toStudentResponse(student);
+      return { ...(await this.toStudentResponse(student, context)), ...notSaved };
     }
 
     const updates: string[] = [];
@@ -1906,6 +2021,12 @@ export class StudentsService {
       // all current Sprint 3 descriptor fields are safe plain attributes.
       updates.push(`${key} = :${key}`);
       values[`:${key}`] = (patch as any)[key];
+    }
+    if (changedFields.includes('disabilities') && healthChanged(student.disabilities, patch.disabilities)) {
+      for (const [key, value] of Object.entries(await this.healthStamp(context))) {
+        updates.push(`${key} = :${key}`);
+        values[`:${key}`] = value;
+      }
     }
     updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = #version + :inc');
     values[':updatedAt'] = new Date().toISOString();
@@ -1945,7 +2066,25 @@ export class StudentsService {
         this.logger.error(`iemis.audit.emit_failure type=student.descriptor.edited tenant=${context.tenantId} error=${err?.message ?? err}`),
       );
 
-    return this.toStudentResponse(updatedStudent);
+    return { ...(await this.toStudentResponse(updatedStudent, context)), ...notSaved };
+  }
+
+  /** The stamp for a change to the health details; the name is left out when the caller has no staff record. */
+  private async healthStamp(context: RequestContext) {
+    let name: string | undefined;
+    try {
+      const { staffId } = await this.identityClient.getOwnStaffId(context.userId, context);
+      const staff = staffId ? await this.identityClient.getStaffIfExists(staffId, context) : null;
+      if (staff) name = `${staff.firstName} ${staff.lastSurname}`.trim();
+    } catch (error) {
+      this.logger.warn(`health details editor name unavailable: ${(error as Error)?.message}`);
+    }
+    return {
+      healthDetailsUpdatedAt: new Date().toISOString(),
+      healthDetailsUpdatedBy: context.userId,
+      // Cleared when unknown, so an earlier editor's name never stays beside a later change.
+      healthDetailsUpdatedByName: name ?? '',
+    };
   }
 
   /**
@@ -2052,12 +2191,14 @@ export class StudentsService {
     if (!resolvedSchoolId && context.role !== 'TenantAdmin') {
       throw new NotFoundException('Student not found');
     }
+    let readerScope: DataScope | undefined;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
       scopeRole = scope.role;
       if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         throw new NotFoundException('Student not found');
       }
+      readerScope = scope;
       portalReader = scope.type === 'student';
     }
     // POL-05: a school the student has left reads only the historical view
@@ -2192,8 +2333,7 @@ export class StudentsService {
       attendanceSummary,
       classrooms,
     );
-    if (portalReader) return forPortalReader(profile, studentEntity, context.userId);
-    return this.forStaff(profile, scopeRole, context);
+    return this.recordView(profile, studentEntity, context, { recordScope: readerScope, scopeRole, portal: portalReader });
   }
 
   /**
@@ -2369,7 +2509,7 @@ export class StudentsService {
     const out = [];
     for (const { s, m } of matches) {
       out.push({
-        student: this.toStudentResponse(s),
+        student: await this.toStudentResponse(s, context, schoolId),
         confidence: m.confidence,
         reason: m.reason,
         reasons: m.reasons,
@@ -3271,6 +3411,28 @@ export class StudentsService {
     /** Set for the operator route (CORE-3.B02): the school the request was authorised for. */
     guardSchoolId?: string,
   ): Promise<void> {
+    // The list is written whole. If the record moved after the read, read it again and set this one link on what is there now.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.linkGuardianOnce(studentId, userId, guardianId, guardianEmail, context, guardSchoolId);
+      } catch (error) {
+        const moved = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed';
+        if (!moved) throw error;
+        if (attempt === 3) {
+          throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry', meta: { studentId } });
+        }
+      }
+    }
+  }
+
+  private async linkGuardianOnce(
+    studentId: string,
+    userId: string,
+    guardianId: string | undefined,
+    guardianEmail: string,
+    context: RequestContext,
+    guardSchoolId?: string,
+  ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const student = await this.dynamoDBClient.getItem<Student>(
@@ -3314,6 +3476,10 @@ export class StudentsService {
       );
     }
 
+    if ((await loadContactBlock(this.dynamoDBClient, context.tenantId)).person({ ...guardians[targetIdx], userId })) {
+      throw new ConflictException({ code: CONTACT_RESTRICTED, message: 'This person is marked "no contact", so no login is given' });
+    }
+
     // CORE-5.B03 — the guardian's userId and the link row land together or not
     // at all; a link a stale user held is dropped unless another guardian of
     // this student still names that user.
@@ -3325,6 +3491,7 @@ export class StudentsService {
       userId,
       linkedBy: context.userId,
       now: new Date().toISOString(),
+      expectVersion: student.version,
     });
     const unlinked = staleUserId ? this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, [staleUserId]) : [];
     // The Parent grant for this child lands with the link (identity, via the outbox).
@@ -3364,7 +3531,11 @@ export class StudentsService {
     context: RequestContext,
   ): Promise<void> {
     // Provision guardian portal accounts
-    for (const guardian of guardians) {
+    const invitable = await this.openToInvite(guardians, context.tenantId).catch((err: unknown) => {
+      this.logger.error(`portal provisioning: "no contact" could not be checked, no guardian invited (${err instanceof Error ? err.message : String(err)})`);
+      return [] as Guardian[];
+    });
+    for (const guardian of invitable) {
       if (!guardian.portalIntent || !guardian.email) {
         continue;
       }
@@ -3515,6 +3686,9 @@ export class StudentsService {
     const http = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
     const email = guardian.email?.trim().toLowerCase();
     if (!email) return this.recordLinkFailure(client, context, student, index, 'NO_EMAIL');
+    if ((await loadContactBlock(this.dynamoDBClient, context.tenantId)).person(guardian)) {
+      return this.recordLinkFailure(client, context, student, index, CONTACT_RESTRICTED);
+    }
 
     const found = await this.identityClient.lookupSchoolUser(schoolId, email, http);
     if (found && guardian.userId === found.userId) {
@@ -3628,13 +3802,42 @@ export class StudentsService {
   /**
    * Convert Student entity to response DTO using mapper
    */
-  /** With no school to scope by, only a tenant admin gets this far. Every resolved scope names its role, bar a fail-open school scope. */
-  private forStaff<T extends StudentResponseDto>(dto: T, scopeRole: string | undefined, context: RequestContext): T {
-    return forStaffReader(dto, { role: context.role === 'TenantAdmin' ? context.role : scopeRole, fullContact: !scopeRole || seesFullContact(scopeRole, context.role) });
+  private async toStudentResponse(student: Student, context: RequestContext, schoolId = student.primarySchoolId): Promise<StudentResponseDto> {
+    const scope = await this.callerScope(context, schoolId);
+    return this.recordView(studentEntityToDto(student), student, context, { recordScope: scope, scopeRole: scope?.role, portal: scope?.type === 'student' });
   }
 
-  private toStudentResponse(student: Student): StudentResponseDto {
-    return studentEntityToDto(student);
+  /** A scope that cannot be resolved reads as no role: a reply after a write must not fail on it. */
+  private async callerScope(context: RequestContext, schoolId: string | undefined): Promise<DataScope | undefined> {
+    if (!schoolId) return undefined;
+    try {
+      return await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async withheldFromWriter(student: Student, context: RequestContext): Promise<string[]> {
+    const scope = await this.callerScope(context, student.primarySchoolId);
+    return this.withheldFields(student, context, { recordScope: scope, scopeRole: scope?.role, portal: scope?.type === 'student' });
+  }
+
+  private withheldFields(student: Student, context: RequestContext, reader: RecordReader): string[] {
+    const readable = readableRecordFields(student, context.userId, context.role, reader.recordScope);
+    const hidden: string[] = RECORD_FIELDS.filter((field) => !readable.has(field));
+    return [...hidden, ...(reader.portal ? ['belowPovertyLine'] : staffWithheldFields(this.staffReader(reader.scopeRole, context)))];
+  }
+
+  /** The record as this caller receives it, naming what was left out so that no page reads "not shown" as "not set". */
+  private recordView<T extends StudentResponseDto>(dto: T, student: Student, context: RequestContext, reader: RecordReader): T {
+    const view = reader.portal ? forPortalReader(dto, student, context.userId) : forStaffReader(dto, this.staffReader(reader.scopeRole, context));
+    const withheld = this.withheldFields(student, context, reader);
+    return { ...withoutFields(view, withheld), withheldFields: withheldNames(withheld) };
+  }
+
+  /** With no school to scope by, only a tenant admin gets this far. Every resolved scope names its role, bar a fail-open school scope. */
+  private staffReader(scopeRole: string | undefined, context: RequestContext) {
+    return { role: context.role === 'TenantAdmin' ? context.role : scopeRole, fullContact: !scopeRole || seesFullContact(scopeRole, context.role) };
   }
 
   /**

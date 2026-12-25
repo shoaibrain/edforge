@@ -170,6 +170,19 @@ export class EnrollmentService {
   /**
    * Create a new enrollment
    */
+  /**
+   * Enrolling moves the student to the school, so a student who is at another
+   * school needs the caller to hold the same right there. A returning leaver
+   * of this school is allowed, as on re-enrolment.
+   */
+  private async assertMayTakeStudent(student: Student, schoolId: string, scope: DataScope, context: RequestContext): Promise<void> {
+    const home = student.primarySchoolId;
+    if (!home || home === schoolId || context.role === 'TenantAdmin') return;
+    if ((RE_ENROLLABLE_STUDENT_STATUSES as readonly string[]).includes(student.status) && await this.dataScopeService.checkStudentInScope(scope, student.studentId, context)) return;
+    const atHome = await this.identityClient.checkPermission(context.userId, 'enrollment', 'create', home, context);
+    if (!atHome.allowed) throw new NotFoundException('Student not found');
+  }
+
   async createEnrollment(
     createEnrollmentDto: CreateEnrollmentDto,
     context: RequestContext
@@ -194,6 +207,7 @@ export class EnrollmentService {
     if (!student) {
       throw new NotFoundException('Student not found');
     }
+    await this.assertMayTakeStudent(student, createEnrollmentDto.schoolId, scope, context);
 
     // Check for existing active enrollment in the same year
     const existingEnrollment = await this.dynamoDBClient.getItem<Enrollment>(

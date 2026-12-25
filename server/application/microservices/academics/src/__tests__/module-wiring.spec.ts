@@ -59,6 +59,7 @@ import { MessagePrefsFlagGuard } from '../messaging/prefs/message-prefs-flag.gua
 import { SystemInboxController } from '../messaging/system/system-inbox.controller';
 import { SystemMessagesFlagGuard } from '../messaging/system/system-messages-flag.guard';
 import { TransportModule } from '../transport/transport.module';
+import { HealthAlertModule } from '../health-alerts/health-alert.module';
 import { BusAlertsService } from '../transport/bus-alerts.service';
 import { TransportService } from '../transport/transport.service';
 import { TransportFeesService } from '../transport/transport-fees.service';
@@ -299,6 +300,7 @@ const consumerModules = [
   // #1935 — transport; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: TransportModule, name: 'TransportModule' },
+  { module: HealthAlertModule, name: 'HealthAlertModule' },
   // #1936 — the library; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: LibraryModule, name: 'LibraryModule' },

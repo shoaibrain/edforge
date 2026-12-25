@@ -13,6 +13,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { JobRunner } from '../common/services/job-runner';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { loadContactBlock } from '../messaging/contact-block';
 import type { ProvisionGuardianPortalPayload } from './guardian-portal-provisioning';
 import { guardianLinkTransaction } from './guardian-link-transaction';
 
@@ -85,6 +86,8 @@ export class GuardianPortalProvisioner {
     const { student, index, guardian } = found;
     if (guardian.userId) return 'already-linked';
     if (!guardian.email) return this.fail(client, item.tenantId, p, 'NO_EMAIL', found);
+    // The invitation waits in the outbox, so a "no contact" mark set since it was queued counts.
+    if ((await loadContactBlock(this.ddb, item.tenantId)).person(guardian)) return this.fail(client, item.tenantId, p, 'CONTACT_RESTRICTED', found);
 
     const result = await this.identity.provisionGuardianPortal({
       version: 1,

@@ -119,6 +119,17 @@ describe('WhatsappQueueService.list', () => {
   });
 
   it.each([
+    ['login', { userId: USER }],
+    ['number', { phone: '9800000000' }],
+  ])('gives no link when a sibling\'s entry marks the same %s', async (_n, marked) => {
+    const sibling = { studentId: 'sib', primarySchoolId: SCHOOL, guardians: [{ guardianId: 'g-sib', firstName: 'Other', lastName: 'Name', contactRestricted: true, ...marked }] };
+    const rows = base(guardian(), { [consentKey]: consent(), [EntityKeyBuilder.student('sib')]: sibling } as never);
+    const { items } = await service(rows).svc.list(SCHOOL, undefined, ctx);
+    expect(items[0]).toMatchObject({ blockedReason: 'contact_restricted' });
+    expect(items[0].link).toBeUndefined();
+  });
+
+  it.each([
     ['no consent', guardian(), {}, 'no_consent'],
     ['withdrawn consent', guardian(), { [consentKey]: consent({ status: 'withdrawn' }) }, 'consent_withdrawn'],
     ['a changed number', guardian({ phone: '+977 9811111111' }), { [consentKey]: consent() }, 'consent_phone_changed'],
@@ -245,7 +256,7 @@ describe('WhatsappQueueService with acadAbsenceQueueRoles on (#2373)', () => {
     const out = await svc.list(SCHOOL, 1, ctx);
     expect(out).toMatchObject({ readOnly: true, items: [{ party: `family:${STUDENT}` }] });
     expect(out.items[0].link).toBeUndefined();
-    expect(ddb.query).toHaveBeenCalledTimes(2);
+    expect(ddb.query.mock.calls.filter((c: unknown[]) => c[2] !== 'STUDENT#')).toHaveLength(2);
     await expect(svc.mark({ schoolId: SCHOOL, sendId: SEND, party: `family:${STUDENT}`, queuedAt: NOW.toISOString(), status: 'skipped' }, ctx, NOW))
       .rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
   });

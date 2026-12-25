@@ -115,6 +115,7 @@ export const ACADEMIC_FLAGS = {
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
   acadStudentListPhone: 'academics',
+  acadHealthAlert: 'academics',
   acadStudentEntrySource: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',

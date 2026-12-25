@@ -29,6 +29,7 @@ import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import { teachesOnDate } from '../../sections/section-staff';
+import { addDaysUTC } from '../school-calendar';
 import { readCoverLinks } from '../../sections/cover-offer.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
@@ -49,8 +50,17 @@ export interface DataScope {
   studentIds?: string[];
   /** The user's resolved role at this school */
   role?: string;
+  /** Nurse or Principal, when the user holds it here but acts in another role. */
+  recordReaderRole?: string;
+  /** The role row at this school is a view-only review grant. */
+  readOnlyGrant?: boolean;
   /** Section scope: each section's course and its active students (B1 — teacher score entry per course) */
   sections?: Array<{ sectionId: string; courseId?: string; studentIds: string[] }>;
+  /**
+   * Section scope: classrooms of a school year that ended more than 30 days ago. Their students are
+   * not in `studentIds`; only the marks and attendance of those classrooms stay open (`filterByWorkScope`).
+   */
+  pastRosters?: Array<{ sectionId: string; studentIds: string[] }>;
   /** Section scope: the teacher's staff id, for checks on their position in a classroom. */
   staffId?: string;
   /** #2392: set only on a `withCover` result — the one day the added classroom is held. */
@@ -85,7 +95,7 @@ const SCHOOL_SCOPE_ROLES = new Set([
 ]);
 
 /** Staff roles, most senior first — the role `X-Role-Context: Staff` acts in. */
-const STAFF_ROLE_ORDER = ['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff'];
+const STAFF_ROLE_ORDER = ['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff', 'Librarian', 'Support'];
 
 /** Fail-closed by default; set to 'false' to opt out */
 const FAIL_CLOSED = process.env.DATA_SCOPE_FAIL_CLOSED !== 'false';
@@ -98,6 +108,9 @@ interface ScopeCacheEntry {
   data: DataScope;
   cachedAt: number;
 }
+
+/** How long after a school year's last day its classrooms still open their students' records (access policy). */
+const PAST_YEAR_GRACE_DAYS = 30;
 
 @Injectable()
 export class DataScopeService {
@@ -189,6 +202,9 @@ export class DataScopeService {
       } else if (role === 'Student') {
         // Student: self-scoped (see only their own data)
         scope = await this.resolveStudentScope(userId, schoolId, context);
+      } else if (role === 'Librarian' || role === 'Support') {
+        // No student records; the library's own loan desk allows the Librarian itself.
+        scope = { type: 'section', schoolId, sectionIds: [], studentIds: [], role };
       } else {
         // Unknown role — fail-closed
         this.logger.warn(`Unknown role '${role}' for user ${userId} — denying access`);
@@ -199,6 +215,9 @@ export class DataScopeService {
         `resolveScope: userId=${userId} schoolId=${schoolId} resolved type=${scope.type} role=${scope.role} ` +
         `sections=${scope.sectionIds?.length ?? 'n/a'} students=${scope.studentIds?.length ?? 'n/a'} ${Date.now() - start}ms`,
       );
+      const reader = roleResponse.roles?.find((r) => r === 'Nurse' || r === 'Principal');
+      if (reader && reader !== role) scope.recordReaderRole = reader;
+      if (roleResponse.readOnly) scope.readOnlyGrant = true;
       this.cacheScope(cacheKey, scope);
       return scope;
     } catch (error: any) {
@@ -292,6 +311,17 @@ export class DataScopeService {
     }
   }
 
+  /** The students a staff member teaches today, whatever their main role at the school; classrooms covered today included. */
+  async resolveTeachingScope(staffId: string, schoolId: string, context: RequestContext): Promise<DataScope> {
+    let scope = await this.resolveTeacherScope(staffId, schoolId, context);
+    if (!(await academicFlagOn('acadCoverOffers', context.tenantId))) return scope;
+    const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const links = await readCoverLinks(this.dynamoDBClient, client, context.tenantId, schoolId, localIsoDate(timeZone ?? null), staffId);
+    for (const { sectionId } of links) scope = await this.withCover({ ...scope, staffId }, schoolId, sectionId, context);
+    return scope;
+  }
+
   /**
    * Resolve a teacher's section scope by looking up their assigned sections
    * and the students enrolled in those sections.
@@ -345,9 +375,16 @@ export class DataScopeService {
         courseId: section.courseId,
         studentIds: enrollmentResults[i].map((e) => e.studentId).filter((id): id is string => !!id),
       }));
-      for (const sectionScope of sectionScopes) {
-        for (const studentId of sectionScope.studentIds) studentIdSet.add(studentId);
-      }
+      // A student's records follow this year's classrooms; an ended year's keep only the work done in them.
+      const ended = await this.endedYears(sections, schoolId, context, today);
+      const pastRosters: NonNullable<DataScope['pastRosters']> = [];
+      sectionScopes.forEach((sectionScope, i) => {
+        if (ended.has(sections[i].academicYearId)) {
+          pastRosters.push({ sectionId: sectionScope.sectionId, studentIds: sectionScope.studentIds });
+        } else {
+          for (const studentId of sectionScope.studentIds) studentIdSet.add(studentId);
+        }
+      });
 
       const studentIds = Array.from(studentIdSet);
       this.logger.debug(
@@ -361,12 +398,25 @@ export class DataScopeService {
         studentIds,
         role: 'Teacher',
         sections: sectionScopes,
+        ...(pastRosters.length && { pastRosters }),
         staffId,
       };
     } catch (error: any) {
       throw this.scopeUnavailable('Teacher', staffId, error);
     }
   }
+  /** The school years, among these classrooms', that ended more than `PAST_YEAR_GRACE_DAYS` before `today`. */
+  private async endedYears(sections: CourseSection[], schoolId: string, context: RequestContext, today: string): Promise<Set<string>> {
+    if (!sections.some((s) => s.academicYearId)) return new Set();
+    const current = await this.identityClient?.getCurrentAcademicYear?.(schoolId, context);
+    const years = current ? [current] : [];
+    // Most teachers hold classrooms of the current year only, so the full list is read only past it.
+    if (sections.some((s) => s.academicYearId && s.academicYearId !== current?.yearId)) {
+      years.push(...((await this.identityClient?.getAcademicYears?.(schoolId, context)) ?? []));
+    }
+    return new Set(years.filter((y) => y.endDate && addDaysUTC(y.endDate.slice(0, 10), PAST_YEAR_GRACE_DAYS) < today).map((y) => y.yearId));
+  }
+
   /**
    * #2392 — cover scope. A teacher who accepted a cover for `sectionId` today
    * gets that one classroom (and its active students) added to `scope`, for

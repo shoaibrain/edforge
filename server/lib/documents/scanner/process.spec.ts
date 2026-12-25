@@ -1,4 +1,4 @@
-import sharp = require('sharp');
+const sharp = require('sharp') as typeof import('sharp').default;
 import { processClean } from './process';
 import { derivedKey, scannerWritten, needsRewrite, sniffType, typeDecision } from './process-core';
 

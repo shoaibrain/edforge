@@ -13,6 +13,7 @@ export const STUB_TIME_ZONE = 'Asia/Kathmandu';
 export function financeIdentityStub(overrides: Record<string, unknown> = {}): any {
   return {
     getTenantTimezone: jest.fn().mockResolvedValue(STUB_TIME_ZONE),
+    getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
     getWorkspaceSettings: jest
       .fn()
       .mockResolvedValue({ regional: { defaultCurrency: 'NPR', defaultTimezone: STUB_TIME_ZONE } }),

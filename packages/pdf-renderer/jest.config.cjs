@@ -11,6 +11,8 @@
 module.exports = {
   rootDir: './src',
   testRegex: '.*\\.spec\\.(ts|tsx)$',
+  // Tests read the dependencies as the build ships them.
+  globalSetup: '<rootDir>/../scripts/patch-text-layout.js',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   transform: {
     '^.+\\.(ts|tsx)$': ['ts-jest', { tsconfig: '<rootDir>/../tsconfig.test.json' }],

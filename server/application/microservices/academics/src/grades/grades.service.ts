@@ -16,13 +16,15 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import * as serverlessExpress from '@codegenie/serverless-express';
 import { assertSectionOpen, assertTermOpen } from '../common/section-state';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
+import { decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey, type AcademicAuditEvent, academicFlagOn, VERSION_CONFLICT } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { filterByWorkScope } from '../common/services/work-scope';
 import { GradingPolicyService } from './grading-policy.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { AssessmentChangeResponseDto, AssessmentRefDto, UpdateAssessmentDto } from '@aibrains/shared-types';
@@ -49,6 +51,7 @@ import { GradeResponseDto, gradeEntityToDto } from '../common/mappers/grade.mapp
 import { summarizeGradeOverview, type GradeOverviewResponse } from './grade-overview';
 import { isPrePrimaryCourse, letterBandFor, numericBands, roundPercent } from '@aibrains/shared-types';
 import { hasScoredAssignment } from './grading-policy-math';
+import { isAtCheckedSchool } from '../common/school-boundary';
 
 export type { GradeOverviewResponse } from './grade-overview';
 
@@ -127,6 +130,21 @@ function bustGradeOverviewCache(schoolId: string): void {
   }
 }
 
+/** When the request reached the gateway, so a cold function does not make an earlier entry look later. */
+function arrivedAt(): string {
+  return new Date(serverlessExpress.getCurrentInvoke()?.event?.requestContext?.requestTimeEpoch ?? Date.now()).toISOString();
+}
+
+/** Saved by a request that arrived after this one, moments ago. The window keeps a skewed clock from blocking edits. */
+function isNewer(storedAt: string | undefined, receivedAt: string): boolean {
+  const ahead = Date.parse(storedAt ?? '') - Date.parse(receivedAt);
+  return ahead > 0 && ahead < 60_000;
+}
+
+function gradeChanged(): ConflictException {
+  return new ConflictException({ code: VERSION_CONFLICT, message: 'This grade changed while it was being saved; reload and try again' });
+}
+
 @Injectable()
 export class GradesService {
   private readonly logger = new Logger(GradesService.name);
@@ -150,6 +168,8 @@ export class GradesService {
     context: RequestContext,
     preloadedPolicy?: GradingPolicyEntity | null,
     termChecked = false,
+    // Of two saves of one mark, the one that arrived later stands.
+    receivedAt = arrivedAt(),
   ): Promise<GradeResponseDto> {
     this.logger.debug(
       `recordAssignmentGrade: entry, studentId=${dto.studentId}, courseId=${dto.courseId}, termId=${dto.termId}, schoolId=${dto.schoolId}, sectionId=${dto.sectionId}, assignmentId=${dto.assignment.assignmentId}`,
@@ -182,6 +202,14 @@ export class GradesService {
       context.tenantId,
       entityKey,
     );
+    // The key names no school, so an existing grade must be at the school the caller was checked at.
+    if (grade && !isAtCheckedSchool(grade, dto.schoolId, context)) {
+      throw new NotFoundException('Grade not found');
+    }
+    // A new row must not be for another school's student: it would block that school's own mark.
+    if (!grade && !(await this.dataScopeService.checkStudentInScope(scope, dto.studentId, context))) {
+      throw new NotFoundException('Student not found');
+    }
 
     if (context.sectionStaffGrant) {
       await this.assertGrantedStudents(client, context, dto.schoolId, [dto.studentId]);
@@ -214,7 +242,7 @@ export class GradesService {
       ? preloadedPolicy
       : await this.gradingPolicyService.getDefaultPolicyEntity(dto.schoolId, context);
 
-    const now = new Date().toISOString();
+    const now = receivedAt;
     const assignmentId = dto.assignment.assignmentId || uuid();
 
     const resolvedCategory = this.resolveAssessmentCategory(
@@ -265,7 +293,7 @@ export class GradesService {
 
     if (grade) {
       // Retry loop for optimistic locking — re-read and re-apply on conflict
-      const MAX_RETRIES = 3;
+      const MAX_RETRIES = 10; // a row typed quickly has several saves of one student in flight
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         // Check if finalized
         if (grade.isFinal) {
@@ -285,6 +313,9 @@ export class GradesService {
               && a.earnedPoints === undefined // Only merge with ungraded stubs
           );
         }
+        // This mark was saved again while this save was on its way: the later entry stays.
+        if (existingIdx >= 0 && isNewer(assignments[existingIdx].gradedAt, now)) break;
+
         if (existingIdx >= 0) {
           assignments[existingIdx] = assignmentGrade;
         } else {
@@ -347,18 +378,20 @@ export class GradesService {
               `Optimistic lock conflict on grade ${entityKey}, retry ${attempt + 1}/${MAX_RETRIES}`,
             );
             // Re-read the grade and retry
-            grade = await this.dynamoDBClient.getItem<Grade>(client, context.tenantId, entityKey);
+            await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * (attempt + 1)));
+            grade = await this.dynamoDBClient.getItem<Grade>(client, context.tenantId, entityKey, true);
             if (!grade) {
               throw new NotFoundException(`Grade document disappeared during retry`);
             }
             continue;
           }
-          throw err; // Re-throw on final attempt or non-conflict errors
+          if (err.name === 'ConditionalCheckFailedException') throw gradeChanged();
+          throw err;
         }
       }
 
       // Re-fetch for return
-      grade = await this.dynamoDBClient.getItem<Grade>(client, context.tenantId, entityKey);
+      grade = await this.dynamoDBClient.getItem<Grade>(client, context.tenantId, entityKey, true);
     } else {
       // Create new grade document
       const gradeId = uuid();
@@ -393,7 +426,13 @@ export class GradesService {
         },
       );
 
-      await this.audit.put(client, context, grade, undefined, gradeRecordedEvent(dto.schoolId, entityKey, assignmentId, undefined, assignmentGrade, calculated));
+      try {
+        await this.audit.put(client, context, grade, 'attribute_not_exists(entityKey)', gradeRecordedEvent(dto.schoolId, entityKey, assignmentId, undefined, assignmentGrade, calculated));
+      } catch (err) {
+        if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+        // Another save made the row first: add this mark to that row instead of replacing it.
+        return this.recordAssignmentGrade(dto, context, preloadedPolicy, termChecked, receivedAt);
+      }
     }
 
     this.logger.debug(
@@ -835,6 +874,8 @@ export class GradesService {
 
     const now = new Date().toISOString();
 
+    // Finalising publishes the marks as they were read, never marks changed since.
+    const unchanged = grade.version === undefined ? 'attribute_not_exists(version)' : 'version = :expectedVersion';
     const updated = await this.audit.update<Grade>(
       client,
       context,
@@ -846,8 +887,9 @@ export class GradesService {
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+        ...(grade.version !== undefined && { ':expectedVersion': grade.version }),
       },
-      undefined,
+      unchanged,
       undefined,
       {
         schoolId: grade.schoolId,
@@ -856,7 +898,10 @@ export class GradesService {
         before: { isFinal: false },
         after: { isFinal: true, publishedAt: now, numericGrade: grade.numericGrade ?? null, letterGrade: grade.letterGrade ?? null },
       },
-    );
+    ).catch((err: unknown) => {
+      if ((err as { name?: string }).name === 'ConditionalCheckFailedException') throw gradeChanged();
+      throw err;
+    });
 
     this.logger.log(`Grade finalized: student ${studentId}, course ${courseId}, term ${termId}`);
 
@@ -1166,8 +1211,7 @@ export class GradesService {
         values, undefined, limit, true, startKey,
       );
       return {
-        items: this.dataScopeService
-          .filterByStudentScope(scope, page.items)
+        items: filterByWorkScope(this.dataScopeService, scope, page.items, context.userId)
           .filter((g) => scope.type !== 'student' || g.isFinal),
         lastEvaluatedKey: decodeKey(page.lastEvaluatedKey),
       };

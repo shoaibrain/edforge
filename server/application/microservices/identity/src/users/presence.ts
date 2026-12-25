@@ -20,7 +20,7 @@ const DAY_MS = 86_400_000;
 const LEADERS: readonly string[] = ['Principal', 'VicePrincipal'];
 const PORTAL: readonly string[] = ['Parent', 'Student'];
 /** A bus aide has no colleague directory, so holding only TransportCrew (beside portal roles) shows no presence. */
-const NO_PRESENCE_VIEW: readonly string[] = [...PORTAL, 'TransportCrew'];
+const NO_PRESENCE_VIEW: readonly string[] = [...PORTAL, 'TransportCrew', 'Librarian', 'Support'];
 
 export function presenceBand(lastSeenAt: string | undefined, nowMs: number): PresenceBand {
   const seen = lastSeenAt ? Date.parse(lastSeenAt) : Number.NaN;

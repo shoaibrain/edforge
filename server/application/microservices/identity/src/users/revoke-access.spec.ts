@@ -71,7 +71,7 @@ describe('invalidateAllUserSessions reads every page (CORE-9.B01)', () => {
     Object.assign(svc, { cognitoClient: { send }, userPoolId: 'pool-1' });
     await expect(svc.invalidateAllUserSessions(T, 'u1', 'u1@example.test', 'test')).resolves.toEqual({ revokedCount: 3 });
     expect(ddb.query.mock.calls[1][7]).toEqual({ k: 1 });
-    expect(ddb.updateItem.mock.calls.map((c) => c[2])).toEqual(['SESSION#a', 'SESSION#b', 'SESSION#c']);
+    expect(ddb.updateItem.mock.calls.map((c) => c[2])).toEqual(['USER#u1', 'SESSION#a', 'SESSION#b', 'SESSION#c']);
     expect(send.mock.calls[0][0].params ?? send.mock.calls[0][0].input).toEqual({ UserPoolId: 'pool-1', Username: 'u1@example.test' });
   });
 });

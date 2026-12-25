@@ -48,6 +48,8 @@ import {
   BulkPublishResultCardsDtoZ,
 } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
+import { SchoolFromRecord } from '../common/decorators/school-from-record.decorator';
+import { CheckedSchool } from '../common/decorators/checked-school.decorator';
 
 interface ResultCardListResponseDto {
   items: ResultCardResponseDto[];
@@ -73,12 +75,14 @@ export class ResultCardsController {
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'result-cards', action: 'view' })
   @PortalResultsRead()
+  @SchoolFromRecord('resultCard')
   async getResultCard(
     @Param('cardId') cardId: string,
     @Query('enrollmentId') enrollmentId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request & { portalResultsScope?: DataScope },
     @Query('schoolId') schoolId?: string,
+    @CheckedSchool() checkedSchoolId?: string,
   ): Promise<ResultCardResponseDto> {
     if (!enrollmentId) {
       throw new BadRequestException({
@@ -94,7 +98,7 @@ export class ResultCardsController {
       cardId,
       enrollmentId,
       this.buildContext(tenant, req),
-      schoolId,
+      schoolId || checkedSchoolId,
     );
   }
 
@@ -191,12 +195,15 @@ export class ResultCardsController {
   @Patch(':cardId/conduct')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'result-cards', action: 'update' })
+  @SchoolFromRecord('resultCard')
   async updateConduct(
     @Param('cardId') cardId: string,
     @Query('enrollmentId') enrollmentId: string,
     @Body() dto: UpdateResultCardConductDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @CheckedSchool() schoolId?: string,
+    @Query('expectedVersion') expectedVersion?: string,
   ): Promise<ResultCardResponseDto> {
     if (!enrollmentId) {
       throw new BadRequestException({
@@ -210,6 +217,8 @@ export class ResultCardsController {
       enrollmentId,
       dto,
       this.buildContext(tenant, req),
+      schoolId,
+      readVersion(expectedVersion),
     );
   }
 
@@ -220,12 +229,15 @@ export class ResultCardsController {
   @Patch(':cardId/remark')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'result-cards', action: 'update' })
+  @SchoolFromRecord('resultCard')
   async updateRemark(
     @Param('cardId') cardId: string,
     @Query('enrollmentId') enrollmentId: string,
     @Body() dto: UpdateResultCardRemarkDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @CheckedSchool() schoolId?: string,
+    @Query('expectedVersion') expectedVersion?: string,
   ): Promise<ResultCardResponseDto> {
     if (!enrollmentId) {
       throw new BadRequestException({
@@ -239,6 +251,8 @@ export class ResultCardsController {
       enrollmentId,
       dto,
       this.buildContext(tenant, req),
+      schoolId,
+      readVersion(expectedVersion),
     );
   }
 
@@ -249,12 +263,15 @@ export class ResultCardsController {
   @Patch(':cardId/publish')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'result-cards', action: 'publish' })
+  @SchoolFromRecord('resultCard')
   async publishResultCard(
     @Param('cardId') cardId: string,
     @Query('enrollmentId') enrollmentId: string,
     @Body() dto: ResultCardPublishDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @CheckedSchool() schoolId?: string,
+    @Query('expectedVersion') expectedVersion?: string,
   ): Promise<ResultCardResponseDto> {
     if (!enrollmentId) {
       throw new BadRequestException({
@@ -264,7 +281,7 @@ export class ResultCardsController {
     }
     this.logger.log(`PATCH /academics/result-cards/${cardId}/publish`);
     const context = this.buildContext(tenant, req);
-    const published = await this.resultCardsService.publishResultCard(cardId, enrollmentId, dto, context);
+    const published = await this.resultCardsService.publishResultCard(cardId, enrollmentId, dto, context, undefined, schoolId, readVersion(expectedVersion));
     return this.resultCardsService.withReadPositions(published, context);
   }
 
@@ -282,4 +299,14 @@ export class ResultCardsController {
       jwtToken: (req.headers.authorization || '').replace(/^Bearer\s+/i, ''),
     };
   }
+}
+
+/** `?expectedVersion=` is the card's version as the caller read it; absent, the save is checked against the server's own read. */
+function readVersion(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value)) {
+    throw new BadRequestException({ errorCode: 'EXPECTED_VERSION_INVALID', message: 'expectedVersion must be a whole number' });
+  }
+  return value;
 }

@@ -584,6 +584,8 @@ export const myTripSchema = z.object({
     name: z.string(),
     /** The student's current grade level, from the student record. */
     gradeLevel: z.string().optional(),
+    /** The student's section letter in that grade ("B"), when their classrooms agree on one. */
+    sectionLetter: z.string().optional(),
     /** The current photo's version, for `GET /academics/students/{id}/photo?v=`; absent when no photo is on file. */
     photoVersion: z.string().optional(),
     pickupStopId: z.string(),

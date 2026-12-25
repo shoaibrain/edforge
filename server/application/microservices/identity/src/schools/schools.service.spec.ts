@@ -100,6 +100,11 @@ describe('SchoolsService', () => {
       batchWrite: jest.fn().mockResolvedValue(undefined),
     };
     mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
+    // Each Put of a transaction is recorded on putItem, in order.
+    mockDynamoDBClient.getTableName = jest.fn().mockReturnValue('identity');
+    mockDynamoDBClient.transactWrite = jest.fn(async (client: unknown, items: any[]) => {
+      for (const i of items) await mockDynamoDBClient.putItem(client, i.Put.Item);
+    });
 
     mockRolesService = {
       getUserRoles: jest.fn().mockResolvedValue({ userId: 'user-1', globalRole: 'TenantUser', schoolRoles: [] }),
@@ -188,6 +193,11 @@ describe('SchoolsService', () => {
       academicCalendarType: 'semester',
       calendarSystem: 'gregorian',
     };
+
+    beforeEach(() => {
+      // A provisioned tenant always has its METADATA row.
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) => (key === 'METADATA' ? {} : null));
+    });
 
     it('should create a new school successfully', async () => {
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [] }); // No existing school with code

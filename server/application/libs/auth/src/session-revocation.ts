@@ -19,6 +19,8 @@ export interface RevocationClaims {
   userId: string;
   tenantId: string;
   originJti?: string;
+  /** When the person signed in, in epoch seconds; refreshed tokens keep it. */
+  authTime?: number;
   tokenHash: string;
   bearer: string;
 }
@@ -30,7 +32,9 @@ export function revocationClaims(bearer: string): RevocationClaims | null {
     const payload = JSON.parse(Buffer.from(seg, 'base64').toString('utf8'));
     const userId = payload ? stableUserId(payload) : undefined;
     if (!userId || !payload['custom:tenantId']) return null;
+    const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : payload.iat;
     return {
+      ...(typeof authTime === 'number' && { authTime }),
       userId,
       tenantId: payload['custom:tenantId'],
       ...(typeof payload.origin_jti === 'string' && { originJti: payload.origin_jti }),
@@ -40,6 +44,17 @@ export function revocationClaims(bearer: string): RevocationClaims | null {
   } catch {
     return null;
   }
+}
+
+/** The identity USER row's key; its `accessEndedAt` ends every earlier sign-in. */
+export const userRowKey = (userId: string): string => `USER#${userId}`;
+
+/**
+ * A session row exists only once the client registers it, so removal is also
+ * stamped on the person and covers sign-ins that never registered.
+ */
+export function signedInBeforeAccessEnded(claims: RevocationClaims, user?: { accessEndedAt?: unknown } | null): boolean {
+  return typeof user?.accessEndedAt === 'number' && claims.authTime !== undefined && claims.authTime <= user.accessEndedAt;
 }
 
 /** Where a service looks a session up. Throws on a failed read; the gate fails open. */
@@ -61,7 +76,7 @@ export class SessionRevocationGate {
 
   constructor(
     private readonly store: SessionRevocationStore,
-    private readonly opts: { name: string; ttlMs?: number; now?: () => number },
+    private readonly opts: { name: string; ttlMs?: number; timeoutMs?: number; now?: () => number },
   ) {
     this.logger = new Logger(opts.name);
   }
@@ -80,7 +95,7 @@ export class SessionRevocationGate {
       revoked = cached.revoked;
     } else {
       try {
-        revoked = await this.store.isRevoked(claims);
+        revoked = await this.answerInTime(claims, ttl);
       } catch (err: unknown) {
         this.logger.warn(`session-revoked check failed (allowing): ${err instanceof Error ? err.message : String(err)}`);
         revoked = false;
@@ -90,6 +105,26 @@ export class SessionRevocationGate {
     if (revoked) {
       this.logger.warn(`Blocked revoked session for user ${claims.userId}`);
       throw new UnauthorizedException('Session has been revoked');
+    }
+  }
+
+  /** Every signed-in request waits on this read, so a slow one is treated as a failed one. */
+  private async answerInTime(claims: RevocationClaims, ttl: number): Promise<boolean> {
+    const ms = this.opts.timeoutMs ?? 1_500;
+    let timer: NodeJS.Timeout | undefined;
+    const read = this.store.isRevoked(claims);
+    // A late "revoked" (a cold start, say) still replaces the cached pass.
+    void read.then(
+      (revoked) => { if (revoked) this.cache.set(claims.tokenHash, { revoked, exp: (this.opts.now ?? Date.now)() + ttl }); },
+      () => {},
+    );
+    try {
+      return await Promise.race([
+        read,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

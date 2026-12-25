@@ -32,7 +32,10 @@ import {
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
-import { trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage } from '@app/common-utils';
+import {
+  trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage,
+  VERSION_CONFLICT, versionConflictOr, versionGuard, withGuard, type VersionGuard,
+} from '@app/common-utils';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Exam } from '../common/entities/exam.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -58,6 +61,7 @@ import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
 import { withPositions } from './card-positions';
 import { cardsOfStudent } from './student-cards';
+import { isAtCheckedSchool } from '../common/school-boundary';
 
 interface ResultCardListResult {
   items: ResultCardResponseDto[];
@@ -101,9 +105,7 @@ export class ResultCardsService {
       EntityKeyBuilder.resultCard(enrollmentId, cardId),
     );
 
-    // The card is keyed by enrollment alone, so it must belong to the school the caller was checked at.
-    const atSchool = schoolId ? entity?.schoolId === schoolId : context.role === 'TenantAdmin';
-    if (!entity || !entity.isActive || !atSchool) {
+    if (!entity || !entity.isActive || !isAtCheckedSchool(entity, schoolId, context)) {
       throw new NotFoundException({
         errorCode: 'RESULT_CARD_NOT_FOUND',
         message: `ResultCard ${cardId} for enrollment ${enrollmentId} not found`,
@@ -246,15 +248,19 @@ export class ResultCardsService {
     enrollmentId: string,
     dto: UpdateResultCardConductDto,
     context: RequestContext,
+    schoolId?: string,
+    expectedVersion?: number,
   ): Promise<ResultCardResponseDto> {
     return this.patchOperatorField(
       cardId,
       enrollmentId,
       context,
+      schoolId,
       (entity) => {
         entity.conduct = dto.conduct;
       },
       'conduct',
+      expectedVersion,
     );
   }
 
@@ -263,15 +269,19 @@ export class ResultCardsService {
     enrollmentId: string,
     dto: UpdateResultCardRemarkDto,
     context: RequestContext,
+    schoolId?: string,
+    expectedVersion?: number,
   ): Promise<ResultCardResponseDto> {
     return this.patchOperatorField(
       cardId,
       enrollmentId,
       context,
+      schoolId,
       (entity) => {
         entity.classTeacherRemark = dto.classTeacherRemark;
       },
       'classTeacherRemark',
+      expectedVersion,
     );
   }
 
@@ -284,8 +294,10 @@ export class ResultCardsService {
     cardId: string,
     enrollmentId: string,
     context: RequestContext,
+    schoolId: string | undefined,
     mutator: (entity: ResultCard) => void,
     fieldName: string,
+    expectedVersion?: number,
   ): Promise<ResultCardResponseDto> {
     this.logger.debug(`patch ${fieldName}: cardId=${cardId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -295,7 +307,7 @@ export class ResultCardsService {
       context.tenantId,
       EntityKeyBuilder.resultCard(enrollmentId, cardId),
     );
-    if (!entity || !entity.isActive) {
+    if (!entity || !entity.isActive || !isAtCheckedSchool(entity, schoolId, context)) {
       throw new NotFoundException({
         errorCode: 'RESULT_CARD_NOT_FOUND',
         message: `ResultCard ${cardId} for enrollment ${enrollmentId} not found`,
@@ -307,13 +319,15 @@ export class ResultCardsService {
         message: `ResultCard ${cardId} is published and cannot be modified`,
       });
     }
+    assertExpectedVersion(entity, expectedVersion);
+    const guard = versionGuard(entity);
 
     mutator(entity);
     entity.updatedAt = new Date().toISOString();
     entity.updatedBy = context.userId;
     entity.version = (entity.version ?? 1) + 1;
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.saveDraftCard(client, entity, guard, context, 'RESULT_LOCKED', `ResultCard ${cardId} is published and cannot be modified`);
 
     this.eventsService
       .publishResultCardUpdated(
@@ -345,6 +359,8 @@ export class ResultCardsService {
     context: RequestContext,
     // #2381 — the scheduled publish runs on the worker's own client (no operator token).
     systemClient?: DynamoDBDocumentClient,
+    schoolId?: string,
+    expectedVersion?: number,
   ): Promise<ResultCardResponseDto> {
     const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     this.logger.debug(`publishResultCard: cardId=${cardId}`);
@@ -354,7 +370,7 @@ export class ResultCardsService {
       context.tenantId,
       EntityKeyBuilder.resultCard(enrollmentId, cardId),
     );
-    if (!entity || !entity.isActive) {
+    if (!entity || !entity.isActive || !isAtCheckedSchool(entity, schoolId, context)) {
       throw new NotFoundException({
         errorCode: 'RESULT_CARD_NOT_FOUND',
         message: `ResultCard ${cardId} for enrollment ${enrollmentId} not found`,
@@ -368,6 +384,8 @@ export class ResultCardsService {
       });
     }
     // status is 'draft' by elimination (V1 only has 2 states)
+    assertExpectedVersion(entity, expectedVersion);
+    const guard = versionGuard(entity);
 
     const now = new Date().toISOString();
     entity.status = 'published';
@@ -377,7 +395,7 @@ export class ResultCardsService {
     entity.updatedBy = context.userId;
     entity.version = (entity.version ?? 1) + 1;
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.saveDraftCard(client, entity, guard, context, 'RESULT_ALREADY_PUBLISHED', `ResultCard ${cardId} is already published`);
 
     // Emit `result.published` per shared-types resultPublishedSchema —
     // C.9.5 cross-year handoff consumes `isTerminal`.
@@ -453,13 +471,19 @@ export class ResultCardsService {
     };
     for (let i = 0; i < draft.length; i += 5) {
       await Promise.all(draft.slice(i, i + 5).map(async (card) => {
-        try {
-          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, ...((systemClient ? [systemClient] : []) as [DynamoDBDocumentClient?]));
-          out.published++;
-        } catch (err) {
-          const code = (err as { response?: { errorCode?: string } }).response?.errorCode ?? 'RESULT_PUBLISH_FAILED';
-          if (code === 'RESULT_ALREADY_PUBLISHED') out.alreadyPublished++;
-          else out.failed.push({ cardId: card.cardId, errorCode: code });
+        // A save that lands while its card is being published is kept: the card is read again and then published.
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, systemClient, dto.schoolId);
+            out.published++;
+          } catch (err) {
+            const response = (err as { response?: { errorCode?: string; code?: string } }).response;
+            const code = response?.errorCode ?? response?.code ?? 'RESULT_PUBLISH_FAILED';
+            if (code === VERSION_CONFLICT && attempt < 3) continue;
+            if (code === 'RESULT_ALREADY_PUBLISHED') out.alreadyPublished++;
+            else out.failed.push({ cardId: card.cardId, errorCode: code });
+          }
+          return;
         }
       }));
     }
@@ -469,6 +493,36 @@ export class ResultCardsService {
   // ==========================================================================
   // Helpers
   // ==========================================================================
+
+  /**
+   * The one write of an existing card. It lands only on the draft that was read, so a save made
+   * meanwhile is never overwritten and a published card never returns to draft.
+   */
+  private async saveDraftCard(
+    client: DynamoDBDocumentClient,
+    entity: ResultCard,
+    guard: VersionGuard,
+    context: RequestContext,
+    publishedCode: string,
+    publishedMessage: string,
+  ): Promise<void> {
+    try {
+      await this.dynamoDBClient.putItem(
+        client,
+        entity,
+        withGuard('#status = :draft', guard),
+        { '#status': 'status', '#version': 'version' },
+        { ':draft': 'draft', ...guard.values },
+      );
+    } catch (err) {
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      const stored = await this.dynamoDBClient.getItem<ResultCard>(client, context.tenantId, entity.entityKey, true);
+      if (stored?.status === 'published') {
+        throw new ConflictException({ errorCode: publishedCode, message: publishedMessage });
+      }
+      versionConflictOr(err, guard);
+    }
+  }
 
   /**
    * The reply to a write, with positions as a read would show them. The write
@@ -541,4 +595,11 @@ export class ResultCardsService {
     }
   }
 
+}
+
+/** A caller that says which version it read is refused when the card has moved on. */
+function assertExpectedVersion(card: ResultCard, expectedVersion: number | undefined): void {
+  if (expectedVersion !== undefined && expectedVersion !== (card.version ?? 1)) {
+    throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
+  }
 }

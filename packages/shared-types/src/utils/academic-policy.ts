@@ -38,18 +38,7 @@ export function passMark(policy: Pick<GradeScalePolicy, 'minimumPassingGrade'> |
   return typeof policy?.minimumPassingGrade === 'number' ? policy.minimumPassingGrade : null;
 }
 
-/**
- * An `NG` row that holds the bottom of a scale, with a range and no points: the
- * 2083 Nepal directive's "not graded" below 35. It is an ordinary failing row,
- * not a terminal-fail one, so every reader and editor of a scale sees it. Under
- * such a scale a failed theory or practical part is NG too.
- */
-export function notGradedFloor<T extends PolicyLetterBand>(letterGrades: readonly T[] | null | undefined): T | undefined {
-  return (letterGrades ?? []).find(band => band.letter === 'NG' && band.isTerminalFail !== true
-    && band.isPassing !== true && band.gpaPoints === 0 && band.minPercentage === 0 && band.maxPercentage > 0);
-}
-
-/** Bands on the 0–100 scale, best first. Terminal-fail letters are never matched by percent. */
+/** Bands on the 0–100 scale, best first. Terminal-fail letters (NG) are never matched by percent. */
 export function numericBands<T extends PolicyLetterBand>(letterGrades: readonly T[] | null | undefined): T[] {
   return (letterGrades ?? []).filter(band => band.isTerminalFail !== true).sort((a, b) => b.minPercentage - a.minPercentage);
 }

@@ -46,7 +46,7 @@ describe('transfer certificate writes', () => {
 
 describe('StudentDocumentsService', () => {
   const body = { documentType: 'birth_certificate' as const, fileName: 'bc.pdf', fileType: 'application/pdf' as const, fileSize: 1000, issuerDocumentIdentificationCode: '12-34-5678' };
-  function build(row?: any, inScope = true, role = 'Principal', scopeType = 'school') {
+  function build(row?: any, inScope = true, role = 'Principal', scopeType = 'school', readOnlyGrant?: boolean) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       putItem: jest.fn().mockResolvedValue(undefined),
@@ -54,7 +54,7 @@ describe('StudentDocumentsService', () => {
       updateItem: jest.fn(async (_c: unknown, _t: string, _k: string, _e: string, values: Record<string, unknown>) => ({ ...row, status: values[':status'] ?? row?.status })),
       query: jest.fn().mockResolvedValue({ items: row ? [row] : [], hasMore: false }),
     };
-    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: SCHOOL, role }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: SCHOOL, role, readOnlyGrant }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
     const storage: any = {
       uploadUrl: jest.fn().mockResolvedValue('https://upload.example.test/put'),
       downloadUrl: jest.fn().mockResolvedValue('https://upload.example.test/get'),
@@ -133,6 +133,17 @@ describe('StudentDocumentsService', () => {
     expect(waiting.items.map((d) => [d.status, d.downloadUrl])).toEqual([['scanning', undefined]]);
     expect(scanning.audit.commit).not.toHaveBeenCalled();
     expect(await code(build({ ...stored, schoolId: 'other' }).svc.remove(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_NOT_FOUND');
+  });
+
+  it('a view-only review grant is shown no care document', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    for (const documentType of ['medical', 'counselor_note']) {
+      const row = { ...stored, documentType, status: 'ready' };
+      expect((await build(row).svc.list(SCHOOL, STUDENT, ctx)).items).toHaveLength(1);
+      const reviewer = build(row, true, 'Principal', 'school', true);
+      expect((await reviewer.svc.list(SCHOOL, STUDENT, ctx)).items).toEqual([]);
+      expect(reviewer.audit.commit).not.toHaveBeenCalled();
+    }
   });
 
   it('#1850 removing a document records when, for the retention sweep', async () => {

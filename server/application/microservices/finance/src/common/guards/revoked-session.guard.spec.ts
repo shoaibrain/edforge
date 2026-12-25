@@ -30,12 +30,22 @@ describe('finance RevokedSessionGuard (CORE-9.B02)', () => {
     });
   });
 
-  it('no row, or no origin_jti, is not revoked', async () => {
+  it('refuses a sign-in that never registered a session, made before access was removed', async () => {
+    const send = jest.fn().mockImplementation(async (cmd) => {
+      const key = (cmd.params ?? cmd.input).ExpressionAttributeValues[':k'];
+      return { Items: key === 'USER#u1' ? [{ accessEndedAt: 1000 }] : [] };
+    });
+    const reader = new IdentitySessionReader(jest.fn().mockResolvedValue({ send }));
+    const claims = { userId: 'u1', tenantId: 't1', tokenHash: 'h', bearer: 'b' };
+    await expect(reader.isRevoked({ ...claims, authTime: 999 })).resolves.toBe(true);
+    await expect(reader.isRevoked({ ...claims, originJti: 'o-1', authTime: 1001 })).resolves.toBe(false);
+  });
+
+  it('no session row and no removal is not revoked', async () => {
     const send = jest.fn().mockResolvedValue({ Items: [] });
     const reader = new IdentitySessionReader(jest.fn().mockResolvedValue({ send }));
     await expect(reader.isRevoked({ userId: 'u1', tenantId: 't1', originJti: 'o-1', tokenHash: 'h', bearer: 'b' })).resolves.toBe(false);
     await expect(reader.isRevoked({ userId: 'u1', tenantId: 't1', tokenHash: 'h', bearer: 'b' })).resolves.toBe(false);
-    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('a revoked session is 401; a live one passes', async () => {

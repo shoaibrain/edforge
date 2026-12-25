@@ -30,4 +30,10 @@ describe('TenantTemplateStack.routeGuardianUnlinked (CORE-5.B14)', () => {
     t.hasResourceProperties('AWS::Lambda::Permission', { Action: 'lambda:InvokeFunction', Principal: 'events.amazonaws.com' });
     t.hasResourceProperties('AWS::SQS::Queue', { QueueName: 'edforge-identity-events-dlq-basic', MessageRetentionPeriod: 1209600 });
   });
+
+  it('an event the function fails on is kept in the same queue', () => {
+    build().hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
+      DestinationConfig: { OnFailure: { Destination: { 'Fn::GetAtt': [Match.stringLikeRegexp('^GuardianUnlinkedDlq'), 'Arn'] } } },
+    });
+  });
 });

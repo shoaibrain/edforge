@@ -62,6 +62,8 @@ export interface User extends BaseEntity {
   status: UserStatus;
   
   // Security
+  /** Epoch seconds of the last removal of access; earlier sign-ins are refused. */
+  accessEndedAt?: number;
   lastLoginAt?: string;
   /** Presence heartbeat (PUT /users/me?view=presence); drives "Online now" / "Last seen". */
   lastSeenAt?: string;

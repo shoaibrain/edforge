@@ -22,6 +22,7 @@ import { SchoolCalendarService } from '../common/services/school-calendar.servic
 import { addDaysUTC } from '../common/school-calendar';
 import { collectorNameReaders, notRidingForStudent, notRidingOnRoute, otherCollectorsForStudent, otherCollectorsOnRoute } from './plan-changes.service';
 import { CollectorsService } from '../collectors/collectors.service';
+import { riderSectionLetters } from './rider-sections';
 import { TripEventKeys, firstNameOf, standInExpiry } from './trip-events-rules';
 import { tripEventsOn } from './trip-events-gate';
 import {
@@ -786,6 +787,10 @@ export class BusTrackingService {
       crewIds.length ? this.identityClient.staffNamesAtSchool(schoolId, crewIds, context) : new Map<string, string>(),
       this.today(schoolId, context),
     ]);
+    const letters = await riderSectionLetters(this.dynamoDb, client, context.tenantId, schoolId, students).catch(() => {
+      this.logger.warn({ action: 'transport.my_trips_section_unavailable', schoolId });
+      return new Map<string, string>();
+    });
     const runningTrips = loaded.flatMap((l) => (l.running ? [l.running] : []));
     const events = await academicFlagOn('acadTransportTripEvents', context.tenantId);
     const [views, helpPhone] = await Promise.all([
@@ -809,6 +814,7 @@ export class BusTrackingService {
                 studentId: r.studentId,
                 name: student ? (crewRole === 'aide' ? student.firstName.trim() : fullName(student)) : '',
                 ...(student?.currentGradeLevel && { gradeLevel: student.currentGradeLevel }),
+                ...(letters.has(r.studentId) && { sectionLetter: letters.get(r.studentId) }),
                 ...(photoVersion && { photoVersion }),
                 pickupStopId: r.pickupStopId, dropStopId: r.dropStopId,
                 ...(notRiding?.has(r.studentId) && { notRiding: notRiding.get(r.studentId) }),

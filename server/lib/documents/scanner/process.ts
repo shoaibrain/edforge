@@ -1,7 +1,7 @@
 import { PutObjectCommand, PutObjectTaggingCommand, type S3Client } from '@aws-sdk/client-s3';
 // sharp is CommonJS with a callable export and this tsconfig has no esModuleInterop.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-import sharp = require('sharp');
+const sharp = require('sharp') as typeof import('sharp').default;
 import {
   MAX_INPUT_PIXELS, SOURCE_LENGTH_TAG, SUPERSEDED_TAG_VALUE, THUMB_NAME, THUMB_PX,
   derivedKey, isImage, needsRewrite, typeDecision, type SniffedType,
