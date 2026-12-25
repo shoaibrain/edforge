@@ -2359,7 +2359,8 @@ export class PaymentsService {
       schoolNamePromise,
     ]);
     const sources = invoiceTimed.result;
-    const invoice = sources.invoice;
+    const invoice = sources.invoice
+      && ((await this.invoicesService.inCurrentYearNames?.(schoolId, [sources.invoice], context))?.[0] ?? sources.invoice);
     const brandingResult = brandingTimed.result;
     const templateResponse = templateTimed.result;
     const tAfterFanout1 = Date.now();

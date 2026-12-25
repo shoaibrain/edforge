@@ -21,7 +21,7 @@ import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { PaymentEntity } from '../common/entities/payment.entity';
 import { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
-import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { fromPaisa, subMoney, toPaisa } from '../common/utils/money';
 import { paidShareOfLines } from '../common/utils/invoice-amounts';
 import { addDays, daysBetween } from '../common/utils/school-days';
@@ -32,6 +32,9 @@ import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
 import { addDraftRun, sortDraftRuns, type DraftRun, type DraftRunTally } from './draft-runs';
 import { addLate, addToSection, lateRows, sectionRows, type LateInSection, type LateTally, type SectionBreakdown, type SectionTally } from './by-section';
 import { financeFlagOn } from '../common/flags/finance-flags';
+import { nameByCurrentYear } from '../common/utils/year-names';
+import { sameYear } from '../fee-structures/fee-billable';
+import type { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -370,7 +373,14 @@ export class DashboardService {
     const tz = timeZone || 'UTC';
     const todayLocal = localIsoDate(tz);
     const sectionLookup = bySectionOn ? await this.classSections(schoolId, context, filters, todayLocal) : null;
-    const allInvoices = invoiceRead.items;
+    // Each bill under the name its year has now, so a renamed year keeps its old bills.
+    const schoolYears = await this.academicYears(schoolId, context);
+    const allInvoices = await nameByCurrentYear(invoiceRead.items, schoolYears, ids => this.dynamoDBClient.batchGetItems<FeeStructureEntity>(
+      client, ids.map(id => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.feeStructure(schoolId, id) })),
+    )).catch(() => invoiceRead.items);
+    const asked = filters.academicYear;
+    const askedYear = asked && schoolYears?.find(y => y.yearId === asked || sameYear(y.name, asked))?.name;
+    if (askedYear) filters = { ...filters, academicYear: askedYear };
     const allPayments = paymentRead.items;
     const activeAgreementRows = agreementRead.items;
     const truncated = invoiceRead.truncated || paymentRead.truncated || agreementRead.truncated || accountRead.truncated;

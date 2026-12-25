@@ -907,6 +907,49 @@ describe('DashboardService — #1501 lastYearSameDate', () => {
   });
 });
 
+describe('the year filter keeps bills written under an earlier label', () => {
+  it('counts a bill holding the year id under the year name asked for', async () => {
+    const ddb = makeMockDdb();
+    const bill = (academicYear: string, grandTotal: number) => ({
+      invoiceId: `inv-${academicYear}`, studentId: 'st', status: 'issued', academicYear, grandTotal,
+      amountPaid: 0, amountDue: grandTotal, issuedDate: '2026-05-01', createdAt: '2026-05-01T00:00:00Z', dueDate: '2099-01-01', lineItems: [],
+    });
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({
+      items: args[3] === 'INVOICE' ? [bill('ay-1', 100), bill('Year One', 50), bill('Year Zero', 7)] : [],
+      hasMore: false,
+    }));
+    const identity = {
+      getAcademicYears: jest.fn(async () => [{ yearId: 'ay-1', name: 'Year One' }, { yearId: 'ay-0', name: 'Year Zero' }]),
+      getTenantTimezone: jest.fn(async () => 'UTC'),
+    };
+    const service = new DashboardService(ddb as never, identity as never);
+
+    const summary = await service.getSummary(SCHOOL, CTX, { academicYear: 'Year One' });
+
+    expect(summary.totalInvoiced).toBe(150);
+  });
+});
+
+describe('the dashboard asked for a year by its id', () => {
+  it('counts the bills of that year', async () => {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({
+      items: args[3] === 'INVOICE'
+        ? [{ invoiceId: 'i', studentId: 'st', status: 'issued', academicYear: 'Year One', grandTotal: 50, amountPaid: 0, amountDue: 50,
+             issuedDate: '2026-05-01', createdAt: '2026-05-01T00:00:00Z', dueDate: '2099-01-01', lineItems: [] }]
+        : [],
+      hasMore: false,
+    }));
+    const identity = {
+      getAcademicYears: jest.fn(async () => [{ yearId: 'ay-1', name: 'Year One' }]),
+      getTenantTimezone: jest.fn(async () => 'UTC'),
+    };
+    const service = new DashboardService(ddb as never, identity as never);
+
+    expect((await service.getSummary(SCHOOL, CTX, { academicYear: 'ay-1' })).totalInvoiced).toBe(50);
+  });
+});
+
 describe('what is still out by month', () => {
   it('counts the unpaid bills of a month and how late the oldest is', async () => {
     const ddb = makeMockDdb();
