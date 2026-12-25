@@ -85,6 +85,7 @@ export class SectionsService {
   async createSection(
     dto: CreateSectionDto,
     context: RequestContext,
+    fixed?: { sectionId: string },
   ): Promise<SectionResponseDto> {
     this.logger.debug(`createSection: entry, schoolId=${dto.schoolId}, courseId=${dto.courseId}, sectionNumber=${dto.sectionNumber}, primaryTeacherId=${dto.primaryTeacherId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -251,7 +252,7 @@ export class SectionsService {
     }, newInputIssues, resolvedStaff.legacyDuplicates, 'sections.create');
 
     const now = new Date().toISOString();
-    const sectionId = uuid();
+    const sectionId = fixed?.sectionId ?? uuid();
     const primaryTeacherName = teacher ? [teacher.firstName, teacher.lastSurname].filter(Boolean).join(' ') : undefined;
 
     const section = createSectionEntity(
@@ -293,7 +294,8 @@ export class SectionsService {
       },
     );
 
-    await this.dynamoDBClient.putItem(client, section);
+    if (fixed) await this.dynamoDBClient.putItem(client, section, 'attribute_not_exists(entityKey)');
+    else await this.dynamoDBClient.putItem(client, section);
     this.logger.debug(`createSection: section persisted, sectionId=${sectionId}, courseId=${dto.courseId}, schoolId=${dto.schoolId}`);
 
     this.logger.log(
