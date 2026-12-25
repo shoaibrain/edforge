@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Residence leave: `collectorCheck` on a leave, and `collectedBy` on its exit (`residentialLeaveExitSchema`).
 - Health room: `temperatureC` on a visit.
 - Academics transport: `landmark` on a route stop.
 
