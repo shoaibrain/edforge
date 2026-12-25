@@ -7,7 +7,6 @@ import { ForbiddenException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { PaymentsController } from './payments.controller';
 import { IDEMPOTENT_METADATA } from '../common/interceptors/idempotent.interceptor';
-import { PermissionGuard } from '../common/guards/permission.guard';
 import { FamilyPayerGuard } from './family-payer.guard';
 
 const SCHOOL = '44444444-4444-4444-8444-444444444444';
@@ -35,6 +34,7 @@ function build(owned: string[]) {
     verifyPayment: jest.fn().mockResolvedValue({ status: 'completed' }),
   };
   const identityClient: any = {
+    getLinkedStudentIds: jest.fn(async () => owned),
     enforceStudentOwnership: jest.fn(async (studentId: string) => {
       if (!owned.includes(studentId)) throw new ForbiddenException('Access denied to this resource');
     }),
@@ -44,19 +44,18 @@ function build(owned: string[]) {
 }
 
 describe('POST schools/:schoolId/payments/initiate-multi', () => {
-  it('is behind the finance flag guard, then the permission guard, and is idempotent', () => {
+  it('is behind the finance flag guard, then the family payer guard, and is idempotent', () => {
     const handler = PaymentsController.prototype.initiateMultiPayment;
     const guards = Reflect.getMetadata(GUARDS_METADATA, handler) as any[];
-    expect(guards).toHaveLength(3);
-    expect(guards[1]).toBe(PermissionGuard);
-    expect(guards[2]).toBe(FamilyPayerGuard);
+    expect(guards).toHaveLength(2);
+    expect(guards[1]).toBe(FamilyPayerGuard);
     expect(Reflect.getMetadata(IDEMPOTENT_METADATA, handler)).toBe(true);
   });
 
-  it('checks each distinct student once and starts the payment when the parent owns them all', async () => {
+  it('starts the payment when every bill is for one of the caller\'s linked children', async () => {
     const { controller, paymentsService, identityClient } = build(['stu-a', 'stu-b']);
     await expect(controller.initiateMultiPayment(SCHOOL, DTO, parent, req)).resolves.toEqual({ paymentSessionId: 'sess-1' });
-    expect(identityClient.enforceStudentOwnership.mock.calls.map((c: any[]) => c[0])).toEqual(['stu-a', 'stu-b']);
+    expect(identityClient.getLinkedStudentIds).toHaveBeenCalledWith('parent-1', SCHOOL, expect.anything());
     expect(paymentsService.initiateMultiPayment).toHaveBeenCalledWith(SCHOOL, DTO, expect.anything());
   });
 
@@ -68,10 +67,11 @@ describe('POST schools/:schoolId/payments/initiate-multi', () => {
 });
 
 describe('GET payments/verify/:sessionId', () => {
-  it('checks every student of a several-bill session', async () => {
-    const { controller, identityClient } = build(['stu-a', 'stu-b']);
+  it('lets the guardian of every student in the session through', async () => {
+    const { controller, paymentsService, identityClient } = build(['stu-a', 'stu-b']);
     await controller.verifyPayment('sess-1', {}, parent, req);
-    expect(identityClient.enforceStudentOwnership.mock.calls.map((c: any[]) => c[0])).toEqual(['stu-a', 'stu-b']);
+    expect(identityClient.enforceStudentOwnership).not.toHaveBeenCalled();
+    expect(paymentsService.verifyPayment).toHaveBeenCalled();
   });
 
   it('refuses when the caller owns only some of them', async () => {
@@ -80,8 +80,9 @@ describe('GET payments/verify/:sessionId', () => {
     expect(paymentsService.verifyPayment).not.toHaveBeenCalled();
   });
 
-  it('a single-bill session still checks its one student', async () => {
-    const { controller, paymentsService, identityClient } = build(['stu-a']);
+  it('a single-bill session of someone else\'s child still goes through the ownership check', async () => {
+    const { controller, paymentsService, identityClient } = build([]);
+    identityClient.enforceStudentOwnership.mockResolvedValue(undefined);
     paymentsService.resolveSessionContext.mockResolvedValueOnce({ schoolId: SCHOOL, studentId: 'stu-a' });
     await controller.verifyPayment('sess-1', {}, parent, req);
     expect(identityClient.enforceStudentOwnership).toHaveBeenCalledTimes(1);
