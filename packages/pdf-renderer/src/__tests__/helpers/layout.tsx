@@ -6,7 +6,8 @@
 import * as React from 'react';
 import { pdf, Font } from '@react-pdf/renderer';
 
-const imported = require('@react-pdf/layout');
+// Ships no types, and an `import` would need a declaration file for this one test.
+const imported = jest.requireActual('@react-pdf/layout');
 const layoutDocument = imported.default ?? imported;
 
 export interface DrawnText {
