@@ -1,25 +1,30 @@
 /**
- * Public sign-up entry (POST /signup). Internet-facing: it can only create
- * the request, its e-mail lock, its verify token and rate counters. The
+ * Public sign-up entry (POST /signup and /signup/resend). Internet-facing: it
+ * writes only the request, its e-mail lock, its verify tokens and rate
+ * counters, and reads those and the trial cap. The
  * transaction that takes the school lock and a trial slot is the verify
  * function's, which this one holds no right to.
  *
  * The AWS SDK clients load on first use: the Lambda runtime provides them,
  * and a spec of the handler needs none.
  */
-import { createSignup, type SignupDeps, type SignupInput } from './signup-core';
+import { createSignup, resendVerification, type SignupDeps, type SignupInput } from './signup-core';
 import { failure, json, parseBody, type HttpResult } from './signup-http';
 import { baseDeps } from './signup-runtime';
 
 /** Throwaway-address providers; the list is intentionally short and shipped with the function. */
 const DISPOSABLE = new Set(['mailinator.com', 'guerrillamail.com', '10minutemail.com', 'tempmail.com', 'yopmail.com', 'trashmail.com', 'sharklasers.com']);
 
-type ApiEvent = { body?: string | null; isBase64Encoded?: boolean; requestContext?: { http?: { sourceIp?: string } } };
+type ApiEvent = { routeKey?: string; body?: string | null; isBase64Encoded?: boolean; requestContext?: { http?: { sourceIp?: string } } };
 
 export function buildApiHandler(deps: SignupDeps) {
   return async (event: ApiEvent): Promise<HttpResult> => {
     try {
       const b = parseBody(event);
+      const ip = event.requestContext?.http?.sourceIp ?? 'unknown';
+      if (event.routeKey === 'POST /signup/resend') {
+        return json(202, await resendVerification({ email: String(b.email ?? ''), captchaToken: String(b.captchaToken ?? ''), ip }, deps));
+      }
       const input: SignupInput = {
         schoolName: String(b.schoolName ?? ''),
         email: String(b.email ?? ''),
@@ -27,11 +32,13 @@ export function buildApiHandler(deps: SignupDeps) {
         archetype: (b.archetype ?? undefined) as SignupInput['archetype'],
         emisSchoolCode: b.emisSchoolCode === undefined ? undefined : String(b.emisSchoolCode),
         captchaToken: String(b.captchaToken ?? ''),
-        ip: event.requestContext?.http?.sourceIp ?? 'unknown',
+        ip,
         acceptTerms: b.acceptTerms === true,
         termsVersion: b.termsVersion === undefined ? undefined : String(b.termsVersion),
       };
-      await createSignup(input, deps);
+      const { trialsFull } = await createSignup(input, deps);
+      // The request is saved and the mail sent either way; 503 tells the page no trial slot is free right now.
+      if (trialsFull) return json(503, { error: 'AT_CAPACITY', message: 'We are at capacity right now, your place is saved' });
       return json(202, { accepted: true });
     } catch (e) {
       return failure(e);
