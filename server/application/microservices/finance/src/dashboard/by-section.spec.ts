@@ -1,3 +1,4 @@
+import { addLate, lateRows, type LateTally } from './by-section';
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 import { DashboardService } from './dashboard.service';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -196,4 +197,18 @@ describe('dashboard bySection (#2365)', () => {
       }
     }
   }, 120_000);
+});
+
+describe('late students per section', () => {
+  it('sums each student once, most owed first', () => {
+    const map: LateTally = new Map();
+    addLate(map, '9', 'A', { studentId: 's1', studentName: 'Ada', paisa: 500 });
+    addLate(map, '9', 'A', { studentId: 's2', studentName: 'Ben', paisa: 900 });
+    addLate(map, '9', 'A', { studentId: 's1', studentName: 'Ada', paisa: 700 });
+
+    expect(lateRows(map)).toEqual([{ gradeLevel: '9', section: 'A', students: [
+      { studentId: 's1', studentName: 'Ada', amountDue: 12 },
+      { studentId: 's2', studentName: 'Ben', amountDue: 9 },
+    ] }]);
+  });
 });
