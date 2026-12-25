@@ -8,7 +8,7 @@
  * requested → approved → out → returned
  *     ↘ rejected   ↘ cancelled (from requested or approved)
  */
-import { BadRequestException, ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type {
   CancelResidentialLeaveDto,
@@ -238,9 +238,12 @@ export class ResidentialLeaveService {
   }
 
   /** The family takes back a request the school has not decided. */
-  async withdrawAsFamily(client: Client, schoolId: string, studentId: string, leaveId: string, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+  async withdrawAsFamily(client: Client, schoolId: string, studentId: string, leaveId: string, caller: 'student' | 'guardian', context: RequestContext): Promise<ResidentialLeaveResponseDto> {
     const leave = await this.own(client, schoolId, studentId, leaveId, context);
     this.expect(leave, ['requested']);
+    if (!leave.familyAgreement || (caller === 'student' && leave.requestedBy !== context.userId)) {
+      throw new ForbiddenException({ code: 'RESIDENTIAL_LEAVE_NOT_YOURS', message: 'Only whoever asked for this pass, or a guardian for a family request, can take it back' });
+    }
     const next: ResidentialLeaveRow = { ...leave, status: 'cancelled', updatedAt: new Date().toISOString(), updatedBy: context.userId };
     await this.transition(client, leave, next, true, context, { action: 'RESIDENTIAL_LEAVE_CANCELLED', after: { leaveId } });
     return toLeave(next, Date.now());
