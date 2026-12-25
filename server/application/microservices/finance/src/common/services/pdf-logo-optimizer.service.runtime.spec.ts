@@ -210,10 +210,16 @@ describe('PdfLogoOptimizerService runtime — real Sharp against real fixtures',
     expect(await svc.optimize('https://s3/example/logo.jpg')).toMatch(/^data:image\/jpeg;base64,/);
   });
 
+  it('a WebP stored under a .png name still prints, converted', async () => {
+    const webp = await sharp({ create: { width: 40, height: 40, channels: 3, background: { r: 1, g: 2, b: 3 } } }).webp().toBuffer();
+    g.fetch = fetchReturns(webp);
+    expect(await svc.optimize('https://s3/example/logo.png')).toMatch(/^data:image\/jpeg;base64,/);
+  });
+
   const square = () => sharp({ create: { width: 8, height: 8, channels: 3, background: { r: 9, g: 9, b: 9 } } });
   it.each([
     ['an SVG', async () => Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>')],
-    ['a WebP', () => square().webp().toBuffer()],
+    ['a RIFF file that is not WebP', async () => Buffer.from('RIFF\x10\x00\x00\x00WAVEfmt ')],
     ['a GIF', () => square().gif().toBuffer()],
     ['a TIFF', () => square().tiff().toBuffer()],
     ['a PDF', async () => Buffer.from('%PDF-1.7\n')],
