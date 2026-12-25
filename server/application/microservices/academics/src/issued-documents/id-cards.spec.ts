@@ -2,6 +2,7 @@
  * #1858 B6 — student ID cards for a classroom: who may print, which students,
  * the photo choice, the audit row before any photo read, and the PDF.
  */
+import { renderIdCardPdf } from '@aibrains/pdf-renderer';
 import 'reflect-metadata';
 import { idCardsQuerySchema } from '@aibrains/shared-types';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
@@ -17,6 +18,11 @@ const ctx = { tenantId: 't', userId: 'u-1', jwtToken: 'j', role: 'User' } as any
 const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code ?? e.message);
 const flags = (f: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: f }); };
 afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+jest.mock('@aibrains/pdf-renderer', () => {
+  const actual = jest.requireActual('@aibrains/pdf-renderer');
+  return { ...actual, renderIdCardPdf: jest.fn(actual.renderIdCardPdf) };
+});
+
 // 1x1 grayscale PNG.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
 
@@ -141,5 +147,18 @@ describe('IdCardsService', () => {
     expect(holders.map((h: { studentId: string }) => h.studentId)).toEqual([S1, S2]);
     expect(batch).toMatchObject({ kind: 'student_id_card', schoolId: SCHOOL, validUntil: '2027-04-13' });
     expect(batch.issuedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  }, 30_000);
+
+  it.each([
+    ['the next one', [{ firstName: 'No', lastName: 'Contact', phone: '1', isPrimary: true, contactRestricted: true }, { firstName: 'Sita', lastName: 'Rai', phone: '2' }], 'Sita Rai', '2'],
+    ['blank', [{ firstName: 'No', lastName: 'Contact', phone: '1', isPrimary: true, contactRestricted: true }], undefined, undefined],
+  ])('never prints a guardian marked no contact: %s', async (_n, guardians, name, phone) => {
+    flags({ acadIdCards: 'enforce' });
+    const { svc, ddb } = build({ members: [{ studentId: S1, rollNumber: '1' }] });
+    ddb.batchGetItems.mockResolvedValue([{ studentId: S1, firstName: 'Asha', lastName: 'Rai', guardians }]);
+    jest.mocked(renderIdCardPdf).mockClear();
+    await svc.render(SECTION, q(), ctx);
+    const card = jest.mocked(renderIdCardPdf).mock.calls[0][0].data.cards[0];
+    expect([card.guardianName, card.guardianPhone]).toEqual([name, phone]);
   }, 30_000);
 });
