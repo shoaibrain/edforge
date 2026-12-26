@@ -119,7 +119,7 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
   it('throttles the whole stage, the unauthenticated calendar feed method tighter (R4B-9), and keeps ERROR logging with no data trace on every method', () => {
     const [stage] = Object.values(template.findResources('AWS::ApiGateway::Stage')).map((r) => r.Properties);
     expect(stage.MethodSettings).toEqual(expect.arrayContaining([
-      { ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 100, ThrottlingBurstLimit: 200 },
+      { ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 500, ThrottlingBurstLimit: 1000 },
       { ResourcePath: '/~1calendar-feeds~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
       { ResourcePath: '/~1tenants~1verify~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
       { ResourcePath: '/~1public-inquiries~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },

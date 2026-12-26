@@ -25,9 +25,11 @@ export const PUBLIC_INQUIRY_SEND_THROTTLE = { rateLimit: 2, burstLimit: 5 };
 /**
  * Stage-wide default throttle: a flood on any route is cut at API Gateway before it can take
  * the account's Lambda concurrency (and every school) with it. The busiest sampled hour was
- * about 2,700 requests, under 1 a second, so this leaves wide headroom for real use.
+ * about 2,700 requests, under 1 a second. A school opening the app together is far above that:
+ * one person signing in and opening Today makes 30 to 70 requests, service-to-service permission
+ * reads included, so 2,000 people over five minutes is about 250 a second.
  */
-export const STAGE_DEFAULT_THROTTLE = { rateLimit: 100, burstLimit: 200 };
+export const STAGE_DEFAULT_THROTTLE = { rateLimit: 500, burstLimit: 1000 };
 
 export interface ApiGatewayLambdaProps {
   stageName: string;
