@@ -95,6 +95,13 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3 / Wave 2A
     expect(fn.Timeout).toBe(10);
   });
 
+  it('gives the authorizer 512 MB, so a cold check gets enough CPU', () => {
+    const fn = Object.values(template.findResources('AWS::Lambda::Function'))
+      .map((r) => r.Properties)
+      .find((p) => p.Environment?.Variables?.IDP_DETAILS);
+    expect(fn.MemorySize).toBe(512);
+  });
+
   it('grants no dead apigateway:* or execute-api:* IAM actions to the authorizer (Sprint 8 Finding E)', () => {
     const statements = Object.values(template.findResources('AWS::IAM::Role'))
       .flatMap((r) => Object.values(r.Properties.Policies ?? []))

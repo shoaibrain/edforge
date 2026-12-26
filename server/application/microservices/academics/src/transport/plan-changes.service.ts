@@ -13,14 +13,18 @@ import type { TransportAssignment } from './transport.service';
 import type { LiveTrip } from './bus-tracking.service';
 import { BusKeys } from './bus-tracking-rules';
 import { CollectorsService } from '../collectors/collectors.service';
+import { afternoonCutoff } from './transport-school-rules';
 import {
   PlanKeys, addIsoDays, byDateThenDirection, notRidingEntries, planChangeId, planExpiry, tripStarted,
   type PlanAuthor, type PlanChange, type PlanRouteDay,
 } from './plan-change-rules';
+import { readingGuardians, userRecordBlocked } from '../common/record-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+
+const localHourMinute = (timeZone: string, at: Date) => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
 
 async function studentChanges(
   dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, schoolId: string, studentId: string,
@@ -100,7 +104,7 @@ export async function collectorNameReaders(
   if (role === 'Parent' && scope.type === 'student') {
     const mine = studentIds.filter((id) => scope.studentIds?.includes(id));
     const students = await Promise.all(mine.map((id) => dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(id))));
-    return new Set(mine.filter((_, i) => students[i] && !students[i]!.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)));
+    return new Set(mine.filter((_, i) => students[i] && !userRecordBlocked(students[i], context.userId) && !students[i]!.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)));
   }
   if (scope.type === 'school' && LEADERS.has(role)) return new Set(studentIds);
   const office = await identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context).then((r) => r.allowed, () => false);
@@ -165,6 +169,13 @@ export class PlanChangesService {
     const dates = [...body.dates].sort();
     const directions = [...body.directions].sort() as BusTripDirection[];
     if (dates.includes(today)) await this.refuseIfStarted(client, schoolId, assignment.routeId, today, directions, timeZone, now, context);
+    // The school's cut-off binds families; the office can still record a late change.
+    if (dates.includes(today) && directions.includes('from_school') && !LEADER_ROLES.has(by.relation)) {
+      const cutoff = await afternoonCutoff(this.dynamoDb, client, context, schoolId);
+      if (cutoff && localHourMinute(timeZone, now) >= cutoff) {
+        throw new ConflictException({ code: 'TRANSPORT_PLAN_PAST_CUTOFF', message: 'Today’s trip home can no longer be changed here; call the school', meta: { cutoff } });
+      }
+    }
 
     const { kind, collectorId } = body;
     if (collectorId) {
@@ -253,7 +264,7 @@ export class PlanChangesService {
     const role = scope.role ?? context.role;
     if (role === 'Parent') {
       const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
-      const guardian = student?.guardians?.find((g) => g.userId === context.userId);
+      const guardian = readingGuardians(student).find((g) => g.userId === context.userId);
       if (guardian && !guardian.contactRestricted) {
         return { name: `${guardian.firstName} ${guardian.lastName}`.trim(), relation: guardian.relationship };
       }
