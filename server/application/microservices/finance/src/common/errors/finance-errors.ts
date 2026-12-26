@@ -242,6 +242,8 @@ export const FinanceErrors = {
   REFUND_REQUEST_OPEN: 'REFUND_REQUEST_OPEN',
   /** #655 — completing would pay again: a refund after the request was raised names no request. */
   REFUND_REQUEST_UNTIED_REFUND: 'REFUND_REQUEST_UNTIED_REFUND',
+  /** #655 — the money for this request was already returned, so it is completed, not closed. */
+  REFUND_REQUEST_ALREADY_PAID: 'REFUND_REQUEST_ALREADY_PAID',
   // #2363 — one bill on a refund request asks more than that bill can still give back.
   REFUND_REQUEST_BILL_EXCEEDS: 'REFUND_REQUEST_BILL_EXCEEDS',
   // #2363 — a refund request names one bill (invoiceId + amount) or several (bills + returnMethod), never a mix.

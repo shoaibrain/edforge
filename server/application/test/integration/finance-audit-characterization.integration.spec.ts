@@ -268,7 +268,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
     } as any;
     const gatewayConfigs = { getEntity: jest.fn().mockResolvedValue({ isEnabled: true }) } as any;
     payments = new PaymentsService(ddb, events, sequence, invoices, accounts, gatewayRegistry, gatewayConfigs, identity, logo);
-    sweep = new PaymentSweepService(ddb, gatewayRegistry, sequence);
+    sweep = new PaymentSweepService(ddb, gatewayRegistry, sequence, { getForJob: jest.fn().mockResolvedValue({}) } as any);
     statements = new StatementsService(ddb, accounts, identity, logo);
     creditNotes = new CreditNotesService(ddb, events, identity, invoices);
   });
@@ -495,7 +495,9 @@ describe('finance audit characterization (real local DynamoDB)', () => {
     it('two cashiers paying one invoice in full at the same instant: one payment lands, never two', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 4000);
-      const results = await Promise.allSettled([pay(inv, 4000), pay(inv, 4000)]);
+      // Two different people: one cashier sending the same payment twice is answered with the first.
+      const other = payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 4000 } as any, { ...ctx, userId: 'cashier-2' });
+      const results = await Promise.allSettled([pay(inv, 4000), other]);
       expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
       expect(await invoiceRow(inv)).toMatchObject({ status: 'paid', amountPaid: 4000, amountDue: 0 });
       expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 400000, ledgerVsBalance: 0, documentsVsBalance: 0 });
@@ -631,7 +633,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       const cn = createCreditNoteEntity(
         TENANT,
         SCHOOL,
-        { studentAccountId: s.accountId, studentId: s.studentId, amount: 1000, type: 'scholarship', description: 'Merit scholarship', effectiveDate: '2026-11-01' },
+        { studentAccountId: s.accountId, studentId: s.studentId, amount: 1000, currency: 'NPR', type: 'scholarship', description: 'Merit scholarship', effectiveDate: '2026-11-01' },
         ctx.userId,
       );
       await docClient.send(new PutCommand({ TableName: TABLE, Item: cn }));
@@ -665,7 +667,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       const cn = createCreditNoteEntity(
         TENANT,
         SCHOOL,
-        { studentAccountId: s.accountId, studentId: s.studentId, amount: 1000, type: 'scholarship', description: 'Merit scholarship', effectiveDate: '2026-11-01' },
+        { studentAccountId: s.accountId, studentId: s.studentId, amount: 1000, currency: 'NPR', type: 'scholarship', description: 'Merit scholarship', effectiveDate: '2026-11-01' },
         ctx.userId,
       );
       await docClient.send(new PutCommand({ TableName: TABLE, Item: cn }));

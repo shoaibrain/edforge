@@ -98,6 +98,6 @@ describe('PermissionGuard — absence queue roles (#2373)', () => {
     await expect(guard.canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
     roles = ['Staff'];
     dataScope.resolveScope.mockRejectedValue(new Error('down'));
-    await expect(guard.canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(guard.canActivate(ctx())).rejects.toMatchObject({ status: 503 });
   });
 });

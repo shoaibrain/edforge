@@ -164,3 +164,35 @@ describe('SharedInfraStack (Wave 2A dead API key / SSM / usage plan removal)', (
     template.hasOutput('TenantApiLambdaUrl', { Export: { Name: 'TenantApiLambdaUrl' } });
   });
 });
+
+describe('direct calls from the web app (no web host in between)', () => {
+  const spec = JSON.parse(fs.readFileSync(synth().api.substitutedSpecPath, 'utf-8'));
+  const preflights = Object.values<any>(spec.paths).flatMap((p) => (p.options ? [p.options] : []));
+  const answers = preflights.map((o) => o['x-amazon-apigateway-integration'].responses.default);
+
+  it('echoes each listed origin and no other, keeping the first as the default', () => {
+    expect(preflights.length).toBeGreaterThan(0);
+    for (const answer of answers) {
+      expect(answer.responseParameters['method.response.header.Access-Control-Allow-Origin']).toBe("'https://app.example.test'");
+      const template = answer.responseTemplates['application/json'];
+      expect(template).toContain('#if($origin == "https://app.example.test" || $origin == "https://preview.example.test")');
+      expect(template).not.toContain('*');
+    }
+  });
+
+  it('lets the browser reuse the answer, and allows the headers the app sends on every route', () => {
+    for (const [i, answer] of answers.entries()) {
+      expect(answer.responseParameters['method.response.header.Access-Control-Max-Age']).toBe("'7200'");
+      expect(preflights[i].responses['204'].headers).toHaveProperty('Access-Control-Max-Age');
+      const headers = answer.responseParameters['method.response.header.Access-Control-Allow-Headers'];
+      for (const h of ['Authorization', 'X-Tenant-Id', 'X-Correlation-Id', 'X-Role-Context', 'Idempotency-Key']) expect(headers).toContain(h);
+    }
+  });
+
+  it('names an origin on the gateway refusals, never a wildcard', () => {
+    for (const type of ['DEFAULT_4XX', 'DEFAULT_5XX']) {
+      expect(spec['x-amazon-apigateway-gateway-responses'][type].responseParameters)
+        .toEqual({ 'gatewayresponse.header.Access-Control-Allow-Origin': "'https://app.example.test'" });
+    }
+  });
+});

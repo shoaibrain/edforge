@@ -24,6 +24,7 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import { isOptInFee } from '../fee-structures/fee-applicability';
 import { FeeAssignmentResolver } from './fee-assignment.resolver';
+import { isStudentAtSchool } from '../common/utils/student-school';
 
 export type AssignmentListStatus = 'active' | 'ended' | 'all';
 
@@ -444,7 +445,7 @@ export class FeeAssignmentsService {
     const lookupContext = { ...context, schoolId };
     await withConcurrencyLimit(studentIds, LOOKUP_CONCURRENCY, async (studentId) => {
       const info = await this.identityClient.getStudentInfo(studentId, lookupContext, { strict: true });
-      if (info && (!info.schoolId || info.schoolId === schoolId)) confirmed.add(studentId);
+      if (isStudentAtSchool(info, schoolId)) confirmed.add(studentId);
     });
     return confirmed;
   }
