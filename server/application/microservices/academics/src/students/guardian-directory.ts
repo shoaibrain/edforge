@@ -24,6 +24,8 @@ const DEFAULT_LIMIT = 50;
 const GONE = new Set(['withdrawn', 'graduated', 'transferred', 'inactive']);
 /** Roles that see guardians' email and phone in full; everyone else gets them masked. */
 const FULL_CONTACT_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff', 'Accountant', 'Counselor', 'Nurse']);
+/** The roles that keep the student record, and so get a "no contact" person's contact details. */
+export const NO_CONTACT_KEEPERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 const LINK_RANK: Record<GuardianLinkStatus, number> = { linked: 0, invited: 1, failed: 2, missing: 3 };
 
 
@@ -42,6 +44,10 @@ export function phoneMatches(stored: string | undefined, typed: string): boolean
 /** Whether the reader sees guardians' contact details in full (office and leadership roles). */
 export function seesFullContact(scopeRole: string | undefined, contextRole: string | undefined): boolean {
   return FULL_CONTACT_ROLES.has(scopeRole ?? '') || contextRole === 'TenantAdmin';
+}
+
+export function keepsNoContactDetails(scopeRole: string | undefined, contextRole: string | undefined): boolean {
+  return NO_CONTACT_KEEPERS.has(scopeRole ?? '') || contextRole === 'TenantAdmin';
 }
 
 export function maskPhone(phone: string | undefined): string | undefined {
@@ -106,10 +112,11 @@ export function matchesSearch(g: GatheredGuardian, search: string | undefined, f
   return search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
 }
 
-/** The entry as the reader receives it: contact in full, or masked. */
-export function toDirectoryItem(g: GatheredGuardian, fullContact: boolean): GuardianDirectoryItemDto {
-  const email = fullContact ? g.email : g.email && maskEmail(g.email);
-  const phone = fullContact ? g.phone : maskPhone(g.phone);
+/** The entry as the reader receives it: contact in full or masked, and none for a marked person unless the reader keeps the record. */
+export function toDirectoryItem(g: GatheredGuardian, fullContact: boolean, keeps = false): GuardianDirectoryItemDto {
+  const hidden = !!g.contactRestricted && !keeps;
+  const email = hidden ? undefined : fullContact ? g.email : g.email && maskEmail(g.email);
+  const phone = hidden ? undefined : fullContact ? g.phone : maskPhone(g.phone);
   return {
     key: g.key,
     firstName: g.firstName,
@@ -171,14 +178,15 @@ export class GuardianDirectoryService {
     const current = inScope.filter((s) => !GONE.has(s.status) && (!narrowTo || narrowTo.has(s.studentId)));
 
     const fullContact = seesFullContact(scope.role, context.role);
+    const keeps = keepsNoContactDetails(scope.role, context.role);
     const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
     const all = gatherGuardians(context.tenantId, current, block.person)
       .filter((g) => !query.linkStatus || g.linkStatus === query.linkStatus)
-      .filter((g) => matchesSearch(g, query.search, fullContact));
+      .filter((g) => matchesSearch(g, query.search, fullContact && (keeps || !g.contactRestricted)));
 
     const limit = query.limit ?? DEFAULT_LIMIT;
     const offset = decodeOffset(query.cursor, 'o');
-    const items = all.slice(offset, offset + limit).map((g) => toDirectoryItem(g, fullContact));
+    const items = all.slice(offset, offset + limit).map((g) => toDirectoryItem(g, fullContact, keeps));
     const next = offset + limit < all.length ? offset + limit : undefined;
     return { items, hasMore: next !== undefined, total: all.length, ...(next !== undefined && { lastEvaluatedKey: encodeKey({ o: next }) }) };
   }
