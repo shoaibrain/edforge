@@ -2,6 +2,7 @@ import { Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { TermAttendanceBasis } from '../attendance/attendance.service';
 import { academicFlagOn, newOutboxItem, type JobRowReader, type OutboxItem } from '@app/common-utils';
 import type { BulkPublishResultCardsDto, BulkPublishResultCardsResponseDto } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -40,6 +41,8 @@ export interface ResultsScheduleEntity {
   firedAt?: string;
   result?: Omit<BulkPublishResultCardsResponseDto, 'examId'>;
   errorCode?: string;
+  /** `acadCardAttendance`: the term as read when the time was set, for the run that has no token. Never in a response. */
+  attendanceBasis?: TermAttendanceBasis;
   /** The school's leaders when the time was set (Principal, VicePrincipal), told if it cannot go out. Never in a response. */
   leaderUserIds?: string[];
 }
@@ -96,7 +99,9 @@ export function scheduledResultsItem(tenantId: string, payload: ResultsScheduleP
 
 /** The bulk publish the scheduled run calls: the operator path, on the client it is given. */
 export interface ExamCardsPublisher {
-  publishExamCards(dto: BulkPublishResultCardsDto, context: RequestContext, client?: DynamoDBDocumentClient): Promise<BulkPublishResultCardsResponseDto>;
+  publishExamCards(
+    dto: BulkPublishResultCardsDto, context: RequestContext, client?: DynamoDBDocumentClient, attendanceBasis?: TermAttendanceBasis,
+  ): Promise<BulkPublishResultCardsResponseDto>;
 }
 
 /** The schedule fired but the person who set it may no longer publish results, so nothing went out. */
@@ -270,7 +275,10 @@ export class ScheduledResultsPublisher {
     const context = { tenantId: item.tenantId, userId: row.updatedBy, email: '', role: 'system', jwtToken: '' } as RequestContext;
     let result: BulkPublishResultCardsResponseDto;
     try {
-      result = await this.cards.publishExamCards({ schoolId: p.schoolId, examId: p.examId, ...(row.notes && { notes: row.notes }) }, context, client);
+      result = await this.cards.publishExamCards(
+        { schoolId: p.schoolId, examId: p.examId, ...(row.notes && { notes: row.notes }) }, context, client,
+        ...((row.attendanceBasis ? [row.attendanceBasis] : []) as [TermAttendanceBasis?]),
+      );
     } catch (error) {
       if (error instanceof NotFoundException) {
         const code = (error.getResponse() as { errorCode?: string }).errorCode ?? 'EXAM_NOT_FOUND';

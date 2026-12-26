@@ -378,6 +378,13 @@ export function formatAttendanceCoverageMetric(args: {
   return `metric=attendance.coverage schoolId=${schoolId} date=${date} recorded=${recorded} enrolled=${enrolled} coveragePct=${coveragePct} attendanceRatePct=${attendanceRate}`;
 }
 
+export interface TermAttendanceBasis {
+  startDate: string;
+  endDate: string;
+  counting: AttendanceCountingPolicy;
+  schoolDays: string[] | null;
+}
+
 type SectionRows = Awaited<ReturnType<typeof drainStudentSectionAttendance>>;
 
 /**
@@ -1065,28 +1072,43 @@ export class AttendanceService {
   }
 
   /**
-   * A term's attendance per student, for the copy kept on a published result
-   * card: the profile summary's counts, from the term's first day to its last
-   * day or today. The caller has already been allowed to publish for the
-   * school. A student whose rows can't all be read, or who has no marked day,
-   * is left out rather than given a partial count.
+   * What counting a term needs from identity, read with the operator's token:
+   * the term's days up to `asOf` (now, or a scheduled publish's time), the
+   * school days in them and the counting policy. Null when there is no such
+   * term or it hasn't started.
    */
-  async termAttendance(
-    schoolId: string, academicYearId: string, termId: string, studentIds: string[], context: RequestContext,
-  ): Promise<Map<string, ResultCardAttendanceDto>> {
-    const out = new Map<string, ResultCardAttendanceDto>();
+  async termBasis(
+    schoolId: string, academicYearId: string, termId: string, context: RequestContext, asOf?: Date,
+  ): Promise<TermAttendanceBasis | null> {
     const periods = await this.identityClient.getGradingPeriods(schoolId, academicYearId, context);
     const term = periods.find((p) => p.termId === termId);
-    if (!term?.startDate) return out;
-    const today = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (!term?.startDate) return null;
+    const through = localIsoDate(await this.identityClient.getTenantTimezone(context), asOf);
     const startDate = term.startDate.slice(0, 10);
-    const lastDay = term.endDate ? term.endDate.slice(0, 10) : today;
-    const endDate = lastDay < today ? lastDay : today;
-    if (endDate < startDate) return out;
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const lastDay = term.endDate ? term.endDate.slice(0, 10) : through;
+    const endDate = lastDay < through ? lastDay : through;
+    if (endDate < startDate) return null;
     const counting = await this.countingPolicy(schoolId, context);
-    const basis = await this.expectedBasis(client, schoolId, academicYearId, startDate, endDate, context);
+    const schoolDays = await this.instructionalDates(schoolId, academicYearId, startDate, endDate, context);
+    return { startDate, endDate, counting, schoolDays };
+  }
+
+  /**
+   * A term's attendance per student, for the copy kept on a published result
+   * card: the profile summary's counts. Reads the academics table only, so the
+   * scheduled publish can run it. The caller has already been allowed to
+   * publish for the school. A student whose rows can't all be read, or who has
+   * no marked day, is left out rather than given a partial count.
+   */
+  async termAttendance(
+    basis: TermAttendanceBasis, schoolId: string, academicYearId: string, studentIds: string[],
+    context: RequestContext, client: DynamoDBDocumentClient,
+  ): Promise<Map<string, ResultCardAttendanceDto>> {
+    const out = new Map<string, ResultCardAttendanceDto>();
+    const { startDate, endDate, counting, schoolDays } = basis;
+    const members = schoolDays
+      ? await this.yearMembers(client, schoolId, academicYearId, context, { wholeSchool: true }).catch(() => undefined)
+      : undefined;
 
     for (let i = 0; i < studentIds.length; i += 10) {
       await Promise.all(studentIds.slice(i, i + 10).map(async (studentId) => {
@@ -1104,11 +1126,11 @@ export class AttendanceService {
           const t = tallyStudentDays(rows.filter((r) => r.date >= startDate && r.date <= endDate), secRows, startDate, endDate);
           if (t.totalDays === 0) return;
           const days = [...t.countedRows.map((r) => ({ date: r.date, status: countedStatus(r) })), ...t.classroomDays];
-          const member = basis?.members.get(studentId);
+          const member = members?.get(studentId);
           out.set(studentId, {
             startDate,
             endDate,
-            ...(basis && member && { expectedDays: studentAttendanceMetrics(expectedDatesFor(basis.dates, member.spans), days, counting).expectedDays }),
+            ...(schoolDays && member && { expectedDays: studentAttendanceMetrics(expectedDatesFor(schoolDays, member.spans), days, counting).expectedDays }),
             totalDays: t.totalDays,
             present: t.present,
             absent: t.absent,
@@ -1341,12 +1363,18 @@ export class AttendanceService {
     schoolId: string, academicYearId: string, from: string, to: string, context: RequestContext,
   ): Promise<string[] | null> {
     if (!this.schoolCalendar || !academicYearId) return null;
+    const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null;
+    const today = localIsoDate(timeZone);
+    return this.instructionalDates(schoolId, academicYearId, from, to < today ? to : today, context);
+  }
+
+  private async instructionalDates(
+    schoolId: string, academicYearId: string, from: string, to: string, context: RequestContext,
+  ): Promise<string[] | null> {
+    if (!this.schoolCalendar || !academicYearId) return null;
     try {
-      const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null;
-      const today = localIsoDate(timeZone);
-      const through = to < today ? to : today;
-      if (through < from) return [];
-      const calendar = await this.schoolCalendar.range(schoolId, { academicYearId, from, to: through }, context);
+      if (to < from) return [];
+      const calendar = await this.schoolCalendar.range(schoolId, { academicYearId, from, to }, context);
       return calendar.days.filter((d) => d.isInstructionalDay).map((d) => d.date);
     } catch (err) {
       this.logger.warn(`school days unavailable for ${schoolId} ${from}..${to}: ${(err as Error).message}`);

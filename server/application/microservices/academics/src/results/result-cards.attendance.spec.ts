@@ -12,6 +12,7 @@ const flag = utils.academicFlagOn as jest.Mock<any>;
 const operator = { tenantId: 't1', userId: 'u1', jwtToken: 'jwt' } as any;
 const scheduled = { ...operator, jwtToken: '' };
 const term = { startDate: '2026-04-14', endDate: '2026-07-10', totalDays: 60, present: 55, absent: 3, late: 2, excused: 2, halfDay: 1, attendanceRate: 95 };
+const basis = { startDate: '2026-04-14', endDate: '2026-07-10', counting: {}, schoolDays: null };
 const card = (cardId: string) => ({
   cardId, enrollmentId: `e-${cardId}`, studentId: `s-${cardId}`, schoolId: 'school-1', academicYearId: 'year-1', termId: 'term-1',
   examId: 'exam-1', status: 'draft', isActive: true, courseScores: [], version: 1, gradingPolicyId: 'policy-1', createdAt: '2026-07-01T00:00:00.000Z',
@@ -33,10 +34,11 @@ function setup(read: () => Promise<Map<string, unknown>> = async () => new Map([
     putItem: jest.fn<any>(async (_c: unknown, item: ReturnType<typeof card>) => { cards.set(item.cardId, item); }),
   };
   const termAttendance = jest.fn<any>(read);
+  const termBasis = jest.fn<any>().mockResolvedValue(basis);
   const service = new ResultCardsService(
-    ddb, { publishResultPublished: async () => undefined } as any, { handleResultPublished: async () => undefined } as any, { termAttendance } as any,
+    ddb, { publishResultPublished: async () => undefined } as any, { handleResultPublished: async () => undefined } as any, { termBasis, termAttendance } as any,
   );
-  return { service, cards, termAttendance };
+  return { service, cards, termBasis, termAttendance };
 }
 
 describe('result cards keep the term attendance', () => {
@@ -47,7 +49,7 @@ describe('result cards keep the term attendance', () => {
     const out = await service.publishResultCard('a', 'e-a', {}, operator);
     expect(out.attendance).toEqual(term);
     expect((cards.get('a') as any).attendance).toEqual(term);
-    expect(termAttendance).toHaveBeenCalledWith('school-1', 'year-1', 'term-1', ['s-a'], operator);
+    expect(termAttendance).toHaveBeenCalledWith(basis, 'school-1', 'year-1', ['s-a'], operator, {});
   });
 
   it('reads the term once for a whole exam, and leaves a student with none without it', async () => {
@@ -67,7 +69,15 @@ describe('result cards keep the term attendance', () => {
     expect(cards.get('a')).not.toHaveProperty('attendance');
   });
 
-  it('reads nothing when switched off or on the scheduled publish', async () => {
+  it('saves it on the scheduled publish from the term read when the time was set', async () => {
+    const { service, cards, termBasis, termAttendance } = setup();
+    await service.publishExamCards({ schoolId: 'school-1', examId: 'exam-1' }, scheduled, {} as any, basis as any);
+    expect(termBasis).not.toHaveBeenCalled();
+    expect(termAttendance).toHaveBeenCalledWith(basis, 'school-1', 'year-1', ['s-a', 's-b'], scheduled, {});
+    expect((cards.get('a') as any).attendance).toEqual(term);
+  });
+
+  it('reads nothing when switched off, or on a schedule set without the term', async () => {
     const onSchedule = setup();
     await onSchedule.service.publishResultCard('a', 'e-a', {}, scheduled);
     flag.mockResolvedValue(false);

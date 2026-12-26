@@ -59,7 +59,7 @@ import type {
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
 import { withPositions } from './card-positions';
-import { AttendanceService } from '../attendance/attendance.service';
+import { AttendanceService, type TermAttendanceBasis } from '../attendance/attendance.service';
 import type { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import { cardsOfStudent } from './student-cards';
 
@@ -376,7 +376,7 @@ export class ResultCardsService {
     }
     // status is 'draft' by elimination (V1 only has 2 states)
 
-    const attendance = (termAttendance ?? await this.attendanceFor([entity], context))?.get(entity.studentId);
+    const attendance = (termAttendance ?? await this.attendanceFor([entity], context, client))?.get(entity.studentId);
     if (attendance) entity.attendance = attendance;
     const gradingKey = await this.gradingKeyFor(entity, client, context);
     if (gradingKey) entity.gradingKey = gradingKey;
@@ -440,6 +440,8 @@ export class ResultCardsService {
     dto: BulkPublishResultCardsDto,
     context: RequestContext,
     systemClient?: DynamoDBDocumentClient,
+    // Read with the operator's token when the publish time was set.
+    scheduledBasis?: TermAttendanceBasis,
   ): Promise<BulkPublishResultCardsResponseDto> {
     const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const exam = await this.dynamoDBClient.getItem<Exam>(
@@ -463,7 +465,7 @@ export class ResultCardsService {
       alreadyPublished: live.length - draft.length,
       failed: [],
     };
-    const attendance = await this.attendanceFor(draft, context);
+    const attendance = await this.attendanceFor(draft, context, client, scheduledBasis);
     for (let i = 0; i < draft.length; i += 5) {
       await Promise.all(draft.slice(i, i + 5).map(async (card) => {
         try {
@@ -481,16 +483,20 @@ export class ResultCardsService {
 
   /**
    * `acadCardAttendance`: what to keep on the cards of one exam as they are
-   * published. Undefined when off, and for the scheduled publish, which has no
-   * operator token to read the term with. A failed read never holds results
-   * back.
+   * published. Undefined when off, or when a scheduled publish has no term
+   * read from when its time was set. A failed read never holds results back.
    */
-  private async attendanceFor(cards: ResultCard[], context: RequestContext): Promise<Map<string, ResultCardAttendanceDto> | undefined> {
+  private async attendanceFor(
+    cards: ResultCard[], context: RequestContext, client: DynamoDBDocumentClient, scheduledBasis?: TermAttendanceBasis,
+  ): Promise<Map<string, ResultCardAttendanceDto> | undefined> {
     const [first] = cards;
-    if (!this.attendanceService || !first || !context.jwtToken || !(await academicFlagOn('acadCardAttendance', context.tenantId))) return undefined;
+    if (!this.attendanceService || !first || !(context.jwtToken || scheduledBasis)) return undefined;
+    if (!(await academicFlagOn('acadCardAttendance', context.tenantId))) return undefined;
     try {
+      const basis = scheduledBasis ?? await this.attendanceService.termBasis(first.schoolId, first.academicYearId, first.termId, context);
+      if (!basis) return new Map();
       return await this.attendanceService.termAttendance(
-        first.schoolId, first.academicYearId, first.termId, cards.map((c) => c.studentId), context,
+        basis, first.schoolId, first.academicYearId, cards.map((c) => c.studentId), context, client,
       );
     } catch (err) {
       this.logger.warn(`Published without attendance for exam ${first.examId}: ${(err as Error).message}`);
