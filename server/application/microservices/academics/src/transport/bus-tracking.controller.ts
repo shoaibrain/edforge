@@ -8,7 +8,7 @@ import type { RequestContext } from '../common/entities';
 import { BusTrackingService } from './bus-tracking.service';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { tripEventSchema, type TripEventDto } from '@aibrains/shared-types';
-import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusConsentDto, StandInDto, StartTripDto, StopTimesQueryDto, TransportSettingsDto, TripLocationsDto, TripStopEventsDto } from './bus-tracking.dto';
+import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusConsentDto, StandInDto, StartTripDto, StopTimesQueryDto, TransportSettingsDto, TripLocationsDto, TripStopEventsDto, EmptyCheckDto, TripChecksQueryDto } from './bus-tracking.dto';
 
 /**
  * #1935 (C4.8) — live bus location from the driver's phone, behind
@@ -101,6 +101,21 @@ export class BusTrackingController {
   @RequirePermission({ resource: 'transport', action: 'manage' })
   clearStandIn(@Param('routeId', ParseUUIDPipe) routeId: string, @Query() q: ClearStandInQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.clearStandIn(routeId, q, contextOf(t, req));
+  }
+
+  /** The crew's end-of-trip check that no one is on board (acadTransportHandovers). */
+  @Post('routes/:routeId/trips/:tripId/empty-check')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
+  emptyCheck(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: EmptyCheckDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.emptyCheck(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  @Get('trip-checks')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  tripChecks(@Query() q: TripChecksQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.tripChecks(q.schoolId, q.date, contextOf(t, req));
   }
 
   @Put('settings')

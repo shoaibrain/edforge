@@ -6,6 +6,9 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added
+- Academics transport: the office records a missed drop or bus check after a trip; `recordedLateAt` on a trip check.
+- Academics transport handovers: `notAtStop` and `staysOnBus` scan events, `handedToCollectorId`, `waitedSeconds`, the empty-bus check, and the matching ride and trip fields.
 ## [0.131.0] — prepared 2026-12-25 (publish is an owner action)
 
 ### Added
