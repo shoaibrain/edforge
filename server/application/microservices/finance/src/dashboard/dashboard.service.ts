@@ -6,9 +6,9 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
  * Queries invoices and payments in the school partition and computes
  * totals, counts, and collection rates server-side.
  *
- * Includes a 5-minute in-memory cache per school to avoid repeated
- * heavy aggregation queries. Acceptable cache divergence for MVP
- * with single-instance deployment.
+ * Every call reads the rows afresh. A copy kept in memory would answer with
+ * figures from before a payment: the API runs as many instances, and a write
+ * handled by one cannot clear another's copy.
  */
 
 import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
@@ -332,14 +332,6 @@ export interface DashboardSummary {
   }>;
 }
 
-interface CacheEntry {
-  data: DashboardSummary;
-  expiresAt: number;
-}
-
-/** Cache TTL: 5 minutes */
-const CACHE_TTL_MS = 5 * 60 * 1000;
-
 /** Max items per entity type to prevent runaway queries */
 const MAX_ITEMS = 10_000;
 
@@ -354,7 +346,6 @@ const roundMethods = (m: MethodTotals | undefined): MethodTotals => ({
 @Injectable()
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
-  private readonly cache = new Map<string, CacheEntry>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -374,17 +365,6 @@ export class DashboardService {
     const bySectionOn = await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
     const pageReadsOn = await financeFlagOn('finPageReads', context.tenantId).catch(() => false);
     const feeType = bySectionOn && pageReadsOn ? filters.feeType : undefined;
-    const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`
-      // #2365: bySection is read with the caller's own academics scope, so one caller's copy is never another's.
-      + (bySectionOn ? `:bySection:${context.userId}` : '')
-      + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '')
-      + (filters.term ? `:term:${filters.term.termId}` : '');
-    const cached = this.cache.get(cacheKey);
-
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.data;
-    }
-
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
@@ -914,12 +894,6 @@ export class DashboardService {
       recentPayments,
       recentInvoices,
     };
-
-    // Cache the result
-    this.cache.set(cacheKey, {
-      data: summary,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
 
     return summary;
   }
