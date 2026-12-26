@@ -1268,7 +1268,11 @@ export class SectionAttendanceService {
     const refused = [...new Set(studentIds)].filter((id) => !this.dataScopeService.isStudentInScope(register.scope, id));
     if (refused.length === 0) return;
     if (register.taught === false) throw notTaught(date, refused);
-    if (register.taught) throw notOnRoster(date, refused, await this.resolveStudentNames(client, context.tenantId, refused));
+    if (register.taught) {
+      // Only a student who has been in this classroom is named: any other id stays unnamed.
+      const known = refused.filter((id) => register.everHere!.has(id));
+      throw notOnRoster(date, refused, await this.resolveStudentNames(client, context.tenantId, known));
+    }
     throw new ForbiddenException(`You do not have access to record attendance for student ${refused[0]}`);
   }
 
@@ -1281,16 +1285,17 @@ export class SectionAttendanceService {
   private async registerScopes(
     client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, sectionId: string,
     days: Array<{ date: string; scope: DataScope; studentIds: string[] }>,
-  ): Promise<Array<{ scope: DataScope; taught?: boolean }>> {
+  ): Promise<Array<{ scope: DataScope; taught?: boolean; everHere?: Set<string> }>> {
     const outside = days.map(({ scope, studentIds }) =>
       teachesClass(scope, sectionId) && studentIds.some((id) => !this.dataScopeService.isStudentInScope(scope, id)));
     if (!outside.includes(true)) return days.map(({ scope }) => ({ scope }));
     const section = await this.loadSection(client, context.tenantId, schoolId, sectionId);
     const rows = section ? await rosterRows(this.dynamoDBClient, client, context.tenantId, schoolId, sectionId) : [];
+    const everHere = new Set(rows.map((r) => r.studentId));
     return days.map(({ date, scope }, i) => {
       if (!outside[i] || !section) return { scope };
       if (!taughtOn(scope, section, date)) return { scope, taught: false };
-      return { scope: { ...scope, studentIds: [...(scope.studentIds ?? []), ...rosterIdsOn(rows, date)] }, taught: true };
+      return { scope: { ...scope, studentIds: [...(scope.studentIds ?? []), ...rosterIdsOn(rows, date)] }, taught: true, everHere };
     });
   }
 
