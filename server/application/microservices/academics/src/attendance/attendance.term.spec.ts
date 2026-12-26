@@ -1,0 +1,43 @@
+/** A term's attendance per student, as kept on a published result card. */
+import { describe, expect, it, jest } from '@jest/globals';
+import { AttendanceService } from './attendance.service';
+
+const ctx = { tenantId: 't1', userId: 'u1', jwtToken: 'jwt', role: 'TenantAdmin' } as any;
+
+function setup(rows: Array<{ date: string; status: string }>, periods = [{ termId: 'term-1', startDate: '2026-01-05', endDate: '2026-03-27' }]) {
+  const ddb: any = {
+    getClient: jest.fn<any>().mockResolvedValue({}),
+    getTableName: () => 'academics',
+    queryGSI: jest.fn<any>(async (_c: unknown, index: string, pk: string, prefix: string) => ({
+      items: index === 'GSI2' && prefix === 'SCH_ATTEND#' && pk.includes('s-1') ? rows.map((r) => ({ ...r, studentId: 's-1' })) : [],
+    })),
+    query: jest.fn<any>().mockResolvedValue({ items: [] }),
+  };
+  const identity: any = {
+    getGradingPeriods: jest.fn<any>().mockResolvedValue(periods),
+    getTenantTimezone: jest.fn<any>().mockResolvedValue('UTC'),
+  };
+  const service = new AttendanceService(ddb, {} as any, identity, {} as any);
+  return { service };
+}
+
+describe('AttendanceService.termAttendance', () => {
+  it('counts the term days only, and leaves out a student with no marked day', async () => {
+    const { service } = setup([
+      { date: '2025-12-30', status: 'absent' },
+      { date: '2026-01-06', status: 'present' },
+      { date: '2026-01-07', status: 'present' },
+      { date: '2026-01-08', status: 'absent' },
+      { date: '2026-01-09', status: 'excused' },
+      { date: '2026-04-02', status: 'absent' },
+    ]);
+    const out = await service.termAttendance('school-1', 'year-1', 'term-1', ['s-1', 's-2'], ctx);
+    expect(out.get('s-1')).toMatchObject({ startDate: '2026-01-05', endDate: '2026-03-27', totalDays: 4, present: 2, absent: 1, excused: 1, late: 0, halfDay: 0 });
+    expect(out.has('s-2')).toBe(false);
+  });
+
+  it('gives nothing for a term it cannot find', async () => {
+    const { service } = setup([{ date: '2026-01-06', status: 'present' }], []);
+    expect((await service.termAttendance('school-1', 'year-1', 'term-1', ['s-1'], ctx)).size).toBe(0);
+  });
+});

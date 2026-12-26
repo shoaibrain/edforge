@@ -127,6 +127,8 @@ export const ACADEMIC_FLAGS = {
   // Cover: assign at once, ask again, and tell the teacher asked (with acadCoverOffers)
   acadCoverAssign: 'academics',
   // Lane 4 (exams and classroom data)
+  // The term's attendance kept on a result card when it is published
+  acadCardAttendance: 'academics',
   acadResultsSchedule: 'academics',
   acadClassroomStream: 'academics',
   acadLessonPlan: 'academics',

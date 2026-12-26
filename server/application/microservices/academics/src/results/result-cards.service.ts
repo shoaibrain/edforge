@@ -28,11 +28,11 @@
 import {
   Injectable,
   Logger,
-  NotFoundException,
+  NotFoundException, Optional,
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
-import { trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage } from '@app/common-utils';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Exam } from '../common/entities/exam.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -46,6 +46,8 @@ import {
   PaginatedResult,
 } from '../common/entities/base.entity';
 import type {
+  ResultCardAttendanceDto,
+  ResultCardGradingKeyDto,
   UpdateResultCardConductDto,
   UpdateResultCardRemarkDto,
   ResultCardPublishDto,
@@ -57,6 +59,8 @@ import type {
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
 import { withPositions } from './card-positions';
+import { AttendanceService } from '../attendance/attendance.service';
+import type { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import { cardsOfStudent } from './student-cards';
 
 interface ResultCardListResult {
@@ -76,6 +80,7 @@ export class ResultCardsService {
     // publish + event-emit succeed. Errors are swallowed inside the
     // handler so they never poison the publish path.
     private readonly transitionHandler: EnrollmentTransitionHandlerService,
+    @Optional() private readonly attendanceService?: AttendanceService,
   ) {}
 
   // ==========================================================================
@@ -345,6 +350,8 @@ export class ResultCardsService {
     context: RequestContext,
     // #2381 — the scheduled publish runs on the worker's own client (no operator token).
     systemClient?: DynamoDBDocumentClient,
+    // The bulk publish reads the term once for every card.
+    termAttendance?: Map<string, ResultCardAttendanceDto>,
   ): Promise<ResultCardResponseDto> {
     const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     this.logger.debug(`publishResultCard: cardId=${cardId}`);
@@ -368,6 +375,11 @@ export class ResultCardsService {
       });
     }
     // status is 'draft' by elimination (V1 only has 2 states)
+
+    const attendance = (termAttendance ?? await this.attendanceFor([entity], context))?.get(entity.studentId);
+    if (attendance) entity.attendance = attendance;
+    const gradingKey = await this.gradingKeyFor(entity, client, context);
+    if (gradingKey) entity.gradingKey = gradingKey;
 
     const now = new Date().toISOString();
     entity.status = 'published';
@@ -451,10 +463,11 @@ export class ResultCardsService {
       alreadyPublished: live.length - draft.length,
       failed: [],
     };
+    const attendance = await this.attendanceFor(draft, context);
     for (let i = 0; i < draft.length; i += 5) {
       await Promise.all(draft.slice(i, i + 5).map(async (card) => {
         try {
-          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, ...((systemClient ? [systemClient] : []) as [DynamoDBDocumentClient?]));
+          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, ...((attendance ? [systemClient, attendance] : systemClient ? [systemClient] : []) as [DynamoDBDocumentClient?]));
           out.published++;
         } catch (err) {
           const code = (err as { response?: { errorCode?: string } }).response?.errorCode ?? 'RESULT_PUBLISH_FAILED';
@@ -464,6 +477,45 @@ export class ResultCardsService {
       }));
     }
     return out;
+  }
+
+  /**
+   * `acadCardAttendance`: what to keep on the cards of one exam as they are
+   * published. Undefined when off, and for the scheduled publish, which has no
+   * operator token to read the term with. A failed read never holds results
+   * back.
+   */
+  private async attendanceFor(cards: ResultCard[], context: RequestContext): Promise<Map<string, ResultCardAttendanceDto> | undefined> {
+    const [first] = cards;
+    if (!this.attendanceService || !first || !context.jwtToken || !(await academicFlagOn('acadCardAttendance', context.tenantId))) return undefined;
+    try {
+      return await this.attendanceService.termAttendance(
+        first.schoolId, first.academicYearId, first.termId, cards.map((c) => c.studentId), context,
+      );
+    } catch (err) {
+      this.logger.warn(`Published without attendance for exam ${first.examId}: ${(err as Error).message}`);
+      return new Map();
+    }
+  }
+
+  /** `acadCardAttendance`, too: the bands the card was graded with, if the policy is still as it was then. */
+  private async gradingKeyFor(card: ResultCard, client: DynamoDBDocumentClient, context: RequestContext): Promise<ResultCardGradingKeyDto | undefined> {
+    if (!card.gradingPolicyId || !(await academicFlagOn('acadCardAttendance', context.tenantId))) return undefined;
+    try {
+      const policy = await this.dynamoDBClient.getItem<GradingPolicyEntity>(
+        client, context.tenantId, EntityKeyBuilder.gradingPolicy(card.schoolId, card.gradingPolicyId),
+      );
+      const letterGrades = policy?.letterGrades;
+      if (!policy || !letterGrades?.length || policy.updatedAt > card.createdAt) return undefined;
+      return {
+        schemeType: policy.schemeType ?? 'letter_gpa',
+        letterGrades,
+        ...(policy.divisions?.length && { divisions: policy.divisions }),
+      };
+    } catch (err) {
+      this.logger.warn(`Published without a grading key for card ${card.cardId}: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   // ==========================================================================

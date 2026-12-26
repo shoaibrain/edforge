@@ -55,7 +55,7 @@ import {
   ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
   attendanceStatusSchema,
-  StudentAttendanceSummaryDto,
+  StudentAttendanceSummaryDto, ResultCardAttendanceDto,
   StudentListAttendanceRateDto,
   PresenceLockResponseDto,
   attendanceRateWeight,
@@ -376,6 +376,90 @@ export function formatAttendanceCoverageMetric(args: {
     ? Math.round((recorded / enrolled) * 100 * 100) / 100
     : 0;
   return `metric=attendance.coverage schoolId=${schoolId} date=${date} recorded=${recorded} enrolled=${enrolled} coveragePct=${coveragePct} attendanceRatePct=${attendanceRate}`;
+}
+
+type SectionRows = Awaited<ReturnType<typeof drainStudentSectionAttendance>>;
+
+/**
+ * One student's days in a range: the school-day rows, plus the classroom marks
+ * of days that have none. late, half day and remote are dates, not a share of
+ * the day counts.
+ */
+function tallyStudentDays(
+  records: AttendanceResponseDto[] | SchoolAttendance[], secRows: SectionRows, startDate: string | undefined, endDate: string | undefined,
+) {
+  const rows: ReadonlyArray<AttendanceResponseDto | SchoolAttendance> = records;
+  let present = 0;
+  let absent = 0;
+  let excused = 0;
+  const lateDates = new Set<string>();
+  const halfDayDates = new Set<string>();
+  const remoteDates = new Set<string>();
+  const absentDates = new Set<string>();
+
+  for (const record of rows) {
+    switch (record.status as string) {
+      case 'present':
+        present++;
+        break;
+      case 'absent':
+        absent++;
+        absentDates.add(record.date);
+        break;
+      case 'late':
+      case 'tardy':  // Task 1.2: tardy normalizes to late
+        lateDates.add(record.date);
+        break;
+      case 'excused':
+        excused++;
+        break;
+      case 'half_day':
+        halfDayDates.add(record.date);
+        break;
+      case 'remote':  // Task 1.2: remote counts as attending
+        remoteDates.add(record.date);
+        break;
+    }
+  }
+
+  let totalDays = rows.length;
+  const classroomDays: Array<{ date: string; status: string }> = [];
+
+  // S6 dashboard-truth: union the student's SECTION attendance (post-collapse the
+  // daily aggregate is present|excused|absent) so late/half_day reflect the days
+  // the student was late/half-day in any section.
+  // W1C-2.5 (#1554) — a day with classroom marks and no school-day row counts
+  // as a school day, collapsed as the daily_presence derivation does: present
+  // when the student attended any classroom, else excused when every miss was
+  // excused, else absent.
+  const inRange = secRows.filter(r =>
+    (!startDate || r.date >= startDate) && (!endDate || r.date <= endDate));
+  const sets = granularDateSets(inRange);
+  for (const d of sets.late) lateDates.add(d);
+  for (const d of sets.halfDay) halfDayDates.add(d);
+  for (const d of sets.remote) remoteDates.add(d);
+  const countedRows = markHalfDays([...rows], inRange);
+  const markedDays = new Set(rows.map(r => r.date));
+  const classroomOnly = new Map<string, string[]>();
+  for (const r of inRange) {
+    if (!markedDays.has(r.date)) classroomOnly.set(r.date, [...(classroomOnly.get(r.date) ?? []), r.status]);
+  }
+  for (const [date, statuses] of classroomOnly) {
+    classroomDays.push({
+      date,
+      status: isHalfDay(statuses) ? 'half_day' : statuses.some((st) => st !== 'absent' && st !== 'excused') ? 'present' : statuses.includes('excused') && !statuses.includes('absent') ? 'excused' : 'absent',
+    });
+    totalDays++;
+    if (statuses.some(st => st !== 'absent' && st !== 'excused')) {
+      if (!isHalfDay(statuses)) present++;
+    } else if (statuses.includes('excused') && !statuses.includes('absent')) excused++;
+    else {
+      absent++;
+      absentDates.add(date);
+    }
+  }
+
+  return { present, absent, excused, lateDates, halfDayDates, absentDates, totalDays, countedRows, classroomDays };
 }
 
 @Injectable()
@@ -940,84 +1024,14 @@ export class AttendanceService {
     );
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    let present = 0;
-    let absent = 0;
-    let excused = 0;
-    // late/half_day/remote tracked as distinct DATES (overlays): direct SCH_ATTEND
-    // rows here, section rows unioned below. present/absent/excused stay day counts.
-    const lateDates = new Set<string>();
-    const halfDayDates = new Set<string>();
-    const remoteDates = new Set<string>();
-    const absentDates = new Set<string>();
-
-    for (const record of attendanceRecords) {
-      switch (record.status) {
-        case 'present':
-          present++;
-          break;
-        case 'absent':
-          absent++;
-          absentDates.add(record.date);
-          break;
-        case 'late':
-        case 'tardy':  // Task 1.2: tardy normalizes to late
-          lateDates.add(record.date);
-          break;
-        case 'excused':
-          excused++;
-          break;
-        case 'half_day':
-          halfDayDates.add(record.date);
-          break;
-        case 'remote':  // Task 1.2: remote counts as attending
-          remoteDates.add(record.date);
-          break;
-      }
-    }
-
-    let countedRows = attendanceRecords;
-    let totalDays = attendanceRecords.length;
-    const classroomDays: Array<{ date: string; status: string }> = [];
-
-    // S6 dashboard-truth: union the student's SECTION attendance (post-collapse the
-    // daily aggregate is present|excused|absent) so late/half_day reflect the days
-    // the student was late/half-day in any section. Bounded + student-scoped (GSI2);
-    // degrades to direct-only on failure (never 500s the profile).
-    // W1C-2.5 (#1554) — a day with classroom marks and no school-day row counts
-    // as a school day, collapsed as the daily_presence derivation does: present
-    // when the student attended any classroom, else excused when every miss was
-    // excused, else absent.
+    let secRows: SectionRows | null = null;
     try {
-      const secRows = await drainStudentSectionAttendance(this.dynamoDBClient, client, context.tenantId, studentId, this.logger);
-      const inRange = secRows.filter(r =>
-        (!startDate || r.date >= startDate) && (!endDate || r.date <= endDate));
-      const sets = granularDateSets(inRange);
-      for (const d of sets.late) lateDates.add(d);
-      for (const d of sets.halfDay) halfDayDates.add(d);
-      for (const d of sets.remote) remoteDates.add(d);
-      countedRows = markHalfDays(attendanceRecords, inRange);
-      const markedDays = new Set(attendanceRecords.map(r => r.date));
-      const classroomOnly = new Map<string, string[]>();
-      for (const r of inRange) {
-        if (!markedDays.has(r.date)) classroomOnly.set(r.date, [...(classroomOnly.get(r.date) ?? []), r.status]);
-      }
-      for (const [date, statuses] of classroomOnly) {
-        classroomDays.push({
-          date,
-          status: isHalfDay(statuses) ? 'half_day' : statuses.some((st) => st !== 'absent' && st !== 'excused') ? 'present' : statuses.includes('excused') && !statuses.includes('absent') ? 'excused' : 'absent',
-        });
-        totalDays++;
-        if (statuses.some(st => st !== 'absent' && st !== 'excused')) {
-          if (!isHalfDay(statuses)) present++;
-        } else if (statuses.includes('excused') && !statuses.includes('absent')) excused++;
-        else {
-          absent++;
-          absentDates.add(date);
-        }
-      }
+      secRows = await drainStudentSectionAttendance(this.dynamoDBClient, client, context.tenantId, studentId, this.logger);
     } catch (err) {
       this.logger.warn(`getStudentAttendanceSummary: section overlay read failed for student=${studentId}; using direct-only: ${(err as Error).message}`);
     }
+    const { present, absent, excused, lateDates, halfDayDates, absentDates, totalDays, countedRows, classroomDays } =
+      tallyStudentDays(attendanceRecords, secRows ?? [], startDate, endDate);
 
     const counting = await this.countingPolicy(schoolId, context);
     const countedDays = [...countedRows.map((r) => ({ date: r.date, status: countedStatus(r) })), ...classroomDays];
@@ -1048,6 +1062,67 @@ export class AttendanceService {
       ...expectedFields,
       dateRange: { start: startDate ?? '', end: endDate ?? '' },
     };
+  }
+
+  /**
+   * A term's attendance per student, for the copy kept on a published result
+   * card: the profile summary's counts, from the term's first day to its last
+   * day or today. The caller has already been allowed to publish for the
+   * school. A student whose rows can't all be read, or who has no marked day,
+   * is left out rather than given a partial count.
+   */
+  async termAttendance(
+    schoolId: string, academicYearId: string, termId: string, studentIds: string[], context: RequestContext,
+  ): Promise<Map<string, ResultCardAttendanceDto>> {
+    const out = new Map<string, ResultCardAttendanceDto>();
+    const periods = await this.identityClient.getGradingPeriods(schoolId, academicYearId, context);
+    const term = periods.find((p) => p.termId === termId);
+    if (!term?.startDate) return out;
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    const startDate = term.startDate.slice(0, 10);
+    const lastDay = term.endDate ? term.endDate.slice(0, 10) : today;
+    const endDate = lastDay < today ? lastDay : today;
+    if (endDate < startDate) return out;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const counting = await this.countingPolicy(schoolId, context);
+    const basis = await this.expectedBasis(client, schoolId, academicYearId, startDate, endDate, context);
+
+    for (let i = 0; i < studentIds.length; i += 10) {
+      await Promise.all(studentIds.slice(i, i + 10).map(async (studentId) => {
+        try {
+          const [rows, secRows] = await Promise.all([
+            queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
+              const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
+                client, 'GSI2', GSIKeyBuilder.attendanceStudent(context.tenantId, studentId), 'SCH_ATTEND#', 'begins_with',
+                undefined, undefined, undefined, pageSize, true, startKey,
+              );
+              return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+            }),
+            drainStudentSectionAttendance(this.dynamoDBClient, client, context.tenantId, studentId, this.logger),
+          ]);
+          const t = tallyStudentDays(rows.filter((r) => r.date >= startDate && r.date <= endDate), secRows, startDate, endDate);
+          if (t.totalDays === 0) return;
+          const days = [...t.countedRows.map((r) => ({ date: r.date, status: countedStatus(r) })), ...t.classroomDays];
+          const member = basis?.members.get(studentId);
+          out.set(studentId, {
+            startDate,
+            endDate,
+            ...(basis && member && { expectedDays: studentAttendanceMetrics(expectedDatesFor(basis.dates, member.spans), days, counting).expectedDays }),
+            totalDays: t.totalDays,
+            present: t.present,
+            absent: t.absent,
+            late: t.lateDates.size,
+            excused: t.excused,
+            halfDay: t.halfDayDates.size,
+            attendanceRate: Math.round((weighSchoolDays(days, counting).attended / t.totalDays) * 100 * 100) / 100,
+          });
+        } catch (err) {
+          this.logger.warn(`termAttendance: left out student=${studentId}: ${(err as Error).message}`);
+        }
+      }));
+    }
+    return out;
   }
 
   private async studentExpectedFields(

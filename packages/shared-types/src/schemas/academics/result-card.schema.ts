@@ -37,6 +37,8 @@ import { z } from 'zod';
 import { isoDateSchema, createPaginatedResponseSchema } from '../common';
 import { academicSubjectSchema } from '../../descriptors/academic-subject';
 import { courseSubjectAreaSchema } from './course.schema';
+import { letterGradeEntrySchema } from './grade.schema';
+import { divisionBandSchema } from './grading-policy.schema';
 
 // ============================================
 // Status (state machine — Sprint A.4.5)
@@ -199,6 +201,38 @@ export type BulkPublishResultCardsResponseDto = z.infer<typeof bulkPublishResult
 // Response (GET)
 // ============================================
 
+/**
+ * The term's attendance as it stood when the card was published; it never
+ * changes afterwards. `endDate` is the term's last day, or the publish day when
+ * that came first. `totalDays` are the days marked, `expectedDays` the school
+ * days the student was enrolled for (absent when that can't be read). `late`
+ * and `halfDay` are days that also count in the other figures.
+ */
+export const resultCardAttendanceSchema = z.object({
+  startDate: z.string(),
+  endDate: z.string(),
+  expectedDays: z.number().int().min(0).optional(),
+  totalDays: z.number().int().min(0),
+  present: z.number().int().min(0),
+  absent: z.number().int().min(0),
+  late: z.number().int().min(0),
+  excused: z.number().int().min(0),
+  halfDay: z.number().int().min(0),
+  attendanceRate: z.number().min(0).max(100),
+});
+export type ResultCardAttendanceDto = z.infer<typeof resultCardAttendanceSchema>;
+
+/**
+ * The bands of the policy the card was graded with, kept at publish. Left out
+ * when the policy was changed after the card was graded.
+ */
+export const resultCardGradingKeySchema = z.object({
+  schemeType: z.enum(['letter_gpa', 'division']),
+  letterGrades: z.array(letterGradeEntrySchema),
+  divisions: z.array(divisionBandSchema).optional(),
+});
+export type ResultCardGradingKeyDto = z.infer<typeof resultCardGradingKeySchema>;
+
 export const resultCardResponseSchema = z.object({
   cardId: z.string().uuid(),
   tenantId: z.string(),
@@ -256,6 +290,9 @@ export const resultCardResponseSchema = z.object({
   // Operator-edited fields (A.4.4)
   conduct: z.string().max(2000).nullable().optional(),
   classTeacherRemark: z.string().max(2000).nullable().optional(),
+
+  attendance: resultCardAttendanceSchema.optional(),
+  gradingKey: resultCardGradingKeySchema.optional(),
 
   // Lifecycle
   status: resultCardStatusSchema,

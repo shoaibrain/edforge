@@ -15,6 +15,8 @@ export function resultCardEntityToDto(entity: ResultCard): ResultCardResponseDto
     enrollmentId: entity.enrollmentId,
     studentId: entity.studentId,
     studentIdentity: entity.studentIdentity,
+    ...(entity.attendance && { attendance: entity.attendance }),
+    ...(entity.gradingKey && { gradingKey: entity.gradingKey }),
     examId: entity.examId,
     termId: entity.termId,
     academicYearId: entity.academicYearId,
