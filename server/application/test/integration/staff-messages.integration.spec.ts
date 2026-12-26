@@ -34,7 +34,7 @@ describe('staff messages (DynamoDB Local, ACAD-9.B01)', () => {
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true };
-    const identity: any = { getUserRole: async () => ({ role: 'Teacher', staffId }), getOwnStaffId: async () => ({ failed: false }) };
+    const identity: any = { getTenantTimezone: async () => 'Asia/Kathmandu', getUserRole: async () => ({ role: 'Teacher', staffId }), getOwnStaffId: async () => ({ failed: false }) };
     svc = new StaffMessagesService(ddb, dataScope, new AcademicAuditService(ddb), identity);
     for (const [sectionId, staff] of [[s1, [{ staffId: 'st-a', classroomPosition: 'TeacherOfRecord' }, { staffId: 'st-b', classroomPosition: 'AssistantTeacher' }]], [s2, [{ staffId: 'st-a', classroomPosition: 'TeacherOfRecord' }]]] as const) {
       await client.send(new PutCommand({ TableName: table, Item: { tenantId, entityKey: EntityKeyBuilder.section(schoolId, sectionId), entityType: 'SECTION', sectionId, schoolId, isActive: true, staff } }));

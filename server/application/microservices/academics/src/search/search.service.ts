@@ -3,7 +3,7 @@ import type {
   GlobalSearchGroupDto, GlobalSearchGroupKey, GlobalSearchQueryDto, GlobalSearchResponseDto, GlobalSearchRowDto,
   GuardianDirectoryItemDto, SectionResponseDto, StudentListItemDto,
 } from '@aibrains/shared-types';
-import { academicFlagOn } from '@app/common-utils';
+import { academicFlagOn, asked } from '@app/common-utils';
 import type { RequestContext } from '../common/entities/base.entity';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -130,9 +130,9 @@ export class AcademicsSearchService {
 
   private async allowed(resource: 'students' | 'scheduling', schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
-    const result = await this.identityClient.checkPermission(context.userId, resource, 'view', schoolId, {
+    const result = asked(await this.identityClient.checkPermission(context.userId, resource, 'view', schoolId, {
       tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
-    });
+    }));
     return result.allowed;
   }
 }

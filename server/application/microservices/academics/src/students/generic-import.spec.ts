@@ -41,6 +41,31 @@ describe('classifyGenericRows', () => {
     ]);
   });
 
+  it('a guardian on a number marked contactRestricted at the school keeps the mark, cannot pick up and is not primary', () => {
+    const roster = [onRoster({ studentId: 'sib', firstName: 'Ravi', dateOfBirth: '2013-01-01', guardians: [{ firstName: 'Hari', lastName: 'Rai', phone: '+977 980-9999999', contactRestricted: true }] })];
+    const [out] = classifyGenericRows([row({ guardianName: 'Hari Rai', guardianPhone: '9809999999', guardian2Name: 'Sita Rai', guardian2Phone: '9801234567' })], SCHOOL, roster);
+    expect(out.dto?.guardians).toMatchObject([
+      { firstName: 'Hari', contactRestricted: true, canPickup: false, isPrimary: false },
+      { firstName: 'Sita', canPickup: true, isPrimary: true },
+    ]);
+    expect(out.dto?.guardians?.[1]).not.toHaveProperty('contactRestricted');
+    expect(classifyGenericRows([row()], SCHOOL, roster)[0].dto?.guardians?.[0]).not.toHaveProperty('contactRestricted');
+  });
+
+  it.each(['N/A', '-', '12345'])('a guardian phone of "%s" imports and carries no mark', (phone) => {
+    const roster = [onRoster({ studentId: 'sib', firstName: 'Ravi', dateOfBirth: '2013-01-01', guardians: [{ firstName: 'Hari', lastName: 'Rai', phone: '9809999999', contactRestricted: true }] })];
+    const [out] = classifyGenericRows([row({ guardianPhone: phone })], SCHOOL, roster);
+    expect(out.outcome).toBe('new');
+    expect(out.dto?.guardians?.[0]).not.toHaveProperty('contactRestricted');
+  });
+
+  it.each(['N/A', '-', '12345'])('a marked guardian on the roster with the phone "%s" does not stop the import', (phone) => {
+    const roster = [onRoster({ studentId: 'sib', firstName: 'Ravi', dateOfBirth: '2013-01-01', guardians: [{ firstName: 'Hari', lastName: 'Rai', phone, alternatePhone: phone, contactRestricted: true }] })];
+    const [out] = classifyGenericRows([row()], SCHOOL, roster);
+    expect(out.outcome).toBe('new');
+    expect(out.dto?.guardians?.[0]).not.toHaveProperty('contactRestricted');
+  });
+
   it('a leaver who matches is also skipped (the returning match is ACAD-6.B07)', () => {
     expect(classifyGenericRows([row()], SCHOOL, [onRoster({ status: 'withdrawn' })])[0]).toMatchObject({ outcome: 'skip', studentId: 'here-1' });
   });

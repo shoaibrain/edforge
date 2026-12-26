@@ -224,12 +224,18 @@ describe('DataScopeService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('should throw ForbiddenException on getUserRole error (fail-closed default)', async () => {
+    it('answers 503 try again when a Teacher\'s own staff link went unread, never an empty scope', async () => {
+      identityClient.getUserRole.mockResolvedValue({ role: 'Teacher', roles: ['Teacher'], staffLinkUnread: true });
+
+      await expect(service.resolveScope('user-1', 'school-1', baseContext)).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('answers 503 try again on a getUserRole error, never a scope (fail-closed default)', async () => {
       identityClient.getUserRole.mockRejectedValue(new Error('Network error'));
 
       await expect(
         service.resolveScope('user-1', 'school-1', baseContext),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('a Teacher scope DynamoDB failure is 503, never an empty or school-wide scope (CORE-5.B06)', async () => {

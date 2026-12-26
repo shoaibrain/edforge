@@ -421,6 +421,15 @@ describe('families and students', () => {
     expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id)).toEqual([G1]);
   });
 
+  it('a teacher cannot post to a guardian once a sibling\'s record marks them', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    const r = await startFamily(h.svc, { kind: 'guardian', id: G2 }, STUDENT, 1);
+    const sibling = h.rows.get(`${TENANT}|${EntityKeyBuilder.student(OTHER_CHILD)}`) as unknown as { guardians: Array<Record<string, unknown>> };
+    sibling.guardians = sibling.guardians.map((g) => (g.userId === G2 ? { ...g, contactRestricted: true } : g));
+    await expect(h.svc.send(r.conversation.conversationId, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(2) }, context(), T0))
+      .rejects.toMatchObject({ response: { code: 'CONVERSATION_GUARDIAN_RESTRICTED' } });
+  });
+
   it('a teacher cannot start a conversation about a child who has left the school', async () => {
     const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
     (h.rows.get(`${TENANT}|${EntityKeyBuilder.student(STUDENT)}`) as unknown as { status: string }).status = 'withdrawn';
@@ -660,6 +669,62 @@ describe('the school office inbox for families', () => {
     h.as(`guardian:${G1}`, [STUDENT]);
     await h.svc.send(id, { schoolId: SCHOOL, text: 'Again', clientMessageId: cid(22) }, context(), T0);
     expect(h.systemMessages.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('a tenant admin with no staff record', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  const flag = (on: boolean) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadOfficeInbox@tenant:${TENANT}`]: on ? 'on' : 'off' } }); };
+  beforeEach(() => flag(true));
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const admin = () => ({ tenantId: TENANT, userId: 'u-admin', jwtToken: 'j', role: 'TenantAdmin' }) as never;
+
+  async function asked(opts: { role?: string } = {}) {
+    const h = build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+    const first = await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'Is Sam excused on Friday?', clientMessageId: cid(1) }, context(), T0);
+    h.party.party.mockResolvedValue(undefined);
+    h.scope.studentIds = [];
+    h.scope.role = opts.role ?? 'TenantAdmin';
+    h.systemMessages.send.mockClear();
+    return { ...h, id: first.conversation.conversationId };
+  }
+
+  it('reads the office inbox and answers as the school office, and no response names the account', async () => {
+    const h = await asked();
+    const list = await h.svc.list({ schoolId: SCHOOL }, admin(), T0);
+    expect(list.items.map((c) => c.conversationId)).toEqual([h.id]);
+    expect([...h.rows.keys()].some((k) => k.includes('account:u-admin'))).toBe(false);
+
+    const reply = await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Yes, noted.', clientMessageId: cid(2) }, admin(), T0);
+    expect(reply).toEqual({ seq: 2, sender: { kind: 'office', id: SCHOOL }, text: 'Yes, noted.', sentAt: T0.toISOString() });
+    expect(h.systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`guardian:${G1}`], title: 'School office' });
+    await expect(h.svc.markRead(h.id, { schoolId: SCHOOL, seq: 2 }, admin())).resolves.toEqual({ read: true });
+
+    const seenByAdmin = await h.svc.messages(h.id, { schoolId: SCHOOL }, admin());
+    h.as(`guardian:${G1}`, [STUDENT]);
+    h.scope.role = 'Parent';
+    const seenByFamily = await h.svc.messages(h.id, { schoolId: SCHOOL }, context());
+    for (const page of [seenByAdmin, seenByFamily]) expect(JSON.stringify(page)).not.toMatch(/account|u-admin|sentBy/);
+  });
+
+  it('starts no conversation', async () => {
+    const h = await asked();
+    await expect(h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(2) }], text: 'x', clientMessageId: cid(3) }, admin(), T0))
+      .rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('anyone else without a staff record is still refused', async () => {
+    const h = await asked({ role: 'Principal' });
+    await expect(h.svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).rejects.toMatchObject({ response: { code: 'NO_MESSAGE_PARTY' } });
+  });
+
+  it('the admin is refused too while the office inbox is off', async () => {
+    const h = await asked();
+    flag(false);
+    await expect(h.svc.list({ schoolId: SCHOOL }, admin(), T0)).rejects.toMatchObject({ response: { code: 'NO_MESSAGE_PARTY' } });
   });
 });
 

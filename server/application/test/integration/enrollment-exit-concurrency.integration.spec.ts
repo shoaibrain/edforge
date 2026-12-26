@@ -158,7 +158,7 @@ describe('concurrent exits of one association (DynamoDB Local, ACAD-QA-1)', () =
     });
     const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true };
     const events: any = new Proxy({}, { get: () => async () => undefined });
-    const identity: any = { getAcademicYears: async () => [{ yearId: year, status: 'active', startDate: '2026-04-01', endDate: '2027-03-31' }] };
+    const identity: any = { getTenantTimezone: async () => 'Asia/Kathmandu', getAcademicYears: async () => [{ yearId: year, status: 'active', startDate: '2026-04-01', endDate: '2027-03-31' }] };
     svc = new EnrollmentService(ddb, identity, dataScope, events, {} as never, new AcademicAuditService(ddb));
     svc.financeWebhooks = { send: jest.fn() } as never;
     promotion = new PromotionCommitService(ddb, events, new AcademicAuditService(ddb));

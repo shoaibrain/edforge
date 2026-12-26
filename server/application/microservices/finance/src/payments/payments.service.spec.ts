@@ -194,7 +194,7 @@ describe('PaymentsService.recordManualPayment (Sprint C2.B.T4 atomic write)', ()
     // The flow does: idempotency findByIdempotencyKey → invoicesService.getEntity → getItem(account)
     // No idempotencyKey passed in this test; first getItem is account fetch.
     ddb.getItem.mockReset();
-    ddb.getItem.mockResolvedValueOnce(account);
+    ddb.getItem.mockResolvedValueOnce(null).mockResolvedValueOnce(account); // no earlier send, then the account
 
     const svc = new PaymentsService(
       ddb,
@@ -219,8 +219,9 @@ describe('PaymentsService.recordManualPayment (Sprint C2.B.T4 atomic write)', ()
 
     expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(6);
     expect(items[4].Put.Item.entityType).toBe('FINANCE_AUDIT');
+    expect(items[5].Put.Item).toMatchObject({ entityType: 'PAYMENT_SEND', paymentId: items[0].Put.Item.paymentId });
 
     // Op 1 — Payment Put with attribute_not_exists
     expect(items[0].Put.Item.entityType).toBe('PAYMENT');
@@ -292,7 +293,7 @@ describe('PaymentsService.recordManualPayment (Sprint C2.B.T4 atomic write)', ()
     const ddb = makeMockDdb();
     const invoice = makeInvoice();
     const account = makeAccount();
-    ddb.getItem.mockResolvedValueOnce(account);
+    ddb.getItem.mockResolvedValueOnce(null).mockResolvedValueOnce(account);
     const services = makeMockServices(invoice);
     services.invoicesService.getEntity.mockResolvedValue(invoice);
 

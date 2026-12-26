@@ -350,6 +350,7 @@ async function main() {
           invoiceId: INVOICE_ID,
           amount: paymentAmount,
           gateway: 'cash',
+          idempotencyKey: randomUUID(),
         },
         { headers: { 'Idempotency-Key': randomUUID() } },
       );
@@ -439,6 +440,7 @@ async function main() {
           invoiceId: INVOICE_ID,
           amount: overpaymentAmount,
           gateway: 'cash',
+          idempotencyKey: randomUUID(),
         },
         { headers: { 'Idempotency-Key': randomUUID() } },
       );
