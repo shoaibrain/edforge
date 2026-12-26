@@ -1,4 +1,5 @@
 import { ResidentialLateBackHandler, lateBackItems } from './residential-late-back';
+import { CollectorKeys } from '../collectors/collectors.service';
 import { SCHOOL, S1, ROOM_A, build, code, ctx, flags, setUp } from './residential.test-kit';
 
 const COLLECTOR = 'dddddddd-0000-4000-8000-000000000001';
@@ -31,6 +32,30 @@ describe('a pass names a listed collector', () => {
     await t.leaves.decide(SCHOOL, made.leaveId, { decision: 'approve' }, ctx);
     t.collectors.listCollectorsForRiders.mockResolvedValue({ [S1]: { items: [] } });
     expect(await code(t.leaves.markOut(SCHOOL, made.leaveId, {}, ctx))).toBe('COLLECTOR_NOT_ON_LIST');
+  });
+
+  it('checks a name typed at the exit even when the pass names a listed collector', async () => {
+    const t = await rig();
+    t.ddb.rows.set(CollectorKeys.neverHandTo(SCHOOL, S1, 'n1'), { tenantId: 't', entityKey: CollectorKeys.neverHandTo(SCHOOL, S1, 'n1'), name: 'Victor Hale', isActive: true });
+    t.collectors.listCollectorsForRiders.mockResolvedValue({ [S1]: { items: [{ collectorId: COLLECTOR, name: 'Sam Carter' }] } });
+    const made = await t.pass({ collectorId: COLLECTOR });
+    await t.leaves.decide(SCHOOL, made.leaveId, { decision: 'approve' }, ctx);
+    for (const extra of [{}, { collectorId: COLLECTOR }]) {
+      expect(await code(t.leaves.markOut(SCHOOL, made.leaveId, { collectedBy: 'Victor Hale', ...extra }, ctx))).toBe('RESIDENTIAL_COLLECTOR_BLOCKED');
+    }
+    expect(await code(t.leaves.markOut(SCHOOL, made.leaveId, { collectedBy: 'An uncle' }, ctx))).toBe('COLLECTOR_NOT_ON_LIST');
+    expect(await t.leaves.markOut(SCHOOL, made.leaveId, {}, ctx)).toMatchObject({ status: 'out', collectedBy: 'Sam Carter' });
+  });
+
+  it('drops the collector on the pass when someone else is named with the switch off', async () => {
+    const t = await rig();
+    t.collectors.listCollectorsForRiders.mockResolvedValue({ [S1]: { items: [{ collectorId: COLLECTOR, name: 'Sam Carter' }] } });
+    const made = await t.pass({ collectorId: COLLECTOR });
+    await t.leaves.decide(SCHOOL, made.leaveId, { decision: 'approve' }, ctx);
+    flags({ acadResidential: 'on' });
+    const out = await t.leaves.markOut(SCHOOL, made.leaveId, { collectedBy: 'Dennis Greene' }, ctx);
+    expect(out.collectedBy).toBe('Dennis Greene');
+    expect(out.collectorId).toBeUndefined();
   });
 
   it('leaves free text alone while the switch is off', async () => {

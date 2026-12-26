@@ -188,14 +188,16 @@ export class ResidentialLeaveService {
     const client = this.residential.keeps(access, leave.residenceId);
     this.expect(leave, ['approved']);
     const at = this.when(dto.at);
-    // The collector on the pass is checked again on the day of the exit: the list may have changed since.
-    const named = dto.collectorId ?? leave.collectorId;
-    const collector = await this.collector(schoolId, leave.studentId, at, named ? { collectorId: named } : {}, context);
     const now = new Date().toISOString();
-    const next: ResidentialLeaveRow = {
-      ...leave, status: 'out', actualOut: at, updatedAt: now, updatedBy: context.userId,
-      ...(dto.collectedBy && { collectedBy: dto.collectedBy }), ...collector, ...(dto.note && { outNote: dto.note }),
-    };
+    const base: ResidentialLeaveRow = { ...leave, status: 'out', actualOut: at, updatedAt: now, updatedBy: context.userId, ...(dto.note && { outNote: dto.note }) };
+    // A name given at the exit is checked before anything on the pass can replace it.
+    if (dto.collectedBy) await this.allowedToCollect(client, { ...base, collectedBy: dto.collectedBy, collectorId: undefined }, context);
+    // The collector on the pass is checked again on the day of the exit: the list may have changed since.
+    const named = dto.collectorId ?? (dto.collectedBy ? undefined : leave.collectorId);
+    const collector = await this.collector(schoolId, leave.studentId, at, { collectorId: named, collectedBy: dto.collectedBy }, context);
+    const next: ResidentialLeaveRow = { ...base, ...(dto.collectedBy && { collectedBy: dto.collectedBy }), ...collector };
+    // Someone else took the student: the collector on the pass no longer describes the exit.
+    if (dto.collectedBy && !collector.collectorId) delete next.collectorId;
     const check = await this.allowedToCollect(client, next, context);
     await this.transition(client, leave, next, false, context, { action: 'RESIDENTIAL_LEAVE_OUT', after: { leaveId, actualOut: at } }, await this.lateWatch(next, context));
     return toLeave(next, Date.now(), undefined, check);
