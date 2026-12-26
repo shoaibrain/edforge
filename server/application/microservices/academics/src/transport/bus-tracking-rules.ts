@@ -63,6 +63,10 @@ export const BusKeys = {
   livePrefix: (schoolId: string) => `TRANSPORT_LIVE#${schoolId}#`,
   ride: (schoolId: string, tripId: string, studentId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#${studentId}`,
   ridePrefix: (schoolId: string, tripId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#`,
+  /** One per trip of a school day, kept after the live row is gone. */
+  log: (schoolId: string, date: string, tripId: string) => `TRANSPORT_TRIP_LOG#${schoolId}#${date}#${tripId}`,
+  logPrefix: (schoolId: string, date: string) => `TRANSPORT_TRIP_LOG#${schoolId}#${date}#`,
+  lastCheck: (schoolId: string, routeId: string) => `TRANSPORT_LAST_CHECK#${schoolId}#${routeId}`,
   stopTimes: (schoolId: string, routeId: string, direction: string, startedAt: string, tripId: string) =>
     `TRANSPORT_STOP_TIMES#${schoolId}#${routeId}#${direction}#${startedAt}#${tripId}`,
   stopTimesPrefix: (schoolId: string, routeId: string, direction: string) => `TRANSPORT_STOP_TIMES#${schoolId}#${routeId}#${direction}#`,

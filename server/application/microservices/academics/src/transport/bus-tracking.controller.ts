@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
@@ -8,7 +8,8 @@ import type { RequestContext } from '../common/entities';
 import { BusTrackingService } from './bus-tracking.service';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { tripEventSchema, type TripEventDto } from '@aibrains/shared-types';
-import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusConsentDto, StandInDto, StartTripDto, StopTimesQueryDto, TransportSettingsDto, TripLocationsDto, TripStopEventsDto } from './bus-tracking.dto';
+import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusConsentDto, StandInDto, StartTripDto, StopTimesQueryDto, TransportSettingsDto, TripLocationsDto, TripStopEventsDto, EmptyCheckDto, TripChecksQueryDto, UpdateTransportRulesDtoZ } from './bus-tracking.dto';
+import { TransportRulesService } from './transport-rules.service';
 
 /**
  * #1935 (C4.8) — live bus location from the driver's phone, behind
@@ -21,7 +22,7 @@ import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusCons
 @Controller('academics/transport')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class BusTrackingController {
-  constructor(private readonly bus: BusTrackingService) {}
+  constructor(private readonly bus: BusTrackingService, private readonly schoolRules: TransportRulesService) {}
 
   @Get('location-consent')
   @RequirePermission({ resource: 'transport', action: 'view' })
@@ -103,10 +104,37 @@ export class BusTrackingController {
     return this.bus.clearStandIn(routeId, q, contextOf(t, req));
   }
 
+  /** The crew's end-of-trip check that no one is on board (acadTransportHandovers). */
+  @Post('routes/:routeId/trips/:tripId/empty-check')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
+  emptyCheck(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: EmptyCheckDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.emptyCheck(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  @Get('trip-checks')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  tripChecks(@Query() q: TripChecksQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.tripChecks(q.schoolId, q.date, contextOf(t, req));
+  }
+
   @Put('settings')
   @RequirePermission({ resource: 'transport', action: 'manage' })
   saveSettings(@Body() dto: TransportSettingsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.saveSettings(dto, contextOf(t, req));
+  }
+
+  @Get('rules')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  rules(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.schoolRules.read(q.schoolId, contextOf(t, req));
+  }
+
+  @Patch('rules')
+  @RequirePermission({ resource: 'transport', action: 'manage' })
+  saveRules(@Body() dto: UpdateTransportRulesDtoZ, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.schoolRules.update(dto, contextOf(t, req));
   }
 
   @Delete('routes/:routeId/trips/:tripId')

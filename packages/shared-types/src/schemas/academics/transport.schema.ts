@@ -5,6 +5,7 @@
  * own consent (flag `acadBusTracking`, which also needs `acadTransport`).
  */
 import { z } from 'zod';
+import { VEHICLE_DOCUMENT_TYPES } from './document-catalog.schema';
 
 const uuid = z.string().uuid();
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
@@ -86,6 +87,8 @@ export const assignTransportSchema = z.object({
   directions: riderDirectionsSchema.optional(),
   /** #2437: weekdays the student rides, 0 Sunday to 6 Saturday (as day routines count them); absent means every day. */
   days: riderDaysSchema.optional(),
+  /** The family allows the child to leave the stop alone; recorded by the office. Absent keeps what is stored. */
+  mayWalkHome: z.boolean().optional(),
 }).strict();
 
 /** #2437: the riders of one direction of the route, on one date's weekday. Both need acadTransportRiderDays. */
@@ -159,6 +162,7 @@ export const transportAssignmentResponseSchema = z.object({
   /** #2437: 0 Sunday to 6 Saturday; absent means every day. */
   days: z.array(z.number().int()).optional(),
   ...stamp,
+  mayWalkHome: z.boolean().optional(),
 });
 export type TransportAssignmentResponseDto = z.infer<typeof transportAssignmentResponseSchema>;
 
@@ -175,6 +179,7 @@ export const transportRiderSchema = z.object({
   /** #2432, with `acadTransportPlanChanges` on: the trips today the family said the child is not riding. */
   notRiding: z.array(z.lazy(() => notRidingEntrySchema)).optional(),
   otherCollector: z.array(z.lazy(() => otherCollectorEntrySchema)).optional(),
+  mayWalkHome: z.boolean().optional(),
 });
 export type TransportRiderDto = z.infer<typeof transportRiderSchema>;
 
@@ -291,6 +296,9 @@ export const tripLocationsSchema = z.object({
   fixes: z.array(locationFixSchema).min(1).max(20),
 }).strict();
 
+/** How long the bus waits at a stop before a child can be recorded as not there. */
+export const TRANSPORT_STOP_WAIT_SECONDS = 120;
+
 /**
  * One rider getting on (`boarded`) or off (`dropped`): a card scanned, or a
  * tap on the child's face (`studentId`, flag `acadBusAides`). Exactly one of the two.
@@ -299,11 +307,25 @@ export const boardingScanSchema = z.object({
   /** The student ID card's QR text (`edforge:student:<id>`), as at the gate. */
   code: z.string().trim().min(1).max(200).optional(),
   studentId: uuid.optional(),
-  event: z.enum(['boarded', 'dropped']),
+  /** `notAtStop` and `staysOnBus` are handovers (flag `acadTransportHandovers`); neither means the child is missing. */
+  event: z.enum(['boarded', 'dropped', 'notAtStop', 'staysOnBus', 'undo']),
+  /** With `undo`: which tap to take back. */
+  undoes: z.enum(['boarded', 'dropped', 'notAtStop', 'staysOnBus']).optional(),
   at: z.string().datetime({ offset: true }),
+  /** With `dropped`: the collector the child was handed to (flag `acadTransportHandovers`, with `acadCollectors`). */
+  handedToCollectorId: z.string().min(1).max(60).optional(),
+  /** With `dropped` when no collector takes the child: walked home alone (the family allows it), or back to school after `staysOnBus`. */
+  handedTo: z.enum(['alone', 'school']).optional(),
+  /** With `notAtStop`: how long the bus waited; at least TRANSPORT_STOP_WAIT_SECONDS. */
+  waitedSeconds: z.number().int().min(0).max(3600).optional(),
   /** One per scan, sent again with every retry of the queued scan. */
   mutationId: uuid,
-}).strict().refine((s) => (s.code === undefined) !== (s.studentId === undefined), { message: 'Send the card code or the studentId, not both' });
+}).strict()
+  .refine((s) => (s.code === undefined) !== (s.studentId === undefined), { message: 'Send the card code or the studentId, not both' })
+  .refine((s) => (s.handedToCollectorId === undefined && s.handedTo === undefined) || s.event === 'dropped', { message: 'A hand-over goes with a drop' })
+  .refine((s) => s.handedToCollectorId === undefined || s.handedTo === undefined, { message: 'Send a collector or handedTo, not both' })
+  .refine((s) => (s.undoes !== undefined) === (s.event === 'undo'), { message: 'undoes goes with undo' })
+  .refine((s) => s.event !== 'notAtStop' || (s.waitedSeconds ?? 0) >= TRANSPORT_STOP_WAIT_SECONDS, { message: `Wait ${TRANSPORT_STOP_WAIT_SECONDS} seconds before recording notAtStop` });
 
 export const BOARDING_SCAN_MAX = 50;
 
@@ -311,6 +333,10 @@ export const boardingScansSchema = z.object({
   schoolId: uuid,
   scans: z.array(boardingScanSchema).min(1).max(BOARDING_SCAN_MAX),
 }).strict();
+
+/** The crew's end-of-trip walk to the back (flag `acadTransportHandovers`): no one is on board. */
+export const emptyCheckSchema = z.object({ schoolId: uuid, checkedAt: z.string().datetime({ offset: true }), mutationId: uuid }).strict();
+export type EmptyCheckDto = z.infer<typeof emptyCheckSchema>;
 
 /**
  * #2436 — the driver's phone says when the bus reached or left a stop
@@ -524,6 +550,8 @@ export const tripViewSchema = z.object({
   standIn: z.object({ vehicleId: z.string(), label: z.string(), registrationNumber: z.string() }).nullable().optional(),
   /** Only on the driver's own trip answers: the number to call for help. */
   helpPhone: z.string().optional(),
+  /** When the crew last confirmed no one was left on board (flag `acadTransportHandovers`). */
+  emptyCheckedAt: z.string().optional(),
 });
 export type TripViewDto = z.infer<typeof tripViewSchema>;
 
@@ -532,6 +560,37 @@ export const tripLocationsResponseSchema = z.object({ kept: z.boolean() });
 /** `recorded` wrote it; `kept` means a later delay was already held; `replayed` means this mutationId was already recorded. */
 export const tripEventResponseSchema = z.object({ result: z.enum(['recorded', 'kept', 'replayed']), trip: tripViewSchema });
 
+
+export const BUS_HANDOVER_TO = ['collector', 'alone', 'school'] as const;
+const handoverSchema = z.object({ to: z.enum(BUS_HANDOVER_TO), name: z.string().optional(), stopName: z.string().optional() });
+const rideTimesShape = {
+  boardedAt: z.string().optional(),
+  droppedAt: z.string().optional(),
+  notAtStopAt: z.string().optional(),
+  staysOnBusAt: z.string().optional(),
+  /** How the drop ended; `name` only for the family, leaders, the transport office and the crew. */
+  handover: handoverSchema.optional(),
+};
+
+/** `GET /academics/transport/trip-checks` — each trip of a day and whether the bus was checked empty. */
+export const tripChecksQuerySchema = z.object({ schoolId: uuid, date: isoDate.optional() });
+export const tripChecksResponseSchema = z.object({
+  date: z.string(),
+  items: z.array(z.object({
+    tripId: z.string(),
+    routeId: z.string(),
+    direction: z.string(),
+    startedAt: z.string(),
+    endedAt: z.string().optional(),
+    endedBy: z.string().optional(),
+    /** `missed`: the trip is over and no one confirmed the bus was empty. */
+    status: z.enum(['checked', 'open', 'missed']),
+    checkedAt: z.string().optional(),
+    checkedBy: z.object({ role: z.string(), name: z.string().optional() }).optional(),
+    leftOnBoard: z.array(z.string()),
+  })),
+});
+export type TripChecksResponseDto = z.infer<typeof tripChecksResponseSchema>;
 
 /**
  * `GET /academics/transport/students/{studentId}/bus`, or null when the
@@ -547,7 +606,9 @@ export const studentBusViewSchema = z.object({
   stops: z.array(routeStopSchema),
   trip: tripViewSchema.nullable(),
   /** On the running trip: when the child got on and off, from the driver's card scans. */
-  ride: z.object({ boardedAt: z.string().optional(), droppedAt: z.string().optional() }).nullable(),
+  ride: z.object(rideTimesShape).nullable(),
+  /** The school day's trips on this route, running or over (flag `acadTransportHandovers`). */
+  today: z.array(z.object({ tripId: z.string(), direction: z.string(), endedAt: z.string().optional(), ...rideTimesShape })).optional(),
   /** Who is on the running trip's bus: first names and the plate only. Null for restricted guardians and with no trip. */
   crew: z.object({
     driverFirstName: z.string().optional(),
@@ -591,15 +652,29 @@ export const myTripSchema = z.object({
     /** #2432, with `acadTransportPlanChanges` on: today's trips the family says the child is not riding, and who else collects them. */
     notRiding: z.array(notRidingEntrySchema).optional(),
     otherCollector: z.array(otherCollectorEntrySchema).optional(),
+    /** Flag `acadTransportHandovers`: who may take this child today, who must not, and whether they may walk home. */
+    collectors: z.array(z.object({ collectorId: z.string(), name: z.string(), relationship: z.string().optional() })).optional(),
+    neverHandTo: z.array(z.object({ name: z.string() })).optional(),
+    mayWalkHome: z.boolean().optional(),
   })),
   trip: tripViewSchema.nullable(),
+  /** The school's rules the crew must follow (flag `acadTransportRules`). Only rules that are set appear. */
+  rules: z.object({
+    busAideRequired: z.boolean().optional(),
+    walkHomeFromGrade: z.string().optional(),
+    noCollectPlace: z.string().optional(),
+    stopWaitMinutes: z.number().int().optional(),
+  }).optional(),
+  /** A bus aide is required and none is assigned: a trip cannot start. */
+  aideMissing: z.boolean().optional(),
+  /** The last time someone confirmed this route's bus was empty (flag `acadTransportHandovers`). */
+  lastEmptyCheck: z.object({ checkedAt: z.string(), byFirstName: z.string().optional() }).optional(),
   /** On the running trip only: when each rider got on and off, tagged with that trip's id and direction. */
   rides: z.array(z.object({
     tripId: z.string(),
     direction: z.enum(BUS_TRIP_DIRECTIONS),
     studentId: z.string(),
-    boardedAt: z.string().optional(),
-    droppedAt: z.string().optional(),
+    ...rideTimesShape,
   })),
 });
 export type MyTripDto = z.infer<typeof myTripSchema>;
@@ -616,3 +691,33 @@ export const myTripsResponseSchema = z.object({
   }).optional(),
 });
 export type MyTripsResponseDto = z.infer<typeof myTripsResponseSchema>;
+
+const rule = <T extends z.ZodTypeAny>(schema: T) => schema.nullable();
+
+/** #2666 — the school's transport rules; null means the school has not set the rule. */
+export const transportRulesShape = {
+  busAideRequired: rule(z.boolean()),
+  womanAideWhereGirlsRide: rule(z.boolean()),
+  emptyBusCheckRequired: rule(z.boolean()),
+  stopWaitMinutes: rule(z.number().int().min(1).max(15)),
+  /** A grade level code of the school. */
+  walkHomeFromGrade: rule(z.string().trim().min(1).max(20)),
+  /** Where a child who is not collected goes; they stay on the bus in every case. */
+  noCollectPlace: rule(z.string().trim().min(1).max(60)),
+  missingToPrincipalMinutes: rule(z.number().int().min(1).max(60)),
+  /** School local time, HH:MM. Enforced on family changes to that day's trip home. */
+  afternoonChangeCutoff: rule(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM')),
+  requiredPapers: rule(z.array(z.enum(VEHICLE_DOCUMENT_TYPES)).max(VEHICLE_DOCUMENT_TYPES.length)),
+  paperReminderDays: rule(z.number().int().min(1).max(90)),
+  nonStaffCrewTripLogin: rule(z.boolean()),
+};
+export const transportRulesSchema = z.object(transportRulesShape);
+/** Only the rules sent change; null clears one. */
+export const updateTransportRulesSchema = z.object({ schoolId: uuid, rules: transportRulesSchema.partial().strict() }).strict();
+export type TransportRules = z.infer<typeof transportRulesSchema>;
+export type UpdateTransportRulesDto = z.infer<typeof updateTransportRulesSchema>;
+export interface TransportRulesView {
+  schoolId: string;
+  rules: TransportRules;
+  updatedAt?: string;
+}
