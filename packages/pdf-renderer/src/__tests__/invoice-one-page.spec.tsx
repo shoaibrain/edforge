@@ -104,3 +104,10 @@ it('keeps what was paid and what is owed on a part-paid invoice', async () => {
   expect(words).toContain('Paid');
   expect(words.filter((w) => w === 'Due')).toHaveLength(2);
 });
+
+it('still says what is due on an unpaid invoice with no older balance', async () => {
+  const words = (await draw({ ...invoice(3), balanceBroughtForward: undefined })).map((t) => t.text);
+  expect(words).not.toContain('Total due');
+  expect(words).toContain('Paid');
+  expect(words.filter((w) => w === 'Due')).toHaveLength(2);
+});
