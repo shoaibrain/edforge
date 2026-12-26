@@ -275,7 +275,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     expressionAttributeNames?: Record<string, string>,
     limit?: number,
     scanIndexForward: boolean = true,
-    exclusiveStartKey?: Record<string, any>
+    exclusiveStartKey?: Record<string, any>,
+    attributes?: readonly string[],
   ): Promise<PaginatedResult<T>> {
     const start = Date.now();
     this.logger.debug(
@@ -313,7 +314,10 @@ export class DynamoDBClientService implements OnApplicationShutdown {
         KeyConditionExpression: keyConditionExpression,
         FilterExpression: filterExpression,
         ExpressionAttributeValues: attrValues,
-        ExpressionAttributeNames: expressionAttributeNames,
+        ExpressionAttributeNames: attributes
+          ? { ...expressionAttributeNames, ...Object.fromEntries(attributes.map((a, i) => [`#p${i}`, a])) }
+          : expressionAttributeNames,
+        ...(attributes && { ProjectionExpression: attributes.map((_, i) => `#p${i}`).join(', ') }),
         Limit: limit,
         ScanIndexForward: scanIndexForward,
         ExclusiveStartKey: exclusiveStartKey,
