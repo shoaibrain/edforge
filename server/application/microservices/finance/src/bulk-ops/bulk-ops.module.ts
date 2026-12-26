@@ -82,6 +82,7 @@ import { PdfRenderConcurrencyBucket } from './util/pdf-render-concurrency-bucket
 import { StaleFinanceJobSweeper } from './stale-finance-job-sweeper.service';
 import { S3Service } from '../common/services/s3.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
+import { PaperCheckService } from '../common/services/paper-check.service';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -94,6 +95,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     TenantSettingsService,
     FinanceEventsService,
     InvoicesService,
+    PaperCheckService,
     // EPIC-FB FB-3.3 — ctor dep of the locally-provided InvoicesService
     // (agreement generation hook; the bulk worker passes one resolver
     // memo per job). Pinned by module-wiring.spec.ts.

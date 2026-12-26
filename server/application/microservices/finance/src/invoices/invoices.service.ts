@@ -4,6 +4,7 @@ import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
   Injectable,
+  Optional,
   Logger,
   NotFoundException,
   BadRequestException,
@@ -106,6 +107,7 @@ import type {
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import { PaperCheckService, type MoneyPaper } from '../common/services/paper-check.service';
 import { nameByCurrentYear } from '../common/utils/year-names';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
@@ -1308,7 +1310,36 @@ export class InvoicesService {
     // #1589 — optional for the same spec-harness reason. Without it no opt-in
     // fee is billed (an unknown assignment never bills).
     private readonly feeAssignmentResolver?: FeeAssignmentResolver,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
+
+  /** The check address a money paper prints, or undefined while the switch is off. */
+  async printCheck(paper: MoneyPaper, context: RequestContext): Promise<string | undefined> {
+    return this.paperCheck?.mark(paper, context);
+  }
+
+  async withdrawCheck(id: string, tenantId: string): Promise<void> {
+    await this.paperCheck?.withdraw(id, tenantId);
+  }
+
+  /** A draft was never given to anyone, so it carries no code. */
+  async invoiceCheckAddress(invoice: InvoiceEntity, context: RequestContext): Promise<string | undefined> {
+    if (invoice.status === 'draft') return undefined;
+    return this.printCheck({
+      kind: 'invoice',
+      id: invoice.invoiceId,
+      schoolName: invoice.schoolName,
+      number: invoice.invoiceNumber,
+      studentName: invoice.studentName,
+      issuedOn: invoice.issuedDate,
+      content: {
+        number: invoice.invoiceNumber,
+        issuedDate: invoice.issuedDate,
+        currency: invoice.currency,
+      },
+      withdrawn: invoice.status === 'cancelled',
+    }, context);
+  }
 
   /**
    * EPIC-FB settled semantics (epic §3.3; FB-3.3/FB-3.4) — the ONE
@@ -4552,8 +4583,10 @@ export class InvoicesService {
       ? { ...brandingResult.urls, logo: optimizedLogoSrc }
       : undefined;
 
+    const printed = currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice;
     const buffer = await renderInvoiceToPdfBuffer({
-      invoice: currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      verifyUrl: await this.invoiceCheckAddress(printed, context),
+      invoice: printed,
       branding: brandingResult.branding,
       urls: urlsWithOptimizedLogo,
       templateConfig,
@@ -4916,25 +4949,32 @@ export class InvoicesService {
     };
     const exprNames: Record<string, string> = { '#v': 'version' };
 
-    if (dto.status) {
-      setParts.push('#status = :newStatus');
-      exprValues[':newStatus'] = dto.status;
-      exprNames['#status'] = 'status';
+    // An overdue bill given a later date is not late any more; the sweep marks it again once that date passes.
+    const revived = !dto.status && !!dto.dueDate && existing.status === 'overdue' && dto.dueDate >= await this.schoolToday(context)
+      ? ((existing.amountPaid ?? 0) > 0 ? 'partially_paid' : 'issued')
+      : undefined;
+    const newStatus = dto.status ?? revived;
 
-      // Update GSI1SK with new status
-      setParts.push('gsi1sk = :gsi1sk');
-      exprValues[':gsi1sk'] = GSIKeyBuilder.entitySort('INVOICE', `${dto.status}#${existing.dueDate}`);
+    if (newStatus) {
+      setParts.push('#status = :newStatus');
+      exprValues[':newStatus'] = newStatus;
+      exprNames['#status'] = 'status';
 
       // Append to statusHistory (backward-compatible with existing invoices lacking the field)
       setParts.push('statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)');
       exprValues[':emptyList'] = [];
       exprValues[':historyEntry'] = [{
         from: existing.status,
-        to: dto.status,
+        to: newStatus,
         changedAt: new Date().toISOString(),
         changedBy: context.userId,
         ...(dto.reason ? { reason: dto.reason } : {}),
       }];
+    }
+    // GSI1SK is INVOICE#{status}#{dueDate}: it moves when either does.
+    if (newStatus || dto.dueDate) {
+      setParts.push('gsi1sk = :gsi1sk');
+      exprValues[':gsi1sk'] = GSIKeyBuilder.entitySort('INVOICE', `${newStatus ?? existing.status}#${dto.dueDate ?? existing.dueDate}`);
     }
     if (dto.status && this.isDeadStatus(dto.status)) {
       setParts.push('amountDue = :zero');
@@ -5063,6 +5103,8 @@ export class InvoicesService {
       if (!reread) throw new NotFoundException(`Invoice ${invoiceId} not found`);
       updated = reread;
     }
+
+    if (dto.status === 'cancelled') await this.withdrawCheck(invoiceId, context.tenantId);
 
     if (dto.status) {
       this.eventsService.publishInvoiceStatusChanged(
