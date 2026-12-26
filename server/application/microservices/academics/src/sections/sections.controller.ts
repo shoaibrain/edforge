@@ -233,7 +233,7 @@ export class SectionsController {
 
     if (view === 'timetable' && (from || to)) {
       const ranged = sectionTimetableRangeQuerySchema.safeParse({
-        schoolId, view, from, to, scope, academicYearId: academicYearId || undefined, limit: limit || undefined, cursor: cursor || undefined,
+        schoolId, view, from, to, scope: scope || undefined, staffId: staffId || undefined, academicYearId: academicYearId || undefined, limit: limit || undefined, cursor: cursor || undefined,
       });
       if (!ranged.success) {
         throw new BadRequestException({

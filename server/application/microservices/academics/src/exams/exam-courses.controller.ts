@@ -37,6 +37,8 @@ import {
   UpdateExamCourseDtoZ,
 } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
+import { SchoolFromRecord } from '../common/decorators/school-from-record.decorator';
+import { CheckedSchool } from '../common/decorators/checked-school.decorator';
 
 interface ExamCourseListResponseDto {
   items: ExamCourseResponseDto[];
@@ -94,31 +96,33 @@ export class ExamCoursesController {
   @Patch(':examCourseId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'exams', action: 'update' })
+  @SchoolFromRecord('examCourse')
   async updateExamCourse(
     @Param('examId') examId: string,
     @Param('examCourseId') examCourseId: string,
     @Body() dto: UpdateExamCourseDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-    @Query('schoolId') schoolId?: string, // optional for TenantAdmin; verified by PermissionGuard and service when supplied
+    @CheckedSchool() schoolId?: string,
   ): Promise<ExamCourseResponseDto> {
     this.logger.log(`PATCH /academics/exams/${examId}/courses/${examCourseId} — updatedFields=${Object.keys(dto).join(',')}`);
-    return this.examCoursesService.updateExamCourse(examId, examCourseId, dto, this.buildContext(tenant, req), schoolId || undefined);
+    return this.examCoursesService.updateExamCourse(examId, examCourseId, dto, this.buildContext(tenant, req), schoolId);
   }
 
   @Delete(':examCourseId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'exams', action: 'update' })
   @HttpCode(HttpStatus.NO_CONTENT)
+  @SchoolFromRecord('examCourse')
   async removeExamCourse(
     @Param('examId') examId: string,
     @Param('examCourseId') examCourseId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-    @Query('schoolId') schoolId?: string, // optional for TenantAdmin; verified by PermissionGuard and service when supplied
+    @CheckedSchool() schoolId?: string,
   ): Promise<void> {
     this.logger.log(`DELETE /academics/exams/${examId}/courses/${examCourseId}`);
-    return this.examCoursesService.removeExamCourse(examId, examCourseId, this.buildContext(tenant, req), schoolId || undefined);
+    return this.examCoursesService.removeExamCourse(examId, examCourseId, this.buildContext(tenant, req), schoolId);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

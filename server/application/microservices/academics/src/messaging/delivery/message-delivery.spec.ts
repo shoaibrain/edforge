@@ -23,7 +23,7 @@ function fakeSqs(failed: Array<{ Id: string; Code: string }> = []) {
   return { sqs, sent };
 }
 
-function fakeTable(opts: { failPutFor?: string; failUpdate?: boolean } = {}) {
+function fakeTable(opts: { failPutFor?: string; failUpdate?: boolean; students?: Array<Record<string, unknown>>; failStudents?: boolean } = {}) {
   const rows = new Map<string, Record<string, any>>();
   const client = {
     send: jest.fn(async (cmd: { input?: Record<string, any>; params?: Record<string, any> }) => {
@@ -39,7 +39,11 @@ function fakeTable(opts: { failPutFor?: string; failUpdate?: boolean } = {}) {
       return {};
     }),
   };
-  return { ddb: { getSystemClient: () => client, getTableName: () => 't' } as never, rows, client };
+  const query = jest.fn(async () => {
+    if (opts.failStudents) throw new Error('students unreadable');
+    return { items: opts.students ?? [] };
+  });
+  return { ddb: { getSystemClient: () => client, getTableName: () => 't', query } as never, rows, client };
 }
 
 const chunk = (recipients: string[], over: Partial<DeliveryChunkMessage> = {}): DeliveryChunkMessage => ({
@@ -145,6 +149,28 @@ describe('MessageFanout', () => {
 
 describe('processDeliveryChunk', () => {
   const clock = () => NOW;
+
+  it('a mark set while the chunk waited in the queue is honoured on every channel, for a sibling record too', async () => {
+    const login = (n: number) => G(n).slice('guardian:'.length);
+    const { ddb, rows } = fakeTable({ students: [
+      { guardians: [{ userId: login(1), email: 'pat@example.test' }] },
+      { guardians: [{ email: 'pat@example.test', contactRestricted: true }] },
+      { guardians: [{ userId: login(2), email: 'sam@example.test' }] },
+    ] });
+    const deliver = jest.fn().mockResolvedValue({ status: 'sent' });
+    await processDeliveryChunk(ddb, chunk([G(1), G(2)], { channels: ['push', 'whatsapp'] }), { push: { channel: 'push', deliver } }, clock);
+    expect(deliver.mock.calls.map((c) => c[0].party)).toEqual([G(2)]);
+    const skipped = { status: 'skipped', reason: 'contact_restricted', at: NOW.toISOString() };
+    expect(rows.get(`MSG_DELIVERY#${SCHOOL}#send:s1#${G(1)}`)!.outcomes).toEqual({ push: skipped, whatsapp: skipped });
+  });
+
+  it('when the marks cannot be read nobody is claimed or reached, so the chunk is redelivered', async () => {
+    const { ddb, rows } = fakeTable({ failStudents: true });
+    const deliver = jest.fn();
+    await expect(processDeliveryChunk(ddb, chunk([G(1)]), { push: { channel: 'push', deliver } }, clock)).rejects.toThrow('students unreadable');
+    expect(deliver).not.toHaveBeenCalled();
+    expect(rows.size).toBe(0);
+  });
 
   it('marks each person before any channel step and records the outcome per channel', async () => {
     const { ddb, rows } = fakeTable();

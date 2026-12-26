@@ -108,6 +108,10 @@ describe('DirectReads enrollment reads (CORE-3.B08)', () => {
   });
 });
 
+/** Answers the tenant-wide "no contact" query apart, so `send` sees only the per-student reads. */
+const markless = (send: (cmd: never) => Promise<unknown>, students: unknown[] = []) =>
+  ({ send: (cmd: never) => ((cmd as { type: string }).type === 'QueryCommand' ? Promise.resolve({ Items: students }) : send(cmd)) }) as unknown as DynamoDBDocumentClient;
+
 describe('DirectReads.payerContacts', () => {
   afterEach(() => delete process.env.ACADEMICS_TABLE_NAME);
 
@@ -121,7 +125,7 @@ describe('DirectReads.payerContacts', () => {
       if (row instanceof Error) throw row;
       return { Item: row };
     });
-    const clientFor = jest.fn(async () => ({ send }) as unknown as DynamoDBDocumentClient);
+    const clientFor = jest.fn(async () => markless(send));
     return { send, reads: new DirectReads(clientFor), clientFor };
   }
 
@@ -171,6 +175,13 @@ describe('DirectReads.payerContacts', () => {
     expect(result.get('s5')).toBeNull();
   });
 
+  it('skips a guardian marked no contact on a sibling', async () => {
+    const mother = guardian({ guardianId: 'g1', isPrimary: true, email: 'gita@example.test' });
+    const send = jest.fn(async (_cmd: never) => ({ Item: { guardians: [mother, guardian({ guardianId: 'g2', firstName: 'Hari', phone: '9822222222' })] } }));
+    const r = new DirectReads(async () => markless(send, [{ guardians: [{ ...mother, contactRestricted: true }] }]));
+    expect((await r.payerContacts(['s1'], ctx)).get('s1')).toMatchObject({ name: 'Hari Rai', phone: '9822222222' });
+  });
+
   it('leaves out a student whose row could not be read, and reads at most eight at a time', async () => {
     let inFlight = 0;
     let peak = 0;
@@ -182,7 +193,7 @@ describe('DirectReads.payerContacts', () => {
       if (cmd.params.Key.entityKey === 'STUDENT#bad') throw new Error('throttled');
       return { Item: { guardians: [guardian({ isPrimary: true })] } };
     });
-    const r = new DirectReads(async () => ({ send }) as unknown as DynamoDBDocumentClient);
+    const r = new DirectReads(async () => markless(send));
     const ids = [...Array.from({ length: 30 }, (_, i) => `s${i}`), 'bad', 's0'];
     const result = await r.payerContacts(ids, ctx);
     expect(result.has('bad')).toBe(false);

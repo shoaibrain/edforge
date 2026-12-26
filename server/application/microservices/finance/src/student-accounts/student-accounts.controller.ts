@@ -163,7 +163,7 @@ export class StudentAccountsController {
     // Entity-level ownership enforcement
     await this.identityClient.enforceStudentOwnership(account.studentId, schoolId, context);
 
-    return account;
+    return this.studentAccountsService.withPaidThrough(account, schoolId, context);
   }
 
   /**
