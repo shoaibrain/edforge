@@ -50,7 +50,7 @@ export class StaffLeaveNotice {
     if (!(await academicFlagOn('acadLeaveNotice', context.tenantId))) return 'off';
     const sent = await this.systemMessages.send(context, {
       schoolId: detail.schoolId, source: 'staff_leave.decided', dedupeKey: `${detail.leaveId}:${detail.decision}`,
-      category: 'general', recipients: [`staff:${detail.staffId}`], ...WORDS[detail.decision], channels: ['in_app', 'push'],
+      category: 'general', recipients: [`staff:${detail.staffId}`], ...WORDS[detail.decision], link: '/people/leave', channels: ['in_app', 'push'],
     });
     return sent.status;
   }

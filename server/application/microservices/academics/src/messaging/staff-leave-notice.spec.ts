@@ -19,7 +19,7 @@ describe('StaffLeaveNotice', () => {
 
   it.each([['approved', 'Leave approved'], ['declined', 'Leave declined']] as const)('tells the person their leave was %s', async (decision, title) => {
     expect(await notice.handle(event(detail(decision)), now)).toBe('queued');
-    expect(send).toHaveBeenCalledWith({ tenantId: 't1' }, expect.objectContaining({ recipients: ['staff:st1'], title, dedupeKey: `l1:${decision}` }));
+    expect(send).toHaveBeenCalledWith({ tenantId: 't1' }, expect.objectContaining({ recipients: ['staff:st1'], title, dedupeKey: `l1:${decision}`, link: '/people/leave' }));
   });
 
   it('sends nothing while the switch is off', async () => {
