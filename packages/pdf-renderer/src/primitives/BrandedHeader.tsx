@@ -51,9 +51,18 @@ export interface BrandedHeaderConfig {
   script?: 'en' | 'ne' | 'both';
 }
 
+export interface BrandedHeaderTitle {
+  names: string[];
+  number?: string;
+}
+
 export interface BrandedHeaderProps {
   branding: BrandedHeaderBranding;
   config?: BrandedHeaderConfig;
+  /** The paper's name and number. With it, the school sits on the left and these on the right. */
+  title?: BrandedHeaderTitle;
+  /** The school's tax numbers, under its address. */
+  taxLine?: string;
 }
 
 const styles = StyleSheet.create({
@@ -65,6 +74,23 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: DEFAULT_COLORS.border,
     marginBottom: DEFAULT_SPACING.lg,
+  },
+  titleBlock: {
+    alignItems: 'flex-end',
+    maxWidth: '40%',
+    paddingLeft: DEFAULT_SPACING.sm,
+  },
+  titlePrimary: {
+    fontSize: DEFAULT_FONT_SIZE.xl,
+    fontWeight: 'bold',
+  },
+  titleSecondary: {
+    fontSize: DEFAULT_FONT_SIZE.sm,
+    color: DEFAULT_COLORS.textMuted,
+  },
+  titleNumber: {
+    fontSize: DEFAULT_FONT_SIZE.sm,
+    marginTop: 2,
   },
   logo: {
     width: 64,
@@ -124,6 +150,8 @@ export function headerTextLines(
 export const BrandedHeader: React.FC<BrandedHeaderProps> = ({
   branding,
   config = {},
+  title,
+  taxLine,
 }) => {
   const {
     showLogo = true,
@@ -142,9 +170,9 @@ export const BrandedHeader: React.FC<BrandedHeaderProps> = ({
   const { names, address, extraLines } = headerTextLines(branding, script);
 
   return (
-    <View style={styles.container}>
+    <View style={title ? [styles.container, { borderBottomWidth: 2, borderBottomColor: schoolColor, paddingBottom: DEFAULT_SPACING.sm, marginBottom: DEFAULT_SPACING.sm }] : styles.container}>
       {hasLogo && <Image style={styles.logo} src={branding.logoSrc} />}
-      <View style={styles.textBlock}>
+      <View style={title ? [styles.textBlock, { alignItems: 'flex-start', paddingLeft: hasLogo ? DEFAULT_SPACING.sm : 0 }] : styles.textBlock}>
         {showSchoolName && names.map((name, idx) => (
           <Text key={`name-${idx}`} style={[styles.schoolName, { color: schoolColor, fontFamily: font(name) }]}>
             {name}
@@ -168,7 +196,16 @@ export const BrandedHeader: React.FC<BrandedHeaderProps> = ({
             {[branding.phone, branding.email].filter(Boolean).join(' · ')}
           </Text>
         )}
+        {!!taxLine && <Text style={[styles.address, { fontFamily: font(taxLine) }]}>{taxLine}</Text>}
       </View>
+      {title && (
+        <View style={styles.titleBlock}>
+          {title.names.map((name, i) => (
+            <Text key={name} style={[i === 0 ? styles.titlePrimary : styles.titleSecondary, { fontFamily: font(name) }]}>{name}</Text>
+          ))}
+          {title.number && <Text style={[styles.titleNumber, { fontFamily: font(title.number) }]}>{title.number}</Text>}
+        </View>
+      )}
     </View>
   );
 };
