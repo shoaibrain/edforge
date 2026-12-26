@@ -177,6 +177,35 @@ describe('ClassroomStreamService (#2379)', () => {
     expect(items.find((p) => p.kind === 'notice')!.notice).toEqual({ requiresAck: false, audience: 'families' });
   });
 
+  describe('who posted', () => {
+    it('names the author of older posts, one read per person, for a family too', async () => {
+      const rows = [...posts().slice(0, 3), classwork('hw-admin', '2026-12-15T00:00:00.000Z', { createdBy: 'admin-1' })];
+      const { service, identity } = setup(guardian, rows);
+      identity.displayNameOf.mockImplementation(async (id: string) => (id === 'admin-1' ? 'The Admin' : 'The Teacher'));
+      const out = await service.feed(SECTION, q(), ctx('Parent'));
+      expect(out.items.map((p) => [p.postId, p.authorName])).toEqual([['hw-admin', 'The Admin'], ['hw-2', 'The Teacher'], ['n-1', 'The Teacher'], ['hw-1', 'The Teacher']]);
+      expect(out.items[0]).not.toHaveProperty('authorRole');
+      expect(identity.displayNameOf.mock.calls.map((c) => c[0]).sort()).toEqual(['admin-1', 'teacher-1']);
+    });
+
+    it('gives the name and role kept on each kind of post without reading anyone', async () => {
+      const kept = { authorName: 'Kept Name', authorRole: 'TenantAdmin' };
+      const { service, identity } = setup(teacher, [
+        classwork('hw', '2026-12-10T00:00:00.000Z', kept), notice('n', '2026-12-11T00:00:00.000Z', kept), diary('2026-12-13', '2026-12-13T00:00:00.000Z', kept),
+      ]);
+      const out = await service.feed(SECTION, q(), ctx('Teacher'));
+      expect(out.items).toHaveLength(3);
+      for (const post of out.items) expect(post).toMatchObject(kept);
+      expect(identity.displayNameOf).not.toHaveBeenCalled();
+    });
+
+    it('leaves the name out when it cannot be read', async () => {
+      const { service, identity } = setup(teacher, posts().slice(0, 1));
+      identity.displayNameOf.mockResolvedValue(undefined);
+      expect((await service.feed(SECTION, q(), ctx('Teacher'))).items[0]).not.toHaveProperty('authorName');
+    });
+  });
+
   describe('family scoping', () => {
     it('reads only a classroom a linked child is enrolled in', async () => {
       const { service } = setup(guardian, posts(), { enrolled: false });

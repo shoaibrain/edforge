@@ -21,6 +21,8 @@ import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { scheduleChange, scheduledPublishItem } from './scheduled-publish';
 import { assertSectionOpen, assertSectionTermOpen } from '../common/section-state';
 import { RequestContext, GSIKeyBuilder } from '../common/entities/base.entity';
+import { authorStamp } from '../common/author-stamp';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import {
   ClassworkItem,
   ClassworkTopic,
@@ -101,6 +103,7 @@ export class ClassworkService {
     private readonly eventsService: AcademicsEventsService,
     private readonly dataScope: DataScopeService,
     private readonly alignment: StandardAlignmentService,
+    private readonly identityClient?: IdentityClientService,
   ) {}
 
   // ============================================================================
@@ -324,7 +327,9 @@ export class ClassworkService {
     const existingItems = await this.queryItems(client, context.tenantId, dto.schoolId, dto.sectionId);
     const maxSortOrder = existingItems.reduce((max, i) => Math.max(max, i.sortOrder), -1);
 
-    const entity = createClassworkItemEntity(
+    const author = await authorStamp(this.identityClient, context, async () =>
+      (await this.dataScope.resolveScope(context.userId, dto.schoolId, context)).role ?? context.role);
+    const item = createClassworkItemEntity(
       context.tenantId,
       itemId,
       dto.schoolId,
@@ -347,6 +352,7 @@ export class ClassworkService {
         createdBy: context.userId,
       },
     );
+    const entity = { ...item, ...author };
 
     if (schedule?.scheduledAt) {
       const outbox = new AcademicsOutbox(this.dynamoDb);
