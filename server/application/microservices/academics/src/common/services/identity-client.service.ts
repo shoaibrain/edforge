@@ -11,7 +11,13 @@ import { maskEmail } from '@app/logger';
 import { HttpClientService, RequestContext } from '@app/http-client';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 
-import { type AttendancePolicy, type CalendarBlockListItemDto } from '@aibrains/shared-types';
+import {
+  type AttendancePolicy,
+  type CalendarBlockListItemDto,
+  type CalendarDateResponseDto,
+  type GradingPeriodResponseDto,
+  type SchoolLeaveListResponse,
+} from '@aibrains/shared-types';
 import {
   getDescriptor,
   hasDescriptor,
@@ -771,6 +777,62 @@ export class IdentityClientService {
       if (error?.response?.status === 404) return [];
       this.handleError(error, 'getGradingPeriods', `${schoolId}/${academicYearId}`);
       throw error;
+    }
+  }
+
+  /** The grading-periods read as identity answers it, one page: `hasMore` means it is not the whole list. */
+  async readGradingPeriods(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<{ items: GradingPeriodResponseDto[]; hasMore: boolean }> {
+    try {
+      const response = await this.httpClient.get<{ items?: GradingPeriodResponseDto[]; hasMore?: boolean }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${academicYearId}/grading-periods`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], hasMore: !!response.data.hasMore };
+    } catch (error) {
+      this.handleError(error, 'readGradingPeriods', `${schoolId}/${academicYearId}`);
+    }
+  }
+
+  /** The calendar-dates read as identity answers it: every year's rows between two dates. */
+  async readCalendarDates(
+    schoolId: string,
+    query: { from: string; to: string; limit: number },
+    context: RequestContext,
+  ): Promise<{ items: CalendarDateResponseDto[]; hasMore: boolean }> {
+    try {
+      const qs = new URLSearchParams({ ...query, limit: String(query.limit) }).toString();
+      const response = await this.httpClient.get<{ items?: CalendarDateResponseDto[]; hasMore?: boolean }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/calendar-dates?${qs}`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], hasMore: !!response.data.hasMore };
+    } catch (error) {
+      this.handleError(error, 'readCalendarDates', schoolId);
+    }
+  }
+
+  /** The leaders' approved-leave read as identity answers it. */
+  async readApprovedSchoolLeave(
+    schoolId: string,
+    query: { from: string; to: string },
+    context: RequestContext,
+  ): Promise<SchoolLeaveListResponse> {
+    try {
+      const qs = new URLSearchParams({ ...query, status: 'approved' }).toString();
+      const response = await this.httpClient.get<Partial<SchoolLeaveListResponse>>(
+        `${this.identityServiceUrl}/schools/${schoolId}/leave?${qs}`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], truncated: !!response.data.truncated };
+    } catch (error) {
+      this.handleError(error, 'readApprovedSchoolLeave', schoolId);
     }
   }
 

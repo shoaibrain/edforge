@@ -5,7 +5,9 @@
  * archetype whose calendar system is Bikram Sambat, Gregorian otherwise.
  */
 import { z } from 'zod';
-import { calendarBlockDescriptorSchema, calendarEventDescriptorSchema } from '../identity/calendar-date.schema';
+import { gradingPeriodResponseSchema } from '../identity/academic-year.schema';
+import { calendarBlockDescriptorSchema, calendarDateResponseSchema, calendarEventDescriptorSchema } from '../identity/calendar-date.schema';
+import { schoolLeaveListResponseSchema } from '../identity/leave.schema';
 
 export const SCHOOL_CALENDAR_SYSTEMS = ['bikram_sambat', 'gregorian'] as const;
 export const schoolCalendarSystemSchema = z.enum(SCHOOL_CALENDAR_SYSTEMS);
@@ -42,7 +44,7 @@ export const schoolCalendarMonthSchema = z.object({
 });
 export type SchoolCalendarMonth = z.infer<typeof schoolCalendarMonthSchema>;
 
-export const SCHOOL_CALENDAR_INCLUDES = ['blocks', 'terms', 'exams', 'fees', 'leave'] as const;
+export const SCHOOL_CALENDAR_INCLUDES = ['blocks', 'terms', 'exams', 'fees', 'leave', 'calendarDates', 'approvedLeave', 'gradingPeriods'] as const;
 export const schoolCalendarIncludeSchema = z.enum(SCHOOL_CALENDAR_INCLUDES);
 export type SchoolCalendarInclude = z.infer<typeof schoolCalendarIncludeSchema>;
 
@@ -121,6 +123,12 @@ export const schoolCalendarResponseSchema = z.object({
   exams: z.array(schoolCalendarExamSchema).nullable().optional(),
   fees: z.array(schoolCalendarFeeDueSchema).nullable().optional(),
   leave: z.array(schoolCalendarLeaveDaySchema).nullable().optional(),
+  /** With `include=calendarDates`: what `GET /schools/:id/calendar-dates` returns for partsFrom..partsTo. */
+  calendarDates: z.array(calendarDateResponseSchema).nullable().optional(),
+  /** With `include=approvedLeave`: what `GET /schools/:id/leave?status=approved` returns for partsFrom..partsTo. */
+  approvedLeave: schoolLeaveListResponseSchema.shape.items.nullable().optional(),
+  /** With `include=gradingPeriods`: the grading periods of the reply's academic year. */
+  gradingPeriods: z.array(gradingPeriodResponseSchema).nullable().optional(),
 });
 export type SchoolCalendarResponseDto = z.infer<typeof schoolCalendarResponseSchema>;
 

@@ -101,7 +101,7 @@ export class AttendanceController {
    * instructional status and the school's months (BS for a Bikram Sambat
    * archetype). One of `calendarMonth` (school calendar, e.g. 2083-07), `from`
    * and `to`, or neither for the whole academic year (default: the current one).
-   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks,terms,exams,fees,leave
+   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks,terms,exams,fees,leave,calendarDates,approvedLeave,gradingPeriods (+partsFrom&partsTo)
    * R4B-9: each included layer is checked on its own (exams:view, billing:view,
    * staff role for leave); a layer the caller may not see is absent, one that
    * could not be read is null.
@@ -120,6 +120,8 @@ export class AttendanceController {
     @Query('include') include?: string,
     @Query('view') view?: string,
     @Query('limit') limit?: string,
+    @Query('partsFrom') partsFrom?: string,
+    @Query('partsTo') partsTo?: string,
   ): Promise<SchoolCalendarResponseDto | SchoolCalendarUpcomingResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
     if (view === 'upcoming') {
@@ -152,6 +154,11 @@ export class AttendanceController {
         includeExams: includes.has('exams'),
         includeFees: includes.has('fees'),
         includeLeave: includes.has('leave'),
+        includeCalendarDates: includes.has('calendarDates'),
+        includeApprovedLeave: includes.has('approvedLeave'),
+        includeGradingPeriods: includes.has('gradingPeriods'),
+        partsFrom,
+        partsTo,
       },
       this.buildContext(tenant, req),
     );
