@@ -9,7 +9,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import { createStudentContactEntity } from '../common/entities/contact.entity';
 import { matchStudent, guardianPhonesOf } from './student-matching';
-import { mentions, mergeGuardians, mergeNotes, rewriteForMerge } from './student-merge';
+import { mentions, mergeGuardians, mergeNotes, mergeRecordAccessBlocks, rewriteForMerge } from './student-merge';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -142,6 +142,7 @@ export class StudentMergeService {
     for (const { from } of moves) moved[from.entityType ?? 'UNKNOWN'] = (moved[from.entityType ?? 'UNKNOWN'] ?? 0) + 1;
     const { guardians, added, combined } = mergeGuardians(survivor!.guardians, duplicate!.guardians);
     const notes = mergeNotes(survivor!.notes, duplicate!.notes);
+    const recordAccessBlocks = mergeRecordAccessBlocks(survivor!, duplicate!, guardians);
     const takeOver = LEFT.has(survivor!.status) && CURRENT.has(duplicate!.status);
     const survivorStatus = takeOver ? duplicate!.status : survivor!.status;
     const result: StudentMergeResultDto = { survivorStudentId: survivorId, duplicateStudentId: duplicateId, dryRun: !!dto.dryRun, moved, guardiansAdded: added, survivorStatus };
@@ -174,12 +175,13 @@ export class StudentMergeService {
       Update: {
         TableName: table,
         Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(survivorId) },
-        UpdateExpression: `SET guardians = :g, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${notes ? ', notes = :notes' : ''}${takeOver ? ', #status = :status, currentGradeLevel = :grade, enrollmentDate = :entry REMOVE withdrawalDate' : ''}`,
+        UpdateExpression: `SET guardians = :g, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${notes ? ', notes = :notes' : ''}${recordAccessBlocks ? ', recordAccessBlocks = :blocks' : ''}${takeOver ? ', #status = :status, currentGradeLevel = :grade, enrollmentDate = :entry REMOVE withdrawalDate' : ''}`,
         ConditionExpression: withGuard(`attribute_not_exists(mergedIntoStudentId) AND ${survivorRead.condition}`, survivorGuard),
         ExpressionAttributeNames: { '#version': 'version', ...(takeOver && { '#status': 'status' }) },
         ExpressionAttributeValues: {
           ':g': guardians, ':now': now, ':by': context.userId, ':zero': 0, ':inc': 1, ...survivorRead.values, ...survivorGuard?.values,
           ...(notes && { ':notes': notes }),
+          ...(recordAccessBlocks && { ':blocks': recordAccessBlocks }),
           ...(takeOver && { ':status': duplicate!.status, ':grade': duplicate!.currentGradeLevel, ':entry': duplicate!.enrollmentDate ?? now.slice(0, 10) }),
         },
       },

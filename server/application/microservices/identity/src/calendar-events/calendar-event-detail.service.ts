@@ -20,9 +20,12 @@ import { assertMayHide } from '../common/utils/calendar-family-marks';
 import { CalendarDateKeyBuilder, type CalendarDate } from '../common/entities/calendar-date.entity';
 import { StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
 import { CalendarDateService } from '../schools/calendar-date.service';
+import { AcademicsSectionUsageReaderService, type LedSection } from '../common/services/academics-section-usage-reader.service';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import type { CalendarEvent } from '../common/entities/calendar-date.entity';
 import {
   ADD_KIND_EVENT_TYPE,
+  CALENDAR_ADD_KINDS,
   CalendarEventKeys,
   EVENT_KEY_RE,
   changeStamp,
@@ -59,7 +62,23 @@ const ADD_KINDS_BY_ROLE: Record<string, readonly CalendarAddKind[]> = {
   VicePrincipal: ['school', 'club', 'drill', 'deadline', 'staff_meeting'],
   Accountant: ['fees'],
 };
-const ALL_ADD_KINDS: readonly CalendarAddKind[] = [...new Set(Object.values(ADD_KINDS_BY_ROLE).flat())];
+/**
+ * #2682 — behind `acadCalendarStaffAdd`. These events are for staff only, and
+ * a teacher's are each for one class the teacher leads.
+ */
+const STAFF_ADD_KINDS_BY_ROLE: Record<string, readonly CalendarAddKind[]> = {
+  Teacher: ['academic', 'deadline'],
+  Nurse: ['health'],
+};
+
+interface Adder {
+  /** Kinds added as before: any audience, no class. */
+  kinds: Set<CalendarAddKind>;
+  /** Kinds the caller has only through STAFF_ADD_KINDS_BY_ROLE. */
+  limited: Set<CalendarAddKind>;
+  teacher: boolean;
+  leader: boolean;
+}
 const sameEvent = (a: CalendarEvent, b: CalendarEvent) =>
   a.eventType === b.eventType && (a.description ?? '').trim().toLowerCase() === (b.description ?? '').trim().toLowerCase();
 
@@ -71,6 +90,7 @@ export class CalendarEventDetailService {
     private readonly ddb: DynamoDBClientService,
     private readonly auditedWrite: AuditedWriteService,
     @Optional() private readonly calendarDates?: CalendarDateService,
+    @Optional() private readonly sectionReader?: AcademicsSectionUsageReaderService,
   ) {}
 
   /**
@@ -81,12 +101,13 @@ export class CalendarEventDetailService {
   async addEvent(schoolId: string, dto: AddCalendarEventDto, context: RequestContext): Promise<CalendarRangeEventItemDto> {
     const client = await this.openAdd(dto.date, context);
     const adder = await this.adder(client, schoolId, context);
-    if (!adder.kinds.has(dto.kind)) {
+    if (!adder.kinds.has(dto.kind) && !adder.limited.has(dto.kind)) {
       throw new ForbiddenException({
         code: 'CALENDAR_EVENT_ADD_NOT_ALLOWED', errorCode: 'CALENDAR_EVENT_ADD_NOT_ALLOWED',
         message: 'You cannot add this kind of event at this school', meta: { kind: dto.kind },
       });
     }
+    const section = await this.limitedSection(client, schoolId, dto, adder, context);
     if (!this.calendarDates) throw new ServiceUnavailableException({ code: 'CALENDAR_UNAVAILABLE', errorCode: 'CALENDAR_UNAVAILABLE', message: 'The calendar is not available' });
     let day = await this.calendarDates.ensureDayRow(schoolId, dto.date, context);
     const event: CalendarEvent = {
@@ -145,6 +166,7 @@ export class CalendarEventDetailService {
       ...(dto.location && { location: dto.location }),
       kind: dto.kind,
       ...(dto.notes && { notes: dto.notes }),
+      ...(section && { sectionId: section.sectionId, className: section.name }),
       addedBy: context.userId,
       createdAt: now,
       createdBy: context.userId,
@@ -187,7 +209,8 @@ export class CalendarEventDetailService {
       if (!detail?.addedBy) {
         throw new ConflictException({ code: 'CALENDAR_EVENT_USE_DAY_EDIT', errorCode: 'CALENDAR_EVENT_USE_DAY_EDIT', message: 'This event was not added here; change it through the day itself' });
       }
-      if (!adder.leader && detail.addedBy !== context.userId) {
+      const ownKind = !!detail.kind && (adder.kinds.has(detail.kind) || adder.limited.has(detail.kind));
+      if (!adder.leader && (detail.addedBy !== context.userId || !ownKind)) {
         throw new ForbiddenException({ code: 'CALENDAR_EVENT_NOT_YOURS', errorCode: 'CALENDAR_EVENT_NOT_YOURS', message: 'Only the person who added this event, or a school leader, can remove it' });
       }
       const index = eventKeysFor(day.calendarEvents).indexOf(eventKey);
@@ -319,6 +342,7 @@ export class CalendarEventDetailService {
       ...(existing?.kind && { kind: existing.kind }),
       ...(existing?.notes && { notes: existing.notes }),
       ...(existing?.addedBy && { addedBy: existing.addedBy }),
+      ...(existing?.sectionId && { sectionId: existing.sectionId, className: existing.className }),
       createdAt: existing?.createdAt ?? now,
       createdBy: existing?.createdBy ?? context.userId,
       updatedAt: now,
@@ -382,14 +406,61 @@ export class CalendarEventDetailService {
   }
 
   /** The kinds this caller may add at the school, from their live role there. */
-  private async adder(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<{ kinds: Set<CalendarAddKind>; leader: boolean }> {
-    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(ALL_ADD_KINDS), leader: true };
+  private async adder(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<Adder> {
+    if (context.globalRole === 'TenantAdmin') return { kinds: new Set(CALENDAR_ADD_KINDS), limited: new Set(), teacher: false, leader: true };
     const roles = await this.liveRoles(client, schoolId, context);
     const kinds = new Set(roles.flatMap((r) => ADD_KINDS_BY_ROLE[r] ?? []));
-    if (kinds.size === 0) {
+    const staffAdd = await academicFlagOn('acadCalendarStaffAdd', context.tenantId);
+    const limited = new Set(staffAdd ? roles.flatMap((r) => STAFF_ADD_KINDS_BY_ROLE[r] ?? []).filter((k) => !kinds.has(k)) : []);
+    if (kinds.size === 0 && limited.size === 0) {
       throw new ForbiddenException({ code: 'CALENDAR_EVENT_ADD_NOT_ALLOWED', errorCode: 'CALENDAR_EVENT_ADD_NOT_ALLOWED', message: 'You cannot add events at this school' });
     }
-    return { kinds, leader: roles.some((r) => LEADER_ROLES.has(r)) };
+    return { kinds, limited, teacher: roles.includes('Teacher'), leader: roles.some((r) => LEADER_ROLES.has(r)) };
+  }
+
+  /**
+   * The limits on a kind held only as teacher or nurse: staff audience, and
+   * for a teacher one open class they are teacher of record of. Returns that
+   * class. No other caller may name a class.
+   */
+  private async limitedSection(
+    client: DynamoDBDocumentClient, schoolId: string, dto: AddCalendarEventDto, adder: Adder, context: RequestContext,
+  ): Promise<LedSection | undefined> {
+    const limited = adder.limited.has(dto.kind);
+    const forClass = limited && adder.teacher && (STAFF_ADD_KINDS_BY_ROLE.Teacher.includes(dto.kind));
+    if (dto.sectionId && !forClass) {
+      throw new BadRequestException({ code: 'CALENDAR_EVENT_CLASS_NOT_TAKEN', errorCode: 'CALENDAR_EVENT_CLASS_NOT_TAKEN', message: 'This event is not for one class' });
+    }
+    if (!limited) return undefined;
+    if (dto.audience !== 'staff') {
+      throw new ForbiddenException({ code: 'CALENDAR_EVENT_STAFF_ONLY', errorCode: 'CALENDAR_EVENT_STAFF_ONLY', message: 'You can add this for staff only' });
+    }
+    if (!forClass) return undefined;
+    if (!dto.sectionId) {
+      throw new BadRequestException({ code: 'CALENDAR_EVENT_CLASS_REQUIRED', errorCode: 'CALENDAR_EVENT_CLASS_REQUIRED', message: 'Choose one of your classes' });
+    }
+    const staffId = await this.ownStaffId(client, context);
+    let led: LedSection[] | null = [];
+    if (staffId) {
+      if (!this.sectionReader) led = null;
+      else led = await this.sectionReader.openSectionsLedBy(context.tenantId, schoolId, staffId);
+    }
+    if (!led) throw new ServiceUnavailableException({ code: 'CALENDAR_SCOPE_UNAVAILABLE', errorCode: 'CALENDAR_SCOPE_UNAVAILABLE', message: 'Unable to check your classes; please retry.' });
+    const own = led.find((s) => s.sectionId === dto.sectionId);
+    if (!own) {
+      throw new ForbiddenException({ code: 'CALENDAR_EVENT_NOT_YOUR_CLASS', errorCode: 'CALENDAR_EVENT_NOT_YOUR_CLASS', message: 'You can add events for your own classes only' });
+    }
+    return own;
+  }
+
+  /** The caller's staff id, by their own sign-in. GSI2 is not tenant-keyed, hence the filter. */
+  private async ownStaffId(client: DynamoDBDocumentClient, context: RequestContext): Promise<string | undefined> {
+    if (!context.email) return undefined;
+    const { items } = await this.ddb.queryGSI<Staff>(
+      client, 'GSI2', StaffKeyBuilder.emailLookup(context.email), 'STAFF#', 'begins_with',
+      'entityType = :entityType AND tenantId = :tenantId', { ':entityType': 'STAFF', ':tenantId': context.tenantId },
+    );
+    return items.find((s) => !s.archivedAt && (!s.userId || s.userId === context.userId) && StaffReadScopeService.isSelf(s, context))?.staffId;
   }
 
   private async liveRoles(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<string[]> {

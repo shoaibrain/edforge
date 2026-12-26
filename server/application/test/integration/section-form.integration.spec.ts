@@ -73,6 +73,7 @@ describe('classroom form backend (DynamoDB Local, ACAD-3.B09)', () => {
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const identity = {
+      getTenantTimezone: async () => 'Asia/Kathmandu', getStaffIfExists: async (staffId: string) => ({ staffId, status: 'active', firstName: 'Test', lastName: 'Staff' }),
       validateSchoolExists: async () => true,
       validateStaffExists: async () => true,
       getStaff: async () => ({ firstName: 'Sita', lastSurname: 'Rai' }),
@@ -80,11 +81,14 @@ describe('classroom form backend (DynamoDB Local, ACAD-3.B09)', () => {
       getClassPeriod: async (_s: string, id: string) => ({ periodId: id, classPeriodName: 'P' }),
       getLocation: async () => null,
       getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }),
+      listBellSchedules: async () => [],
       listClassPeriods: async () => [{ periodId: p1, classPeriodName: 'First' }, { periodId: p2, classPeriodName: 'Second' }],
     };
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
+        ...['SectionTimetableService:section-timetable', 'SectionAttentionService:section-attention', 'SectionCopyYearService:section-copy-year', 'SectionAddClassService:section-add-class'].map((x) => ({ provide: require('../../microservices/academics/src/sections/' + x.split(':')[1] + '.service')[x.split(':')[0]], useValue: {} })),
+        { provide: require('../../microservices/academics/src/sections/sections-summary.service').SectionsSummaryService, useValue: {} },
         SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: { publishSectionCreated: async () => undefined, publishSectionUpdated: async () => undefined } },

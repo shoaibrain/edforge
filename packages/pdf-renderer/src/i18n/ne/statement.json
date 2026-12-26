@@ -10,6 +10,7 @@
   "date": "मिति",
   "description": "विवरण",
   "effectiveAsOf": "{date} सम्मको रकम",
+  "receivedRecorded": "{received} मा प्राप्त, {recorded} मा अभिलेख",
   "charges": "शुल्क",
   "payments": "भुक्तानी",
   "balance": "बाँकी",

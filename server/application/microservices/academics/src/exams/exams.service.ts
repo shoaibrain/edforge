@@ -26,8 +26,9 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 import { ExamProgressService } from './exam-progress.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { ResultCard } from '../common/entities/result-card.entity';
+import type { ExamScore } from '../common/entities/exam-score.entity';
 import { type ExamCourse, examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
-import { decodeKey, forEachQueryPage, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { decodeKey, forEachQueryPage, localIsoDate, queryEveryPage, asked } from '@app/common-utils';
 import {
   Exam,
   createExamEntity,
@@ -229,7 +230,7 @@ export class ExamsService {
   private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
     if (typeof this.identityClient?.checkPermission !== 'function') return false;
-    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    const decision = asked(await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context));
     return !!decision?.allowed;
   }
 
@@ -755,6 +756,20 @@ export class ExamsService {
     );
     if (!existing) {
       throw new NotFoundException(`Exam ${examId} not found`);
+    }
+
+    const scores = await queryEveryPage<ExamScore>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ExamScore>(
+        client, 'GSI1', `tenant#${context.tenantId}#school#${schoolId}`, `exam-score#${examId}#`,
+        'begins_with', undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    if (scores.some((row) => row.isActive !== false)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_HAS_MARKS',
+        message: 'This exam already has marks, so it cannot be deleted.',
+      });
     }
 
     const now = new Date().toISOString();

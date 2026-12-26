@@ -17,6 +17,7 @@ import {
   CreateResidenceDtoZ,
   CreateResidentialLeaveDtoZ,
   DecideResidentialLeaveDtoZ,
+  ExtendResidentialLeaveDtoZ,
   ListResidentialLeavesQueryDtoZ,
   ResidentialLeaveMovementDtoZ,
   ResidentialLeaveExitDtoZ,
@@ -110,6 +111,7 @@ export class ResidentialController {
 
   @Post('residencies')
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @ResidenceWardenAccess()
   start(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Body() dto: StartResidencyDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidencyResponseDto> {
     return this.residential.start(schoolId, dto, contextOf(tenant, req));
   }
@@ -161,6 +163,7 @@ export class ResidentialController {
   @Post('residential-leaves/:leaveId/decide')
   @HttpCode(HttpStatus.OK)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @ResidenceWardenAccess()
   decideLeave(
     @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
     @Body() dto: DecideResidentialLeaveDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
@@ -177,6 +180,14 @@ export class ResidentialController {
     @Body() dto: ResidentialLeaveExitDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
   ): Promise<ResidentialLeaveResponseDto> {
     return this.leaves.markOut(schoolId, leaveId, dto, contextOf(tenant, req));
+  }
+
+  @Post('residential-leaves/:leaveId/extend')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @ResidenceWardenAccess()
+  extendLeave(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string, @Body() dto: ExtendResidentialLeaveDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidentialLeaveResponseDto> {
+    return this.leaves.extend(schoolId, leaveId, dto, contextOf(tenant, req));
   }
 
   @Post('residential-leaves/:leaveId/return')
