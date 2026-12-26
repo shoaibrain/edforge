@@ -68,6 +68,10 @@ export interface SchoolConfiguration extends BaseEntity {
 
   // Schedule Settings
   schoolDays: number[];    // 0=Sun, 1=Mon, ... 6=Sat
+  /** A school-week change being written; removed when the new week is stored. */
+  weekChange?: { from: string; schoolDays: number[]; startedAt: string };
+  /** The last change from a date: until `from` the school runs `previousSchoolDays`. */
+  schoolDaysChange?: { from: string; previousSchoolDays: number[] };
   startTime: string;       // e.g., "08:00"
   endTime: string;         // e.g., "15:30"
   periodDuration: number;  // minutes
@@ -235,7 +239,7 @@ export const DEFAULT_SCHOOL_CONFIG: SchoolConfigDefaults = {
 const COUNTRY_CONFIG_OVERRIDES: Record<string, Partial<SchoolConfigDefaults>> = {
   NPL: {
     academicCalendarType: 'annual',
-    schoolDays: [0, 1, 2, 3, 4, 5], // Sun-Fri (Saturday off)
+    schoolDays: [1, 2, 3, 4, 5], // Mon-Fri: Saturday and Sunday off since April 2026
     startTime: '10:00',
     endTime: '16:00',
     periodDuration: 45,
