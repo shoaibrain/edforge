@@ -7,6 +7,9 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { SchoolsService } from './schools.service';
 import { applyWeekChange, WEEK_CHANGE_STALE_MS } from './school-week-change';
 import type { RequestContext } from '../common/entities/base.entity';
+import { classifyDays, meetsOn } from '../../../academics/src/common/school-calendar';
+import { attendanceWriteBlock, sectionsDueOn } from '../../../academics/src/common/section-operational';
+import { instructionalDates } from '../../../../../lib/analytics/lambda/report-aggregator/attendance-days';
 
 const T = 'tenant-1';
 const S = 'school-1';
@@ -359,5 +362,69 @@ describe('school week change from a date', () => {
     const change = { schoolId: S, from: FROM, previous: [SUN_FRI], next: MON_FRI };
     await applyWeekChange(t.db as any, {} as any, change, admin);
     await expect(applyWeekChange(t.db as any, {} as any, change, admin)).resolves.toEqual({ daysWritten: 0, daysMoved: 0 });
+  });
+});
+
+describe('reading dates after the week has changed twice', () => {
+  const YEAR_DAYS = { startDate: '2026-12-20', endDate: '2027-01-16' };
+  const SUN_THU = [0, 1, 2, 3, 4];
+  const daily = { classPeriodId: 'period-1', status: 'open' as const, isActive: true, courseId: 'course-1' };
+
+  async function twiceChanged() {
+    const t = school();
+    await t.change(MON_FRI, '2027-01-01');
+    jest.setSystemTime(new Date('2027-01-06T06:00:00Z'));
+    await t.change(SUN_THU, '2027-01-10');
+    const rows = new Map([...t.rows.values()].filter((r) => r.entityType === 'CALENDARDATE').map((r) => [r.date, r]));
+    return { ...t, calendar: rows, open: new Map([...rows].map(([date, r]) => [date, r.isInstructionalDay as boolean])) };
+  }
+
+  // [Sunday, Friday] under Sun–Fri, then Mon–Fri, then Sun–Thu.
+  const PERIODS = [
+    { name: 'before the first change', sunday: ['2026-12-27', true], friday: ['2026-12-25', true] },
+    { name: 'between the changes', sunday: ['2027-01-03', false], friday: ['2027-01-08', true] },
+    { name: 'after the second change', sunday: ['2027-01-10', true], friday: ['2027-01-15', false] },
+  ] as const;
+
+  it.each(PERIODS)('attendance and coverage follow the week in force $name, whatever the week is now', async ({ sunday, friday }) => {
+    const t = await twiceChanged();
+    for (const [date, open] of [sunday, friday]) {
+      for (const now of [SUN_FRI, MON_FRI, SUN_THU]) {
+        const marks = t.open.get(date)!;
+        expect(marks).toBe(open);
+        expect(meetsOn(daily, date, now, marks)).toBe(open);
+        if (open) {
+          expect(attendanceWriteBlock(daily, date, now)).toBeUndefined();
+          expect(sectionsDueOn([daily], date, { schoolWeek: now, registerFlagOn: false, mode: undefined })).toHaveLength(1);
+        }
+      }
+    }
+  });
+
+  it('expected days, the calendar and exports count the same days under any current week', async () => {
+    const t = await twiceChanged();
+    const expected = [
+      '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25',
+      '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31',
+      '2027-01-01', '2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-08',
+      '2027-01-10', '2027-01-11', '2027-01-12', '2027-01-13', '2027-01-14',
+    ];
+    for (const now of [SUN_FRI, MON_FRI, SUN_THU]) {
+      expect(instructionalDates(YEAR_DAYS.startDate, YEAR_DAYS.endDate, now, t.open)).toEqual(expected);
+      const calendar = classifyDays(YEAR_DAYS.startDate, YEAR_DAYS.endDate, { system: 'gregorian', schoolWeek: now, year: YEAR_DAYS, rows: t.calendar as never });
+      expect(calendar.filter((d) => d.isInstructionalDay).map((d) => d.date)).toEqual(expected);
+    }
+  });
+
+  it('a week written without a date keeps the days already gone', async () => {
+    const t = school();
+    const year = t.rows.get(`SCHOOL#${S}#YEAR#${YEAR}`);
+    year.status = 'completed';
+
+    await t.service.updateConfiguration(S, { schoolDays: MON_FRI } as never, admin);
+
+    expect(t.date('2026-12-27')).toMatchObject({ isInstructionalDay: true, createdBy: 'admin-1' });
+    expect(t.date('2027-01-03')).toMatchObject({ isInstructionalDay: false });
+    expect(t.config()).toMatchObject({ schoolDays: MON_FRI });
   });
 });
