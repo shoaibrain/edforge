@@ -1,7 +1,7 @@
 import { runWatch, faultSignals, FINANCE_JOBS_DAILY, type WatchDeps } from './watch';
 import { nightlyFunctions, FINAL_DLQ_NAME } from '../operator-watch';
 import { CORE_NAMESPACE, IAM_FAILURE_ROLLUP_METRIC, OUTBOX_OVERDUE_METRIC, OUTBOX_OVERDUE_ALARM_SECONDS, FOREIGN_USER_SKIPPED_METRIC, RECONCILE_INCREASE_METRIC } from '../../tenant-template/core-iam-alarm';
-import { ACADEMICS_NAMESPACE, ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC } from '../../tenant-template/academic-reconcile';
+import { ACADEMICS_NAMESPACE, ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC, ACADEMIC_RECONCILE_INCREASE_METRIC } from '../../tenant-template/academic-reconcile';
 
 const NOW = new Date('2026-01-10T23:00:00Z');
 const NIGHTLY = nightlyFunctions('basic');
@@ -83,7 +83,25 @@ describe('daily job check', () => {
     expect(mail.Message).toContain('2 event(s) parked');
   });
 
+  it('asks for the queue, the functions and the statistics by their real names', async () => {
+    const { d, queries } = deps();
+    await runWatch(d, 'daily');
+    const asked = queries[0]!.MetricDataQueries.map((q: any) => q.MetricStat);
+    const functions = asked.filter((q: any) => q.Metric.MetricName === 'Invocations').map((q: any) => q.Metric.Dimensions[0].Value);
+    expect(functions).toEqual([
+      'edforge-core-reconcile-basic', 'edforge-academics-basic-reconcile', 'edforge-platform-health-basic',
+      'edforge-plan-clock', 'edforge-analytics-rollup', 'edforge-reporting-scheduler', 'edforge-documents-retention',
+    ]);
+    expect(asked.find((q: any) => q.Metric.Namespace === 'AWS/SQS')).toMatchObject({
+      Stat: 'Maximum',
+      Metric: { MetricName: 'ApproximateNumberOfMessagesVisible', Dimensions: [{ Name: 'QueueName', Value: 'edforge-event-final-dlq-prod' }] },
+    });
+    const completed = asked.filter((q: any) => q.Metric.MetricName === 'FinanceScheduledJobNotRun' && q.Metric.Dimensions.length === 1);
+    expect(completed.map((q: any) => q.Stat)).toEqual(['Minimum', 'Minimum', 'Minimum']);
+  });
+
   it('reads the metric names the services publish', () => {
+    expect(faultSignals().map((s) => `${s.namespace} ${s.metric}`)).toContain(`${ACADEMICS_NAMESPACE} ${ACADEMIC_RECONCILE_INCREASE_METRIC}`);
     const names = faultSignals().filter((s) => s.namespace === CORE_NAMESPACE).map((s) => s.metric);
     expect(new Set(names)).toEqual(new Set([IAM_FAILURE_ROLLUP_METRIC, OUTBOX_OVERDUE_METRIC, FOREIGN_USER_SKIPPED_METRIC, RECONCILE_INCREASE_METRIC]));
     expect(faultSignals().find((s) => s.metric === OUTBOX_OVERDUE_METRIC)!.above).toBe(OUTBOX_OVERDUE_ALARM_SECONDS);

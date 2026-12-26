@@ -93,6 +93,7 @@ export function faultSignals(): (Reading & { above: number })[] {
     ]),
     core('a removal skipped a user belonging to another workspace', 'LifecycleForeignUserSkipped', 'Sum', 0),
     core('the nightly access check found more differences than before', 'ReconcileIncreasedChecks', 'Sum', 0),
+    { label: 'the nightly academic check found more differences than before', namespace: 'EdForge/Academics', metric: 'AcademicReconcileIncreasedChecks', stat: 'Sum' as const, above: 0, dimensions: {} },
   ];
 }
 
