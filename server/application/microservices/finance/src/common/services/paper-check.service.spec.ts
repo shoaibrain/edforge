@@ -1,0 +1,71 @@
+import { generateKeyPairSync } from 'crypto';
+// jest.setup.js replaces the lib-dynamodb commands with { type, params }.
+import { DocVerifyKeys, verifyDocToken } from '@app/common-utils';
+import * as flags from '../flags/finance-flags';
+import { receiptPaper } from '../../payments/receipt-paper';
+import { PaperCheckService, type MoneyPaper } from './paper-check.service';
+
+const ID = 'aaaaaaaa-0000-4000-8000-000000000001';
+const context = { tenantId: 't1', jwtToken: 'jwt' };
+const paper: MoneyPaper = {
+  kind: 'invoice', id: ID, schoolName: 'Test School', number: 'INV-1', studentName: 'Anisha Kumari Gurung',
+  issuedOn: '2026-11-18T00:00:00Z', content: { number: 'INV-1', grandTotal: 8330 }, withdrawn: false,
+};
+
+describe('PaperCheckService', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const putItem = jest.fn();
+  const service = new PaperCheckService({ getClient: jest.fn().mockResolvedValue({}), putItem } as never);
+  const send = jest.fn();
+  Object.assign(service, { ddb: { send } });
+  let flag: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env.DOC_VERIFY_SIGNING_KEY_PARAM = '/test';
+    flag = jest.spyOn(flags, 'financeFlagOn').mockResolvedValue(true);
+    jest.spyOn(DocVerifyKeys.prototype, 'signingKey').mockResolvedValue({ keyId: 1, key: privateKey, baseUrl: 'https://example.test' });
+    send.mockResolvedValue({});
+  });
+  afterAll(() => { delete process.env.DOC_VERIFY_SIGNING_KEY_PARAM; });
+
+  it('marks the offboarding marker first, then writes the public row with a short name and no amount', async () => {
+    const url = await service.mark(paper, context);
+
+    expect(putItem.mock.calls[0][1]).toMatchObject({ tenantId: 't1', entityKey: `ISSUED_DOCUMENT#invoice#${ID}` });
+    const row = send.mock.calls[0][0].params.Item;
+    expect(row).toMatchObject({ pk: `DOC_VERIFY#${ID}`, documentType: 'invoice', paperNumber: 'INV-1', holderName: 'Anisha G.', status: 'valid' });
+    expect(JSON.stringify(row)).not.toContain('8330');
+    const claims = verifyDocToken(url!.split('/verify/')[1], new Map([[1, publicKey]]));
+    expect(claims?.documentId).toBe(ID);
+    expect(row.contentHash.startsWith(claims!.contentHash)).toBe(true);
+  });
+
+  it('writes nothing while the switch is off', async () => {
+    flag.mockResolvedValue(false);
+    await expect(service.mark(paper, context)).resolves.toBeUndefined();
+    expect(putItem).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('prints without a code when the row cannot be written', async () => {
+    send.mockRejectedValue(new Error('down'));
+    await expect(service.mark(paper, context)).resolves.toBeUndefined();
+  });
+
+  it('withdraws an existing row only for its own tenant, and ignores a paper never printed with a code', async () => {
+    send.mockRejectedValue(Object.assign(new Error('none'), { name: 'ConditionalCheckFailedException' }));
+    await expect(service.withdraw(ID, 't1')).resolves.toBeUndefined();
+    const input = send.mock.calls[0][0].params;
+    expect(input.ConditionExpression).toBe('attribute_exists(pk) AND tenantId = :tid');
+    expect(input.ExpressionAttributeValues).toMatchObject({ ':s': 'revoked', ':tid': 't1' });
+  });
+
+  it('a voided or fully refunded receipt reads as withdrawn, a part refund does not', () => {
+    const payment = { paymentId: ID, receiptNumber: 'RCP-1', paidAt: '2026-11-20', createdAt: '2026-11-20', amount: 100, currency: 'NPR' } as never;
+    const withdrawn = (status: 'completed' | 'cancelled' | 'refunded' | 'partially_refunded') =>
+      receiptPaper({ payment, state: { status } as never }).withdrawn;
+    expect([withdrawn('completed'), withdrawn('cancelled'), withdrawn('refunded'), withdrawn('partially_refunded')])
+      .toEqual([false, true, true, false]);
+  });
+});

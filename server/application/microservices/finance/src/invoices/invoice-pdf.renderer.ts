@@ -128,6 +128,8 @@ export function __resetPrewarmForTest(): void {
  * the call site reads as a structured handoff.
  */
 export interface RenderInvoiceInput {
+  /** The public check address the paper's code opens; absent while the switch is off. */
+  verifyUrl?: string;
   /** Finance-side persisted invoice — the source of all per-document data. */
   invoice: InvoiceEntity;
   /**
@@ -199,6 +201,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
     currency: invoice.currency,
     status: invoice.status,
     notes: invoice.notes,
+    ...(input.verifyUrl ? { check: { url: input.verifyUrl } } : {}),
     // The stored snapshot, never a fresh read of the account: a re-printed
     // invoice states what it stated when it was issued.
     ...(invoice.balanceBroughtForward !== undefined
