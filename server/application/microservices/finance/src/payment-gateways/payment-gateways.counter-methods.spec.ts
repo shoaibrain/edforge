@@ -201,7 +201,7 @@ describe('recordManualPayment and the switch', () => {
   const REACHED = new Error('reached invoice lookup');
   const build = (gateways: PaymentGatewaysService) => {
     const invoicesService = { getEntity: jest.fn(async () => { throw REACHED; }) } as any;
-    const ddb = { getClient: jest.fn(async () => ({})), transactWrite: jest.fn() } as any;
+    const ddb = { getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => null), transactWrite: jest.fn() } as any;
     const service = new PaymentsService(ddb, {} as any, {} as any, invoicesService, {} as any, {} as any, gateways, {} as any, {} as any);
     return { service, ddb, invoicesService };
   };
