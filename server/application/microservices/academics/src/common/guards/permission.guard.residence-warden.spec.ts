@@ -52,7 +52,7 @@ describe('PermissionGuard — residence warden access (#1947)', () => {
     marked = true;
     await expect(guard(null).canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
     wardens.grants.mockRejectedValue(new Error('down'));
-    await expect(guard().canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(guard().canActivate(ctx())).rejects.toMatchObject({ status: 503 });
   });
 
   it('a cached refusal still meets the archived-school check before any grant', async () => {

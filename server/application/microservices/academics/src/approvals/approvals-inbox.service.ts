@@ -17,7 +17,7 @@
  */
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage, asked } from '@app/common-utils';
 import { addDaysUTC } from '../common/school-calendar';
 import type { ApprovalInboxItemDto, ApprovalInboxKind, ApprovalInboxResponseDto } from '@aibrains/shared-types';
 import { APPROVAL_INBOX_KINDS } from '@aibrains/shared-types';
@@ -122,9 +122,9 @@ export class ApprovalsInboxService {
 
   private async resultsToPublish(schoolId: string, context: RequestContext): Promise<SourceRead> {
     if (context.role !== 'TenantAdmin') {
-      const decision = await this.identity.checkPermission(context.userId, 'exams', 'transition', schoolId, {
+      const decision = asked(await this.identity.checkPermission(context.userId, 'exams', 'transition', schoolId, {
         tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
-      });
+      }));
       if (!decision?.allowed) return 'not_for_caller';
     }
     const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
