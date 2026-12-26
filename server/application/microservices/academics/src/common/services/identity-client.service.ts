@@ -5,6 +5,7 @@
  * Uses circuit breaker and retry strategy for resilience.
  */
 
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import type { ShiftBellHours } from '../../sections/period-hours';
 import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { maskEmail } from '@app/logger';
@@ -18,13 +19,7 @@ import {
   type GradingPeriodResponseDto,
   type SchoolLeaveListResponse,
 } from '@aibrains/shared-types';
-import {
-  getDescriptor,
-  hasDescriptor,
-  type Archetype as PdfArchetype,
-  type DocType,
-  type SchoolBrandingSource,
-} from '@aibrains/pdf-renderer';
+import type { Archetype as PdfArchetype, DocType, SchoolBrandingSource } from '@aibrains/pdf-renderer';
 // NOTE: `getDescriptor` / `hasDescriptor` are runtime imports, so academics
 // bundles @react-pdf transitively through @aibrains/pdf-renderer (~3 MB).
 // Converting these two to a descriptor-only entry point is tracked in the
@@ -633,14 +628,14 @@ export class IdentityClientService {
     docType: string,
     fallbackArchetype?: PdfArchetype,
   ): PdfTemplateCurrentResponse {
-    if (!hasDescriptor(docType as DocType)) {
+    if (!pdfRenderer().hasDescriptor(docType as DocType)) {
       throw new ServiceUnavailableException(
         `Identity service unavailable AND docType '${docType}' is not a known descriptor — ` +
           `cannot synthesize fallback config. Known docTypes are registered in @aibrains/pdf-renderer.`,
       );
     }
     const archetype = fallbackArchetype ?? 'GENERIC';
-    const descriptor = getDescriptor(docType as DocType);
+    const descriptor = pdfRenderer().getDescriptor(docType as DocType);
     return {
       docType: docType as DocType,
       templateConfig: descriptor.defaults(archetype, 'en-US') as unknown as Record<string, unknown>,

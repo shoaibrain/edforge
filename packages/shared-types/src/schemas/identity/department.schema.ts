@@ -131,6 +131,11 @@ export const updateSchoolConfigSchema = z.object({
   // Attendance Domain epic (S2.T1): per-school attendance mode override.
   attendancePolicy: attendancePolicySchema.optional(),
   schoolDays: z.array(z.number().int().min(0).max(6)).optional(),
+  /**
+   * The first day (AD) a new school week applies, after today. Allows the
+   * change while a school year is open; earlier days keep their record.
+   */
+  schoolDaysFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be YYYY-MM-DD').optional(),
   startTime: z.string().regex(timeRegex, 'Must be HH:MM format').optional(),
   endTime: z.string().regex(timeRegex, 'Must be HH:MM format').optional(),
   periodDuration: z.number().int().min(15).max(120).optional(),
@@ -167,6 +172,10 @@ export const schoolConfigResponseSchema = z.object({
   // (inherited from the tenant default at create time; optional for legacy rows).
   attendancePolicy: attendancePolicySchema.optional(),
   schoolDays: z.array(z.number().int()),
+  /** A week still to come: `schoolDays` above is the one in force today. */
+  schoolDaysChange: z.object({ from: z.string(), schoolDays: z.array(z.number().int()) }).optional(),
+  /** How many days ahead a week change may start; absent on a server that can't take a start date. */
+  schoolDaysFromMaxDaysAhead: z.number().int().optional(),
   startTime: z.string(),
   endTime: z.string(),
   periodDuration: z.number().int(),

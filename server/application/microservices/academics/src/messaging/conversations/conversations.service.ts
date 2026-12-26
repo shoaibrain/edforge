@@ -511,13 +511,14 @@ export class ConversationsService {
     const students = studentIds.size
       ? await this.ddb.batchGetItems<Student>(client, [...studentIds].map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })))
       : [];
+    const block = students.some((s) => s.guardians?.some((g) => g.userId)) ? await loadContactBlock(this.ddb, context.tenantId) : undefined;
     for (const student of students) {
       if (student.tenantId !== context.tenantId || !studentIsCurrent(student, schoolId) || !UUID_RE.test(student.studentId)) continue;
       const about = { studentId: student.studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       add(items, { party: { kind: 'student', id: student.studentId }, kind: 'student', name: about.name, about });
       for (const g of student.guardians ?? []) {
         const name = `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim();
-        if (g.userId && isOpenGuardian(student, g.userId) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
+        if (g.userId && isOpenGuardian(student, g.userId) && !block?.login(g.userId) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
       }
     }
     return { items, partial };
