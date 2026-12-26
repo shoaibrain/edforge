@@ -209,6 +209,22 @@ function makeServiceWith(ddb: any, events: any = {}, audit?: any) {
 }
 
 describe('ExamsService tombstone gate (A1)', () => {
+  it.each([
+    ['refuses to delete an exam with a mark', [{ isActive: true }], false],
+    ['deletes an exam whose only mark was deleted', [{ isActive: false }], true],
+  ])('%s', async (_name, marks, deletes) => {
+    const updateItem = jest.fn(async () => ({}));
+    const queryGSI = jest.fn(async (_c: unknown, _i: string, _pk: string, sk: string) => ({ items: sk === 'exam-score#e1#' ? marks : [] }));
+    const service = makeServiceWith(
+      { getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => ({ examId: 'e1', schoolId: 's1', status: 'scheduled' })), queryGSI, updateItem },
+      { publishExamDeleted: jest.fn(async () => undefined) },
+    );
+    const call = service.deleteExam('e1', 's1', { tenantId: 't1', userId: 'u1', jwtToken: 'jwt' } as never);
+    if (deletes) await call;
+    else await expect(call).rejects.toMatchObject({ response: { errorCode: 'EXAM_HAS_MARKS' } });
+    expect(updateItem).toHaveBeenCalledTimes(deletes ? 1 : 0);
+  });
+
   it('updateExam rejects a soft-deleted exam with EXAM_TOMBSTONED and writes nothing', async () => {
     const updateItem = jest.fn();
     const service = makeServiceWith({
