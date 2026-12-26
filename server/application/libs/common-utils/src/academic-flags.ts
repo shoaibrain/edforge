@@ -102,6 +102,7 @@ export const ACADEMIC_FLAGS = {
   acadTransportStopTimes: 'academics',
   acadTransportRiderDays: 'academics',
   acadBusAides: 'academics',
+  acadTransportHandovers: 'academics',
   acadTransportPlanChanges: 'academics',
   acadTransportPush: 'academics',
   acadQrScan: 'academics',
