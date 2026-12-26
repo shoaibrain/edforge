@@ -6,6 +6,8 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added
+- Academics transport: the Missing case (`raiseMissingSchema`, `closeMissingSchema`, `missingListQuerySchema`, `missingCaseSchema`).
 ## [0.131.0] — prepared 2026-12-25 (publish is an owner action)
 
 ### Added

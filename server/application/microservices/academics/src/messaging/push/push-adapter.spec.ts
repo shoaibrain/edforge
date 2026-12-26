@@ -69,6 +69,20 @@ describe('PushAdapter skips, never sends, when', () => {
   });
 });
 
+describe('PushAdapter safety alerts', () => {
+  const night = { push: true, mutedCategories: ['transport'], quietHours: { start: '21:00', end: '06:30' }, timeZone: 'Asia/Kathmandu' };
+
+  it('go out at once in quiet hours with the category muted, whatever the hold switch says', async () => {
+    const { adapter } = build({ prefs: night, subs: [sub(fcm(1))], message: { safetyAlert: true }, now: new Date('2026-12-17T16:00:00Z') });
+    expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+  });
+
+  it('still respect push turned off', async () => {
+    const { adapter } = build({ prefs: { push: false }, subs: [sub(fcm(1))], message: { safetyAlert: true } });
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
+  });
+});
+
 describe('PushAdapter contact settings', () => {
   it.each([
     [true, { status: 'skipped', reason: 'contact_restricted' }],

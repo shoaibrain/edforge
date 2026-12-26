@@ -410,6 +410,31 @@ export const standInSchema = z.object({
   vehicleId: uuid,
   driverStaffId: uuid.optional(),
 }).strict();
+export const MISSING_LADDER_STEPS = ['crew', 'office', 'principal', 'family'] as const;
+export const MISSING_OUTCOMES = ['found', 'collected_by_family', 'raised_in_error'] as const;
+/** #2434 — a child who was on the trip and has not been accounted for since. */
+export const raiseMissingSchema = z.object({ schoolId: uuid, studentId: uuid, tripId: uuid, note: z.string().trim().min(1).max(300).optional() }).strict();
+export const closeMissingSchema = z.object({ schoolId: uuid, outcome: z.enum(MISSING_OUTCOMES), note: z.string().trim().min(1).max(300).optional() }).strict();
+export const missingListQuerySchema = z.object({ schoolId: uuid, status: z.enum(['open', 'closed']).default('open') }).strict();
+export const missingCaseSchema = z.object({
+  caseId: uuid,
+  schoolId: uuid,
+  studentId: uuid,
+  tripId: uuid,
+  routeId: uuid,
+  status: z.enum(['open', 'closed']),
+  raisedAt: z.string(),
+  note: z.string().optional(),
+  steps: z.array(z.object({ who: z.enum(MISSING_LADDER_STEPS), dueAt: z.string(), notifiedAt: z.string().optional() })),
+  outcome: z.enum(MISSING_OUTCOMES).optional(),
+  closeNote: z.string().optional(),
+  closedAt: z.string().optional(),
+});
+export const missingListResponseSchema = z.object({ items: z.array(missingCaseSchema) });
+export type RaiseMissingDto = z.infer<typeof raiseMissingSchema>;
+export type CloseMissingDto = z.infer<typeof closeMissingSchema>;
+export type MissingCaseResponseDto = z.infer<typeof missingCaseSchema>;
+
 export const clearStandInSchema = z.object({
   schoolId: uuid,
   date: isoDate,
