@@ -662,5 +662,6 @@ export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcou
 export class LessonSchoolQueryDtoZ extends createZodDto(sharedTypes.lessonSchoolQuerySchema) {}
 export class CreateLessonDtoZ extends createZodDto(sharedTypes.createLessonSchema) {}
 export class UpdateLessonDtoZ extends createZodDto(sharedTypes.updateLessonSchema) {}
+export class UpdateAbsenceAutoNoticeDtoZ extends createZodDto(sharedTypes.updateAbsenceAutoNoticeSchema) {}
 export class ReorderLessonPlanDtoZ extends createZodDto(sharedTypes.reorderLessonPlanSchema) {}
 export class LessonCoverageQueryDtoZ extends createZodDto(sharedTypes.lessonCoverageQuerySchema) {}

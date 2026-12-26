@@ -41,6 +41,7 @@ const VALID_INPUT: Record<string, { body?: object; query?: object; named?: Recor
   'messages/billing-documents#send': { body: { schoolId: FOREIGN_ID, studentId: FOREIGN_ID, kind: 'invoice', documentId: FOREIGN_ID, messageId: MESSAGE_ID } },
   'messages/billing-documents#delivery': { query: { schoolId: FOREIGN_ID, sendIds: MESSAGE_ID } },
   'academics/watch-list#list': { named: { cursor: '' } },
+  'academics/section-attendance#recordBulkSectionAttendance': { body: { schoolId: FOREIGN_ID, date: FOREIGN_ID, records: [{ studentId: FOREIGN_ID }] } },
 };
 
 /** `Class.method` routes known to pass a request-supplied tenant to a service. */

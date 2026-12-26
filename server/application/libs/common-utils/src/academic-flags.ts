@@ -52,6 +52,7 @@ export const ACADEMIC_FLAGS = {
   acadImportReturningMatch: 'academics',
   acadStaffMessages: 'academics',
   acadAbsenceTexts: 'academics',
+  acadAbsenceAutoNotify: 'academics',
   acadSystemMessages: 'academics',
   acadBillingMessages: 'academics',
   acadMessagePrefs: 'academics',

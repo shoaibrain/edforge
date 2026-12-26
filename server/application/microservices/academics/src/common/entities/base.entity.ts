@@ -95,6 +95,8 @@ export type EntityType =
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
   | 'MESSAGE_CONSENT'
+  // #2498 — a school's choice to tell families of an absence automatically
+  | 'ABSENCE_AUTO_NOTICE'
   // #1779 — one classroom's diary note for one day
   | 'DIARY_ENTRY'
   | 'WA_QUEUE'
@@ -691,6 +693,11 @@ export const EntityKeyBuilder = {
   absenceTemplate: (schoolId: string): string => {
     warnIfMissing('absenceTemplate', { schoolId });
     return `ABSENCE_TEMPLATE#${schoolId}`;
+  },
+  /** #2498 — the school's choice to tell families of an absence automatically. */
+  absenceAutoNotice: (schoolId: string): string => {
+    warnIfMissing('absenceAutoNotice', { schoolId });
+    return `ABSENCE_AUTO_NOTICE#${schoolId}`;
   },
   messageConsent: (studentId: string, guardianId: string, channel: string): string => {
     warnIfMissing('messageConsent', { studentId, guardianId, channel });

@@ -632,3 +632,32 @@ export const markWhatsappSchema = z.object({
   status: z.enum(['opened', 'skipped']),
 });
 export type MarkWhatsappDto = z.infer<typeof markWhatsappSchema>;
+
+/**
+ * #2498 — the school's choice to tell families of an absence automatically
+ * once the register is saved: an in-app message and a push (never a text), at
+ * `sendAt` on the school day, re-read at that time so a mark corrected before
+ * then sends nothing. One notice per student per day, and one correction when
+ * the student then arrives.
+ */
+export const ABSENCE_AUTO_NOTICE_DEFAULT_SEND_AT = '11:00';
+const wallClockSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM, 24-hour');
+
+export const updateAbsenceAutoNoticeSchema = z.object({
+  enabled: z.boolean(),
+  /** The school's local time on the day, HH:MM (24-hour). */
+  sendAt: wallClockSchema,
+});
+export type UpdateAbsenceAutoNoticeDto = z.infer<typeof updateAbsenceAutoNoticeSchema>;
+
+export const absenceAutoNoticeSchema = z.object({
+  schoolId: z.string().uuid(),
+  /** The feature is switched on for the tenant; false means the school cannot turn it on yet. */
+  available: z.boolean(),
+  /** Families are told: the feature is available and the school turned it on. */
+  enabled: z.boolean(),
+  sendAt: wallClockSchema,
+  updatedAt: isoDateSchema.optional(),
+  updatedBy: z.string().optional(),
+});
+export type AbsenceAutoNoticeDto = z.infer<typeof absenceAutoNoticeSchema>;

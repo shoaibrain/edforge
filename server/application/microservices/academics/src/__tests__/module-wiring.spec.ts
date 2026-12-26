@@ -28,6 +28,9 @@
  */
 
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { AbsenceNoticeScheduler } from '../messaging/absence-notices/absence-notice-scheduler.service';
+import { AbsenceAutoNoticeSettingsService } from '../messaging/absence-notices/absence-auto-notice-settings.service';
+import { AbsenceAutoNoticeController } from '../messaging/absence-notices/absence-auto-notice.controller';
 import { ScoreSheetsService } from '../exams/score-sheets/score-sheets.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
@@ -162,6 +165,7 @@ import { AttendanceModule } from '../attendance/attendance.module';
 import { SectionsModule } from '../sections/sections.module';
 import { SectionAttendanceModule } from '../section-attendance/section-attendance.module';
 import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
+import { SectionAttendanceController } from '../section-attendance/section-attendance.controller';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { ApprovalsModule } from '../approvals/approvals.module';
@@ -627,6 +631,19 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(SectionAttendanceModule);
       expect(providers).toContain(AttendancePolicyResolverService);
       expect(providers).toContain(TenantMetadataReaderService);
+    });
+
+    it('SectionAttendanceModule provides the absence-notice scheduler with its readers, and its controller takes it (#2498)', () => {
+      const providers = getModuleProviders(SectionAttendanceModule);
+      expect(providers).toEqual(expect.arrayContaining([AbsenceNoticeScheduler, DynamoDBClientService, IdentityClientService, AttendancePolicyResolverService, TenantMetadataReaderService]));
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceNoticeScheduler)).toEqual([DynamoDBClientService, IdentityClientService, AttendancePolicyResolverService, TenantMetadataReaderService]);
+      expect(Reflect.getMetadata('design:paramtypes', SectionAttendanceController)).toEqual([SectionAttendanceService, AbsenceNoticeScheduler]);
+    });
+
+    it('MessagingModule registers the absence-notice setting routes with the readers they need (#2498)', () => {
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(AbsenceAutoNoticeController);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([AbsenceAutoNoticeSettingsService, DataScopeService, AcademicAuditService, DynamoDBClientService]));
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceAutoNoticeSettingsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
     });
   });
 

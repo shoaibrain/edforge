@@ -15,6 +15,7 @@ import { SchoolAttendancDerivationService } from '../common/services/school-atte
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { AbsenceNoticeScheduler } from '../messaging/absence-notices/absence-notice-scheduler.service';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 
@@ -33,6 +34,7 @@ import { HttpClientModule } from '@app/http-client';
     AttendancePolicyResolverService,
     TenantMetadataReaderService,
     AcademicAuditService,
+    AbsenceNoticeScheduler,
   ],
   exports: [SectionAttendanceService],
 })

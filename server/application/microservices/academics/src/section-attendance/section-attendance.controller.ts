@@ -23,9 +23,11 @@ import {
   Res,
   Logger,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { SectionAttendanceService } from './section-attendance.service';
+import { AbsenceNoticeScheduler } from '../messaging/absence-notices/absence-notice-scheduler.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -53,6 +55,7 @@ export class SectionAttendanceController {
 
   constructor(
     private readonly sectionAttendanceService: SectionAttendanceService,
+    @Optional() private readonly absenceNotices?: AbsenceNoticeScheduler,
   ) {}
 
   /**
@@ -71,7 +74,9 @@ export class SectionAttendanceController {
   ): Promise<SectionAttendanceResponseDto> {
     this.logger.log(`POST /academics/section-attendance — bodyKeys=${Object.keys(dto).join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.sectionAttendanceService.recordSectionAttendance(dto, context);
+    const saved = await this.sectionAttendanceService.recordSectionAttendance(dto, context);
+    await this.absenceNotices?.afterSave({ schoolId: saved.schoolId, date: saved.date, studentIds: [saved.studentId] }, context);
+    return saved;
   }
 
   /**
@@ -92,6 +97,7 @@ export class SectionAttendanceController {
     this.logger.log(`POST /academics/section-attendance/bulk — bodyKeys=${Object.keys(bulkDto).join(',')}`);
     const context = this.buildContext(tenant, req);
     const result = await this.sectionAttendanceService.recordBulkSectionAttendance(bulkDto, context);
+    await this.absenceNotices?.afterSave({ schoolId: bulkDto.schoolId, date: bulkDto.date, studentIds: bulkDto.records.map((r) => r.studentId) }, context);
     // #1806: some rows were not saved. 207 says so in the status line; `outcomes` says which and why.
     if (!result.success) res?.status(207);
     return result;
@@ -113,7 +119,11 @@ export class SectionAttendanceController {
     @Req() req: Request,
   ): Promise<AttendanceScanBatchResponseDto> {
     this.logger.log(`POST /academics/section-attendance/scans — schoolId=${dto.schoolId} scans=${dto.scans.length}`);
-    return this.sectionAttendanceService.recordScans(dto, this.buildContext(tenant, req));
+    const context = this.buildContext(tenant, req);
+    const result = await this.sectionAttendanceService.recordScans(dto, context);
+    const arrived = result.results.filter((r) => r.studentId && r.marks.some((m) => m.result === 'created' || m.result === 'updated')).map((r) => r.studentId!);
+    await this.absenceNotices?.afterSave({ schoolId: dto.schoolId, studentIds: arrived }, context);
+    return result;
   }
 
   /**
@@ -202,9 +212,11 @@ export class SectionAttendanceController {
   ): Promise<SectionAttendanceResponseDto> {
     this.logger.log(`PATCH /academics/section-attendance/${date}/${sectionId}/${studentId} — schoolId=${_schoolId} bodyKeys=${Object.keys(updateDto).join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.sectionAttendanceService.updateSectionAttendance(
+    const saved = await this.sectionAttendanceService.updateSectionAttendance(
       date, sectionId, studentId, updateDto, context,
     );
+    await this.absenceNotices?.afterSave({ schoolId: saved.schoolId, date: saved.date, studentIds: [saved.studentId] }, context);
+    return saved;
   }
 
   /**
