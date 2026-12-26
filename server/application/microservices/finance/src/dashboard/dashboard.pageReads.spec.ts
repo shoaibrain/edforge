@@ -37,6 +37,7 @@ function service(invoices: Partial<InvoiceEntity>[] = BILLS(), payments: Partial
   const ddb = {
     getClient: jest.fn<() => Promise<unknown>>().mockResolvedValue({}),
     batchGetItems: jest.fn<() => Promise<unknown[]>>().mockResolvedValue([]),
+    writeStamp: jest.fn(async () => null),
     queryGSI: jest.fn(async (...args: unknown[]) => ({
       items: args[3] === 'INVOICE' ? invoices : args[3] === 'PAYMENT' ? payments : [], hasMore: false,
     })),

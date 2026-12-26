@@ -337,7 +337,8 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
     mockClient.send.mockResolvedValueOnce({});
     await service.putItemWithAudit(mockClient as any, { tenantId: 't', entityKey: 'K' }, auditPut as any);
 
-    expect(mockClient.send).toHaveBeenCalledTimes(1);
+    // the transaction, then the write stamp
+    expect(mockClient.send).toHaveBeenCalledTimes(2);
     const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
     expect(sent.TransactItems).toEqual([
       { Put: { TableName: 'edforge-finance-test', Item: { tenantId: 't', entityKey: 'K' } } },
@@ -346,7 +347,7 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
   });
 
   it('updateItemWithAudit updates and audits in one transaction, then reads the item back consistently', async () => {
-    mockClient.send.mockResolvedValueOnce({}).mockResolvedValueOnce({ Item: { entityKey: 'K', version: 2 } });
+    mockClient.send.mockResolvedValueOnce({}).mockResolvedValueOnce({}).mockResolvedValueOnce({ Item: { entityKey: 'K', version: 2 } });
 
     const result = await service.updateItemWithAudit(
       mockClient as any, 't', 'K', 'SET #v = #v + :one', { ':one': 1, ':v': 1 }, '#v = :v', { '#v': 'version' }, auditPut as any,
@@ -361,7 +362,7 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
       ExpressionAttributeNames: { '#v': 'version' },
     });
     expect(tx.TransactItems[1]).toBe(auditPut);
-    expect(sentInputOf(mockClient.send.mock.calls[1][0])).toMatchObject({ Key: { tenantId: 't', entityKey: 'K' }, ConsistentRead: true });
+    expect(sentInputOf(mockClient.send.mock.calls[2][0])).toMatchObject({ Key: { tenantId: 't', entityKey: 'K' }, ConsistentRead: true });
     expect(result).toEqual({ entityKey: 'K', version: 2 });
   });
 
@@ -376,7 +377,8 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
     await expect(
       service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(mockClient.send).toHaveBeenCalledTimes(1);
+    // the refused transaction, then the write stamp
+    expect(mockClient.send).toHaveBeenCalledTimes(2);
   });
 
   it('updateItemWithAudit rethrows any other failure, such as a clash on the audit row', async () => {

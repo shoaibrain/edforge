@@ -32,6 +32,7 @@ const inv = (studentId: string, dueDate: string, overrides: Record<string, unkno
 function service(timeZone: string | null, rows: { invoices?: unknown[]; payments?: unknown[] }) {
   const ddb = {
     getClient: jest.fn<any>().mockResolvedValue({}),
+    writeStamp: jest.fn(async () => null),
     queryGSI: jest.fn<any>(async (...args: unknown[]) => {
       const prefix = args[3];
       if (prefix === 'INVOICE') return { items: rows.invoices ?? [], hasMore: false };

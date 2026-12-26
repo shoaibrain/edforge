@@ -56,6 +56,9 @@ function makeMockDdb() {
     queryGSI: jest
       .fn<(...args: AnyArgs) => Promise<{ items: unknown[]; lastEvaluatedKey?: string; hasMore: boolean }>>()
       .mockResolvedValue({ items: [], hasMore: false }),
+    writeStamp: jest
+      .fn<(...args: AnyArgs) => Promise<{ revision: number; wroteAt: number } | null>>()
+      .mockResolvedValue({ revision: 1, wroteAt: 0 }),
   };
 }
 
@@ -68,14 +71,38 @@ describe('DashboardService.fetchAllEntities — base64 cursor decode (hotfix 202
     service = new DashboardService(ddb as never);
   });
 
-  it('a payment shows in the next read: nothing is kept between calls', async () => {
-    const invoice = { entityType: 'INVOICE', invoiceId: 'i-1', schoolId: SCHOOL, studentId: 's-1', status: 'issued', dueDate: '2020-01-01', issuedDate: '2020-01-01', grandTotal: 800, amountPaid: 0, amountDue: 800, lineItems: [], isActive: true };
-    let row = invoice;
-    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({ items: args[3] === 'INVOICE' ? [row] : [], hasMore: false }));
+  const invoice = { entityType: 'INVOICE', invoiceId: 'i-1', schoolId: SCHOOL, studentId: 's-1', status: 'issued', dueDate: '2020-01-01', issuedDate: '2020-01-01', grandTotal: 800, amountPaid: 0, amountDue: 800, lineItems: [], isActive: true };
+  const paid = { ...invoice, status: 'partially_paid', amountPaid: 100, amountDue: 700 };
+  const serve = (row: () => unknown) =>
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({ items: args[3] === 'INVOICE' ? [row()] : [], hasMore: false }));
 
+  it('holds a summary only while nothing has been written since', async () => {
+    let row = invoice;
+    serve(() => row);
     expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(800);
-    row = { ...invoice, status: 'partially_paid', amountPaid: 100, amountDue: 700 };
+    await service.getSummary(SCHOOL, CTX);
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(4);
+
+    row = paid;
+    ddb.writeStamp.mockResolvedValue({ revision: 2, wroteAt: Date.now() });
     expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(700);
+  });
+
+  it('holds nothing worked out just after a write, while the index may still trail it', async () => {
+    ddb.writeStamp.mockResolvedValue({ revision: 2, wroteAt: Date.now() });
+    let row = invoice;
+    serve(() => row);
+    await service.getSummary(SCHOOL, CTX);
+    row = paid;
+    expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(700);
+  });
+
+  it('holds nothing when the stamp cannot be read', async () => {
+    ddb.writeStamp.mockResolvedValue(null);
+    serve(() => invoice);
+    await service.getSummary(SCHOOL, CTX);
+    await service.getSummary(SCHOOL, CTX);
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(8);
   });
 
   it('single-page result (no cursor) — no JSON.parse runs; happy path stays clean', async () => {
