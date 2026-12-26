@@ -69,6 +69,6 @@ describe('PermissionGuard — portal timetable read (#1651)', () => {
 
   it('refuses when scope resolution fails', async () => {
     dataScope.resolveScope.mockRejectedValue(new Error('down'));
-    await expect(guard.canActivate(ctx(ranged))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(guard.canActivate(ctx(ranged))).rejects.toMatchObject({ status: 503 });
   });
 });
