@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import type { TimetablePeriodDto } from '@aibrains/shared-types';
+import { coverOfferActionSchema, createCoverOfferSchema, type TimetablePeriodDto } from '@aibrains/shared-types';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { RequestContext } from '../common/entities';
 import { CoverOffersService } from './cover-offers.service';
@@ -381,5 +381,148 @@ describe('CoverOffersService (#2392)', () => {
     it('rejects a malformed offer id', async () => {
       await expect(code(setup().service.act(SCHOOL, 'not-an-offer', 'accept', ctx('t2')))).resolves.toBe('INVALID_COVER_OFFER_ID');
     });
+  });
+});
+
+describe('CoverOffersService assign and ask again (acadCoverAssign)', () => {
+  const flags = (academics: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics }); };
+  beforeEach(() => {
+    flags({ acadCoverOffers: 'on', acadCoverAssign: 'on' });
+    jest.useFakeTimers({ now: new Date('2026-12-23T03:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    delete process.env.CORE_FLAGS_JSON;
+    jest.useRealTimers();
+  });
+
+  const give = { ...offerBody, staffIds: [T2], assign: T2 };
+  const free = { schoolId: SCHOOL, view: 'free' as const, sectionId: SECTION, classPeriodId: 'p1' };
+  const linksOf = (table: FakeTable) => readCoverLinks(table as never, {} as never, TENANT, SCHOOL, TODAY);
+  const sources = (messages: { send: jest.Mock }) => messages.send.mock.calls.map((c) => c[1].source);
+
+  it('with the switch off, assign and ask again are 404 and asking tells nobody', async () => {
+    flags({ acadCoverOffers: 'on' });
+    const { service, table, messages } = setup();
+    await expect(code(service.create(give, ctx('vp')))).resolves.toBe('COVER_ASSIGN_DISABLED');
+    expect(table.rows.size).toBe(0);
+    const asked = await service.create(offerBody, ctx('vp'));
+    expect(asked).not.toHaveProperty('teachersNotified');
+    await expect(code(service.act(SCHOOL, offerId, 'remind', ctx('vp')))).resolves.toBe('COVER_ASSIGN_DISABLED');
+    await expect(code(service.act(SCHOOL, offerId, 'assign', ctx('vp'), undefined, T2))).resolves.toBe('COVER_ASSIGN_DISABLED');
+    expect(messages.send).not.toHaveBeenCalled();
+    const view: any = await service.list(free, ctx('vp'));
+    expect(view.period).not.toHaveProperty('teacher');
+    expect(view.free[0]).not.toHaveProperty('freeUntil');
+  });
+
+  it('tells each teacher asked', async () => {
+    const { service, messages } = setup();
+    await expect(service.create(offerBody, ctx('vp'))).resolves.toMatchObject({ status: 'open', teachersNotified: true });
+    expect(messages.send).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      source: 'cover.asked', recipients: [`staff:${T2}`, `staff:${T3}`], pushTitle: 'Cover request',
+    }));
+  });
+
+  it('assigns at once: offer taken, dated link, audited, the teacher told; it can be cancelled', async () => {
+    const { service, table, messages } = setup();
+    const out = await service.create(give, ctx('vp'));
+    expect(out).toMatchObject({ status: 'taken', substitute: { staffId: T2, name: 'Bina L' }, substituteNotified: true, version: 1 });
+    await expect(linksOf(table)).resolves.toMatchObject([{ staffId: T2, sectionId: SECTION }]);
+    expect([...table.rows.values()].filter((r) => r.action === 'COVER_ASSIGNED')).toHaveLength(1);
+    expect(sources(messages)).toEqual(['cover.assigned']);
+    await expect(service.act(SCHOOL, offerId, 'release', ctx('vp'), out.version)).resolves.toMatchObject({ released: { staffId: T2 } });
+    await expect(linksOf(table)).resolves.toEqual([]);
+  });
+
+  it('says the substitute was not told when the message is off, and keeps the assignment', async () => {
+    const { service, table, messages } = setup();
+    messages.send.mockResolvedValue({ status: 'disabled' });
+    await expect(service.create(give, ctx('vp'))).resolves.toMatchObject({ status: 'taken', substituteNotified: false });
+    await expect(linksOf(table)).resolves.toHaveLength(1);
+  });
+
+  it('refuses a teacher who is not free, and one already covering that period', async () => {
+    await expect(code(setup().service.create({ ...offerBody, staffIds: [T4], assign: T4 }, ctx('vp')))).resolves.toBe('COVER_STAFF_NOT_FREE');
+    const { service, table } = setup();
+    table.rows.set(CoverKeys.link(SCHOOL, TODAY, T2, 'p1'), { entityType: 'COVER_LINK', staffId: T2, sectionId: OTHER, classPeriodId: 'p1' });
+    await expect(code(service.create(give, ctx('vp')))).resolves.toBe('COVER_STAFF_BUSY');
+    expect(table.rows.has(CoverKeys.offer(SCHOOL, TODAY, SECTION, 'p1'))).toBe(false);
+  });
+
+  it('assigns over an open ask, also to someone not asked; those asked see it taken', async () => {
+    const { service, table } = setup();
+    const asked = await service.create({ ...offerBody, staffIds: [T3] }, ctx('vp'));
+    jest.setSystemTime(new Date('2026-12-23T03:05:00Z'));
+    const out = await service.act(SCHOOL, offerId, 'assign', ctx('vp'), undefined, T2);
+    expect(out).toMatchObject({ status: 'taken', substitute: { staffId: T2 }, offeredAt: asked.offeredAt, version: 2, offeredTo: [{ staffId: T3 }, { staffId: T2 }] });
+    await expect(linksOf(table)).resolves.toMatchObject([{ staffId: T2 }]);
+    await expect(code(service.act(SCHOOL, offerId, 'accept', ctx('t3')))).resolves.toBe('COVER_OFFER_TAKEN');
+  });
+
+  it('refuses assign on a stale version, on a taken offer, on a withdrawn one, and from a teacher', async () => {
+    const { service } = setup();
+    await service.create(offerBody, ctx('vp'));
+    const assign = (who: string, version?: number) => code(service.act(SCHOOL, offerId, 'assign', ctx(who), version, T2));
+    await expect(assign('t2')).resolves.toBe('COVER_LEADERS_ONLY');
+    await expect(assign('vp', 9)).resolves.toBe('COVER_OFFER_CHANGED');
+    await expect(assign('vp', 1)).resolves.toBe('ok');
+    await expect(assign('vp')).resolves.toBe('COVER_OFFER_TAKEN');
+    const other = setup().service;
+    await other.create(offerBody, ctx('vp'));
+    await other.act(SCHOOL, offerId, 'withdraw', ctx('vp'));
+    await expect(code(other.act(SCHOOL, offerId, 'assign', ctx('vp'), undefined, T2))).resolves.toBe('COVER_OFFER_WITHDRAWN');
+  });
+
+  it('asks again once in ten minutes, leaving the version alone', async () => {
+    const { service, messages } = setup();
+    await service.create(offerBody, ctx('vp'));
+    const remind = () => service.act(SCHOOL, offerId, 'remind', ctx('vp'));
+    await expect(remind()).resolves.toMatchObject({ status: 'open', teachersNotified: true, remindedAt: '2026-12-23T03:00:00.000Z', version: 1 });
+    await expect(code(remind())).resolves.toBe('COVER_REMIND_TOO_SOON');
+    jest.setSystemTime(new Date('2026-12-23T03:11:00Z'));
+    await expect(remind()).resolves.toMatchObject({ remindedAt: '2026-12-23T03:11:00.000Z' });
+    expect(sources(messages)).toEqual(['cover.asked', 'cover.reminded', 'cover.reminded']);
+    const keys = messages.send.mock.calls.slice(1).map((c) => c[1].dedupeKey);
+    expect(new Set(keys).size).toBe(2);
+    await expect(service.list({ schoolId: SCHOOL }, ctx('vp'))).resolves.toMatchObject({ items: [{ remindedAt: '2026-12-23T03:11:00.000Z' }] });
+  });
+
+  it('does not count a reminder that was not sent', async () => {
+    const { service, messages } = setup();
+    await service.create(offerBody, ctx('vp'));
+    messages.send.mockResolvedValueOnce({ status: 'disabled' });
+    await expect(service.act(SCHOOL, offerId, 'remind', ctx('vp'))).resolves.toMatchObject({ teachersNotified: false });
+    await expect(service.act(SCHOOL, offerId, 'remind', ctx('vp'))).resolves.toMatchObject({ teachersNotified: true });
+  });
+
+  it('refuses asking again from a teacher and once taken', async () => {
+    const { service } = setup();
+    await service.create(offerBody, ctx('vp'));
+    await expect(code(service.act(SCHOOL, offerId, 'remind', ctx('t2')))).resolves.toBe('COVER_LEADERS_ONLY');
+    await service.act(SCHOOL, offerId, 'accept', ctx('t2'));
+    await expect(code(service.act(SCHOOL, offerId, 'remind', ctx('vp')))).resolves.toBe('COVER_OFFER_TAKEN');
+  });
+
+  it('the free view names the class teacher, their sign-in, the last attendance and how long each is free', async () => {
+    const first = period({ order: 0, classPeriodId: 'p0', periodName: 'Homeroom', startTime: '08:30', endTime: '09:00', attendanceTaken: true, coverNeeded: null });
+    const later = period({ sectionId: OTHER, sectionName: '8A', classPeriodId: 'p3', startTime: '11:00', endTime: '11:45', staff: [{ staffId: T3, role: 'primary' }], coverNeeded: null });
+    const { service } = setup({ periods: [first, period(), later] });
+    const view: any = await service.list(free, ctx('vp'));
+    expect(view.period).toMatchObject({ teacher: { staffId: T1, name: 'Asha K' }, teacherSignedIn: false, attendanceTakenIn: 'Homeroom' });
+    expect(view.free.map((f: any) => [f.staffId, f.freeUntil])).toEqual([[T2, '11:45'], [T3, '11:00']]);
+  });
+});
+
+describe('cover offer bodies', () => {
+  const body = { schoolId: SCHOOL, sectionId: SECTION, classPeriodId: 'p1', staffIds: [T2] };
+  it('assign names the one teacher in staffIds', () => {
+    expect(createCoverOfferSchema.safeParse({ ...body, assign: T2 }).success).toBe(true);
+    expect(createCoverOfferSchema.safeParse({ ...body, assign: T3 }).success).toBe(false);
+    expect(createCoverOfferSchema.safeParse({ ...body, staffIds: [T2, T3], assign: T2 }).success).toBe(false);
+  });
+  it('staffId goes with the assign action only', () => {
+    expect(coverOfferActionSchema.safeParse({ action: 'assign', staffId: T2 }).success).toBe(true);
+    expect(coverOfferActionSchema.safeParse({ action: 'assign' }).success).toBe(false);
+    expect(coverOfferActionSchema.safeParse({ action: 'remind', staffId: T2 }).success).toBe(false);
   });
 });

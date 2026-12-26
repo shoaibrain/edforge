@@ -71,7 +71,7 @@ export class CoverOffersController {
     return this.cover.create(dto, contextOf(tenant, req));
   }
 
-  /** PATCH /academics/cover-offers/:offerId?schoolId= — `{ action: 'accept' | 'withdraw' | 'release' }`. */
+  /** PATCH /academics/cover-offers/:offerId?schoolId= — `{ action: 'accept' | 'withdraw' | 'release' | 'remind' | 'assign' }`. */
   @Patch(':offerId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'view' })
@@ -82,6 +82,6 @@ export class CoverOffersController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<CoverOfferResponseDto> {
-    return this.cover.act(q.schoolId, offerId, dto.action, contextOf(tenant, req), dto.version);
+    return this.cover.act(q.schoolId, offerId, dto.action, contextOf(tenant, req), dto.version, dto.staffId);
   }
 }

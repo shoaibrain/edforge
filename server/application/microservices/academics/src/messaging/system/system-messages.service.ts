@@ -48,7 +48,7 @@ const expiresAt = (iso: string, days = SYSTEM_MESSAGE_RETENTION_DAYS) => Math.fl
  * so these are fixed words written here: never a name, a figure, or anything a
  * person typed. A send that names none gets the first one.
  */
-export const PUSH_TITLES = ['Message from school', 'New message', 'New notice from school', 'A note from school', 'A form is waiting', 'Cover cancelled', 'School bus', 'Bus near your stop'] as const;
+export const PUSH_TITLES = ['Message from school', 'New message', 'New notice from school', 'A note from school', 'A form is waiting', 'Cover cancelled', 'Cover request', 'Cover assigned', 'School bus', 'Bus near your stop'] as const;
 export type PushTitle = (typeof PUSH_TITLES)[number];
 
 export interface SystemMessageInput {

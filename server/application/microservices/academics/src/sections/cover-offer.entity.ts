@@ -41,6 +41,7 @@ export interface CoverOfferEntity extends BaseEntity {
   acceptedBy?: string;
   offeredBy: string;
   offeredAt: string;
+  remindedAt?: string;
   withdrawnAt?: string;
   withdrawnBy?: string;
   releasedAt?: string;
@@ -107,6 +108,7 @@ export function toCoverOfferDto(o: CoverOfferEntity): CoverOfferResponseDto {
       ? { staffId: o.substituteStaffId, name: o.substituteName ?? null, acceptedAt: o.acceptedAt }
       : null,
     offeredAt: o.offeredAt,
+    ...(o.remindedAt && { remindedAt: o.remindedAt }),
     withdrawnAt: o.withdrawnAt ?? null,
     released: o.releasedAt && o.substituteStaffId && o.acceptedAt
       ? { staffId: o.substituteStaffId, name: o.substituteName ?? null, acceptedAt: o.acceptedAt, releasedAt: o.releasedAt }
