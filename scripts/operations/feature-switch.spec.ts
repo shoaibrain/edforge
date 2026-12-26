@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ACADEMIC_FLAGS, NEVER_ALL_ON } from '../../server/application/libs/common-utils/src/academic-flags';
 import { FINANCE_TENANT_FLAGS } from '../tenant/test-switches';
-import { featureSwitch, planChange, Refusal, SWITCHES, TEST_ONLY_SWITCHES } from './feature-switch';
+import { featureSwitch, planChange, Refusal, SWITCHES, LEAVE_SWITCHES, TEST_ONLY_SWITCHES } from './feature-switch';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -138,6 +138,23 @@ describe('feature-switch', () => {
     }
   });
 
+  it('offers only the two leave switches of the writing ones to the pilot', () => {
+    expect(Object.keys(LEAVE_SWITCHES)).toEqual(['acadStudentLeave', 'acadApprovalsInbox']);
+    for (const [name, { services }] of Object.entries(LEAVE_SWITCHES)) {
+      expect(services).toEqual([ACADEMIC_FLAGS[name as keyof typeof ACADEMIC_FLAGS]]);
+      expect(SWITCHES[name]).toBeUndefined();
+      expect(TEST_ONLY_SWITCHES[name]).toBeUndefined();
+    }
+  });
+
+  it.each(Object.keys(LEAVE_SWITCHES))('changes only the pilot tenant key for %s, and says who it can message', async (name) => {
+    const table = fakeSsm({ academics: {} });
+    const lines: string[] = [];
+    await run(table, { mode: 'apply', name, which: 'pilot', tenant: OTHER, pilot: OTHER, expect: 'academics:1' }, lines);
+    expect(table.flags('academics')).toEqual({ [`${name}@tenant:${OTHER}`]: 'on' });
+    expect(lines[0]).toBe(`${name} can message: ${LEAVE_SWITCHES[name].messages ?? 'no one'}`);
+  });
+
   it('the workflow tells the script which tenant and the pilot id in both jobs', () => {
     const yml = readFileSync(join(__dirname, '../../.github/workflows/feature-switch.yml'), 'utf8');
     expect(yml.match(/WHICH: \$\{\{ inputs\.tenant \}\}/g)).toHaveLength(2);
@@ -148,6 +165,6 @@ describe('feature-switch', () => {
   it('the workflow offers exactly the listed switches', () => {
     const yml = readFileSync(join(__dirname, '../../.github/workflows/feature-switch.yml'), 'utf8');
     const options = yml.slice(yml.indexOf('options:'), yml.indexOf('value:'));
-    expect([...options.matchAll(/- (\w+)/g)].map((m) => m[1]).sort()).toEqual([...Object.keys(SWITCHES), ...Object.keys(TEST_ONLY_SWITCHES)].sort());
+    expect([...options.matchAll(/- (\w+)/g)].map((m) => m[1]).sort()).toEqual([...Object.keys(SWITCHES), ...Object.keys(LEAVE_SWITCHES), ...Object.keys(TEST_ONLY_SWITCHES)].sort());
   });
 });

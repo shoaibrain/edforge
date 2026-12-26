@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       switch:
-        description: 'Switch (the last seven are for the test workspace only)'
+        description: 'Switch (the last two are for the test workspace only)'
         required: true
         type: choice
         options:
@@ -35,10 +35,11 @@ on:
           - acadStudentClassSection
           - acadStudentEntrySource
           - acadStudentListPhone
-          # Test workspace only (TEST_ONLY_SWITCHES in the script).
-          - acadTransportTripEvents
+          # Student leave, either tenant (LEAVE_SWITCHES in the script).
           - acadStudentLeave
           - acadApprovalsInbox
+          # Test workspace only (TEST_ONLY_SWITCHES in the script).
+          - acadTransportTripEvents
           - acadStaffSelfLeave
       value:
         description: 'on, off, or unset (back to the default for every tenant)'

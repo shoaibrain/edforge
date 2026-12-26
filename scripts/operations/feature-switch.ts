@@ -8,6 +8,8 @@
  *
  * Only listed switches can be changed, and adding one is a reviewed change.
  * SWITCHES, for either tenant: each only lets people read something.
+ * LEAVE_SWITCHES, for either tenant: student leave, which families ask for and
+ * staff decide.
  * TEST_ONLY_SWITCHES, for the test workspace only, whose people are made up:
  * some let a flow write and message inside the app. Only the tenant's own
  * `<switch>@tenant:<id>` key is written; every other entry is kept.
@@ -43,11 +45,15 @@ export const SWITCHES: Readonly<Record<string, readonly Service[]>> = {
   finPageReads: ['finance'],
 };
 
+/** Either tenant. They let people write, so each says who it can message. */
+export const LEAVE_SWITCHES: Readonly<Record<string, { services: readonly Service[]; messages: string | null }>> = {
+  acadStudentLeave: { services: ['academics'], messages: null },
+  acadApprovalsInbox: { services: ['academics'], messages: 'teachers, in the app, when a leader presses Remind' },
+};
+
 /** Never the pilot, and no switch that messages a family. `messages` says who it can message once on; null means no one. */
 export const TEST_ONLY_SWITCHES: Readonly<Record<string, { services: readonly Service[]; messages: string | null }>> = {
   acadTransportTripEvents: { services: ['academics'], messages: null },
-  acadStudentLeave: { services: ['academics'], messages: null },
-  acadApprovalsInbox: { services: ['academics'], messages: 'teachers, in the app, when a leader presses Remind' },
   acadStaffSelfLeave: { services: ['identity'], messages: null },
 };
 
@@ -104,7 +110,8 @@ export async function featureSwitch(
 ): Promise<{ versions: string }> {
   const has = (list: object) => Object.prototype.hasOwnProperty.call(list, input.name);
   const testOnly = has(TEST_ONLY_SWITCHES) ? TEST_ONLY_SWITCHES[input.name] : undefined;
-  const services = testOnly?.services ?? (has(SWITCHES) ? SWITCHES[input.name] : undefined);
+  const leave = has(LEAVE_SWITCHES) ? LEAVE_SWITCHES[input.name] : undefined;
+  const services = testOnly?.services ?? leave?.services ?? (has(SWITCHES) ? SWITCHES[input.name] : undefined);
   if (!services) throw new Refusal(`${input.name} cannot be changed here: only the listed switches can`);
   if (input.which !== 'test' && input.which !== 'pilot') throw new Refusal('tenant must be test or pilot');
   if (testOnly && !input.pilot) {
@@ -130,7 +137,8 @@ export async function featureSwitch(
   }
   const versions = plans.map((p) => `${p.service}:${p.version}`).join(',');
 
-  if (testOnly) log(`${input.name} can message: ${testOnly.messages ?? 'no one'}`);
+  const writes = testOnly ?? leave;
+  if (writes) log(`${input.name} can message: ${writes.messages ?? 'no one'}`);
   for (const { service, change } of plans) {
     log(`${input.name} (${service}): this tenant ${change.before} -> ${input.value}; every tenant ${change.every}; `
       + `on the test list ${change.onTestList ? 'yes' : 'no'}; ${change.others} other entries kept`);
