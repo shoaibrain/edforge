@@ -1,15 +1,14 @@
-import { CanActivate, ConflictException, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { CanActivate, ConflictException, ExecutionContext, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { classifyFinanceAccess } from '../common/auth/finance-access';
 import { SCHOOL_ARCHIVED } from '../common/guards/permission.guard';
 
 /**
- * #2366 — the family pays: a parent at the school in the URL who holds no
- * finance staff role there, or TenantAdmin. The handler still checks that each
- * bill's student is the caller's child. Runs after PermissionGuard, which
- * only asks for billing:view (parents hold no billing write, FIN-1.9), so the
- * archived-school refusal a write would get is made here.
+ * #2366 — who may start a several-bill online payment at the school in the
+ * URL. Being a child's guardian is what entitles, whatever role the caller
+ * also holds, so no role or permission is asked for: the handler admits only
+ * bills of the caller's own linked children. This guard refuses a student who
+ * is not also a parent, and makes the school checks a permission guard would.
  */
 @Injectable()
 export class FamilyPayerGuard implements CanActivate {
@@ -31,7 +30,7 @@ export class FamilyPayerGuard implements CanActivate {
 
     if (user.globalRole !== 'TenantAdmin') {
       const roles = await this.identityClient.getSchoolRoles(user.userId, schoolId, identity);
-      if (classifyFinanceAccess(roles) !== 'family' || !roles.includes('Parent')) {
+      if (roles.includes('Student') && !roles.includes('Parent')) {
         throw new ForbiddenException({
           code: FinanceErrors.FINANCE_FAMILY_PAYER_REQUIRED,
           message: 'Only a parent can pay these bills online',
@@ -39,7 +38,9 @@ export class FamilyPayerGuard implements CanActivate {
       }
     }
 
-    if ((await this.identityClient.probeSchool(schoolId, identity)).archived) {
+    const school = await this.identityClient.probeSchool(schoolId, identity);
+    if (!school.exists) throw new NotFoundException(`School ${schoolId} not found`);
+    if (school.archived) {
       throw new ConflictException({
         code: SCHOOL_ARCHIVED,
         errorCode: SCHOOL_ARCHIVED,

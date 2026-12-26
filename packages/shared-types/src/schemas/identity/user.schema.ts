@@ -329,6 +329,11 @@ export const schoolAssignmentSchema = z.object({
   role: z.string(), // Allow any string to support custom roles
   /** Every role held at the school; `role` is the most senior of them. */
   roles: z.array(z.string()).optional(),
+  /**
+   * The staff jobs recorded for the signed-in person at the school, such as
+   * `librarian`. Only on their own `/users/me`. It grants nothing.
+   */
+  staffKinds: z.array(z.string()).optional(),
   /** The school's lifecycle status (#1628 R4B-1). */
   schoolStatus: z.string().optional(),
 });

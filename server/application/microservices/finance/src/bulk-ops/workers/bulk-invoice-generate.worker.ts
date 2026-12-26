@@ -58,6 +58,7 @@ import { Injectable, Logger, Inject } from '@nestjs/common';
 import { FinanceJobsService } from '../finance-jobs.service';
 import { InvoicesService } from '../../invoices/invoices.service';
 import { SequenceService } from '../../common/services/sequence.service';
+import { schoolToday } from '../../common/utils/school-today';
 import { IdentityClientService } from '../../common/services/identity-client.service';
 import { FeeStructuresService } from '../../fee-structures/fee-structures.service';
 import { TenantSettingsService } from '../../common/services/tenant-settings.service';
@@ -337,7 +338,7 @@ export class BulkInvoiceGenerateWorker {
       // when duplicates / failures will leave gaps — caller can't
       // know which ones will fail ahead of time, and the cost of a
       // reserved-but-unused number is zero.
-      const reservedMonth = this.sequenceService.currentYYMM();
+      const reservedMonth = this.sequenceService.currentYYMM(await schoolToday(this.identityClient, context));
       const sequenceType = this.sequenceService.getInvoiceSequenceType(reservedMonth);
       const sequenceClient = await this.dynamoDBClient.getClient(
         context.tenantId,
@@ -480,6 +481,7 @@ export class BulkInvoiceGenerateWorker {
                       studentId,
                       feeStructureIds: applicableFeeIds,
                       academicYear: input.academicYear,
+                      academicYearId: (input as { academicYearId?: string }).academicYearId,
                       billingPeriod: input.billingPeriod,
                       dueDate: input.dueDate,
                       notes: input.notes,

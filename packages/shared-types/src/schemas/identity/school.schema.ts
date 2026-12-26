@@ -189,6 +189,8 @@ function validateEnabledGradeLevels(
  *   - Validation refinement against the catalog
  */
 export const updateSchoolGradeLevelsSchema = z.object({
+  /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
+  expectedVersion: z.number().int().min(0).optional(),
   enabledGradeLevels: z.array(z.string().min(1).max(8)),
   gradeLevelLabels: gradeLevelLabelsSchema.optional(),
   /** ACAD-2.B09: accept enabling a reporting band beside labels that report as it. Not stored. */
@@ -464,6 +466,8 @@ export type UpdateSchoolDto = z.infer<typeof updateSchoolSchema>;
 // ============================================
 
 export const schoolResponseSchema = z.object({
+  /** Changes with every write; send it back as `expectedVersion` on an update. */
+  version: z.number().int().optional(),
   schoolId: z.string().uuid(),
   schoolCode: z.string(),
   emisSchoolCode: z.string().optional(),

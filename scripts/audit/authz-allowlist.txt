@@ -312,3 +312,8 @@ GET /messages/conversations/supervised/:conversationId/messages
 # Office assign/close (#2371): office staff only (OFFICE_ROLES from the live role at the school, checked in the service); 404 unless the conversation is held by the school office; flag acadOfficeAssign off = 409.
 POST /messages/conversations/:conversationId/assign
 POST /messages/conversations/:conversationId/close
+
+# #2366 several-bill online payment: any guardian may pay, whatever their role, so no permission is
+# asked for at the guard. FamilyPayerGuard refuses a student who is not a parent and an archived
+# school; the handler admits only bills of the caller's own guardian-linked children (TenantAdmin excepted).
+POST /finance/schools/:schoolId/payments/initiate-multi

@@ -95,6 +95,7 @@ export const paymentGatewayEnum = z.enum([
   'cash',
   'bank_transfer',
   'cheque',
+  'card',
 ]);
 export type PaymentGateway = z.infer<typeof paymentGatewayEnum>;
 
@@ -103,6 +104,7 @@ export const OFFLINE_GATEWAYS: ReadonlySet<PaymentGateway> = new Set([
   'cash',
   'bank_transfer',
   'cheque',
+  'card',
 ]);
 
 /**
@@ -118,6 +120,7 @@ export const manualPaymentGatewayEnum = z.enum([
   'khalti',
   'fonepay',
   'connectips',
+  'card',
 ]);
 export type ManualPaymentGateway = z.infer<typeof manualPaymentGatewayEnum>;
 

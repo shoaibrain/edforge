@@ -48,6 +48,7 @@ import type {
 import { previousBalanceLabel, receiptInvoiceLabel } from './receipt-sources';
 import { gatewayDisplayName } from './gateway-display';
 import { receiptStateNote, type ReceiptState } from './receipt-state';
+import { creditedAtReceipt } from './receipt-credits';
 
 export interface RenderReceiptInput {
   /** Source-of-truth payment: one that completed, possibly voided or refunded since (`state`). */
@@ -314,6 +315,7 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     taxTotal: isMultiTarget ? 0 : invoice.taxTotal,
     discountTotal: isMultiTarget ? 0 : invoice.discountTotal,
     grandTotal: isMultiTarget ? payment.amount : invoice.grandTotal,
+    amountCredited: isMultiTarget ? undefined : creditedAtReceipt(invoice, payment) || undefined,
     // paidAmount is the actual transferred amount — equals grandTotal for
     // full-pay (the typical case) but distinct for partial-pay where a
     // future PR would render a separate `outstandingBalance` line.

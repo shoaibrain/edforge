@@ -135,7 +135,7 @@ describe('TransportService', () => {
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[1].Put.Item.entityKey).toBe(TransportKeys.rider(SCHOOL, ROUTE, STUDENT));
     expect(items[2].Update).toMatchObject({ ConditionExpression: 'isActive = :yes AND riderCount < :seats', ExpressionAttributeValues: { ':seats': 30 } });
-    expect(items[3].Update).toMatchObject({ Key: { entityKey: `STUDENT#${STUDENT}` }, UpdateExpression: 'SET transportRouteId = :route', ExpressionAttributeValues: { ':route': ROUTE } });
+    expect(items[3].Update).toMatchObject({ Key: { entityKey: `STUDENT#${STUDENT}` }, UpdateExpression: 'SET transportRouteId = :route, #version = if_not_exists(#version, :zero) + :inc', ExpressionAttributeValues: { ':route': ROUTE, ':inc': 1 } });
     expect(audit.commit.mock.calls[0][3][0].action).toBe('transport.rider_assigned');
   });
 
@@ -184,7 +184,7 @@ describe('TransportService', () => {
     const { service, audit } = build({ [TransportKeys.assignment(SCHOOL, STUDENT)]: current, [TransportKeys.route(SCHOOL, ROUTE)]: routeRow({ riderCount: 0 }) });
     await service.unassign(SCHOOL, STUDENT, ctx);
     expect(audit.commit.mock.calls[0][2].map((i: any) => Object.keys(i)[0])).toEqual(['Delete', 'Delete', 'Update']);
-    expect(audit.commit.mock.calls[0][2][2].Update).toMatchObject({ UpdateExpression: 'REMOVE transportRouteId', ConditionExpression: 'attribute_exists(entityKey)' });
+    expect(audit.commit.mock.calls[0][2][2].Update).toMatchObject({ UpdateExpression: 'SET #version = if_not_exists(#version, :zero) + :inc REMOVE transportRouteId', ConditionExpression: 'attribute_exists(entityKey)' });
     expect(await code(build({}).service.unassign(SCHOOL, STUDENT, ctx))).toBe('TRANSPORT_ASSIGNMENT_NOT_FOUND');
   });
 

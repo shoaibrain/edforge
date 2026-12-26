@@ -54,7 +54,7 @@ import {
   sectionAttendanceRangeQuerySchema,
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, flag, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
@@ -392,11 +392,24 @@ export class SectionAttendanceService {
     if (!dayState) results.errors.push(...offRoster.map((studentId) => ({ studentId, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' })));
 
     const written = new Map<string, { result: 'created' | 'updated' | 'unchanged'; version: number }>();
+    // With day state off, a row is checked against the version the page read only while versionCheck is on.
+    const versionChecked = !dayState && (await flag('academics', 'versionCheck')) === 'on';
+    const conflicts = new Map<string, number>();
+    const conflict = (studentId: string, currentVersion: number) => {
+      conflicts.set(studentId, currentVersion);
+      results.errors.push({ studentId, error: 'ATTENDANCE_VERSION_CONFLICT' });
+    };
 
     for (const record of dayState ? [] : records) {
+      const expected = versionChecked ? record.expectedVersion : undefined;
+      const rowKey = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
+      const guard = expected === undefined ? undefined
+        : expected === 0 ? 'attribute_not_exists(#version) OR #version = :expectedVersion' : '#version = :expectedVersion';
       try {
         const resolvedName = studentNameMap.get(record.studentId);
-        const existing = existingMap.get(record.studentId);
+        // A row the page read but the batch read missed is read again before it counts as gone.
+        const existing = existingMap.get(record.studentId)
+          ?? (expected ? (await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, rowKey, true)) ?? undefined : undefined);
 
         // Sprint 1.2–1.4 — normalized attendance reason for this record. Prefer
         // the free-text excuseReason, fall back to the enum excuseType. This is
@@ -409,6 +422,7 @@ export class SectionAttendanceService {
 
         const excused = excusedAfter(record.status, record.excused, existing?.excused);
 
+        // A row that already says what is being saved is no conflict: a retry of a save that landed.
         if (existing) {
           // No-op detection: skip if nothing changed (don't count as updated).
           // Reason is part of the record's identity — a reason-only edit IS a change.
@@ -422,6 +436,14 @@ export class SectionAttendanceService {
             written.set(record.studentId, { result: 'unchanged', version: existing.version ?? 0 });
             continue;
           }
+        }
+
+        if (expected !== undefined && expected !== (existing?.version ?? 0)) {
+          conflict(record.studentId, existing?.version ?? 0);
+          continue;
+        }
+
+        if (existing) {
 
           // Update existing section attendance record (re-derive Ed-Fi descriptors
           // from the reason, not the free-text note).
@@ -457,16 +479,16 @@ export class SectionAttendanceService {
           } else if (existing.excused) {
             expr += ' REMOVE excused';
           }
-          const key = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
+          if (guard) updateValues[':expectedVersion'] = expected;
           await this.audit.update(
             client,
             context,
-            key,
+            rowKey,
             expr,
             updateValues,
-            undefined,
+            guard,
             { '#status': 'status', '#version': 'version' },
-            markEvent(bulkDto.schoolId, key, existing, { status: record.status, reason: reason || undefined, note: record.notes, excused }),
+            markEvent(bulkDto.schoolId, rowKey, existing, { status: record.status, reason: reason || undefined, note: record.notes, excused }),
           );
           results.updated++;
           written.set(record.studentId, { result: 'updated', version: (existing.version ?? 0) + 1 });
@@ -534,8 +556,9 @@ export class SectionAttendanceService {
                   ':inc': 1,
                   ':zero': 0,
                   ...(excused && { ':excused': true }),
+                  ...(guard && { ':expectedVersion': expected }),
                 },
-                undefined,
+                guard,
                 { '#status': 'status', '#version': 'version' },
                 markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity),
               );
@@ -547,26 +570,34 @@ export class SectionAttendanceService {
           }
         }
       } catch (error: any) {
+        if (guard && error.name === 'ConditionalCheckFailedException') {
+          const now = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, rowKey, true);
+          conflict(record.studentId, now?.version ?? 0);
+          continue;
+        }
         this.logger.error(`Error recording attendance for student ${record.studentId}: ${error.message}`);
         results.errors.push({ studentId: record.studentId, error: error.message });
       }
     }
 
-    // With a row left out, every row needs its own answer: the web app reads bare `errors` as
+    // With a row left out or changed elsewhere, every row needs its own answer: the web app reads bare `errors` as
     // "send it all again", and a student who was not in the classroom never will be.
-    if (!dayState && offRoster.length) {
+    if (!dayState && (offRoster.length || conflicts.size)) {
       outcomes = [...new Set(bulkDto.records.map((r) => r.studentId))].map((studentId): ReplayableOutcome => {
         if (offRoster.includes(studentId)) return { studentId, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' };
+        const currentVersion = conflicts.get(studentId);
+        if (currentVersion !== undefined) return { studentId, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion };
         const row = written.get(studentId);
         return row ? { studentId, ...row } : { studentId, result: 'failed', code: 'ATTENDANCE_WRITE_FAILED' };
       });
     }
 
     // Publish event (non-blocking)
-    const presentCount = records.filter(r =>
+    const saved = records.filter(r => !conflicts.has(r.studentId));
+    const presentCount = saved.filter(r =>
       ['present', 'late', 'remote'].includes(r.status),
     ).length;
-    const absentCount = records.filter(r => r.status === 'absent').length;
+    const absentCount = saved.filter(r => r.status === 'absent').length;
 
     this.eventsService.publishBulkSectionAttendanceRecorded(
       context.tenantId, bulkDto.sectionId, bulkDto.schoolId, bulkDto.date,

@@ -35,6 +35,8 @@ export const updateVehicleSchema = z.object({
 export const routeStopSchema = z.object({
   stopId: z.string().regex(/^[a-z0-9-]{1,40}$/, 'lower-case letters, digits and dashes'),
   name: z.string().trim().min(1).max(80),
+  /** What a stand-in driver looks for at this stop ("by the cell tower"). */
+  landmark: z.string().trim().min(1).max(120).optional(),
   pickupTime: clock.optional(),
   dropTime: clock.optional(),
   latitude: z.number().min(-90).max(90).optional(),

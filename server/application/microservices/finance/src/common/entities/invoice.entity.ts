@@ -113,6 +113,8 @@ export interface InvoiceEntity extends BaseEntity {
   schoolId: string;
   schoolName: string;
   academicYear: string;
+  /** The year's id: its identity, where `academicYear` is its name when billed. Absent on older rows. */
+  academicYearId?: string;
   billingPeriod?: string;
   /** `normaliseBillingPeriod(billingPeriod)`: what the duplicate guard compares. */
   billingPeriodKey?: string;
@@ -269,6 +271,7 @@ export function createInvoiceEntity(
     studentName: string;
     schoolName: string;
     academicYear: string;
+    academicYearId?: string;
     billingPeriod?: string;
     billingPeriodRange?: string;
     lineItems: InvoiceLineItemData[];
@@ -313,6 +316,7 @@ export function createInvoiceEntity(
     schoolId,
     schoolName: data.schoolName,
     academicYear: data.academicYear,
+    ...(data.academicYearId ? { academicYearId: data.academicYearId } : {}),
     billingPeriod: data.billingPeriod,
     ...(data.billingPeriod && normaliseBillingPeriod(data.billingPeriod) ? { billingPeriodKey: normaliseBillingPeriod(data.billingPeriod) } : {}),
     ...(data.billingPeriodRange ? { billingPeriodRange: data.billingPeriodRange } : {}),

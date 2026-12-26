@@ -18,7 +18,7 @@ import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
 import { inEffectOn, uncoveredGrades } from './bell-resolution';
 import type { BellSchedule } from '../common/entities/bell-schedule.entity';
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
-import { flaggedRefusal, academicFlag, localIsoDate } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, localIsoDate, VERSION_CONFLICT, versionConflictOr, versionGuard } from '@app/common-utils';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -152,6 +152,7 @@ import { AuditLogEntry, computeFieldChanges } from '../common/entities/audit.ent
 export function schoolEntityToDto(school: School): SchoolResponseDto {
   return {
     schoolId: school.schoolId,
+    version: school.version,
     schoolCode: school.schoolCode,
     emisSchoolCode: school.emisSchoolCode,
     name: school.name,
@@ -612,7 +613,7 @@ export class SchoolsService {
         schoolId,
         {
           type: 'academic',
-          effectiveDate: now.split('T')[0],
+          effectiveDate: localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
           isDefault: true,
         },
         context,
@@ -1035,10 +1036,15 @@ export class SchoolsService {
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
+      updateDto.expectedVersion !== undefined,
     );
 
     if (!school) {
       throw new NotFoundException('School not found');
+    }
+    // A page that says which version it read never writes over a later one.
+    if (updateDto.expectedVersion !== undefined && updateDto.expectedVersion !== (school.version ?? 0)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
 
     // Validate every code against the catalog (Zod refinement also runs
@@ -1094,15 +1100,16 @@ export class SchoolsService {
     names['#updatedBy'] = 'updatedBy';
     names['#version'] = 'version';
 
+    const guard = updateDto.expectedVersion === undefined ? undefined : versionGuard(school);
     const updatedSchool = await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard?.values },
+      guard?.condition,
       names,
-    );
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     this.logger.log(
       `School grade levels updated: ${schoolId} (+${added.length}/-${removed.length})`,

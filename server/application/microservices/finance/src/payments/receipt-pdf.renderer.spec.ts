@@ -322,6 +322,19 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
     else expect(data.notes).toBeUndefined();
   });
 
+  it('shows what had been credited on the bill when the receipt was issued', () => {
+    const payment = fixturePayment();
+    const data = buildReceiptDocumentData({
+      payment,
+      invoice: { ...fixtureInvoice(), adjustments: [{ amount: 500, createdAt: '2000-01-01T00:00:00.000Z' }, { amount: 70, createdAt: '2999-01-01T00:00:00.000Z' }] } as any,
+      branding: null,
+      urls: undefined,
+      templateConfig: pabsonReceiptTemplate(),
+      locale: 'en-US',
+    });
+    expect(data.amountCredited).toBe(500);
+  });
+
   it('#1484 — lists the discounts given with the payment, in characters the receipt font can print', () => {
     const data = buildReceiptDocumentData({
       payment: fixturePayment({

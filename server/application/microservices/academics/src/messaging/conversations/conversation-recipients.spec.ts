@@ -180,6 +180,14 @@ describe('GET /messages/conversations/recipients', () => {
     expect(names(r)).toEqual(['Ben Lee / Leo Ortiz', 'Cara Lee / Leo Ortiz']);
   });
 
+  it('a student is offered the office only with its own switch and the office inbox on', async () => {
+    flags({ acadConversationRecipients: 'on', acadStudentOfficeMessages: 'on' });
+    const { svc } = build({ party: `student:${KID}`, studentIds: [KID] });
+    expect(names(await svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Ben Lee / Leo Ortiz', 'Cara Lee / Leo Ortiz']);
+    flags({ acadConversationRecipients: 'on', acadStudentOfficeMessages: 'on', acadOfficeInbox: 'on' });
+    expect(names(await svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Ben Lee / Leo Ortiz', 'Cara Lee / Leo Ortiz', 'School office / Leo Ortiz']);
+  });
+
   it('searches by the start of any word of the name, case ignored', async () => {
     flags({ acadConversationRecipients: 'on' });
     const { svc } = build();

@@ -647,6 +647,7 @@ export class HostelFeePreviewQueryDtoZ extends createZodDto(sharedTypes.hostelFe
 export class CreateResidentialLeaveDtoZ extends createZodDto(sharedTypes.createResidentialLeaveSchema) {}
 export class DecideResidentialLeaveDtoZ extends createZodDto(sharedTypes.decideResidentialLeaveSchema) {}
 export class ResidentialLeaveMovementDtoZ extends createZodDto(sharedTypes.residentialLeaveMovementSchema) {}
+export class ResidentialLeaveExitDtoZ extends createZodDto(sharedTypes.residentialLeaveExitSchema) {}
 export class CancelResidentialLeaveDtoZ extends createZodDto(sharedTypes.cancelResidentialLeaveSchema) {}
 export class ListResidentialLeavesQueryDtoZ extends createZodDto(sharedTypes.listResidentialLeavesQuerySchema) {}
 export class SaveRollCallDtoZ extends createZodDto(sharedTypes.saveRollCallSchema) {}
