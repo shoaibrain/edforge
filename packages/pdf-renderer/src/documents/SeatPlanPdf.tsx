@@ -10,7 +10,8 @@ import * as React from 'react';
 import { Page as RpdfPage, View, Text, StyleSheet, renderToBuffer } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { schoolNameIn } from '../core/school-paper';
+import { letterheadOf } from '../core/school-paper';
+import { BrandedHeader } from '../primitives/BrandedHeader';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -38,7 +39,6 @@ export interface SeatPlanDocumentData {
 
 const styles = StyleSheet.create({
   page: { paddingVertical: 28, paddingHorizontal: 32 },
-  school: { fontSize: 13, fontWeight: 'bold', color: DEFAULT_COLORS.text },
   heading: { fontSize: 11, fontWeight: 'bold', marginTop: 4, color: DEFAULT_COLORS.text },
   sub: { fontSize: 9, color: DEFAULT_COLORS.textMuted, marginTop: 2, marginBottom: 10 },
   tr: { flexDirection: 'row', borderBottomWidth: 0.5, borderColor: DEFAULT_COLORS.border, paddingVertical: 3 },
@@ -67,12 +67,11 @@ export function roomClasses(room: SeatPlanRoom): Array<{ className: string; coun
 }
 
 function Heading({ data, template, branding, lang, title }: Props & { lang: Lang; title: string }) {
-  const school = schoolNameIn(branding, lang);
   const dateFormat = template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat';
   const sub = [data.examName, data.date && `${label('date', lang)}: ${formatDate(data.date, dateFormat)}`].filter(Boolean).join(' · ');
   return (
     <View>
-      {school && <Text style={[styles.school, font(school)]}>{toPrintable(school)}</Text>}
+      <BrandedHeader {...letterheadOf(branding, { ...template, header: { ...template.header, showSchoolName: true } })} />
       <Text style={[styles.heading, font(title)]}>{toPrintable(title)}</Text>
       <Text style={[styles.sub, font(sub)]}>{toPrintable(sub)}</Text>
     </View>
