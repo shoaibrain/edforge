@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 ### Fixed
 - ID cards with a long school name, staff designation or department no longer print one line over another; the photo box gives up the height instead.
 - Grade sheet parent names and invigilation roster columns keep a gap from the next column.
+- An ordinary invoice fits one page: the invoice and student facts sit in two columns, and a signature image no longer leaves a blank gap above the line. On a longer one the last fee line, totals and signature move to the next page together. While nothing is paid on an invoice with a balance brought forward, it no longer repeats the grand total as "Paid", "Due" and "This invoice".
 - Nepali ID cards, exam cards, seat plans, invigilation rosters and the invoice, receipt and statement signature captions print the school's Nepali name when the school has given one.
 - Page breaks: invoice and receipt closing blocks (notes, thank-you, signature) move together; certificate, grade sheet and transcript signatures and check code stay with the statement; grade sheet and transcript later pages name the student, serial and page; the invigilation roster heading no longer repeats over the duty counts, and a sitting stays under its date and time.
 

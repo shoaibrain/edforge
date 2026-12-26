@@ -41,6 +41,10 @@ const styles = StyleSheet.create({
     marginBottom: 2,
     minHeight: 24,
   },
+  // A signature image already stands on the line; the blank space is for signing by hand.
+  lineUnderImage: {
+    minHeight: 0,
+  },
   caption: {
     fontSize: DEFAULT_FONT_SIZE.xs,
     color: DEFAULT_COLORS.textMuted,
@@ -57,7 +61,7 @@ export const SignatureLine: React.FC<SignatureLineProps> = ({
   return (
     <View style={[styles.container, { width, alignSelf: align === 'right' ? 'flex-end' : 'flex-start' }]} wrap={false}>
       {signatureSrc && <Image style={styles.signature} src={signatureSrc} />}
-      <View style={styles.line} />
+      <View style={signatureSrc ? [styles.line, styles.lineUnderImage] : styles.line} />
       <Text style={[styles.caption, { fontFamily: pickFontFamily(caption) }]}>{caption}</Text>
     </View>
   );

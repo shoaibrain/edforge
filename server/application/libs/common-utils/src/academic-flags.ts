@@ -124,6 +124,8 @@ export const ACADEMIC_FLAGS = {
   // Families, students and class teachers read published result cards
   acadResultsRead: 'academics',
   acadCoverOffers: 'academics',
+  // Cover: assign at once, ask again, and tell the teacher asked (with acadCoverOffers)
+  acadCoverAssign: 'academics',
   // Lane 4 (exams and classroom data)
   acadResultsSchedule: 'academics',
   acadClassroomStream: 'academics',
