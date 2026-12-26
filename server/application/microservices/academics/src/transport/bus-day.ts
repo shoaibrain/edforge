@@ -7,6 +7,7 @@ import type { Student } from '../common/entities/student.entity';
 import type { LiveTrip, Ride, TripStopsRow } from './bus-tracking.service';
 import { BusKeys, STOP_TIMES_TRIPS, lateMinutes, learnStopTimes } from './bus-tracking-rules';
 import { TransportKeys } from './transport-rules';
+import { notRidingForStudent } from './plan-changes.service';
 import type { TransportAssignment, TransportRoute, TransportVehicle } from './transport.service';
 
 export type BusDay = SchoolCalendarStudentDay['bus'];
@@ -35,8 +36,13 @@ export async function busDay(
     ? await db.getItem<TransportVehicle>(client, tenantId, TransportKeys.vehicle(schoolId, route.vehicleId), true)
     : null;
   const rides = (direction: Direction) => !assignment.directions || assignment.directions.includes(direction);
-  const pickup = rides('to_school') ? route.stops.find((s) => s.stopId === assignment.pickupStopId)?.pickupTime : undefined;
-  const drop = rides('from_school') ? route.stops.find((s) => s.stopId === assignment.dropStopId)?.dropTime : undefined;
+  const away = await academicFlagOn('acadTransportPlanChanges', context.tenantId)
+    ? (await notRidingForStudent(db, client, tenantId, schoolId, studentId, date)).filter((e) => e.date === date).map((e) => e.direction)
+    : [];
+  const planned = (direction: Direction, stopId: string) =>
+    rides(direction) && !away.includes(direction) ? route.stops.find((s) => s.stopId === stopId) : undefined;
+  const pickup = planned('to_school', assignment.pickupStopId);
+  const drop = planned('from_school', assignment.dropStopId);
 
   const isToday = date === localIsoDate(timeZone);
   const live = isToday ? await db.getItem<LiveTrip>(client, tenantId, BusKeys.live(schoolId, route.routeId), true) : null;
@@ -74,8 +80,8 @@ export async function busDay(
   return {
     routeName: route.name,
     ...(vehicle && { busLabel: vehicle.label }),
-    ...(pickup && { plannedPickupTime: pickup }),
-    ...(drop && { plannedDropTime: drop }),
+    ...(pickup && { pickupStopName: pickup.name, ...(pickup.pickupTime && { plannedPickupTime: pickup.pickupTime }) }),
+    ...(drop && { dropStopName: drop.name, ...(drop.dropTime && { plannedDropTime: drop.dropTime }) }),
     toSchool,
     fromSchool,
   };

@@ -1,3 +1,4 @@
+import * as planChanges from '../transport/plan-changes.service';
 import { StudentDayService, dayAttendance } from './student-day.service';
 
 jest.mock('@app/common-utils', () => ({
@@ -29,6 +30,7 @@ describe('StudentDayService', () => {
     const db = {
       getClient: jest.fn().mockResolvedValue({ send: jest.fn().mockResolvedValue({ Items: [] }) }),
       getTableName: () => 'table',
+      query: jest.fn().mockResolvedValue({ items: [] }),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
       batchGetItems: jest.fn().mockResolvedValue([]),
       getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key.split('#')[0]] ?? null),
@@ -62,16 +64,30 @@ describe('StudentDayService', () => {
   it('gives a rider the bus and the planned stop times, and nothing to a restricted guardian', async () => {
     const rows = {
       STUDENT: { guardians: [] },
-      TRANSPORT_ASSIGN: { routeId: 'r', pickupStopId: 'a', dropStopId: 'a', startsOn: '2026-01-01' },
-      TRANSPORT_ROUTE: { routeId: 'r', name: 'North', vehicleId: 'v', stops: [{ stopId: 'a', pickupTime: '08:10', dropTime: '16:20' }] },
+      TRANSPORT_ASSIGN: { routeId: 'r', pickupStopId: 'a', dropStopId: 'b', startsOn: '2026-01-01' },
+      TRANSPORT_ROUTE: { routeId: 'r', name: 'North', vehicleId: 'v', stops: [{ stopId: 'a', name: 'Oak', pickupTime: '08:10', dropTime: '16:20' }, { stopId: 'b', name: 'Cedar', dropTime: '16:41' }] },
       TRANSPORT_VEHICLE: { label: 'Bus 2' },
     };
     const one = { type: 'student', schoolId: 's', studentIds: ['c1'] };
     expect((await make(one, rows).service.read('s', DATE, ctx))!.items![0].bus).toEqual({
-      routeName: 'North', busLabel: 'Bus 2', plannedPickupTime: '08:10', plannedDropTime: '16:20', toSchool: null, fromSchool: null,
+      routeName: 'North', busLabel: 'Bus 2', pickupStopName: 'Oak', plannedPickupTime: '08:10',
+      dropStopName: 'Cedar', plannedDropTime: '16:41', toSchool: null, fromSchool: null,
     });
     const restricted = make(one, { ...rows, STUDENT: { guardians: [{ userId: 'parent', contactRestricted: true }] } });
     expect((await restricted.service.read('s', DATE, ctx))!.items![0].bus).toBeNull();
+  });
+
+  it('leaves out the stop of a trip the family said the child will not ride', async () => {
+    const away = jest.spyOn(planChanges, 'notRidingForStudent').mockResolvedValue([{ changeId: 'x', direction: 'from_school', date: DATE } as any]);
+    const { service } = make({ type: 'student', schoolId: 's', studentIds: ['c1'] }, {
+      STUDENT: {},
+      TRANSPORT_ASSIGN: { routeId: 'r', pickupStopId: 'a', dropStopId: 'a', startsOn: '2026-01-01' },
+      TRANSPORT_ROUTE: { routeId: 'r', name: 'North', stops: [{ stopId: 'a', name: 'Oak' }] },
+    });
+    const bus = (await service.read('s', DATE, ctx))!.items![0].bus!;
+    expect(bus.pickupStopName).toBe('Oak');
+    expect(bus).not.toHaveProperty('dropStopName');
+    away.mockRestore();
   });
 
   it('keeps today\'s ride times after the trip has ended', async () => {

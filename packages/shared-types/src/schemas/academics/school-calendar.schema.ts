@@ -116,7 +116,12 @@ export const schoolCalendarStudentDaySchema = z.object({
   bus: z.object({
     routeName: z.string(),
     busLabel: z.string().optional(),
-    /** The stop's planned clock times. */
+    /**
+     * The child's stops and their planned clock times; each pair is absent when
+     * the child is not riding that way that day.
+     */
+    pickupStopName: z.string().optional(),
+    dropStopName: z.string().optional(),
     plannedPickupTime: z.string().optional(),
     plannedDropTime: z.string().optional(),
     /** Today only: when the child got on and off, to school and back. */
