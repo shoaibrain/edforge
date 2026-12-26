@@ -262,6 +262,12 @@ export const customLineItemSchema = z.object({
 
 export type CustomLineItem = z.infer<typeof customLineItemSchema>;
 
+/** The amount for each fee with no set price on the bill (on a bulk run, the same for every student). */
+const feeAmountsSchema = z.array(z.object({ feeStructureId: uuidSchema, amount: moneyAmount() }))
+  .max(20)
+  .refine((items) => new Set(items.map((i) => i.feeStructureId)).size === items.length, 'Each fee can be given one amount')
+  .optional();
+
 export const generateInvoiceSchema = z.object({
   studentId: uuidSchema,
   academicYear: z.string().min(1).max(20),
@@ -285,6 +291,7 @@ export const generateInvoiceSchema = z.object({
    * to true; send false to print this invoice's charges only.
    */
   includeBalanceBroughtForward: z.boolean().optional(),
+  feeAmounts: feeAmountsSchema,
 });
 
 export type GenerateInvoiceDto = z.infer<typeof generateInvoiceSchema>;
@@ -331,6 +338,7 @@ const bulkBaseFields = {
    * to true; send false to print this invoice's charges only.
    */
   includeBalanceBroughtForward: z.boolean().optional(),
+  feeAmounts: feeAmountsSchema,
 };
 
 export const bulkGenerateInvoiceSchema = z.object({

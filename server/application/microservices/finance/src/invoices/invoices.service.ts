@@ -1,4 +1,5 @@
 import { bsToGregorian, csvCell } from '@aibrains/shared-types';
+import { billedOnce, priceVaryingFees } from '../common/utils/varying-fees';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
@@ -964,7 +965,7 @@ export function findAgreementPricedFee<T extends {
       (inv.lineItems ?? []).filter((li) => li.agreementId).flatMap((li) => li.suppressedFeeStructureIds ?? []),
     );
     if (suppressed.size === 0) continue;
-    const yearly = (fs: { frequency?: string }) => fs.frequency === 'annual' || fs.frequency === 'one_time';
+    const yearly = billedOnce;
     const hit = fees.filter(
       (fs) => billsFee(suppressed, fs.feeStructureId, families) &&
         (yearly(fs) ? labelled || !!bound?.(stored, fs.feeStructureId) : labelled && !!periodKey && billsPeriod(inv, requested, rangeOf)),
@@ -1060,7 +1061,7 @@ export function yearlyClaimPeriod(fee: { academicYearId?: string }, academicYear
   return year ? `YEARLY@${year}` : undefined;
 }
 
-const isYearly = (fee: { frequency?: string }) => fee.frequency === 'annual' || fee.frequency === 'one_time';
+const isYearly = billedOnce;
 
 /** What an overridden draft issue writes in its issuing transaction (FIN-AG.6/AG.12). */
 interface DraftIssueBypass {
@@ -1391,7 +1392,7 @@ export class InvoicesService {
     schoolId: string,
     studentId: string,
     billingDateOrToday: string | undefined,
-    feeStructures: Array<{ feeStructureId: string; feeType?: string; taxRate?: number }>,
+    feeStructures: Array<{ feeStructureId: string; feeType?: string; taxRate?: number; amountVaries?: boolean }>,
     overrideAgreement: boolean | undefined,
     context: RequestContext,
     memo?: AgreementResolutionMemo,
@@ -1419,7 +1420,7 @@ export class InvoicesService {
     const agreementChainId = agreement.versionParentId || agreement.agreementId;
     const coveredTypeSet = new Set<string>(agreement.coveredFeeTypes as string[]);
     const covered = feeStructures.filter(
-      (fs) => fs.feeType !== undefined && coveredTypeSet.has(fs.feeType),
+      (fs) => !fs.amountVaries && fs.feeType !== undefined && coveredTypeSet.has(fs.feeType),
     );
     const pricedFees = () =>
       this.findAgreementPricedFees(studentId, agreement.agreementId, agreementChainId, agreement.terms.agreementType, context);
@@ -1842,15 +1843,26 @@ export class InvoicesService {
     return year ? { ...dto, academicYear: year.name, academicYearId: year.yearId } : dto;
   }
 
+  /** Fees with no set price take the amount this request sends for them. */
+  async atTypedAmounts<T extends FeeStructureEntity>(
+    fees: T[],
+    request: { feeAmounts?: ReadonlyArray<{ feeStructureId: string; amount: number }>; billingPeriod?: string },
+    context: RequestContext,
+  ): Promise<T[]> {
+    if (!request.feeAmounts?.length && !fees.some((fee) => fee.amountVaries)) return fees;
+    return priceVaryingFees(fees, request, await financeFlagOn('finVaryingFees', context.tenantId));
+  }
+
   async assertBulkRequestBillable(
     schoolId: string,
-    dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string },
+    dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string; feeAmounts?: Array<{ feeStructureId: string; amount: number }> },
     context: RequestContext,
   ): Promise<void> {
     if (dto.feeStructureIds.length === 0) return;
     const feeStructures = await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.atTypedAmounts(feeStructures, dto, context);
   }
 
   private async boundMatch(
@@ -2462,7 +2474,7 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
-    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
+    const feeStructures = await this.atTypedAmounts(await this.pricesInForce(schoolId, loadedFees, dto, context), dto, context);
     const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
 
     // 1a. Opt-in fees (#1589) bill only a student assigned on the billing
@@ -2540,7 +2552,7 @@ export class InvoicesService {
 
     // 1c. Prevent duplicate one-time fee invoices (#553 structured blocker; #1553 runs on enrollment invoices too)
     if (checkOneTimeAndAnnual) {
-      const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time');
+      const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time' && billedOnce(fs));
       const existingInvoices = oneTimeFees.length > 0 && dto.academicYear ? await studentInvoices() : [];
       if (oneTimeFees.length > 0 && dto.academicYear && existingInvoices.length > 0) {
         // Every invoice of the student, not a page filtered by label: one
@@ -3438,7 +3450,7 @@ export class InvoicesService {
             : undefined,
         ])
       : [undefined, undefined];
-    const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
+    const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency && billedOnce(fs)).map(fs => fs.feeStructureId);
     const yearId = idsOf('one_time').length + idsOf('annual').length > 0
       ? await this.academicYearIdOf(schoolId, query.academicYear, context)
       : undefined;
@@ -6367,11 +6379,12 @@ export class InvoicesService {
     // grade and enrollment type allow, then the duplicate check on those fees.
     // Per-student failures are best-effort: the student is left unresolved
     // (counted eligible, as before) rather than failing the preview.
-    const feeStructures = dto.feeStructureIds.length > 0
+    const loadedFees = dto.feeStructureIds.length > 0
       ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
       : [];
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    const feeStructures = await this.atTypedAmounts(loadedFees, dto, context);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
     let assignmentMemo: FeeAssignmentMemo = new Map();
@@ -6706,7 +6719,7 @@ export class InvoicesService {
 
           const { agreement, allocationForStudent } = resolved;
           const coveredSet = new Set<string>(agreement.coveredFeeTypes as string[]);
-          const covered = requested.filter((fs) => fs.feeType !== undefined && coveredSet.has(fs.feeType as string));
+          const covered = requested.filter((fs) => !fs.amountVaries && fs.feeType !== undefined && coveredSet.has(fs.feeType as string));
           if (covered.length === 0) {
             return { studentId, billingSource: 'standard' as const };
           }
@@ -6905,7 +6918,7 @@ export class InvoicesService {
       applicableFees,
       {
         ...dto,
-        academicYearId: applicableFees.some(fs => fs.frequency === 'one_time' || fs.frequency === 'annual')
+        academicYearId: applicableFees.some(billedOnce)
           ? await this.academicYearIdOf(schoolId, dto.academicYear, context)
           : undefined,
       },
@@ -6964,16 +6977,17 @@ export class InvoicesService {
     }
 
     // Fetch fee structures once (shared across all students)
-    const feeStructures = await this.feeStructuresService.getByIds(
+    const loadedFees = await this.feeStructuresService.getByIds(
       schoolId,
       dto.feeStructureIds,
       context,
     );
-    if (feeStructures.length === 0) {
+    if (loadedFees.length === 0) {
       throw new BadRequestException('No valid fee structures found');
     }
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    const feeStructures = await this.atTypedAmounts(loadedFees, dto, context);
 
     // Sprint C Phase 1 — skipZeroTotal pre-filter: a batch whose projected
     // gross is 0 is skipped whole. Counted as skipped, no `generate()` call
@@ -7137,7 +7151,7 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
-    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
+    const feeStructures = await this.atTypedAmounts(await this.pricesInForce(schoolId, loadedFees, dto, context), dto, context);
     const oversized = discountsExceedingLine(feeStructures, dto.discounts);
     if (oversized) throw oversized.error;
 
@@ -7804,7 +7818,7 @@ export class InvoicesService {
     rangeOf?: PeriodRangeOf,
   ): Promise<{ invoiceId: string; invoiceNumber: string; status: InvoiceStatus } | null> {
     const idsOf = (frequency: string) =>
-      applicableFees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
+      applicableFees.filter(fs => fs.frequency === frequency && billedOnce(fs)).map(fs => fs.feeStructureId);
     const oneTimeIds = idsOf('one_time');
     const annualIds = idsOf('annual');
     const yearly = dto.academicYear && oneTimeIds.length + annualIds.length > 0;

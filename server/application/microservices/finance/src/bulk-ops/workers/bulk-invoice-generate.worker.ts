@@ -252,17 +252,20 @@ export class BulkInvoiceGenerateWorker {
       // FeeStructuresService cache), but a pre-flight here surfaces
       // a "no fee structures match" failure as a single worker-level
       // catastrophe rather than N per-student failures.
-      const feeStructures = await this.feeStructuresService.getByIds(
+      const loadedFees = await this.feeStructuresService.getByIds(
         input.schoolId,
         input.feeStructureIds,
         context,
       );
-      if (feeStructures.length === 0) {
+      if (loadedFees.length === 0) {
         throw new Error(
           `No valid fee structures resolved for schoolId=${input.schoolId} ` +
             `feeStructureIds=[${input.feeStructureIds.join(',')}]`,
         );
       }
+      const feeStructures = input.feeAmounts?.length || loadedFees.some((fee) => fee.amountVaries)
+        ? await this.invoicesService.atTypedAmounts(loadedFees, input, context)
+        : loadedFees;
 
       // ─── skipZeroTotal pre-filter (PR #341 review F4) ──────────
       // The sync path's test (`InvoicesService.isZeroTotalBatch`, fees at
