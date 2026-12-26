@@ -236,8 +236,10 @@ POST /messages/system/read
 # finance's recorded send under the caller's token (404 when finance has none
 # waiting), and the student must belong to that school (404). The
 # delivery read answers only finance sends of that school. Flag
-# acadBillingMessages hides both (404).
+# acadBillingMessages hides all three (404). The preview (#2671) is for finance
+# staff, writes and sends nothing.
 POST /messages/billing-documents
+POST /messages/billing-documents/preview
 GET /messages/billing-documents/delivery
 
 # ── Fee reminder delivery (#2359): finance asks for a recorded reminder by id ──

@@ -9,7 +9,8 @@ import type { Student } from '../../common/entities/student.entity';
 import type { RequestContext } from '../../common/entities';
 import { isPartyKey, type ChannelOutcome, type DeliveryChannel, type DeliveryMarkerEntity } from '../delivery/message-delivery';
 import { SystemMessageError, SystemMessagesService, type SystemMessageEntity, type SystemSendResult } from '../system/system-messages.service';
-import type { WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
+import { familyGuardian, whatsappReach, type WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
+import type { WhatsappQueueItemDto } from '@aibrains/shared-types';
 import { FinanceBillingMessageReader, type FinanceBillingMessage } from './finance-billing-message-reader';
 
 /** Finance staff. Sending a bill or a receipt moves no money, so the vice principal may. */
@@ -34,6 +35,28 @@ export const billingMessageSchema = z.object({
   messageId: z.string().regex(/^[0-9a-f]{32}$/),
 }).strict();
 export type BillingMessageDto = z.infer<typeof billingMessageSchema>;
+
+export const BILLING_PREVIEW_MAX_STUDENTS = 200;
+export const billingPreviewSchema = z.object({
+  schoolId: z.string().uuid(),
+  studentIds: z.array(z.string().uuid()).min(1).max(BILLING_PREVIEW_MAX_STUDENTS),
+  /** One student of the run, with the figures the finance preview gave, to word the message. */
+  sample: z.object({
+    studentId: z.string().uuid(),
+    amountPaisa: z.number().int().positive(),
+    currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+    dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  }).strict().optional(),
+}).strict();
+export type BillingPreviewDto = z.infer<typeof billingPreviewSchema>;
+
+export type BillingPreviewChannel = 'app' | 'whatsapp' | 'none';
+export interface BillingPreview {
+  message?: { title: string; body: string };
+  families: Array<{ payer?: { name: string }; channel: BillingPreviewChannel; blockedReason?: WhatsappQueueItemDto['blockedReason']; studentIds: string[] }>;
+  totals: { students: number; families: number; app: number; whatsapp: number; none: number };
+  notFound: string[];
+}
 
 export const billingDeliveryQuerySchema = z.object({
   schoolId: z.string().uuid(),
@@ -119,7 +142,7 @@ export class BillingMessagesService {
       if (!g.userId || g.contactRestricted || !isPartyKey(party) || recipients.some((r) => r.party === party)) continue;
       recipients.push({ party, name: `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim() });
     }
-    const studentName = `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim();
+    const studentName = nameOf(student);
     const { title, body } = billingMessageText(studentName, doc);
     const base = { schoolId: dto.schoolId, source: BILLING_MESSAGE_SOURCES[dto.kind], category: 'billing' as const, link: FAMILY_LINK };
     const ctx = { tenantId: context.tenantId };
@@ -142,6 +165,53 @@ export class BillingMessagesService {
       if (err instanceof SystemMessageError) throw new BadRequestException({ code: err.code, message: err.message });
       throw err;
     }
+  }
+
+  /**
+   * #2671 — how each family in a bill run would be reached, and the words one
+   * of them would get, by the rules `send` uses. Writes and sends nothing.
+   */
+  async preview(dto: BillingPreviewDto, context: RequestContext): Promise<BillingPreview> {
+    await this.assertRole(dto.schoolId, BILLING_MESSAGE_STAFF, 'Only finance staff can preview invoice messages', context);
+    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
+    const ids = [...new Set(dto.studentIds)];
+    const keys = ids.map((studentId) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) }));
+    const students = new Map(
+      (await this.ddb.batchGetItems<Student>(client, keys))
+        .filter((s) => s.primarySchoolId === dto.schoolId)
+        .map((s) => [s.studentId, s]),
+    );
+
+    const families = new Map<string, BillingPreview['families'][number]>();
+    const notFound: string[] = [];
+    for (const studentId of ids) {
+      const student = students.get(studentId);
+      if (!student) {
+        notFound.push(studentId);
+        continue;
+      }
+      const reach = reachOf(student);
+      // Consent is held per student, so one blocked sibling means the family will not get every bill.
+      const blocked = reach.channel === 'whatsapp'
+        ? (await whatsappReach(this.ddb, client, context.tenantId, studentId, familyGuardian(student)!)).blocked
+        : undefined;
+      let family = families.get(reach.key);
+      if (family) family.studentIds.push(studentId);
+      else families.set(reach.key, (family = { ...(reach.payer ? { payer: reach.payer } : {}), channel: reach.channel, studentIds: [studentId] }));
+      if (blocked) Object.assign(family, { channel: 'none', blockedReason: family.blockedReason ?? blocked });
+    }
+
+    const list = [...families.values()];
+    const count = (channel: BillingPreviewChannel) => list.filter((f) => f.channel === channel).length;
+    const sampled = dto.sample ? students.get(dto.sample.studentId) : undefined;
+    return {
+      ...(dto.sample && sampled
+        ? { message: billingMessageText(nameOf(sampled), { kind: 'invoice', number: '[invoice number]', ...dto.sample }) }
+        : {}),
+      families: list,
+      totals: { students: students.size, families: list.length, app: count('app'), whatsapp: count('whatsapp'), none: count('none') },
+      notFound,
+    };
   }
 
   /**
@@ -196,6 +266,20 @@ export class BillingMessagesService {
     }
     return out;
   }
+}
+
+const nameOf = (p: { firstName?: string; lastName?: string }) => `${p.firstName ?? ''} ${p.lastName ?? ''}`.trim();
+
+function reachOf(student: Student): { key: string; channel: BillingPreviewChannel; payer?: { name: string } } {
+  const allowed = (student.guardians ?? []).filter((g) => !g.contactRestricted);
+  const withLogin = allowed.filter((g) => g.userId && isPartyKey(`guardian:${g.userId}`));
+  const payer = (list: typeof allowed) => list.find((g) => g.isPrimary) ?? list[0];
+  if (withLogin.length > 0) {
+    return { key: `app:${[...new Set(withLogin.map((g) => g.userId))].sort().join(',')}`, channel: 'app', payer: { name: nameOf(payer(withLogin)!) } };
+  }
+  const primary = payer(allowed);
+  if (!primary) return { key: `none:${student.studentId}`, channel: 'none' };
+  return { key: `whatsapp:${primary.contactId || primary.guardianId || student.studentId}`, channel: 'whatsapp', payer: { name: nameOf(primary) } };
 }
 
 const answer = (...sends: SystemSendResult[]): 'queued' | 'duplicate' => (sends.every((s) => s.status === 'duplicate') ? 'duplicate' : 'queued');
