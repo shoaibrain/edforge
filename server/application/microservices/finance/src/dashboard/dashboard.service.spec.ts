@@ -68,6 +68,16 @@ describe('DashboardService.fetchAllEntities — base64 cursor decode (hotfix 202
     service = new DashboardService(ddb as never);
   });
 
+  it('a payment shows in the next read: nothing is kept between calls', async () => {
+    const invoice = { entityType: 'INVOICE', invoiceId: 'i-1', schoolId: SCHOOL, studentId: 's-1', status: 'issued', dueDate: '2020-01-01', issuedDate: '2020-01-01', grandTotal: 800, amountPaid: 0, amountDue: 800, lineItems: [], isActive: true };
+    let row = invoice;
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({ items: args[3] === 'INVOICE' ? [row] : [], hasMore: false }));
+
+    expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(800);
+    row = { ...invoice, status: 'partially_paid', amountPaid: 100, amountDue: 700 };
+    expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(700);
+  });
+
   it('single-page result (no cursor) — no JSON.parse runs; happy path stays clean', async () => {
     // Both fetchAllEntities calls (INVOICE + PAYMENT) return empty pages.
     ddb.queryGSI.mockResolvedValue({ items: [], hasMore: false });
@@ -323,7 +333,7 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
     expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
   });
 
-  it('the two excludeDrafts states are cached independently', async () => {
+  it('each excludeDrafts state answers its own figures', async () => {
     const excluded = await service.getSummary(SCHOOL, CTX);
     const included = await service.getSummary(SCHOOL, CTX, { excludeDrafts: false });
     const excludedAgain = await service.getSummary(SCHOOL, CTX, { excludeDrafts: true });

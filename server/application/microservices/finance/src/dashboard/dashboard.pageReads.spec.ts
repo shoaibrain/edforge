@@ -149,7 +149,7 @@ describe('with finPageReads off', () => {
     expect(res.bySection!.reduce((s, r) => s + r.invoiceCount, 0)).toBe(5);
   });
 
-  it('a switch turned on inside the cache window takes effect at once', async () => {
+  it('a switch turned on between two calls takes effect at once', async () => {
     flagOn.mockImplementation(async (key) => key !== 'finPageReads');
     const svc = service();
     expect(await svc.getSummary(SCHOOL, CTX, ASK)).not.toHaveProperty('notDueByFee');
