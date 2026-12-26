@@ -63,7 +63,7 @@ function build(rows: Record<string, any>, opts: { staffId?: string; scope?: any;
     staffNamesAtSchool: jest.fn(async (_school: string, ids: string[]) => new Map(ids.flatMap((id) => (opts.staffNames?.[id] ? [[id, opts.staffNames[id]] as const] : [])))),
   };
   const alerts: any = { rideRecorded: jest.fn(), fixKept: jest.fn() };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any, {} as any), audit, identity };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, {} as any, {} as any), audit, identity, alerts };
 }
 
 const tripRows = (over: object = {}) => ({ [BusKeys.live(SCHOOL, ROUTE)]: live(over) });
@@ -143,6 +143,18 @@ describe('switch off', () => {
 });
 
 describe('delay and help', () => {
+  it('records without messaging anyone: no alert is asked for', async () => {
+    on();
+    const delayed = build(tripRows());
+    await delayed.service.recordEvent(ROUTE, TRIP, delay(), ctx);
+    const asked = build(tripRows());
+    await asked.service.recordEvent(ROUTE, TRIP, { schoolId: SCHOOL, mutationId: MUTATION, at: secondsAgo(30), kind: 'help' }, ctx);
+    for (const { alerts } of [delayed, asked]) {
+      expect(alerts.rideRecorded).not.toHaveBeenCalled();
+      expect(alerts.fixKept).not.toHaveBeenCalled();
+    }
+  });
+
   it('the driver reports a delay: kept on the trip, audited with the mutationId, phone returned', async () => {
     on();
     const { service, audit } = build(tripRows({ delayMinutes: 15, delayReason: 'Road works', delayAt: secondsAgo(60) }));

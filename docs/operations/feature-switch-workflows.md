@@ -7,19 +7,16 @@ Two manual workflows, both on `main` only, started by the repository owner, and 
 | Feature switch (one tenant) | Preview, then turn one listed switch on, off or unset for the `test` or `pilot` tenant |
 | Faster attendance reads (stored days) | Preview, then fill, compare and switch `acadAttendanceDaySheets` on; or switch it off |
 
-For either tenant, only switches that let people read something are listed. A second list, `TEST_ONLY_SWITCHES`, is refused for the pilot; some of those message people inside the test workspace (see the table below). Adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
+For either tenant, only switches that let people read something are listed. A second list, `TEST_ONLY_SWITCHES`, is refused for the pilot; see the table below for who each can message. Adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
 
 ## Test workspace only
 
 | Switch | Who it can message once on |
 |---|---|
 | `acadTransportTripEvents` | no one |
-| `acadTransportHandovers` | guardians, about their child on a bus trip (in the app; push where bus push is on) |
 | `acadStudentLeave` | no one |
 | `acadApprovalsInbox` | teachers, in the app, when a leader presses Remind |
 | `acadStaffSelfLeave` | no one |
-| `acadResidentialLateBack` | wardens, admins and guardians, about a boarder who is not back (in the app and by push) |
-| `acadResidentialFamily` | guardians, when a pass is asked for their child (in the app and by push) |
 
 None sends a text or an email.
 

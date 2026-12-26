@@ -43,15 +43,12 @@ export const SWITCHES: Readonly<Record<string, readonly Service[]>> = {
   finPageReads: ['finance'],
 };
 
-/** Never the pilot. `messages` says who the switch can message once on; null means no one. */
+/** Never the pilot, and no switch that messages a family. `messages` says who it can message once on; null means no one. */
 export const TEST_ONLY_SWITCHES: Readonly<Record<string, { services: readonly Service[]; messages: string | null }>> = {
   acadTransportTripEvents: { services: ['academics'], messages: null },
-  acadTransportHandovers: { services: ['academics'], messages: 'guardians, about their own child on a bus trip (in the app, and by push where bus push is on)' },
   acadStudentLeave: { services: ['academics'], messages: null },
   acadApprovalsInbox: { services: ['academics'], messages: 'teachers, in the app, when a leader presses Remind' },
   acadStaffSelfLeave: { services: ['identity'], messages: null },
-  acadResidentialLateBack: { services: ['academics'], messages: 'wardens, admins and guardians, about a boarder who is not back (in the app and by push)' },
-  acadResidentialFamily: { services: ['academics'], messages: 'guardians, when a pass is asked for their child (in the app and by push)' },
 };
 
 export type Which = 'test' | 'pilot';

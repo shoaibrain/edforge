@@ -37,12 +37,9 @@ on:
           - acadStudentListPhone
           # Test workspace only (TEST_ONLY_SWITCHES in the script).
           - acadTransportTripEvents
-          - acadTransportHandovers
           - acadStudentLeave
           - acadApprovalsInbox
           - acadStaffSelfLeave
-          - acadResidentialLateBack
-          - acadResidentialFamily
       value:
         description: 'on, off, or unset (back to the default for every tenant)'
         required: true
