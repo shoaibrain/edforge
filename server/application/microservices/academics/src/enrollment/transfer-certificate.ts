@@ -38,6 +38,11 @@ export async function transferCertificateWrite(
   if (!(await academicFlagOn('acadTransferCertificate', tenantId))) {
     throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_DISABLED', message: 'Transfer certificates are not turned on for this tenant', meta: { flag: 'acadTransferCertificate' } });
   }
+  // No number: the certificate is issued after the leaving commits, which numbers and claims it.
+  if (!tc.transferCertificateNumber) return undefined;
+  if (await academicFlagOn('acadIssuedDocuments', tenantId)) {
+    throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_ASSIGNED', message: 'The system numbers this certificate; leave the number out' });
+  }
   return {
     set: ', transferCertificateNumber = :tcNumber, transferCertificateIssueDate = :tcDate',
     values: { ':tcNumber': tc.transferCertificateNumber, ':tcDate': tc.issueDate },
