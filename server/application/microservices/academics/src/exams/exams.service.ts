@@ -28,7 +28,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import type { ResultCard } from '../common/entities/result-card.entity';
 import type { ExamScore } from '../common/entities/exam-score.entity';
 import { type ExamCourse, examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
-import { decodeKey, forEachQueryPage, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { decodeKey, forEachQueryPage, localIsoDate, queryEveryPage, asked } from '@app/common-utils';
 import {
   Exam,
   createExamEntity,
@@ -230,7 +230,7 @@ export class ExamsService {
   private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
     if (typeof this.identityClient?.checkPermission !== 'function') return false;
-    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    const decision = asked(await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context));
     return !!decision?.allowed;
   }
 

@@ -638,6 +638,9 @@ export class IdentityClientService {
         return response.data;
       } catch (error: any) {
         if (attempt === this.MAX_RETRIES) {
+          this.logger.error(
+            `checkPermission FAILED after ${this.MAX_RETRIES + 1} attempts: ${resource}:${action} at ${schoolId}: ${error.message} (status ${error.response?.status})`,
+          );
           return { allowed: false, reason: 'Permission check unavailable' };
         }
         await this.sleep(BACKOFF_BASE * Math.pow(2, attempt));

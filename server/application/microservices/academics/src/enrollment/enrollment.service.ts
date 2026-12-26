@@ -56,11 +56,7 @@ import {
   transferDtoToTransferData,
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
-import {
-  clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
-  matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm,
-  versionConflictOr, versionGuard, versionGuardIfOn, withGuard,
-} from '@app/common-utils';
+import { clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames, matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm, versionConflictOr, versionGuard, versionGuardIfOn, withGuard, asked } from '@app/common-utils';
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -183,7 +179,7 @@ export class EnrollmentService {
     const home = student.primarySchoolId;
     if (!home || home === schoolId || context.role === 'TenantAdmin') return;
     if ((RE_ENROLLABLE_STUDENT_STATUSES as readonly string[]).includes(student.status) && await this.dataScopeService.checkStudentInScope(scope, student.studentId, context)) return;
-    const atHome = await this.identityClient.checkPermission(context.userId, 'enrollment', 'create', home, context);
+    const atHome = asked(await this.identityClient.checkPermission(context.userId, 'enrollment', 'create', home, context));
     if (!atHome.allowed) throw new NotFoundException('Student not found');
   }
 

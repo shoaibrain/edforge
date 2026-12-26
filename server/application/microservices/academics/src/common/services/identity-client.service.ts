@@ -1231,7 +1231,7 @@ export class IdentityClientService {
     context: RequestContext,
     email?: string,
     emailVerified?: boolean,
-  ): Promise<{ role: string; roles?: string[]; staffId?: string; readOnly?: boolean } | null> {
+  ): Promise<{ role: string; roles?: string[]; staffId?: string; readOnly?: boolean; staffLinkUnread?: boolean } | null> {
     // Check cache first (avoids repeated Identity Service + staff email lookups)
     const cacheKey = `${userId}:${schoolId}`;
     const cached = this.roleCache.get(cacheKey);
@@ -1309,6 +1309,8 @@ export class IdentityClientService {
         }
       }
       if (!staffId) {
+        // An unread link is not "no link": caching it would leave the teacher without classes for minutes.
+        if (own.failed) return { role, roles, ...(readOnly && { readOnly }), staffLinkUnread: true };
         this.logger.warn(`Teacher ${userId} has no staffId`);
       }
     }
