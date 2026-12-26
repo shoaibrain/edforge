@@ -982,8 +982,8 @@ describe('SchoolsService', () => {
       // to the config row regardless of Zod field defaults on the DTO.
       expect(configEntity.gradingScale.type).toBe('percentage');
       expect(configEntity.gradingScale.passingGrade).toBe(32);
-      // schoolDays: Sun-Fri (Saturday off) — Nepal week
-      expect(configEntity.schoolDays).toEqual([0, 1, 2, 3, 4, 5]);
+      // schoolDays: Mon-Fri (Saturday and Sunday off) — Nepal week
+      expect(configEntity.schoolDays).toEqual([1, 2, 3, 4, 5]);
       // Period duration from NPL override
       expect(configEntity.periodDuration).toBe(45);
     });
