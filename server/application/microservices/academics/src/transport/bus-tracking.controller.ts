@@ -13,11 +13,11 @@ import { TransportRulesService } from './transport-rules.service';
 
 /**
  * #1935 (C4.8) — live bus location from the driver's phone, behind
- * `acadBusTracking`. Driver routes need `transport:view` and then the route's
- * own driver; the student route needs `students:view` and then the student
- * in the caller's scope (a guardian's own child). A bus aide (#2403) holds
- * `transport-crew` instead: `view` opens my-trips and `enter` the scans, and the
- * service binds both to the aide's own bus.
+ * `acadBusTracking`. Driver routes need `transport:view` or `transport-crew`
+ * and then the route's own driver; the student route needs `students:view` and
+ * then the student in the caller's scope (a guardian's own child). A driver or
+ * aide on the crew role (#2403) holds only `transport-crew`: `view` for reads,
+ * `enter` for writes, each bound by the service to the caller's own bus.
  */
 @Controller('academics/transport')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -26,24 +26,28 @@ export class BusTrackingController {
 
   @Get('location-consent')
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'view' })
   consent(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.consent(q.schoolId, contextOf(t, req));
   }
 
   @Put('location-consent')
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   grantConsent(@Body() dto: GrantBusConsentDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.grantConsent(dto, contextOf(t, req));
   }
 
   @Delete('location-consent')
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   withdrawConsent(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.withdrawConsent(q.schoolId, contextOf(t, req));
   }
 
   @Post('routes/:routeId/trips')
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   startTrip(@Param('routeId', ParseUUIDPipe) routeId: string, @Body() dto: StartTripDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.startTrip(routeId, dto, contextOf(t, req));
   }
@@ -51,6 +55,7 @@ export class BusTrackingController {
   @Post('routes/:routeId/trips/:tripId/locations')
   @HttpCode(200)
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   recordLocations(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: TripLocationsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.recordLocations(routeId, tripId, dto, contextOf(t, req));
   }
@@ -67,6 +72,7 @@ export class BusTrackingController {
   @Post('routes/:routeId/trips/:tripId/stops')
   @HttpCode(200)
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   recordStops(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: TripStopEventsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.recordStops(routeId, tripId, dto, contextOf(t, req));
   }
@@ -80,6 +86,7 @@ export class BusTrackingController {
   /** #2436 — riders of a trip who got on and were never marked off, a trip the server closed included. */
   @Get('routes/:routeId/trips/:tripId/unaccounted')
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'view' })
   unaccounted(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.unaccounted(q.schoolId, routeId, tripId, contextOf(t, req));
   }
@@ -87,6 +94,7 @@ export class BusTrackingController {
   @Post('routes/:routeId/trips/:tripId/events')
   @HttpCode(200)
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   recordEvent(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body(new ZodValidationPipe(tripEventSchema)) dto: TripEventDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.recordEvent(routeId, tripId, dto, contextOf(t, req));
   }
@@ -154,11 +162,12 @@ export class BusTrackingController {
   @Delete('routes/:routeId/trips/:tripId')
   @HttpCode(204)
   @RequirePermission({ resource: 'transport', action: 'view' })
+  @AlsoPermit({ resource: 'transport-crew', action: 'enter' })
   endTrip(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.endTrip(q.schoolId, routeId, tripId, contextOf(t, req));
   }
 
-  /** #2403 — the caller's own bus as its driver or aide (acadBusAides). An aide holds transport-crew; a driver keeps transport:view. */
+  /** #2403 — the caller's own bus as its driver or aide (acadBusAides). The crew role holds transport-crew; other drivers hold transport:view. */
   @Get('my-trips')
   @RequirePermission({ resource: 'transport-crew', action: 'view' })
   @AlsoPermit({ resource: 'transport', action: 'view' })

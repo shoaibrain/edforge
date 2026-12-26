@@ -132,13 +132,17 @@ export function monthsOf(days: readonly SchoolCalendarDay[], system: SchoolCalen
 /**
  * ACAD-7.B08 — the classroom's weekly meetings in effect on `date` (a past
  * timetable from its history before the current one began), or undefined when
- * it has no timetable at all.
+ * it has no timetable at all. On a date the school calendar opens, a classroom
+ * with a class period and no weekly timetable meets, whatever the school week
+ * is now: the calendar holds the week that was in force on the date.
  */
 export function meetingsOn(
   section: { meetings?: SectionMeeting[]; classPeriodId?: string; meetingsBeginDate?: string; meetingHistory?: SectionMeetingHistory[] },
   date: string,
   schoolWeek: readonly number[],
+  isInstructionalDay?: boolean,
 ): SectionMeeting[] | undefined {
+  if (isInstructionalDay) schoolWeek = [new Date(`${date}T00:00:00Z`).getUTCDay()];
   if (section.meetingsBeginDate && date < section.meetingsBeginDate) {
     const past = section.meetingHistory?.find((h) => (!h.beginDate || h.beginDate <= date) && date <= h.endDate);
     if (past) {
@@ -158,7 +162,7 @@ export function meetsOn(
   isInstructionalDay: boolean | undefined,
 ): boolean | undefined {
   if (isInstructionalDay === false) return false;
-  const meetings = meetingsOn(section, date, schoolWeek);
+  const meetings = meetingsOn(section, date, schoolWeek, isInstructionalDay);
   if (!meetings) return undefined;
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
   return meetings.some((m) => m.dayOfWeek === weekday);

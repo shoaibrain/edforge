@@ -4517,10 +4517,14 @@ export class InvoicesService {
     // the fallback). Joins the identity fan-out so it adds no wall-clock.
     const schoolNamePromise = this.resolveCurrentSchoolName(schoolId, context);
 
-    const [brandingTimed, templateTimed, currentSchoolName] = await Promise.all([
+    // Best effort, like branding: the invoice prints without the number.
+    const studentPromise = this.identityClient.getStudentInfo(invoice.studentId, { ...context, schoolId });
+
+    const [brandingTimed, templateTimed, currentSchoolName, student] = await Promise.all([
       brandingPromise,
       templatePromise,
       schoolNamePromise,
+      studentPromise,
     ]);
     const brandingResult = brandingTimed.result;
     const templateResponse = templateTimed.result;
@@ -4558,6 +4562,7 @@ export class InvoicesService {
       // the format-locale used by formatCurrency for NPR). Future PR can
       // resolve to the tenant's WorkspaceSettings.defaultLocale.
       locale: resolvePrimaryLocale(templateConfig.labelLanguages),
+      studentNumber: student?.studentNumber,
     });
     const tAfterRender = Date.now();
 

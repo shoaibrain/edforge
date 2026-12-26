@@ -14,6 +14,7 @@ import { SequenceService } from '../common/services/sequence.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { renderReceiptToPdfBuffer } from './receipt-pdf.renderer';
+import { balanceAfterPayment } from './receipt-balance';
 import { creditedAtReceipt } from './receipt-credits';
 import { receiptState, type ReceiptState } from './receipt-state';
 import type {
@@ -2452,9 +2453,10 @@ export class PaymentsService {
       context,
     ).then((result) => ({ result, ms: Date.now() - recordedByStart }));
 
-    const [studentTimed, recordedByTimed] = await Promise.all([
+    const [studentTimed, recordedByTimed, balanceAfter] = await Promise.all([
       studentInfoPromise,
       recordedByPromise,
+      balanceAfterPayment(this.dynamoDBClient, client, payment),
     ]);
     const student = studentTimed.result;
     const recordedBy = recordedByTimed.result;
@@ -2489,6 +2491,7 @@ export class PaymentsService {
       timeZone: await timeZonePromise,
       studentNumber: student?.studentNumber,
       emisStudentId: student?.emisStudentId,
+      balanceAfter,
       ...(sources.kind === 'allocation'
         ? {
             multiTargetBreakdown: sources.invoiceRows,

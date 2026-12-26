@@ -33,5 +33,8 @@
   "notes": "Notes",
   "footerThankYou": "Thank you for your payment.",
   "watermarkDraft": "DRAFT",
-  "watermarkCancelled": "CANCELLED"
+  "watermarkCancelled": "CANCELLED",
+  "panNumber": "School PAN",
+  "vatNumber": "School VAT",
+  "howToPay": "Pay at the school office. Quote invoice {number}."
 }
