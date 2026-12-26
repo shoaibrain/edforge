@@ -311,7 +311,8 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       });
       return scope.type === 'student';
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -334,7 +335,8 @@ export class PermissionGuard implements CanActivate {
       if (scope.type !== 'student' && scope.role !== 'Teacher') return false;
       request.portalResultsScope = scope;
       return true;
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -357,7 +359,8 @@ export class PermissionGuard implements CanActivate {
       if (lookupUnavailable(result)) request.alternativeUnavailable = true;
       else this.cachePermissionDecision(cacheKey, result.allowed);
       return result.allowed;
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -376,7 +379,8 @@ export class PermissionGuard implements CanActivate {
         role: user.globalRole,
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       }, schoolId);
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -400,7 +404,8 @@ export class PermissionGuard implements CanActivate {
       const scope = await this.dataScope.resolveScope(user.userId, schoolId, scopeContext);
       if (!roles.includes(scope.role ?? '')) return false;
       return scope.role !== 'Staff' || await officeStaffAt(this.identityClient, schoolId, scopeContext);
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }

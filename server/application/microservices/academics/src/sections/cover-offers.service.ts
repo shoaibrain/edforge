@@ -33,7 +33,7 @@ import {
   type CreateCoverOfferDto,
   type TimetablePeriodDto,
 } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage, asked } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService, type LeaveCoverRow } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -590,7 +590,7 @@ export class CoverOffersService {
   /** `scheduling:edit` at the school: tenant admin, principal, vice principal. */
   private async isLeader(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
-    return (await this.identityClient.checkPermission(context.userId, 'scheduling', 'edit', schoolId, context)).allowed;
+    return (asked(await this.identityClient.checkPermission(context.userId, 'scheduling', 'edit', schoolId, context))).allowed;
   }
 
   private async ownStaffId(context: RequestContext): Promise<string | undefined> {
