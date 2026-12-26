@@ -63,6 +63,7 @@ const noop = new Proxy({}, { get: () => async () => undefined });
 const scope = {
   resolveScope: async () => ({ type: 'school', schoolId: SCHOOL }),
   isStudentInScope: () => true,
+  checkStudentInScope: async () => true,
   isSectionInScope: () => true,
   checkSectionWrite: async () => undefined,
 };

@@ -106,7 +106,7 @@ describe('test records (DynamoDB Local, ACAD-5.B07)', () => {
     setMode('off');
     const res = await students.setTestRecord(testId, { schoolId, isTestRecord: false }, ctx);
     expect(res.isTestRecord).toBeUndefined();
-    expect(await get(EntityKeyBuilder.student(testId))).toMatchObject({ version: 3 });
+    expect(await get(EntityKeyBuilder.student(testId))).toMatchObject({ version: 4 });
     expect((await get(EntityKeyBuilder.enrollment(schoolId, thisYear, testId)))!.isTestRecord).toBeUndefined();
     expect(await enrolledThisYear()).toBe(2);
   });
