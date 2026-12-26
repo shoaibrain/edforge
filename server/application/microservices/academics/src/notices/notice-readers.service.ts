@@ -111,7 +111,7 @@ export class NoticeReadersService {
         const r = await this.systemMessages.send({ tenantId: context.tenantId }, {
           schoolId, source: 'notices.reminder', dedupeKey: `${noticeId}:${date}:${tag}${i}`, category: 'notice',
           recipients: parties.slice(i * SEND_CAP, (i + 1) * SEND_CAP),
-          title: notice.title.slice(0, 120), body: REMIND_BODY, link: `/notices/${noticeId}`, channels,
+          title: notice.title.slice(0, 120), pushTitle: 'New notice from school', body: REMIND_BODY, link: `/notices/${noticeId}`, channels,
         }, now);
         statuses.push(r.status);
       }
@@ -149,7 +149,7 @@ export class NoticeReadersService {
     const pending = [...notRead, ...(notice.requiresAck ? read.filter((r) => !r.receipt.acknowledgedAt).map((r) => r.person) : [])];
     const r = await remindNotRecently({ dynamoDb: this.dynamoDb, systemMessages: this.systemMessages }, {
       tenantId: context.tenantId, userId: context.userId, kind: 'notice', refId: notice.noticeId, schoolId: notice.schoolId, date,
-      source: 'notices.reminder', category: 'notice', title: notice.title, body: notice.requiresAck ? REMIND_ACK_BODY : REMIND_BODY, link: `/notices/${notice.noticeId}`,
+      source: 'notices.reminder', category: 'notice', title: notice.title, pushTitle: 'New notice from school', body: notice.requiresAck ? REMIND_ACK_BODY : REMIND_BODY, link: `/notices/${notice.noticeId}`,
       groups: [
         { tag: 'f', parties: pending.filter((p) => p.kind !== 'staff').map((p) => p.party), channels: ['in_app', 'push'] },
         { tag: 's', parties: pending.filter((p) => p.kind === 'staff').map((p) => p.party), channels: ['in_app'] },

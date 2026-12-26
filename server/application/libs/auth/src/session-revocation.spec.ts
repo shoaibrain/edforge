@@ -35,6 +35,25 @@ describe('session revocation gate (CORE-9.B02)', () => {
     expect(isRevoked.mock.calls[0][0]).toMatchObject({ userId: 'u1', tenantId: 't1', originJti: 'o-1', tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
+  it('a read that never answers passes after the limit, and is not asked again within the window', async () => {
+    jest.useFakeTimers();
+    try {
+      const isRevoked = jest.fn(() => new Promise<boolean>(() => {}));
+      const g = gate(isRevoked);
+      const settled = jest.fn();
+      const waiting = g.check(bearer()).then(settled);
+      await jest.advanceTimersByTimeAsync(1_499);
+      expect(settled).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      await waiting;
+      expect(settled).toHaveBeenCalledTimes(1);
+      await expect(g.check(bearer())).resolves.toBeUndefined();
+      expect(isRevoked).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('a failed read passes (fail open); no bearer or an undecodable one passes without a read', async () => {
     const isRevoked = jest.fn().mockRejectedValue(new Error('throttled'));
     await expect(gate(isRevoked).check(bearer())).resolves.toBeUndefined();

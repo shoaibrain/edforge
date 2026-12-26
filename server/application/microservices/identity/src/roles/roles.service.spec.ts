@@ -172,6 +172,13 @@ describe('RolesService', () => {
       expect((await service.getRole('user-1', 'school-1', adminContext)).roles).toEqual(['Teacher']);
     });
 
+    it('says when the row is a view-only grant, which academics reads', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...mockActiveRole, readOnly: true });
+      expect(await service.getRole('user-1', 'school-1', adminContext)).toMatchObject({ readOnly: true });
+      mockDynamoDBClient.getItem.mockResolvedValue(mockActiveRole);
+      expect(await service.getRole('user-1', 'school-1', adminContext)).not.toHaveProperty('readOnly');
+    });
+
     it('should throw NotFoundException if role not found', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 

@@ -30,7 +30,7 @@ describe('finalized term lock (DynamoDB Local, ACAD-4.B07)', () => {
   const oldFlags = process.env.CORE_FLAGS_JSON;
   const ctx = { tenantId, userId: 'fixture-teacher', email: 'teacher@school.test', jwtToken: 'jwt', role: 'User' } as RequestContext;
   const noop = new Proxy({}, { get: () => async () => undefined });
-  const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true, isStudentInScope: () => true };
+  const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true, isStudentInScope: () => true, checkStudentInScope: async () => true };
   const finalStudent = randomUUID();
   const lateStudent = randomUUID();
   let ddb: DynamoDBClientService;

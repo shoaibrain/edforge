@@ -62,7 +62,10 @@ function makeService(items: InvoiceEntity[] = []) {
   const dynamoDBClient = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(),
-    queryGSI: jest.fn().mockResolvedValue({ items, hasMore: false }),
+    queryGSI: jest.fn(async (...args: any[]) => ({
+      items: items.filter((i) => `INVOICE#${i.status}#${i.dueDate}`.startsWith(args[3])),
+      hasMore: false,
+    })),
   };
   const identityClient = {
     getSchoolName: jest.fn().mockResolvedValue(null),

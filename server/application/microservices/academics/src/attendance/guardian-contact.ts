@@ -1,6 +1,6 @@
 /**
  * #1628 R4B-3: the guardian to call about a student — the primary guardian
- * (else the first one) not marked `contactRestricted`, with the name and
+ * (else the first one) not marked "no contact" on this child or a sibling (`contactBlockOf`), with the name and
  * phone of their Contact when linked (#1625), else of the guardian row.
  * Phones and names are never logged.
  */
@@ -10,11 +10,12 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
 import type { ContactEntity } from '../common/entities/contact.entity';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { loadContactBlock, type ContactBlock } from '../messaging/contact-block';
 
-type Reader = Pick<DynamoDBClientService, 'batchGetItems'>;
+type Reader = Pick<DynamoDBClientService, 'batchGetItems' | 'query' | 'getSystemClient'>;
 
-export function guardianToCall(student: Pick<Student, 'guardians'> | undefined): Guardian | undefined {
-  const usable = (student?.guardians ?? []).filter((g) => !g.contactRestricted);
+export function guardianToCall(student: Pick<Student, 'guardians'> | undefined, block?: Pick<ContactBlock, 'person'>): Guardian | undefined {
+  const usable = (student?.guardians ?? []).filter((g) => !g.contactRestricted && !block?.person(g));
   return usable.find((g) => g.isPrimary) ?? usable[0];
 }
 
@@ -29,7 +30,8 @@ export async function guardianContacts(
   if (ids.length === 0) return out;
   const students = await ddb.batchGetItems<Student>(client, ids.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })));
   const byStudent = new Map(students.map((s) => [s.studentId, s]));
-  const chosen = new Map(ids.map((id) => [id, guardianToCall(byStudent.get(id))]));
+  const block = await loadContactBlock(ddb, tenantId);
+  const chosen = new Map(ids.map((id) => [id, guardianToCall(byStudent.get(id), block)]));
   const contactIds = [...new Set([...chosen.values()].map((g) => g?.contactId).filter((c): c is string => !!c))];
   const contacts = contactIds.length
     ? await ddb.batchGetItems<ContactEntity>(client, contactIds.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.contact(id) })))

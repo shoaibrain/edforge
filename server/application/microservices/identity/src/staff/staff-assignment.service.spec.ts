@@ -40,6 +40,7 @@ describe('StaffAssignmentService', () => {
   const mockRoleSyncService = {
     syncRoleAssignment: jest.fn().mockResolvedValue(undefined),
     deactivateRoleAssignment: jest.fn().mockResolvedValue(undefined),
+    endStaffAssignmentRole: jest.fn().mockResolvedValue(undefined),
     deactivateAllRoleAssignments: jest.fn().mockResolvedValue(undefined),
   };
 

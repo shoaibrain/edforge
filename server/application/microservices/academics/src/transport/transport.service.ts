@@ -66,10 +66,11 @@ export interface TransportAssignment extends Row {
   days?: number[];
   /** The open fee period this assignment is billed under, when its route's fee is on (acadTransportFees). */
   fee?: { periodId: string; feeStructureId: string; from: string };
+  mayWalkHome?: boolean;
 }
 
 /** #2437: which directions and weekdays a rider rides. */
-interface RiderPlan { directions?: BusTripDirection[]; days?: number[] }
+interface RiderPlan { directions?: BusTripDirection[]; days?: number[]; mayWalkHome?: boolean }
 
 export interface TransportRider extends RiderPlan { studentId: string; routeId: string; pickupStopId: string; dropStopId: string; startsOn: string }
 
@@ -320,7 +321,8 @@ export class TransportService {
     // With the switch off a full replace keeps the rider's stored directions and days.
     const directions = daysOn ? (body.directions?.length === 1 ? [...body.directions] : undefined) : current?.directions;
     const days = daysOn ? (body.days && body.days.length < 7 ? [...body.days].sort((a, b) => a - b) : undefined) : current?.days;
-    const plan: RiderPlan = { ...(directions && { directions }), ...(days && { days }) };
+    const mayWalkHome = body.mayWalkHome ?? current?.mayWalkHome;
+    const plan: RiderPlan = { ...(directions && { directions }), ...(days && { days }), ...(mayWalkHome !== undefined && { mayWalkHome }) };
     const billing = await this.billing(client, schoolId, studentId, route, current, joining, startsOn, context);
     const row: TransportAssignment = {
       tenantId: context.tenantId, entityKey: TransportKeys.assignment(schoolId, studentId), entityType: 'TRANSPORT_ASSIGN', schoolId, studentId,

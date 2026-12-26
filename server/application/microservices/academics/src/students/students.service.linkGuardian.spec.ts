@@ -68,6 +68,8 @@ function build(opts: { guardians?: any[]; student?: any; userExists?: boolean } 
   const dynamoDBClient: any = {
     getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
     getItem: jest.fn().mockResolvedValue(student),
+    query: jest.fn().mockResolvedValue({ items: [] }),
+    getSystemClient: () => ({}),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
     transactWrite: jest.fn().mockResolvedValue(undefined),
   };
@@ -263,8 +265,9 @@ describe('linkGuardianToUser (#521)', () => {
       expect(update.Update).toMatchObject({
         TableName: 'edforge-academics-basic',
         Key: { tenantId: TENANT, entityKey: `STUDENT#${STUDENT_ID}` },
-        ConditionExpression: 'attribute_exists(entityKey)',
+        ConditionExpression: expect.stringContaining('attribute_exists(entityKey)'),
       });
+      expect(update.Update.ConditionExpression).toContain('#version');
       expect(put.Put.Item).toMatchObject({
         tenantId: TENANT,
         entityKey: `GUARDIAN_LINK#${NEW_USER_ID}#${STUDENT_ID}`,
