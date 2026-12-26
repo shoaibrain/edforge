@@ -1335,7 +1335,6 @@ export class InvoicesService {
       content: {
         number: invoice.invoiceNumber,
         issuedDate: invoice.issuedDate,
-        grandTotal: invoice.grandTotal,
         currency: invoice.currency,
       },
       withdrawn: invoice.status === 'cancelled',

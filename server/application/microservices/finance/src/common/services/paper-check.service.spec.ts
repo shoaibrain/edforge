@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'crypto';
 // jest.setup.js replaces the lib-dynamodb commands with { type, params }.
 import { DocVerifyKeys, verifyDocToken } from '@app/common-utils';
+import { InvoicesService } from '../../invoices/invoices.service';
 import * as flags from '../flags/finance-flags';
 import { receiptPaper } from '../../payments/receipt-paper';
 import { PaperCheckService, type MoneyPaper } from './paper-check.service';
@@ -39,6 +40,19 @@ describe('PaperCheckService', () => {
     const claims = verifyDocToken(url!.split('/verify/')[1], new Map([[1, publicKey]]));
     expect(claims?.documentId).toBe(ID);
     expect(row.contentHash.startsWith(claims!.contentHash)).toBe(true);
+  });
+
+  it('keeps an earlier invoice code good after a discount changes the total and it is reprinted', async () => {
+    const invoice = { invoiceId: ID, status: 'issued', schoolName: 'Test School', invoiceNumber: 'INV-1', issuedDate: '2026-11-18', currency: 'NPR', grandTotal: 1000 };
+    const print = (grandTotal: number) => InvoicesService.prototype.invoiceCheckAddress.call(
+      { printCheck: service.mark.bind(service) }, { ...invoice, grandTotal } as never, context,
+    );
+
+    const first = await print(1000);
+    await print(900);
+
+    const claims = verifyDocToken(first!.split('/verify/')[1], new Map([[1, publicKey]]));
+    expect(send.mock.calls[1][0].params.Item.contentHash.startsWith(claims!.contentHash)).toBe(true);
   });
 
   it('writes nothing while the switch is off', async () => {
