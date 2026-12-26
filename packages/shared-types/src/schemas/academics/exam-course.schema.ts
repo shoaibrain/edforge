@@ -72,7 +72,7 @@ export type ExamComponentDto = z.infer<typeof examComponentSchema>;
  * When components are present, their full marks must sum to the subject
  * `maxMarks` so the rolled-up subject total stays the source of truth.
  */
-function componentsSumToMax(e: { maxMarks?: number; components?: { fullMarks: number }[] }): boolean {
+function componentsSumToMax(e: { maxMarks?: number; components?: { fullMarks: number }[] | null }): boolean {
   if (!e.components || e.components.length === 0) return true;
   if (e.maxMarks === undefined) return true;
   const sum = e.components.reduce((acc, c) => acc + c.fullMarks, 0);
@@ -180,7 +180,8 @@ export const updateExamCourseSchema = z.object({
   maxMarks: z.number().int().min(1).max(1000).optional(),
   passingMarks: z.number().int().min(0).max(1000).optional(),
   creditHours: z.number().min(0).max(10).optional(),
-  components: z.array(examComponentSchema).min(1).optional(),
+  // null removes the parts.
+  components: z.array(examComponentSchema).min(1).nullable().optional(),
   learningStandardIds: z.array(z.string().uuid()).max(50).optional(),
   // null clears; the service checks the merged sitting and the exam's dates.
   sittingDate: dateSchema.nullable().optional(),

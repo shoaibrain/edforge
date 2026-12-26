@@ -49,6 +49,9 @@ import { paperScheduleWarnings, type ExamScheduleWarning, type PaperSitting } fr
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { acceptsExamCourseMutations, isExamTombstoned } from './exam-state-machine';
 
+const partsKey = (parts?: ExamCourse['components']): string =>
+  JSON.stringify((parts ?? []).map((p) => [p.code, p.label, p.fullMarks, p.passMarks]));
+
 @Injectable()
 export class ExamCoursesService {
   private readonly logger = new Logger(ExamCoursesService.name);
@@ -409,6 +412,24 @@ export class ExamCoursesService {
       });
     }
 
+    const parts = dto.components === undefined ? existing.components : dto.components ?? undefined;
+    if ((dto.components !== undefined || dto.maxMarks !== undefined) && parts?.length) {
+      const sum = parts.reduce((total, part) => total + part.fullMarks, 0);
+      if (sum !== maxMarks) {
+        throw new BadRequestException({
+          errorCode: 'COMPONENTS_SUM_MISMATCH',
+          message: `The parts add up to ${sum} marks but the full marks are ${maxMarks}.`,
+        });
+      }
+    }
+    const partsChanged = dto.components !== undefined && partsKey(parts) !== partsKey(existing.components);
+    if (partsChanged && await this.hasMarks(client, context, existing)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_COURSE_HAS_MARKS',
+        message: 'This subject already has marks, so its parts cannot be changed.',
+      });
+    }
+
     const now = new Date().toISOString();
     const updateParts: string[] = [
       'updatedAt = :updatedAt',
@@ -436,6 +457,14 @@ export class ExamCoursesService {
       }
     }
     const removeParts: string[] = [];
+    if (partsChanged) {
+      if (parts) {
+        updateParts.push('components = :components');
+        expressionValues[':components'] = parts;
+      } else {
+        removeParts.push('components');
+      }
+    }
     let sittingAfter: PaperSitting | undefined;
     const sittingFields = ['sittingDate', 'startTime', 'endTime'] as const;
     if (sittingFields.some((f) => dto[f] !== undefined)) {
