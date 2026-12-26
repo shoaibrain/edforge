@@ -35,8 +35,8 @@ const writeRoutes = CONTROLLERS.flatMap((controller) =>
 );
 
 describe('FIN-1.2 finance write routes are finance-staff only', () => {
-  it('covers every write route: 19 across the five controllers', () => {
-    expect(writeRoutes).toHaveLength(19);
+  it('covers every write route: 20 across the five controllers', () => {
+    expect(writeRoutes).toHaveLength(20);
   });
 
   it.each(writeRoutes.map((r) => [r.label, r] as const))('%s runs PermissionGuard then FinanceStaffGuard', (_l, r) => {

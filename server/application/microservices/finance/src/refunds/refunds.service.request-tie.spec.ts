@@ -218,3 +218,77 @@ describe('a refund is tied to its refund request (#655)', () => {
     expect(dynamoDBClient.transactWrite).toHaveBeenCalled();
   });
 });
+
+describe('closing a refund request that is not to be paid (#655)', () => {
+  const principal = { ...ctx, userId: 'head-1' };
+  const blocked = (amount = 1000) => payment({ refunds: [{ ...handRefund, amount }], status: 'partially_refunded' });
+
+  function closable(pay: PaymentEntity = blocked(), request = approved()) {
+    const made = makeService(pay, request);
+    const original = made.dynamoDBClient.getItem.getMockImplementation()!;
+    let status = request.status;
+    made.dynamoDBClient.getItem.mockImplementation(async (c: unknown, t: string, k: string) =>
+      k === request.entityKey ? ({ ...request, status } as any) : original(c, t, k));
+    made.dynamoDBClient.updateItemWithAudit.mockImplementation(async (...args: unknown[]) => {
+      status = (args[4] as Record<string, string>)[':newStatus'];
+      return { ...request, status } as any;
+    });
+    return made;
+  }
+
+  it.each(['approved', 'processing'])('closes a blocked %s request with the reason, who and when, and moves no money', async (status) => {
+    rules(true);
+    const { refunds, dynamoDBClient } = closable(blocked(), approved({ status }));
+    const result = await refunds.close(SCHOOL, 'refund-1', 'already returned in cash', principal);
+    expect(result.status).toBe('closed');
+    const [, , , , values, condition, , audit] = dynamoDBClient.updateItemWithAudit.mock.calls[0] as any[];
+    expect(values).toMatchObject({ ':newStatus': 'closed', ':f_closedBy': 'head-1', ':f_closedReason': 'already returned in cash' });
+    expect(condition).toContain('#s = :expectedStatus');
+    expect(audit.Put.Item).toMatchObject({ action: 'refund_request.closed', actorId: 'head-1', reason: 'already returned in cash', before: { status } });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it.each([1000, 600])('a request closed after %d was refunded by hand can never be paid', async (amount) => {
+    rules(true);
+    const { refunds, dynamoDBClient } = closable(blocked(amount));
+    await refunds.close(SCHOOL, 'refund-1', 'returned by hand', principal);
+    await expect(refunds.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({ status: 400 });
+    await expect(refunds.process(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({ status: 400 });
+    await expect(refunds.approve(SCHOOL, 'refund-1', principal)).rejects.toMatchObject({ status: 400 });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a closed request no longer blocks a direct refund of what is left', async () => {
+    rules(true);
+    const { service, dynamoDBClient } = makeService(blocked(), approved({ status: 'closed' }));
+    await service.refundDirectly(SCHOOL, 'pay-1', { amount: 100, reason: 'x', idempotencyKey: KEY }, ctx);
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalled();
+  });
+
+  it('a request whose money was returned for it is completed, not closed', async () => {
+    rules(true);
+    const { refunds, dynamoDBClient } = closable(payment({ refunds: [{ ...handRefund, refundRequestId: 'refund-1' }], status: 'partially_refunded' }));
+    await expect(refunds.close(SCHOOL, 'refund-1', 'x', principal)).rejects.toMatchObject({
+      status: 409,
+      response: { code: FinanceErrors.REFUND_REQUEST_ALREADY_PAID },
+    });
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it.each(['pending_approval', 'completed', 'rejected', 'withdrawn', 'closed'])('a %s request cannot be closed', async (status) => {
+    rules(true);
+    const { refunds, dynamoDBClient } = closable(payment(), approved({ status }));
+    await expect(refunds.close(SCHOOL, 'refund-1', 'x', principal)).rejects.toMatchObject({ status: 400 });
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('the tenant admin closes one too, and someone who only asks cannot', async () => {
+    rules(true);
+    const admin = closable();
+    await expect(admin.refunds.close(SCHOOL, 'refund-1', 'x', { ...ctx, userId: 'admin-1', role: 'TenantAdmin' })).resolves.toMatchObject({ status: 'closed' });
+    const asker = closable();
+    (asker.refunds as any).identityClient = { getSchoolRoles: jest.fn().mockResolvedValue(['Accountant']) };
+    await expect(asker.refunds.close(SCHOOL, 'refund-1', 'x', ctx)).rejects.toMatchObject({ response: { code: FinanceErrors.APPROVER_REQUIRED } });
+    expect(asker.dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+});

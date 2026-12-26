@@ -57,11 +57,12 @@ export class RefundsService {
     const allowed: Record<RefundStatus, RefundStatus[]> = {
       requested: ['pending_approval'],
       pending_approval: ['approved', 'rejected', 'withdrawn'],
-      approved: ['processing'],
-      processing: ['completed'],
+      approved: ['processing', 'closed'],
+      processing: ['completed', 'closed'],
       completed: [],
       rejected: [],
       withdrawn: [],
+      closed: [],
     };
     if (!allowed[current]?.includes(target)) {
       throw new BadRequestException(`Cannot transition from ${current} to ${target}`);
@@ -384,7 +385,7 @@ export class RefundsService {
     context: RequestContext,
     schoolId: string,
     existing: RefundRequestEntity,
-    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn'>,
+    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn' | 'closed'>,
     extraFields: Record<string, any>,
     reason?: string,
   ) {
@@ -439,7 +440,7 @@ export class RefundsService {
     context: RequestContext,
     schoolId: string,
     existing: RefundRequestEntity,
-    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn'>,
+    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed' | 'withdrawn' | 'closed'>,
     extraFields: Record<string, any> = {},
     reason?: string,
     alsoWrite: TransactItem[] = [],
@@ -546,6 +547,52 @@ export class RefundsService {
       });
     }
     return this.applyTransition(client, context, schoolId, existing, 'withdrawn', { withdrawnAt: new Date().toISOString() });
+  }
+
+  /**
+   * #655 — ends an approved request that is not to be paid, for good: nothing
+   * moves, and the reason and who closed it stay on the request and its history.
+   */
+  async close(
+    schoolId: string,
+    refundId: string,
+    reason: string,
+    context: RequestContext,
+  ): Promise<RefundRequest> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    assertMayDecide(await moneyStanding(this.identityClient, schoolId, context), 'refund', existing.requestedBy, context, 'decline');
+    this.validateTransition(existing.status, 'closed');
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, existing.paymentId),
+      { consistentRead: true },
+    );
+    const madeFor = await this.madeForRequest(client, schoolId, refundId, context);
+    const paid = sumMoney(payment?.refunds ?? [], r => (r.status === 'completed' && madeFor(r) ? r.amount : 0));
+    if (cmpMoney(paid, existing.amount) >= 0) {
+      throw new ConflictException({
+        code: FinanceErrors.REFUND_REQUEST_ALREADY_PAID,
+        message: 'The money for this request has already been returned. Complete it instead.',
+        params: { refundRequestId: refundId },
+      });
+    }
+
+    const result = await this.applyTransition(client, context, schoolId, existing, 'closed', {
+      closedBy: context.userId,
+      closedAt: new Date().toISOString(),
+      closedReason: reason,
+    }, reason);
+
+    this.auditLogger.log(
+      AuditAction.REFUND_REJECTED,
+      { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
+      { type: 'REFUND_REQUEST', id: refundId },
+      { schoolId, reason, closed: true },
+    );
+
+    return result;
   }
 
   /** A vice principal never pays out money (#2357, while finMoneyApprovals is on). */
@@ -768,7 +815,7 @@ export class RefundsService {
     if (cmpMoney(untied, 0) <= 0) return;
     throw new ConflictException({
       code: FinanceErrors.REFUND_REQUEST_UNTIED_REFUND,
-      message: `${untied} was refunded on this payment after the request was raised, and not for it. Completing would return the money twice.`,
+      message: `${untied} was refunded on this payment after the request was raised, and not for it. Completing would return the money twice. If it was this request's money, close the request.`,
       params: { refundRequestId: request.refundId, untied },
     });
   }
