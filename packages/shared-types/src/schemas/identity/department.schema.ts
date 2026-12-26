@@ -123,6 +123,8 @@ export const municipalityConfigSchema = z.object({
 export type MunicipalityConfigDto = z.infer<typeof municipalityConfigSchema>;
 
 export const updateSchoolConfigSchema = z.object({
+  /** The version the page read; a later one refuses the write with VERSION_CONFLICT. */
+  expectedVersion: z.number().int().min(0).optional(),
   academicCalendarType: academicCalendarTypeSchema.optional(),
   gradingScale: schoolGradingScaleSchema.optional(),
   attendanceRequired: z.boolean().optional(),
@@ -148,6 +150,7 @@ export type UpdateSchoolConfigDto = z.infer<typeof updateSchoolConfigSchema>;
 
 export const schoolConfigResponseSchema = z.object({
   schoolId: z.string(),
+  version: z.number().int().optional(),
   // S0.4: calendarSystem is the school's primary calendar system (bikram_sambat
   // for PABSON, gregorian otherwise). It lives on the School entity itself but
   // is surfaced here as a read-through so frontend `DateInput` components can

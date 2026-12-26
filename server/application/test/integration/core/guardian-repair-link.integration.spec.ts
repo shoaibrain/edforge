@@ -46,6 +46,7 @@ describe('repair-link (CORE-5.B11, DynamoDB Local)', () => {
     process.env.TABLE_NAME = table;
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
     svc = new (StudentsService as any)(ddb, {}, identity, {}, { invalidateScope: jest.fn() }, {}, {});
   }, 60000);
 

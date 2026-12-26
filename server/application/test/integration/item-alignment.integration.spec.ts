@@ -73,8 +73,8 @@ describe('classwork and exam alignment (DynamoDB Local, ACAD-8.B05)', () => {
   });
 
   it('an exam paper stores catalogue ids', async () => {
-    const paper = await examCourses.updateExamCourse(examId, 'paper-1', { learningStandardIds: [outcome] }, ctx);
+    const paper = await examCourses.updateExamCourse(examId, 'paper-1', { learningStandardIds: [outcome] }, ctx, schoolId);
     expect(paper.learningStandardIds).toEqual([outcome]);
-    await expect(examCourses.updateExamCourse(examId, 'paper-1', { learningStandardIds: [randomUUID()] }, ctx)).rejects.toMatchObject({ response: { code: 'LEARNING_STANDARD_UNKNOWN' } });
+    await expect(examCourses.updateExamCourse(examId, 'paper-1', { learningStandardIds: [randomUUID()] }, ctx, schoolId)).rejects.toMatchObject({ response: { code: 'LEARNING_STANDARD_UNKNOWN' } });
   });
 });

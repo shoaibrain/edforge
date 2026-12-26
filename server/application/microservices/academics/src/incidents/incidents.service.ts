@@ -23,6 +23,7 @@ import {
   position, readOnly, studentName,
   type IncidentActor, type IncidentCaller, type IncidentNoteRow, type IncidentNoticeRow, type IncidentRow, type IncidentStudentRow, type StudentFacts,
 } from './incident-rules';
+import { readingGuardians } from '../common/record-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type StudentRow = StudentFacts & { guardians?: Guardian[] };
@@ -466,7 +467,7 @@ export class IncidentsService {
       if (error instanceof ForbiddenException) throw studentNotFound(studentId);
       throw error;
     }
-    const guardian = (student.guardians ?? []).find((g) => g.userId === context.userId);
+    const guardian = readingGuardians(student).find((g) => g.userId === context.userId);
     if (!guardian || guardian.contactRestricted) throw studentNotFound(studentId);
     const link = await this.dynamoDb.getItem<{ studentId: string }>(client, context.tenantId, EntityKeyBuilder.guardianLink(context.userId, studentId));
     if (!link) throw studentNotFound(studentId);
@@ -588,7 +589,7 @@ export class IncidentsService {
       if (recipients.length === 0) return 0;
       const sent = await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId: row.schoolId, source: SOURCE, dedupeKey: `${row.incidentId}:${studentId}`, category: 'notice',
-        recipients,
+        recipients, studentId,
         title: `A note from school about ${firstName(student)}`.slice(0, 120),
         pushTitle: 'A note from school',
         body: 'Open the app to read it.',
@@ -607,7 +608,7 @@ export class IncidentsService {
    * live guardian link and no contact restriction. Names and relation only.
    */
   private async recipients(client: DynamoDBDocumentClient, context: RequestContext, students: StudentRow[]): Promise<Map<string, Recipient[]>> {
-    const candidates = students.flatMap((s) => (s.guardians ?? [])
+    const candidates = students.flatMap((s) => readingGuardians(s)
       .filter((g): g is Guardian & { userId: string } => !!g.userId && !g.contactRestricted)
       .map((g) => ({ studentId: s.studentId, g })));
     const links = await this.dynamoDb.batchGetItems<{ tenantId: string; entityKey: string; studentId?: string }>(client,

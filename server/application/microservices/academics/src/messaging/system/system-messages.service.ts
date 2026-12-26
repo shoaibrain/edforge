@@ -8,6 +8,8 @@ import {
   MAX_FANOUT_RECIPIENTS, MessagingQueue, fanoutItem, fanoutTransactPut, isPartyKey,
   type ChannelAdapter, type ChannelOutcome, type DeliveryChannel, type DeliveryTarget,
 } from '../delivery/message-delivery';
+import type { Student } from '../../common/entities/student.entity';
+import { userRecordBlocked } from '../../common/record-access';
 import { loadContactBlock } from '../contact-block';
 
 /**
@@ -139,6 +141,23 @@ export interface SystemInboxItem {
   studentFirstName?: string;
   deliveredAt: string;
   readAt?: string;
+}
+
+/** Messages stored before every sender named its child still carry it in the link. */
+const LINKED_CHILD_RE = /[?&]studentId=([A-Za-z0-9-]{1,64})|^\/transport\/students\/([A-Za-z0-9-]{1,64})\//;
+export function messageChild(message: { studentId?: string; link?: string }): string | undefined {
+  if (message.studentId) return message.studentId;
+  const linked = LINKED_CHILD_RE.exec(message.link ?? '');
+  return linked?.[1] ?? linked?.[2];
+}
+
+/** The child's record; a merged-away id answers from the record that survived. */
+export async function survivingStudent(
+  ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getItem'>, tenantId: string, studentId: string,
+): Promise<Student | null | undefined> {
+  const read = (id: string) => ddb.getItem<Student>(ddb.getSystemClient(), tenantId, EntityKeyBuilder.student(id), true);
+  const student = await read(studentId);
+  return student?.mergedIntoStudentId ? read(student.mergedIntoStudentId) : student;
 }
 
 /** The verified caller: a request context or a job item. */
@@ -290,14 +309,31 @@ export class SystemMessagesService {
     const page = await this.ddb.query<SystemInboxEntity>(client, tenantId, prefix, undefined, undefined, undefined, SYSTEM_INBOX_PAGE, start);
     const keys = [...new Set(page.items.map((i) => i.sendId))].map((sendId) => ({ tenantId, entityKey: EntityKeyBuilder.systemMessage(schoolId, sendId) }));
     const messages = new Map((await this.ddb.batchGetItems<SystemMessageEntity>(client, keys)).map((m) => [m.sendId, m]));
+    const closed = await this.closedChildren(tenantId, party, [...messages.values()]);
     const items: SystemInboxItem[] = [];
     for (const row of page.items) {
       const m = messages.get(row.sendId);
-      if (!m) continue;
+      const about = m && messageChild(m);
+      if (!m || (about && closed.has(about))) continue;
       const student = m.studentId && linkedStudents?.has(m.studentId) ? { studentId: m.studentId, ...(m.studentFirstName ? { studentFirstName: m.studentFirstName } : {}) } : {};
       items.push({ sendId: m.sendId, category: m.category, title: m.title, body: m.body, ...(m.link ? { link: m.link } : {}), ...student, deliveredAt: row.deliveredAt, ...(row.readAt ? { readAt: row.readAt } : {}) });
     }
     return { items, ...(page.hasMore && page.lastEvaluatedKey ? { cursor: page.lastEvaluatedKey } : {}) };
+  }
+
+  /** The children among these messages whose record is closed to this adult: what was sent about them before stays unread too. */
+  private async closedChildren(tenantId: string, party: string, messages: SystemMessageEntity[]): Promise<Set<string>> {
+    if (!party.startsWith('guardian:')) return new Set();
+    const userId = party.slice('guardian:'.length);
+    const ids = [...new Set(messages.flatMap((m) => messageChild(m) ?? []))];
+    const read = async (studentIds: string[]) => new Map((await this.ddb.batchGetItems<Student>(this.ddb.getSystemClient(), studentIds.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })))).map((s) => [s.studentId, s]));
+    const students = await read(ids);
+    const survivors = [...new Set([...students.values()].flatMap((s) => s.mergedIntoStudentId ?? []))];
+    const merged = survivors.length ? await read(survivors) : new Map<string, Student>();
+    return new Set(ids.filter((id) => {
+      const student = students.get(id);
+      return userRecordBlocked(merged.get(student?.mergedIntoStudentId ?? '') ?? student, userId);
+    }));
   }
 
   /** Marks one inbox row read; false when the person has no such row. Idempotent. */

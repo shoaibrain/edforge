@@ -7,6 +7,7 @@ import { BaseEntity, GSIKeyBuilder, RequestContext } from '../common/entities/ba
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { fromPaisa, toPaisa } from '../common/utils/money';
+import { schoolDayOfStored } from '../common/utils/school-days';
 
 interface DrawerCloseEntity extends BaseEntity, DrawerClose {
   entityType: 'DRAWER_CLOSE';
@@ -56,8 +57,7 @@ export class DrawerClosesService {
           { lower: `PAYMENT#${status}#${shiftDay(day, -1)}`, upper: `PAYMENT#${status}#${shiftDay(day, 1)}~` },
         );
         for (const p of result.items) {
-          const at = new Date(p.paidAt || p.createdAt);
-          if (!Number.isNaN(at.getTime()) && localIsoDate(timeZone, at) === day) out.push(p);
+          if (schoolDayOfStored(p.paidAt || p.createdAt, timeZone) === day) out.push(p);
         }
         cursor = result.lastEvaluatedKey ? JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
       } while (cursor);

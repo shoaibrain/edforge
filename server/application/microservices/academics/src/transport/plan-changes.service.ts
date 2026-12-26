@@ -17,6 +17,7 @@ import {
   PlanKeys, addIsoDays, byDateThenDirection, notRidingEntries, planChangeId, planExpiry, tripStarted,
   type PlanAuthor, type PlanChange, type PlanRouteDay,
 } from './plan-change-rules';
+import { readingGuardians, userRecordBlocked } from '../common/record-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -100,7 +101,7 @@ export async function collectorNameReaders(
   if (role === 'Parent' && scope.type === 'student') {
     const mine = studentIds.filter((id) => scope.studentIds?.includes(id));
     const students = await Promise.all(mine.map((id) => dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(id))));
-    return new Set(mine.filter((_, i) => students[i] && !students[i]!.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)));
+    return new Set(mine.filter((_, i) => students[i] && !userRecordBlocked(students[i], context.userId) && !students[i]!.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)));
   }
   if (scope.type === 'school' && LEADERS.has(role)) return new Set(studentIds);
   const office = await identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context).then((r) => r.allowed, () => false);
@@ -253,7 +254,7 @@ export class PlanChangesService {
     const role = scope.role ?? context.role;
     if (role === 'Parent') {
       const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
-      const guardian = student?.guardians?.find((g) => g.userId === context.userId);
+      const guardian = readingGuardians(student).find((g) => g.userId === context.userId);
       if (guardian && !guardian.contactRestricted) {
         return { name: `${guardian.firstName} ${guardian.lastName}`.trim(), relation: guardian.relationship };
       }

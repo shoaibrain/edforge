@@ -7,6 +7,7 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { ResidentialWardensService } from '../residential/residential-wardens.service';
 import { HealthAlertController } from './health-alert.controller';
 import { HealthAlertService } from './health-alert.service';
@@ -15,6 +16,6 @@ import { HealthAlertService } from './health-alert.service';
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [HealthAlertController],
-  providers: [HealthAlertService, ResidentialWardensService, DynamoDBClientService, AcademicAuditService, AcademicsEventsService, DataScopeService, IdentityClientService, PermissionGuard],
+  providers: [HealthAlertService, ResidentialWardensService, DynamoDBClientService, AcademicAuditService, AcademicsEventsService, DataScopeService, IdentityClientService, PermissionGuard, TenantMetadataReaderService],
 })
 export class HealthAlertModule {}

@@ -47,7 +47,7 @@ import {
 } from '../components/ledger-layout';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency, type DateFormat } from '../core/format';
+import { formatDate, formatCurrency, formatNamedAmount, type DateFormat } from '../core/format';
 import { contentHeightPt, contentWidthPt, textWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
@@ -266,10 +266,7 @@ export const StatementPdf: React.FC<
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   const renderMoney = (v: number): string =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 

@@ -6,6 +6,7 @@ import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { NoticeAudienceEntity, NoticeEntity } from './notices.service';
 import { guardianMayReceive, skippedRecipients, studentIsCurrent, type SkippedRecipients } from '../messaging/family-recipients';
+import { readingGuardians } from '../common/record-access';
 
 /** One family member a notice reaches: a guardian or a portal student, with the students that bring them in. */
 export interface NoticeFamilyMember {
@@ -84,7 +85,7 @@ export class NoticeAudienceResolver {
     for (const s of reached) {
       if (!studentIsCurrent(s, n.schoolId)) continue;
       const child = { studentId: s.studentId, name: fullName(s.firstName, s.lastName) };
-      for (const g of s.guardians ?? []) if (guardianMayReceive(g)) add(`guardian:${g.userId}`, 'guardian', g.userId, fullName(g.firstName, g.lastName), child);
+      for (const g of readingGuardians(s)) if (guardianMayReceive(g)) add(`guardian:${g.userId}`, 'guardian', g.userId, fullName(g.firstName, g.lastName), child);
       if (s.portalUserId) add(`student:${s.studentId}`, 'student', s.portalUserId, child.name, child);
     }
     onSkipped?.(skippedRecipients(reached, n.schoolId));

@@ -29,6 +29,7 @@ import { SystemMessagesService } from '../system/system-messages.service';
 import { guardianRecipients, isOpenGuardian, isRestrictedGuardian, studentIsCurrent } from '../family-recipients';
 import type { MessagingSettingsEntity } from '../staff-messages.service';
 import { loadContactBlock } from '../contact-block';
+import { readingGuardians } from '../../common/record-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -533,7 +534,7 @@ export class ConversationsService {
     for (const studentId of who.studentIds) {
       const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
       if (!student || student.status === 'inactive' || !UUID_RE.test(studentId)) continue;
-      if (who.kind === 'guardian' && !student.guardians?.some((g) => g.userId === me)) continue;
+      if (who.kind === 'guardian' && !readingGuardians(student).some((g) => g.userId === me)) continue;
       if (who.kind === 'student' && me !== studentId) continue;
       const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       if (office && (who.kind === 'guardian' || studentIsCurrent(student, schoolId))) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
@@ -718,7 +719,7 @@ export class ConversationsService {
     const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student || !studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That child is not at this school' });
     const guardianLabel = (userId: string) => {
-      const g = student.guardians?.find((x) => x.userId === userId);
+      const g = readingGuardians(student).find((x) => x.userId === userId);
       return g ? `${g.firstName} ${g.lastName}`.trim() : undefined;
     };
     const studentLabel = `${student.firstName} ${student.lastName}`.trim();
@@ -778,7 +779,7 @@ export class ConversationsService {
       if (!studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'You are not enrolled at this school' });
       return { labels, callerLabel: `${student.firstName} ${student.lastName}`.trim(), watchers: [], studentId };
     }
-    const guardian = student.guardians?.find((g) => g.userId === partyOf(who.party).id);
+    const guardian = readingGuardians(student).find((g) => g.userId === partyOf(who.party).id);
     if (!guardian) throw notAllowed();
     return {
       labels,

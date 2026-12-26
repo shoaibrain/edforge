@@ -768,8 +768,9 @@ export class AcademicYearsService {
         context.tenantId,
         EntityKeyBuilder.workspaceSettings(),
         'SET isLocked = :locked, lockReason = :reason, updatedAt = :now, updatedBy = :by, ' +
-          'firstLockedAt = if_not_exists(firstLockedAt, :now), firstLockedBy = if_not_exists(firstLockedBy, :holder)',
+          'firstLockedAt = if_not_exists(firstLockedAt, :now), firstLockedBy = if_not_exists(firstLockedBy, :holder) ADD version :inc',
         {
+          ':inc': 1,
           ':locked': true,
           ':reason': 'Academic year activated — regional settings frozen',
           ':now': now,

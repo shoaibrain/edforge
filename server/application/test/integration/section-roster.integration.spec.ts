@@ -90,6 +90,7 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const identity = {
+      getTenantTimezone: async () => 'Asia/Kathmandu', getStaffIfExists: async () => null,
       getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }),
       getBranding: async () => ({ branding: { formalName: 'Sample Secondary School', addressLines: ['Ward 4'] } }),
       getCurrentTemplate: async () => { throw new Error('no template'); },
@@ -99,6 +100,8 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
+        ...['SectionTimetableService:section-timetable', 'SectionAttentionService:section-attention', 'SectionCopyYearService:section-copy-year', 'SectionAddClassService:section-add-class'].map((x) => ({ provide: require('../../microservices/academics/src/sections/' + x.split(':')[1] + '.service')[x.split(':')[0]], useValue: {} })),
+        { provide: require('../../microservices/academics/src/sections/sections-summary.service').SectionsSummaryService, useValue: {} },
         SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },
@@ -170,7 +173,7 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
     it('stores the reason and end date and its audit row, and decrements the counter', async () => {
       const before = await enrolled(sciB.sectionId);
       await http().delete(`/academics/sections/${sciB.sectionId}/students/${students[2]}`).query({ schoolId })
-        .send({ reason: 'added_by_mistake', endDate: new Date().toISOString().slice(0, 10) }).expect(204);
+        .send({ reason: 'added_by_mistake' }).expect(204);
       expect(await association(sciB.sectionId, students[2])).toMatchObject({ isActive: false, dropReason: 'added_by_mistake', endDate: expect.any(String) });
       expect(await enrolled(sciB.sectionId)).toBe(before - 1);
       expect((await audits()).filter((a) => a.action === 'SECTION_STUDENT_DROPPED')).toEqual([

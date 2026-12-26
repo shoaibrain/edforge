@@ -21,6 +21,7 @@ import type { Student } from '../common/entities/student.entity';
 import type { CourseSection } from '../common/entities/course.entity';
 import { staffOnDate, teachingRoleOnDate } from '../sections/section-staff';
 import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
+import { readingGuardians } from '../common/record-access';
 
 export interface StudentLeaveEntity extends BaseEntity {
   entityType: 'STUDENT_LEAVE';
@@ -179,7 +180,7 @@ export class StudentLeaveService {
     if (!(await academicFlagOn('acadFamilyHomeroomName', context.tenantId))) return undefined;
     try {
       const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
-      const mine = (student?.guardians ?? []).filter((g) => g.userId === context.userId);
+      const mine = readingGuardians(student).filter((g) => g.userId === context.userId);
       if (mine.length === 0 || mine.some((g) => g.contactRestricted)) return undefined;
 
       const today = await this.today(context);

@@ -243,7 +243,7 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
   );
 
   it(
-    'falls back to synthesized receiptNumber + studentName as paidBy when payment fields are sparse',
+    'synthesizes a receiptNumber and prints no payer name when payment fields are sparse',
     async () => {
       // Edge: older payment records may have null receiptNumber + null
       // paidBy (especially cash-recorded payments where the operator
@@ -304,8 +304,8 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
   it.each([
     [undefined, 'paid', undefined],
     [{ status: 'completed' as const }, 'paid', undefined],
-    [{ status: 'cancelled' as const, voidedAt: '2026-05-03T09:00:00.000Z', voidReason: 'keyed twice' }, 'voided', /^Voided on 2026-05-03 — keyed twice$/],
-    [{ status: 'refunded' as const, refundedAmount: 5000, refundedAt: '2026-05-04T00:00:00.000Z' }, 'refunded', /^Refunded .*5,000.* on 2026-05-04$/],
+    [{ status: 'cancelled' as const, voidedAt: '2026-05-03T09:00:00.000Z', voidReason: 'keyed twice' }, 'voided', /^Voided on B\.S\. 2083-01-20 \(2026-05-03\) — keyed twice$/],
+    [{ status: 'refunded' as const, refundedAmount: 5000, refundedAt: '2026-05-04T00:00:00.000Z' }, 'refunded', /^Refunded .*5,000.* on B\.S\. 2083-01-21 \(2026-05-04\)$/],
     [{ status: 'partially_refunded' as const, refundedAmount: 100 }, 'paid', /^Partially refunded .*100/],
   ])('receipt state %j renders as %s with its note', (state, status, note) => {
     const data = buildReceiptDocumentData({
@@ -554,4 +554,40 @@ describe('renderReceiptToPdfBuffer — multi-target (FB-4.5)', () => {
     });
     expectValidPdf(buffer);
   }, 30000);
+});
+
+describe('who the printed receipt names', () => {
+  const data = (overrides: Partial<PaymentEntity>) =>
+    buildReceiptDocumentData({
+      payment: fixturePayment(overrides), invoice: fixtureInvoice(), branding: null, urls: undefined,
+      templateConfig: pabsonReceiptTemplate(), locale: 'en-US',
+    });
+
+  it('leaves "Recorded By" empty, so the line is not printed, when no recorder is known', () => {
+    expect(data({ paidBy: '' }).paidBy).toBe('');
+    expect(data({ paidBy: null }).paidBy).toBe('');
+  });
+
+  it('names a payer only when one is recorded', () => {
+    expect(data({ metadata: { payerName: 'Made-up Payer' } }).notes).toContain('Paid by: Made-up Payer');
+    expect(data({ metadata: {} }).notes ?? '').not.toContain('Paid by');
+  });
+
+  const onDay = (overrides: Partial<PaymentEntity>, timeZone: string, extra: object = {}) =>
+    buildReceiptDocumentData({
+      payment: fixturePayment(overrides), invoice: fixtureInvoice(), branding: null, urls: undefined,
+      templateConfig: pabsonReceiptTemplate(), locale: 'en-US', timeZone, ...extra,
+    });
+
+  it("dates the receipt and its void note on the school's day", () => {
+    // 20:00 UTC on the 20th is already the 21st in Kathmandu.
+    const paidAt = '2026-03-20T20:00:00Z';
+    const voided = onDay({ paidAt }, 'Asia/Kathmandu', { state: { status: 'cancelled', voidedAt: paidAt } });
+    expect(voided.paidDate).toBe('2026-03-21');
+    expect(voided.notes).toContain('Voided on B.S. 2082-12-07 (2026-03-21)');
+  });
+
+  it('keeps a back-dated payment on the date that was entered', () => {
+    expect(onDay({ paidAt: '2026-03-20' }, 'America/Chicago').paidDate).toBe('2026-03-20');
+  });
 });

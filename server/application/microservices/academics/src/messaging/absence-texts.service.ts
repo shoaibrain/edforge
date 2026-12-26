@@ -30,6 +30,7 @@ import { SchoolCalendarService } from '../common/services/school-calendar.servic
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { AbsenceRegister } from './absence-register';
 import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from './absence-access';
+import { guardianRecordBlocked } from '../common/record-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -163,7 +164,7 @@ export class AbsenceTextsService {
       if (!absent.has(studentId)) return out({ status: 'suppressed', reason: 'not_absent' });
       if (final && !final.has(studentId)) return out({ status: 'suppressed', reason: 'register_not_final' });
       if (!g) return out({ status: 'suppressed', reason: 'no_primary_guardian' });
-      if (g.contactRestricted) return out({ status: 'suppressed', reason: 'contact_restricted' });
+      if (g.contactRestricted || guardianRecordBlocked(students.get(studentId), g)) return out({ status: 'suppressed', reason: 'contact_restricted' });
       const digest = phoneDigest(context.tenantId, g.phone);
       if (!digest) return out({ status: 'suppressed', reason: 'no_phone' });
       const consent = consents.get(`${studentId}#${g.guardianId}`);

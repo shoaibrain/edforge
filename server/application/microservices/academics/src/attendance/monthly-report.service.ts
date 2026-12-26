@@ -36,7 +36,7 @@ import { drainSectionAttendanceForDate } from '../common/services/section-attend
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
-import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
+import { SCHOOL_DAY_FIELDS, type SchoolAttendance } from '../common/entities/school-attendance.entity';
 import type { SectionAttendance } from '../common/entities/section-attendance.entity';
 import type { CourseSection } from '../common/entities/course.entity';
 import { sectionOpenOn } from '../common/section-operational';
@@ -453,7 +453,7 @@ export class MonthlyReportService {
           const rows = await queryEveryPage<SchoolAttendance>(async (startKey, limit) => {
             const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
               client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-              undefined, undefined, undefined, limit, true, startKey,
+              undefined, undefined, undefined, limit, true, startKey, SCHOOL_DAY_FIELDS,
             );
             return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
           });

@@ -272,7 +272,7 @@ describe('HealthRoomService (#2384)', () => {
       await service.update(made.visitId, { schoolId: SCHOOL, familyMessage: 'A second wording' }, nurse);
       expect(systemMessages.send).toHaveBeenCalledTimes(1);
       const sent = systemMessages.send.mock.calls[0][1];
-      expect(sent).toMatchObject({ recipients: ['guardian:parent-1'], title: 'A note from school about Asha', body: 'Open the app to read it.' });
+      expect(sent).toMatchObject({ studentId: ASHA, recipients: ['guardian:parent-1'], title: 'A note from school about Asha', body: 'Open the app to read it.' });
       const mine = await service.familyList(ASHA, ctx('Parent'));
       expect(mine.items).toEqual([{ visitId: made.visitId, studentId: ASHA, arrivedAt: made.arrivedAt, message: MESSAGE, toldAt: expect.any(String), acknowledgedAt: null }]);
       const read = await service.acknowledge(made.visitId, ASHA, ctx('Parent'));

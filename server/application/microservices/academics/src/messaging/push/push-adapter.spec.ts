@@ -81,6 +81,28 @@ describe('PushAdapter contact settings', () => {
   });
 });
 
+describe('PushAdapter and a closed child record', () => {
+  const userId = PARTY.slice('guardian:'.length);
+  it.each([
+    ['the note names the child', { studentId: 's-1' }],
+    ['an older note carries the child only in its link', { link: '/incidents/i-1?studentId=s-1' }],
+  ])('sends nothing to the closed adult when %s', async (_name, message) => {
+    const { adapter, ddb, fetchFn } = build({ subs: [sub(fcm(1))], message });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key.startsWith('STUDENT#') ? { guardians: [{ userId }], recordAccessBlocks: [{ guardianId: 'g-1', userId }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+  it('sends nothing when an old note holds a merged-away id and the surviving record is closed', async () => {
+    const { adapter, ddb, fetchFn } = build({ subs: [sub(fcm(1))], message: { studentId: 's-gone' } });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key === 'STUDENT#s-gone' ? { guardians: [{ userId }], mergedIntoStudentId: 's-kept' } as never
+      : key === 'STUDENT#s-kept' ? { guardians: [{ userId }], recordAccessBlocks: [{ guardianId: 'g-1', userId }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
 describe('PushAdapter sending', () => {
   it('sends one encrypted, VAPID-signed push per device, never following a redirect', async () => {
     const { adapter, fetchFn } = build({ subs: [sub(fcm(1)), sub(fcm(2))] });

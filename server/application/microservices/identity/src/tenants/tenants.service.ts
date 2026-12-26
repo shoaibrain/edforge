@@ -9,6 +9,8 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { tenantSetupIncomplete } from '../common/errors/tenant-setup-incomplete';
+import { versionGuard } from '@app/common-utils';
+import { onRecordAsRead } from '../common/services/record-as-read';
 import { PeopleAuditService } from '../common/services/people-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { resolvedSwitches } from './feature-switches';
@@ -439,11 +441,23 @@ export class TenantsService {
     updateDto: UpdateWorkspaceSettingsDto,
     context: RequestContext,
   ): Promise<WorkspaceSettingsResponseDto> {
+    return onRecordAsRead(() => this.updateWorkspaceSettingsOnce(tenantId, updateDto, context));
+  }
+
+  private async updateWorkspaceSettingsOnce(
+    tenantId: string,
+    updateDto: UpdateWorkspaceSettingsDto,
+    context: RequestContext,
+  ): Promise<WorkspaceSettingsResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Ensure settings exist (lazy-create). This also populates `lockHolders`
     // so the error payload can tell the admin which school+year is blocking.
-    const current = await this.getWorkspaceSettings(tenantId, context);
+    // `row` is what `current` was built from: the write below lands only on that version.
+    const row = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings(), true);
+    const current = await this.workspaceSettingsResponse(client, tenantId, context, row, () =>
+      this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()),
+    );
 
     // Sprint B defense-in-depth — reduce the update DTO to fields whose
     // proposed value actually DIFFERS from the stored value. Without this,
@@ -531,19 +545,21 @@ export class TenantsService {
       return current;
     }
 
-    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = #version + :inc');
+    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
+    values[':zero'] = 0;
     values[':inc'] = 1;
     names['#version'] = 'version';
 
+    const guard = versionGuard(row);
     const updated = await this.dynamoDBClient.updateItem<WorkspaceSettings>(
       client,
       tenantId,
       EntityKeyBuilder.workspaceSettings(),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard.values },
+      guard.condition,
       names,
     );
 

@@ -256,6 +256,18 @@ const quiet = () => {
 describe('LoginReissueService.changeStaffLoginEmail', () => {
   quiet();
 
+  it('a person marked "no contact" is not moved to a new email and is sent nothing', async () => {
+    const s = setup({ extraRows: [{ entityKey: 'SCHOOL#sch-1', entityType: 'SCHOOL', schoolId: 'sch-1' }] });
+    Object.assign((s.svc as unknown as { contactMarks: object }).contactMarks, {
+      ddb: { send: jest.fn().mockResolvedValue({ Items: [{ studentId: 'st1', guardians: [{ email: REAL, contactRestricted: true }] }] }) },
+    });
+    const err = await s.change().catch((e) => e);
+    expect(err.getResponse?.()).toMatchObject({ code: 'CONTACT_RESTRICTED' });
+    expect(s.pool.send).not.toHaveBeenCalled();
+    expect(s.pool.invites).toEqual([]);
+    expect(s.lock()).toBeUndefined();
+  });
+
   it('moves an unused login to the new email: new Cognito user, rows re-keyed, staff relinked, alias recorded, old user deleted, invitation sent', async () => {
     const s = setup();
     const res = await s.change(` ${REAL.toUpperCase()} `);

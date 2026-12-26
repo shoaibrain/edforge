@@ -1,10 +1,11 @@
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { readingGuardians, userRecordBlocked } from '../common/record-access';
 
 /** Statuses of a student who is no longer at the school. */
 export const LEFT_STUDENT_STATUSES: ReadonlySet<string> = new Set(['withdrawn', 'graduated', 'transferred', 'inactive']);
 
-export type FamilyStudent = Partial<Pick<Student, 'studentId' | 'portalUserId' | 'mergedIntoStudentId' | 'primarySchoolId'>>
-  & { status?: string; guardians?: ReadonlyArray<Pick<Guardian, 'userId' | 'contactRestricted'>> };
+export type FamilyStudent = Partial<Pick<Student, 'studentId' | 'portalUserId' | 'mergedIntoStudentId' | 'primarySchoolId' | 'recordAccessBlocks'>>
+  & { status?: string; guardians?: ReadonlyArray<Pick<Guardian, 'userId' | 'contactRestricted'> & Partial<Pick<Guardian, 'guardianId' | 'contactId' | 'email'>>> };
 
 /** Whether the student is still at the school (at `schoolId`, when given): not left, not merged into another record. */
 export function studentIsCurrent(student: FamilyStudent, schoolId?: string): boolean {
@@ -17,15 +18,16 @@ export function guardianMayReceive(g: Pick<Guardian, 'userId' | 'contactRestrict
   return !!g.userId && !g.contactRestricted;
 }
 
-/** Whether any of this person's entries on the student carries a custody or no-contact restriction. */
+/** Whether this person may not be told about the child: record access closed, or a custody or no-contact restriction. */
 export function isRestrictedGuardian(student: FamilyStudent | null | undefined, userId: string): boolean {
-  return !!student?.guardians?.some((g) => g.userId === userId && g.contactRestricted);
+  return userRecordBlocked(student as Student | null | undefined, userId)
+    || !!student?.guardians?.some((g) => g.userId === userId && g.contactRestricted);
 }
 
 /** Whether the person has an entry on the student and every one of their entries may be messaged. */
 export function isOpenGuardian(student: FamilyStudent, userId: string): boolean {
   const own = student.guardians?.filter((g) => g.userId === userId) ?? [];
-  return own.length > 0 && own.every(guardianMayReceive);
+  return own.length > 0 && own.every(guardianMayReceive) && !userRecordBlocked(student as Student, userId);
 }
 
 /**
@@ -38,7 +40,7 @@ export function familyRecipients(students: Iterable<FamilyStudent>, opts: { incl
   const out = new Set<string>();
   for (const s of students) {
     if (!studentIsCurrent(s, opts.schoolId)) continue;
-    for (const g of s.guardians ?? []) if (guardianMayReceive(g)) out.add(`guardian:${g.userId}`);
+    for (const g of readingGuardians(s)) if (guardianMayReceive(g)) out.add(`guardian:${g.userId}`);
     if (opts.includeStudent && s.portalUserId && s.studentId) out.add(`student:${s.studentId}`);
   }
   return [...out].sort();
@@ -55,7 +57,9 @@ export interface SkippedRecipients { restricted: number; left: number; otherScho
 export function skippedRecipients(students: Iterable<FamilyStudent>, schoolId?: string): SkippedRecipients {
   const out: SkippedRecipients = { restricted: 0, left: 0, otherSchool: 0 };
   for (const s of students) {
-    const linked = (s.guardians ?? []).filter((g) => !!g.userId);
+    const all = (s.guardians ?? []).filter((g) => !!g.userId);
+    const linked = readingGuardians(s).filter((g) => !!g.userId);
+    out.restricted += all.length - linked.length;
     if (!studentIsCurrent(s)) out.left += linked.length;
     else if (!studentIsCurrent(s, schoolId)) out.otherSchool += linked.length;
     else out.restricted += linked.filter((g) => g.contactRestricted).length;

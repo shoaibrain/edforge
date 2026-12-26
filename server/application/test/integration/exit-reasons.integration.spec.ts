@@ -55,7 +55,7 @@ describe('exit reasons on withdraw, transfer and no-show (DynamoDB Local, ACAD-5
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true };
     const events: any = new Proxy({}, { get: () => async () => undefined });
-    const identity: any = { getAcademicYears: async () => [{ yearId: year, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }] };
+    const identity: any = { getTenantTimezone: async () => 'Asia/Kathmandu', getAcademicYears: async () => [{ yearId: year, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }] };
     svc = new EnrollmentService(ddb, identity, dataScope, events, {} as never, new AcademicAuditService(ddb));
     svc.financeWebhooks = { send: jest.fn() } as never;
   });

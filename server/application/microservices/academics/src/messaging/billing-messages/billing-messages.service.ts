@@ -12,6 +12,7 @@ import { SystemMessageError, SystemMessagesService, type SystemMessageEntity, ty
 import type { WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
 import { FinanceBillingMessageReader, type FinanceBillingMessage } from './finance-billing-message-reader';
 import { loadContactBlock } from '../contact-block';
+import { readingGuardians } from '../../common/record-access';
 
 /** Finance staff. Sending a bill or a receipt moves no money, so the vice principal may. */
 /** Who may read delivery: finance staff at the school. */
@@ -113,7 +114,7 @@ export class BillingMessagesService {
     if (!doc || doc.messageId !== dto.messageId || doc.kind !== dto.kind || doc.documentId !== dto.documentId || doc.studentId !== dto.studentId) {
       throw new NotFoundException({ code: 'BILLING_MESSAGE_NOT_FOUND', message: 'No invoice or receipt message waiting to be sent for this student' });
     }
-    const guardians = student.guardians ?? [];
+    const guardians = readingGuardians(student);
     if (guardians.length === 0) return { status: 'no_family' };
 
     const block = await loadContactBlock(this.ddb, context.tenantId);
@@ -125,7 +126,7 @@ export class BillingMessagesService {
     }
     const studentName = `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim();
     const { title, body } = billingMessageText(studentName, doc);
-    const base = { schoolId: dto.schoolId, source: BILLING_MESSAGE_SOURCES[dto.kind], category: 'billing' as const, link: FAMILY_LINK };
+    const base = { schoolId: dto.schoolId, source: BILLING_MESSAGE_SOURCES[dto.kind], category: 'billing' as const, link: FAMILY_LINK, studentId: dto.studentId };
     const ctx = { tenantId: context.tenantId };
 
     try {

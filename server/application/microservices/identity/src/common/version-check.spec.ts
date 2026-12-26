@@ -1,7 +1,8 @@
 /**
- * CORE-13.B02 (DATA-08) — with `versionCheck` on, USER, ROLE and STAFF updates
+ * CORE-13.B02 (DATA-08) — with `versionCheck` on, USER and STAFF updates
  * are conditioned on the version that was read and a concurrent edit is 409;
- * with it off, the writes are unconditioned as before.
+ * with it off, the writes are unconditioned as before. ROLE writes are always
+ * conditioned, and a concurrent edit is read again and applied (saves-at-once).
  */
 import { ConflictException, Logger } from '@nestjs/common';
 import { UsersService } from '../users/users.service';
@@ -59,8 +60,28 @@ describe('versionCheck on USER, ROLE and STAFF updates (CORE-13.B02)', () => {
   const cases = [
     ['updateUser', () => ddb(user), (db: ReturnType<typeof ddb>) => users(db).updateUser('u1', { lastName: 'Rai' } as never, ctx)],
     ['updateStaff', () => ddb(staffRow), (db: ReturnType<typeof ddb>) => staff(db).updateStaff('s1', { lastSurname: 'Rai' } as never, ctx)],
-    ['updateRole', () => ddb(roleRow), (db: ReturnType<typeof ddb>) => roles(db).updateRole('u1', S, { expiresAt: '2030-01-01T00:00:00.000Z' } as never, ctx)],
   ] as const;
+  const updateRole = (db: ReturnType<typeof ddb>) => roles(db).updateRole('u1', S, { expiresAt: '2030-01-01T00:00:00.000Z' } as never, ctx);
+
+  it('updateRole: whatever the flag, the write needs the version read; a concurrent edit is read again', async () => {
+    process.env.CORE_FLAGS_JSON = '{}';
+    const db = ddb(roleRow);
+    db.updateItem.mockRejectedValueOnce(conflict());
+    await updateRole(db);
+    expect(db.updateItem).toHaveBeenCalledTimes(2);
+    for (const call of db.updateItem.mock.calls) {
+      expect(call[5]).toBe('#version = :expectedVersion');
+      expect(call[4]).toMatchObject({ ':expectedVersion': 7, ':nextVersion': 8 });
+    }
+  });
+
+  it('updateRole: a row that keeps changing is 409 VERSION_CONFLICT', async () => {
+    const db = ddb(roleRow);
+    db.updateItem.mockRejectedValue(conflict());
+    const err = await updateRole(db).catch((e: unknown) => e);
+    expect((err as ConflictException).getResponse()).toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect(db.updateItem).toHaveBeenCalledTimes(5);
+  });
 
   it.each(cases)('%s: flag on, the write needs the version read', async (_n, make, run) => {
     on();

@@ -67,7 +67,7 @@ describe('core harness: academics table + student round-trip (DynamoDB Local)', 
     } as never);
     await doc.send(new PutCommand({ TableName: table, Item: row as never }));
 
-    const svc = new (StudentsService as never as new (...a: unknown[]) => StudentsService)(ddb, {}, {}, {}, { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true }, {}, {}, {}, {});
+    const svc = new (StudentsService as never as new (...a: unknown[]) => StudentsService)(ddb, {}, {}, {}, { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, checkStudentInScope: async () => true }, {}, {}, {}, {});
     const ctx = { tenantId: TENANT, userId: 'op', role: 'TenantAdmin', jwtToken: 'jwt' } as never;
     const got = (await svc.getStudent(studentId, ctx, SCHOOL)) as StudentResponseDto;
     expect(got.studentId).toBe(studentId);

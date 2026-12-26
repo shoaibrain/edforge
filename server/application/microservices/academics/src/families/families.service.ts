@@ -70,6 +70,7 @@ import {
   type TransactItem,
 } from '../students/contacts/contact-rows';
 import { matchesPrimaryContact, normaliseEmail, normalisePhone } from '../students/contacts/contact-match';
+import { readingGuardians } from '../common/record-access';
 
 export interface ListFamiliesParams {
   /** Case-insensitive name-prefix filter (matched against gsi1sk uppercase). */
@@ -121,7 +122,7 @@ function withoutEmail(dto: FamilyResponseDto): FamilyResponseDto {
  */
 function forFamilyReader(dto: FamilyResponseDto, userId: string, children: Student[]): FamilyResponseDto {
   const named = children
-    .filter((c) => c.guardians?.some((g) => g.userId === userId))
+    .filter((c) => readingGuardians(c).some((g) => g.userId === userId))
     .flatMap((c) => c.guardians ?? [])
     .filter((g) => matchesPrimaryContact(dto.primaryContact, g));
   const show = named.length > 0 && named.every((g) => g.userId === userId || !g.contactRestricted);
@@ -578,7 +579,7 @@ export class FamiliesService {
     // among the siblings, not other children of the family group.
     const linkedTo = opts.siblingsLinkedTo;
     const visibleSiblings = linkedTo
-      ? siblingRows.filter((m) => siblingStudentById.get(m.studentId)?.guardians?.some((g) => g.userId === linkedTo))
+      ? siblingRows.filter((m) => readingGuardians(siblingStudentById.get(m.studentId)).some((g) => g.userId === linkedTo))
       : siblingRows;
     const dto = familyEntityToDto(family);
     return {

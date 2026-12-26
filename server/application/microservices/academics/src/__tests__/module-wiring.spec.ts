@@ -212,6 +212,8 @@ import { SharedContactsService } from '../students/shared-contacts';
 import { ContactsService } from '../students/contacts/contacts.service';
 import { SharedContactsController } from '../students/shared-contacts.controller';
 import { ImportMappingsService } from '../students/import-mappings';
+import { RecordAccessController } from '../students/record-access.controller';
+import { RecordAccessService } from '../students/record-access.service';
 import { ImportUndoService } from '../students/import-undo.service';
 import { IemisImportJobsService } from '../students/iemis-import-jobs.service';
 import { HttpClientModule, HttpClientService } from '@app/http-client';
@@ -393,6 +395,16 @@ describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
       for (const dep of deps) expect(providers).toContain(dep);
     },
   );
+});
+
+describe('HealthAlertModule wiring', () => {
+  it('provides every constructor dependency of the health alert service', () => {
+    const providers = getModuleProviders(HealthAlertModule);
+    const service = providers.find((p) => p.name === 'HealthAlertService');
+    const deps: unknown[] = Reflect.getMetadata('design:paramtypes', service) ?? [];
+    expect(deps.length).toBeGreaterThan(0);
+    for (const dep of deps) expect(providers).toContain(dep);
+  });
 });
 
 describe('Section-staff write authority wiring (ACAD-4.B01)', () => {
@@ -599,6 +611,10 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
   // Sprint 2 — AttendancePolicyResolverService injects IdentityClientService +
   // TenantMetadataReaderService; both must be declared on AttendanceModule.
   // ============================================================================
+  it('EnrollmentModule provides the reader for another school\'s year end', () => {
+    expect(getModuleProviders(EnrollmentModule)).toEqual(expect.arrayContaining([EnrollmentService, TenantMetadataReaderService]));
+  });
+
   describe('Attendance policy resolver wiring (Sprint 2)', () => {
     it('AttendanceModule.providers includes the resolver + its TenantMetadataReaderService dep', () => {
       const providers = getModuleProviders(AttendanceModule);
@@ -742,6 +758,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       );
       expect(getModuleProviders(EnrollmentModule)).toContain(EnrollmentService);
       expect(Reflect.getMetadata('exports', EnrollmentModule)).toContain(EnrollmentService);
+    });
+  });
+
+  describe('RecordAccessService wiring', () => {
+    it('StudentsModule provides RecordAccessService, its controller and its dependencies', () => {
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(RecordAccessController);
+      expect(getModuleProviders(StudentsModule)).toEqual(expect.arrayContaining([RecordAccessService, DataScopeService, DynamoDBClientService, AcademicAuditService, IdentityClientService]));
     });
   });
 
