@@ -352,3 +352,16 @@ describe('which child a stored message is about', () => {
     expect(messageChild({})).toBeUndefined();
   });
 });
+
+describe('a safety alert', () => {
+  it('is marked on the stored message, which is what lets its push through', async () => {
+    flags('on');
+    const { svc, rows } = build();
+    const sent = async (over: Partial<SystemMessageInput>) => {
+      const r = await svc.send({ tenantId: TENANT }, input({ channels: ['in_app', 'push'], ...over }), NOW);
+      return rows.get(EntityKeyBuilder.systemMessage(SCHOOL, r.sendId))!;
+    };
+    expect(await sent({ safetyAlert: true })).toMatchObject({ safetyAlert: true });
+    expect(await sent({ dedupeKey: 'other' })).not.toHaveProperty('safetyAlert');
+  });
+});

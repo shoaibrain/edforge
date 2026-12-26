@@ -44,3 +44,8 @@ export function readingGuardians<G extends AdultRef>(student: (Blockable & { gua
   if (!student?.recordAccessBlocks?.length) return [...all];
   return all.filter((g) => !guardianRecordBlocked(student, g) && !(g.userId && userRecordBlocked(student, g.userId)));
 }
+
+/** Any guardian entry, closed ones too: only for refusing staff an act on their own child, never to grant a read. */
+export function namesAsGuardian(student: { guardians?: ReadonlyArray<AdultRef> } | null | undefined, userId: string): boolean {
+  return !!student?.guardians?.some((g) => g.userId === userId);
+}
