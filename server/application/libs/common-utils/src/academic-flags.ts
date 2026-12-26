@@ -111,6 +111,8 @@ export const ACADEMIC_FLAGS = {
   acadRolloverSections: 'academics',
   /** `POST /academics/sections?mode=add-class`: a whole class in one save. */
   acadAddClass: 'academics',
+  /** Class move and grade correction from the Classes "To fix" sheet. */
+  acadClassFix: 'academics',
   acadRolloverOfferings: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',

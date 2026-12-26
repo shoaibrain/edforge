@@ -17,6 +17,8 @@ import { SectionTimetableService } from './section-timetable.service';
 import { SectionAttentionService } from './section-attention.service';
 import { SectionCopyYearService } from './section-copy-year.service';
 import { SectionAddClassService } from './section-add-class.service';
+import { ClassFixController } from './class-fix.controller';
+import { ClassFixService } from './class-fix.service';
 import { CoverOffersController } from './cover-offers.controller';
 import { CoverOffersService } from './cover-offers.service';
 import { MessagingModule } from '../messaging/messaging.module';
@@ -34,7 +36,7 @@ import { AuthModule } from '@app/auth';
 
 @Module({
   imports: [AuthModule, HttpClientModule, MessagingModule],
-  controllers: [SectionsController, CoverOffersController],
+  controllers: [SectionsController, CoverOffersController, ClassFixController],
   providers: [
     SectionsService,
     SectionEnrollmentService,
@@ -46,6 +48,7 @@ import { AuthModule } from '@app/auth';
     SectionAttentionService,
     SectionCopyYearService,
     SectionAddClassService,
+    ClassFixService,
     CoverOffersService,
     AcademicAuditService,
     DynamoDBClientService,
