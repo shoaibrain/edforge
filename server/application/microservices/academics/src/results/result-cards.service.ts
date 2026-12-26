@@ -489,7 +489,7 @@ export class ResultCardsService {
         // A save that lands while its card is being published is kept: the card is read again and then published.
         for (let attempt = 1; ; attempt++) {
           try {
-            await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, systemClient, dto.schoolId, undefined, attendance);
+            await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, systemClient, dto.schoolId, ...((attendance ? [undefined, attendance] : []) as [number?, Map<string, ResultCardAttendanceDto>?]));
             out.published++;
           } catch (err) {
             const response = (err as { response?: { errorCode?: string; code?: string } }).response;

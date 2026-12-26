@@ -46,7 +46,7 @@ describe('result cards keep the term attendance', () => {
 
   it('saves it when one card is published', async () => {
     const { service, cards, termAttendance } = setup();
-    const out = await service.publishResultCard('a', 'e-a', {}, operator);
+    const out = await service.publishResultCard('a', 'e-a', {}, operator, undefined, 'school-1');
     expect(out.attendance).toEqual(term);
     expect((cards.get('a') as any).attendance).toEqual(term);
     expect(termAttendance).toHaveBeenCalledWith(basis, 'school-1', 'year-1', ['s-a'], operator, {});
@@ -79,22 +79,22 @@ describe('result cards keep the term attendance', () => {
 
   it('reads nothing when switched off, or on a schedule set without the term', async () => {
     const onSchedule = setup();
-    await onSchedule.service.publishResultCard('a', 'e-a', {}, scheduled);
+    await onSchedule.service.publishResultCard('a', 'e-a', {}, scheduled, undefined, 'school-1');
     flag.mockResolvedValue(false);
     const off = setup();
-    await off.service.publishResultCard('a', 'e-a', {}, operator);
+    await off.service.publishResultCard('a', 'e-a', {}, operator, undefined, 'school-1');
     expect(onSchedule.termAttendance).not.toHaveBeenCalled();
     expect(off.termAttendance).not.toHaveBeenCalled();
     expect(off.cards.get('a')).not.toHaveProperty('attendance');
   });
 
   it('keeps the bands the card was graded with, on the scheduled publish too', async () => {
-    const out = await setup().service.publishResultCard('a', 'e-a', {}, scheduled);
+    const out = await setup().service.publishResultCard('a', 'e-a', {}, scheduled, undefined, 'school-1');
     expect(out.gradingKey).toEqual({ schemeType: 'division', letterGrades: policy.letterGrades, divisions: policy.divisions });
   });
 
   it('leaves the bands out when the policy changed after grading', async () => {
     const { service } = setup(undefined, { ...policy, updatedAt: '2026-07-02T00:00:00.000Z' });
-    expect(await service.publishResultCard('a', 'e-a', {}, operator)).not.toHaveProperty('gradingKey');
+    expect(await service.publishResultCard('a', 'e-a', {}, operator, undefined, 'school-1')).not.toHaveProperty('gradingKey');
   });
 });
