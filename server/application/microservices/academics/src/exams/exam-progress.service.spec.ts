@@ -66,6 +66,16 @@ describe('ExamProgressService.summary', () => {
     expect(out).toMatchObject({ scope: 'mine', papersTotal: 1, papersMarked: 0, marksExpected: 2, marksEntered: 1, marksLeft: 1 });
   });
 
+  it('leaves other grades in a teacher\'s classrooms out of the count', async () => {
+    const svc = build({ type: 'section', sections: [{ sectionId: 'x', courseId: C1, studentIds: ['s1', 's4'] }, { sectionId: 'y', courseId: C2, studentIds: ['s4'] }] }, {
+      ec: papers,
+      enrollments: [enrol('s1'), enrol('s4', '9')],
+      scores: [],
+    });
+    const out = await svc.summary(EXAM, SCHOOL, ctx);
+    expect(out).toMatchObject({ scope: 'mine', papersTotal: 1, marksExpected: 1, marksLeft: 1 });
+  });
+
   it('404s an exam that does not exist', async () => {
     const svc = build({ type: 'school' }, { ec: [], scores: [], enrollments: [] });
     (svc as any).ddb.getItem = jest.fn<any>().mockResolvedValue(null);
