@@ -44,6 +44,7 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
     studentId: entity.studentId,
     schoolId: entity.primarySchoolId,  // primarySchoolId -> schoolId
     tenantId: entity.tenantId,
+    version: entity.version,
     firstName: entity.firstName,
     lastName: entity.lastName,
     middleName: entity.middleName,

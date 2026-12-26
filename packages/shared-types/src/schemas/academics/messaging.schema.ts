@@ -549,6 +549,8 @@ export const conversationSummarySchema = z.object({
   muted: z.boolean().optional(),
   /** A family conversation with the school office, for office staff (#2371). */
   office: conversationOfficeSchema.optional(),
+  /** For office staff: the school has stopped contact with this guardian about this child. Show it before they reply. */
+  guardianContactRestricted: z.literal(true).optional(),
 });
 export type ConversationSummaryDto = z.infer<typeof conversationSummarySchema>;
 
@@ -581,6 +583,8 @@ export const conversationMessagesSchema = z.object({
   nextBefore: z.number().int().optional(),
   /** A family conversation with the school office, for office staff (#2371). */
   office: conversationOfficeSchema.optional(),
+  /** For office staff: the school has stopped contact with this guardian about this child. Show it before they reply. */
+  guardianContactRestricted: z.literal(true).optional(),
 });
 export type ConversationMessagesDto = z.infer<typeof conversationMessagesSchema>;
 

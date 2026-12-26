@@ -486,3 +486,27 @@ describe('<ReceiptPdf> — Sprint C.1.9 letterhead-aware chrome suppression', ()
     expectValidPdf(buffer);
   }, 30_000);
 });
+
+describe('<ReceiptPdf> — a credited bill', () => {
+  it.each([
+    ['en-US', 'GENERIC', 'Credits/adjustments'],
+    ['ne-NP', 'PABSON', 'क्रेडिट/समायोजन'],
+  ] as const)('names the credit line in %s', (locale, archetype, label) => {
+    const template = receiptDescriptor.defaults(archetype, locale);
+    const tree = TestRenderer.create(
+      <ReceiptPdf
+        data={{ ...receiptDescriptor.sampleData(archetype, locale), amountCredited: 1000 }}
+        template={{ ...template, labelLanguages: [locale === 'ne-NP' ? 'ne' : 'en'] }}
+        branding={sampleBranding}
+        settings={archetype === 'PABSON' ? settingsPABSON : settingsGENERIC}
+      />,
+    );
+    try {
+      const printed = collectText(tree.root);
+      expect(printed).toContain(label);
+      expect(printed).not.toContain('amountCredited');
+    } finally {
+      tree.unmount();
+    }
+  });
+});

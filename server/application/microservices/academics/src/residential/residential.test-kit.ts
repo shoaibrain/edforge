@@ -114,11 +114,12 @@ export function build(opts: { role?: string; scopeType?: string } = {}) {
   const identity: any = {
     getUserRole: jest.fn().mockResolvedValue(null),
     getOwnStaffId: jest.fn().mockResolvedValue({ failed: false }),
+    getTenantTimezone: jest.fn(async () => 'UTC'),
     getStaffIfExists: jest.fn(async (staffId: string) => (staffId.startsWith('stranger') ? null : { staffId, primarySchoolId: SCHOOL })),
   };
   const wardens = new ResidentialWardensService(ddb, identity);
   const svc = new ResidentialService(ddb, scope, audit, fees as any, wardens);
-  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc), ddb, events, student, fees, audit, scope, identity, wardens };
+  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc, identity), ddb, events, student, fees, audit, scope, identity, wardens };
 }
 
 export async function setUp(svc: ResidentialService, restrictedTo?: Array<'female' | 'male'>) {

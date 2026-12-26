@@ -17,6 +17,7 @@ function setup(identity: Record<string, jest.Mock> = {}) {
     getBranding: jest.fn().mockResolvedValue({ branding: { formalName: 'Sample School', addressLines: ['Ward 4'] } }),
     getCurrentTemplate: jest.fn().mockResolvedValue({ templateConfig: { ...defaultsLike(), dateFormat: 'dual' } }),
     getSchool: jest.fn().mockResolvedValue({ name: 'Sample' }),
+    getTenantTimezone: jest.fn().mockResolvedValue(null),
     getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'y1', name: '2083' }]),
     ...identity,
   };
@@ -64,4 +65,15 @@ describe('class list PDF (ACAD-3.B05)', () => {
     scope.isSectionInScope.mockReturnValue(false);
     await expect(service.render('s1', { schoolId: 'school-1', order: 'name' }, ctx)).rejects.toMatchObject({ response: { code: 'SECTION_OUT_OF_SCOPE' } });
   });
+});
+
+describe('the class list is dated with the school\'s day', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('is the 16th in Nepal while UTC still says the 15th', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const { service } = setup({ getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') });
+    const out = await service.render('s1', { schoolId: 'school-1', order: 'name' }, ctx);
+    expect(out.fileName).toBe('Science-6-A_class-list_2026-12-16.pdf');
+  }, 30_000);
 });

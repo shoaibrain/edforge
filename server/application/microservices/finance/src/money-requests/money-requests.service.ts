@@ -10,7 +10,7 @@ import type {
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
@@ -113,25 +113,22 @@ export class MoneyRequestsService {
     schoolId: string,
     context: RequestContext,
     options: { status?: string; kind?: string; limit?: number; cursor?: string } = {},
-  ): Promise<{ items: MoneyRequest[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: MoneyRequest[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.queryGSI<MoneyRequestEntity>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      options.status ? `MONEY_REQUEST#${options.status}#` : 'MONEY_REQUEST#',
-      'begins_with',
-      options.kind ? '#k = :kind' : undefined,
-      options.kind ? { ':kind': options.kind } : undefined,
-      options.kind ? { '#k': 'kind' } : undefined,
-      options.limit || 50,
-      false,
-      decodeCursor(options.cursor),
-    );
+    const result = await queryGSIMatches<MoneyRequestEntity>(this.dynamoDBClient, client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), {
+      skPrefix: options.status ? `MONEY_REQUEST#${options.status}#` : 'MONEY_REQUEST#',
+      ...(options.kind
+        ? { filterExpression: '#k = :kind', expressionAttributeValues: { ':kind': options.kind }, expressionAttributeNames: { '#k': 'kind' } }
+        : {}),
+      limit: options.limit || 50,
+      cursor: options.cursor,
+      scanIndexForward: false,
+    });
     return {
       items: result.items.filter((e) => e.schoolId === schoolId).map((e) => moneyRequestEntityToDto(e) as MoneyRequest),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 

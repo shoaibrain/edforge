@@ -21,10 +21,11 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 import { Course, CourseSection, EntityKeyBuilder, RequestContext, createSectionEntity } from '../common/entities';
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { assertCourseOpen } from '../common/section-state';
-import { SectionRulesService, sectionRuleException, todayIso } from './section-rules.service';
+import { SectionRulesService, sectionRuleException } from './section-rules.service';
 import { assertCanTeach } from './sections.service';
 import { gradeOf, sectionLetter } from './class-teachers';
 import { staffOnDate } from './section-staff';
+import { schoolDay } from '../common/services/school-day';
 
 /** A DynamoDB transaction takes 100 items; one is the class item. */
 export const ADD_CLASS_MAX_SUBJECTS = 99;
@@ -137,7 +138,7 @@ export class SectionAddClassService {
       await assertCourseOpen(course, 'sections.add-class', context.tenantId);
     }
 
-    const today = todayIso();
+    const today = await schoolDay(this.identityClient, context);
     const teacherOfRecord = (s: CourseSection) =>
       staffOnDate(s, today).find((a) => a.classroomPosition === 'TeacherOfRecord')?.staffId;
     const staff = new Map<string, StaffResponse>();

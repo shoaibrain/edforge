@@ -230,6 +230,8 @@ export class IdentityClientService {
    * (60s TTL, 100-entry LRU). Sprint C.1.4 — see `getCurrentTemplate`.
    */
   private readonly templateCache = new Map<string, TemplateCacheEntry>();
+  /** #2673 — last names read with a directory, kept beside it. */
+  private readonly directoryLastNames = new WeakMap<Map<string, StudentDirectoryEntry>, Map<string, string>>();
   private readonly studentDirectoryCache = new Map<
     string,
     { directory: Map<string, StudentDirectoryEntry>; cachedAt: number }
@@ -1187,6 +1189,8 @@ export class IdentityClientService {
     }
 
     const directory = new Map<string, StudentDirectoryEntry>();
+    const lastNames = new Map<string, string>();
+    this.directoryLastNames.set(directory, lastNames);
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
       let cursor: string | undefined;
@@ -1220,6 +1224,7 @@ export class IdentityClientService {
             [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() ||
             undefined;
           const firstLastName = [s.firstName, s.lastName].filter(Boolean).join(' ').trim() || undefined;
+          if (s.lastName?.trim()) lastNames.set(s.studentId, s.lastName.trim());
           directory.set(s.studentId, {
             fullName,
             ...(firstLastName && firstLastName !== fullName ? { firstLastName } : {}),
@@ -1244,6 +1249,12 @@ export class IdentityClientService {
     }
     if (schoolWide) this.studentDirectoryCache.set(cacheKey, { directory, cachedAt: Date.now() });
     return directory;
+  }
+
+  /** #2673 — each student's last name, from the same roster read; empty when it cannot be read. */
+  async getStudentLastNames(schoolId: string, context: RequestContext): Promise<ReadonlyMap<string, string>> {
+    const directory = await this.getStudentDirectoryBySchool(schoolId, context);
+    return this.directoryLastNames.get(directory) ?? new Map();
   }
 
   /**

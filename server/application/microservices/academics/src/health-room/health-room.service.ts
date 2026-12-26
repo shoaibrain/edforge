@@ -13,6 +13,7 @@ import { SystemMessagesService } from '../messaging/system/system-messages.servi
 import type {
   CreateHealthVisitInput, FamilyHealthVisit, HealthActor, HealthDay, HealthDayQuery, HealthPresence, HealthPresenceQuery,
   HealthVisit, HealthVisitStatus, HealthVisitSummary, UpdateHealthVisitInput, VoidHealthVisitInput,
+  HealthPlace, HealthReading, HealthRoomSetup, SetHealthRoomInput,
 } from './health-room.dto';
 
 /** Write visits, and open one to read why. Anyone not named here or below sees nothing. */
@@ -26,17 +27,25 @@ const OPEN_LOOKBACK_DAYS = 7;
 const MAX_SPAN_DAYS = 31;
 const FUTURE_SKEW_MS = 5 * 60_000;
 const SOURCE = 'health_room.family_told';
+const MAX_READINGS = 200;
+/** The same value written again this soon is a resend, not a second reading. */
+const SAME_READING_MS = 5 * 60_000;
 
 export const HealthKeys = {
   visit: (schoolId: string, visitId: string) => `HEALTH_VISIT#${schoolId}#${visitId}`,
   notice: (schoolId: string, studentId: string, visitId: string) => `HEALTH_NOTICE#${schoolId}#${studentId}#${visitId}`,
   open: (schoolId: string, studentId: string) => `HEALTH_OPEN#${schoolId}#${studentId}`,
+  room: (schoolId: string) => `HEALTH_ROOM#${schoolId}`,
+  place: (schoolId: string, place: HealthPlace) => `HEALTH_PLACE#${schoolId}#${place.kind}#${place.number}`,
+  placePrefix: (schoolId: string) => `HEALTH_PLACE#${schoolId}#`,
   noticePrefix: (schoolId: string, studentId: string) => `HEALTH_NOTICE#${schoolId}#${studentId}#`,
   /** On the school's GSI1 partition, by the school's own day. */
   sort: (date: string, arrivedAt: string, visitId: string) => `HEALTH_VISIT#${date}#${arrivedAt}#${visitId}`,
 };
 
 type VisitRow = Pick<HealthVisit, 'visitId' | 'studentId' | 'arrivedAt' | 'leftAt' | 'why' | 'whyNote' | 'temperatureC' | 'done' | 'then' | 'expectedPickupAt' | 'sentBy' | 'recordedBy' | 'family' | 'voided'> & {
+  place?: HealthPlace | null;
+  readings?: Array<HealthReading & { removed?: { at: string; by: string } }>;
   tenantId: string;
   entityKey: string;
   entityType: 'SICK_BAY_STAY';
@@ -59,6 +68,8 @@ interface NoticeRow extends FamilyHealthVisit {
   schoolId: string;
   voidedAt?: string;
 }
+
+type RoomRow = HealthRoomSetup & { tenantId: string; entityKey: string; entityType: 'SICK_BAY_ROOM'; schoolId: string; updatedAt: string; updatedBy: string; version: number };
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type StudentRow = { tenantId: string; studentId: string; firstName?: string; lastName?: string; preferredName?: string; currentGradeLevel?: string; primarySchoolId?: string; status?: string; guardians?: Guardian[] };
@@ -102,11 +113,12 @@ export class HealthRoomService {
     const rows = (await this.visits(caller.client, context, q.schoolId, from < lookback ? from : lookback, date))
       .filter((r) => r.date >= from || !r.leftAt);
     const students = await this.students(caller.client, context, rows.map((r) => r.studentId));
+    const room = toRoom(await this.dynamoDb.getItem<RoomRow>(caller.client, context.tenantId, HealthKeys.room(q.schoolId), true));
     const open = rows.filter((r) => !r.leftAt);
     const earlier = rows.filter((r) => r.leftAt);
     if (!FULL_DAY_ROLES.has(caller.role)) {
       const summary = (r: VisitRow) => toSummary(r, students);
-      return { date, view: 'limited', open: open.map(summary), earlier: earlier.map(summary), totalToday: rows.length };
+      return { date, view: 'limited', room, open: open.map(summary), earlier: earlier.map(summary), totalToday: rows.length };
     }
     if (rows.length) {
       await this.audit.commit(caller.client, context, [], [{
@@ -115,7 +127,32 @@ export class HealthRoomService {
       }]);
     }
     const full = (r: VisitRow) => toVisit(r, students);
-    return { date, view: 'full', open: open.map(full), earlier: earlier.map(full), totalToday: rows.length };
+    return { date, view: 'full', room, open: open.map(full), earlier: earlier.map(full), totalToday: rows.length };
+  }
+
+  /** The room's beds and chairs. A place someone is in cannot be taken away. */
+  async setRoom(dto: SetHealthRoomInput, context: RequestContext): Promise<HealthRoomSetup> {
+    const { client } = await this.full(dto.schoolId, context);
+    const current = await this.dynamoDb.getItem<RoomRow>(client, context.tenantId, HealthKeys.room(dto.schoolId), true);
+    const taken = await queryEveryPage<{ entityKey: string }>(async (startKey, limit) => {
+      const r = await this.dynamoDb.query<{ entityKey: string }>(client, context.tenantId, HealthKeys.placePrefix(dto.schoolId), undefined, undefined, undefined, limit, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    const gone = taken.some((t) => {
+      const [kind, number] = t.entityKey.split('#').slice(2);
+      return Number(number) > (kind === 'bed' ? dto.beds : dto.chairs);
+    });
+    if (gone) throw new ConflictException({ code: 'HEALTH_PLACE_TAKEN', message: 'Someone is in a place you are removing' });
+    const row: RoomRow = {
+      tenantId: context.tenantId, entityKey: HealthKeys.room(dto.schoolId), entityType: 'SICK_BAY_ROOM', schoolId: dto.schoolId,
+      beds: dto.beds, chairs: dto.chairs, location: dto.location ?? null,
+      updatedAt: new Date().toISOString(), updatedBy: context.userId, version: (current?.version ?? 0) + 1,
+    };
+    const Put = current
+      ? { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: '#version = :v', ExpressionAttributeNames: { '#version': 'version' }, ExpressionAttributeValues: { ':v': current.version } }
+      : { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' };
+    await this.audit.commit(client, context, [{ Put }], [{ schoolId: dto.schoolId, action: 'HEALTH_ROOM_SET', target: { type: 'health_room', id: dto.schoolId }, after: { beds: row.beds, chairs: row.chairs } }]);
+    return toRoom(row) as HealthRoomSetup;
   }
 
   async get(schoolId: string, visitId: string, context: RequestContext): Promise<HealthVisit> {
@@ -155,14 +192,16 @@ export class HealthRoomService {
       gsi1pk: GSIKeyBuilder.schoolScope(context.tenantId, dto.schoolId),
       gsi1sk: HealthKeys.sort(date, arrivedAt, visitId),
       visitId, schoolId: dto.schoolId, studentId: dto.studentId, date, arrivedAt, leftAt: null,
-      why: null, whyNote: null, temperatureC: null, done: [], then: null, expectedPickupAt: null,
+      why: null, whyNote: null, temperatureC: null, readings: [], place: null, done: [], then: null, expectedPickupAt: null,
       sentBy: dto.sentByStaffId ? await this.sender(context, dto.schoolId, dto.sentByStaffId) : null,
       recordedBy: by, family: null, voided: null,
       isActive: true, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     }, dto, now);
+    await this.assertPlace(client, context, row);
     return this.save(caller, context, row, 'HEALTH_VISIT_RECORDED', dto.familyMessage, students, [
       { Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       ...this.lock(null, row),
+      ...this.placeLock(null, row),
     ]);
   }
 
@@ -177,7 +216,8 @@ export class HealthRoomService {
       next.leftAt = this.when(dto.leftAt);
       if (next.leftAt < row.arrivedAt) throw new BadRequestException({ code: 'HEALTH_VISIT_LEFT_BEFORE_ARRIVED', message: 'A student leaves after arriving' });
     }
-    return this.save(caller, context, next, 'HEALTH_VISIT_UPDATED', dto.familyMessage, students, [this.replace(row, next), ...this.lock(row, next)]);
+    await this.assertPlace(caller.client, context, next, row);
+    return this.save(caller, context, next, 'HEALTH_VISIT_UPDATED', dto.familyMessage, students, [this.replace(row, next), ...this.lock(row, next), ...this.placeLock(row, next)]);
   }
 
   /** A wrong entry is marked wrong with a reason and kept; the family no longer sees it. */
@@ -191,7 +231,7 @@ export class HealthRoomService {
       ...row, voided: { at: now, by: await this.actor(context, caller.scope), reason: dto.reason },
       updatedAt: now, updatedBy: context.userId, version: row.version + 1,
     };
-    const items = [this.replace(row, next), ...this.lock(row, next)];
+    const items = [this.replace(row, next), ...this.lock(row, next), ...this.placeLock(row, next)];
     if (row.family) {
       const notice = await this.dynamoDb.getItem<NoticeRow>(caller.client, context.tenantId, HealthKeys.notice(dto.schoolId, row.studentId, visitId), true);
       if (notice) items.push({ Put: { TableName: this.dynamoDb.getTableName(), Item: { ...notice, voidedAt: now } } });
@@ -249,11 +289,12 @@ export class HealthRoomService {
       ...row,
       ...(dto.why && { why: dto.why }),
       ...(dto.whyNote && { whyNote: dto.whyNote }),
-      ...(dto.temperatureC !== undefined && { temperatureC: dto.temperatureC }),
+      ...(dto.place !== undefined && { place: dto.place as HealthPlace | null }),
       ...(dto.done && { done: [...new Set(dto.done)] }),
       ...(dto.then && { then: dto.then }),
       ...(dto.expectedPickupAt && { expectedPickupAt: dto.expectedPickupAt }),
     };
+    this.readings(next, dto, now);
     if (dto.then) {
       if (!next.why) throw new BadRequestException({ code: 'HEALTH_VISIT_REASON_REQUIRED', message: 'Say why the student came before what happens next' });
       // Resending the same answer never brings back a student who has left.
@@ -261,6 +302,60 @@ export class HealthRoomService {
       else if (dto.then !== row.then) next.leftAt = null;
     }
     return next;
+  }
+
+  /** `temperatureC` stays the latest reading still standing. */
+  private readings(row: VisitRow, dto: Omit<UpdateHealthVisitInput, 'schoolId'>, now: string): void {
+    let list = row.readings ?? [];
+    const standing = () => list.filter((r) => !r.removed);
+    if (dto.removeReadingAt) {
+      const at = Date.parse(dto.removeReadingAt);
+      if (!standing().some((r) => Date.parse(r.at) === at)) {
+        throw new NotFoundException({ code: 'HEALTH_READING_NOT_FOUND', message: 'No reading at that time' });
+      }
+      list = list.map((r) => (!r.removed && Date.parse(r.at) === at ? { ...r, removed: { at: now, by: row.updatedBy } } : r));
+      row.temperatureC = standing().at(-1)?.temperatureC ?? null;
+    }
+    if (dto.temperatureC !== undefined) {
+      const last = standing().at(-1);
+      if (!(last && last.temperatureC === dto.temperatureC && Date.parse(now) - Date.parse(last.at) < SAME_READING_MS)) {
+        if (list.length >= MAX_READINGS) throw new BadRequestException({ code: 'HEALTH_READINGS_FULL', message: 'This visit holds no more readings' });
+        list = [...list, { at: now, temperatureC: dto.temperatureC }];
+      }
+      row.temperatureC = dto.temperatureC;
+    }
+    row.readings = list;
+  }
+
+  /** A place must be one the room has, and empty when someone open moves into it. */
+  private async assertPlace(client: DynamoDBDocumentClient, context: RequestContext, next: VisitRow, before?: VisitRow): Promise<void> {
+    const place = next.place;
+    if (!place) return;
+    const moved = !before?.place || HealthKeys.place(next.schoolId, before.place) !== HealthKeys.place(next.schoolId, place);
+    // Checked again for a student coming back to a place: the room may have changed since.
+    if (moved || !next.leftAt) {
+      const room = await this.dynamoDb.getItem<RoomRow>(client, context.tenantId, HealthKeys.room(next.schoolId), true);
+      if (!room || place.number > (place.kind === 'bed' ? room.beds : room.chairs)) {
+        throw new BadRequestException({ code: 'HEALTH_PLACE_UNKNOWN', message: 'The room has no such place' });
+      }
+    }
+    if (next.leftAt) return;
+    const holder = await this.dynamoDb.getItem<{ visitId: string }>(client, context.tenantId, HealthKeys.place(next.schoolId, place), true);
+    if (holder && holder.visitId !== next.visitId) {
+      throw new ConflictException({ code: 'HEALTH_PLACE_TAKEN', message: 'Someone is already there' });
+    }
+  }
+
+  private placeLock(before: VisitRow | null, after: VisitRow): TransactItem[] {
+    const held = (r: VisitRow | null) => (r?.place && !r.leftAt && !r.voided ? HealthKeys.place(r.schoolId, r.place) : null);
+    const was = held(before);
+    const is = held(after);
+    if (was === is) return [];
+    const TableName = this.dynamoDb.getTableName();
+    return [
+      ...(was ? [{ Delete: { TableName, Key: { tenantId: after.tenantId, entityKey: was } } }] : []),
+      ...(is ? [{ Put: { TableName, Item: { tenantId: after.tenantId, entityKey: is, entityType: 'SICK_BAY_PLACE', visitId: after.visitId }, ConditionExpression: 'attribute_not_exists(entityKey)' } }] : []),
+    ];
   }
 
   /** The visit, its audit row and, when the family is told for the first time, the words as sent. */
@@ -331,6 +426,7 @@ export class HealthRoomService {
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId: row.schoolId, source: SOURCE, dedupeKey: row.visitId, category: 'notice', recipients,
         title: `A note from school about ${student?.preferredName || student?.firstName || 'your child'}`.slice(0, 120),
+        pushTitle: 'A note from school',
         body: 'Open the app to read it.',
         link: `/health-room/${row.visitId}?studentId=${row.studentId}`,
         channels: ['in_app', 'push'],
@@ -465,15 +561,19 @@ function status(row: Pick<VisitRow, 'leftAt' | 'then'>): HealthVisitStatus {
 function toSummary(row: VisitRow, students: Map<string, StudentRow>): HealthVisitSummary {
   const s = students.get(row.studentId);
   const name = [s?.preferredName || s?.firstName, s?.lastName].filter(Boolean).join(' ');
-  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', gradeLevel: s?.currentGradeLevel ?? null, arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row) };
+  return { visitId: row.visitId, studentId: row.studentId, studentName: name || 'Student', gradeLevel: s?.currentGradeLevel ?? null, arrivedAt: row.arrivedAt, leftAt: row.leftAt, status: status(row), ...(row.place && !row.leftAt && { place: row.place }) };
 }
 
 function toVisit(row: VisitRow, students: Map<string, StudentRow>): HealthVisit {
   return {
     ...toSummary(row, students),
-    why: row.why, whyNote: row.whyNote, temperatureC: row.temperatureC ?? null, done: row.done, then: row.then, expectedPickupAt: row.expectedPickupAt,
+    why: row.why, whyNote: row.whyNote, temperatureC: row.temperatureC ?? null, readings: (row.readings ?? []).filter((r) => !r.removed).map(({ at, temperatureC }) => ({ at, temperatureC })), done: row.done, then: row.then, expectedPickupAt: row.expectedPickupAt,
     sentBy: row.sentBy, recordedBy: row.recordedBy, family: row.family, voided: row.voided,
   };
+}
+
+function toRoom(row: RoomRow | null): HealthRoomSetup | null {
+  return row ? { beds: row.beds, chairs: row.chairs, location: row.location } : null;
 }
 
 function toFamily(n: NoticeRow): FamilyHealthVisit {

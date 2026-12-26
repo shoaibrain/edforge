@@ -296,3 +296,38 @@ describe('FeeStructuresService.get — deleted fees', () => {
     await expect(service.get('school-1', 'fs-1', ctx)).rejects.toThrow(NotFoundException);
   });
 });
+
+describe('a fee update that names the version the page read', () => {
+  it.each([[{ description: 'mine' }], [{ amount: 5000 }]])('refuses %j saved from an old version, writing nothing', async (change) => {
+    const { service, ddb } = harness(FEE);
+    await expect(service.update('school-1', 'fs-1', { ...change, expectedVersion: 2 } as any, ctx))
+      .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('saves on the version read, and never stores the field', async () => {
+    const { service, ddb } = harness(FEE);
+    await service.update('school-1', 'fs-1', { description: 'mine', expectedVersion: 3 } as any, ctx);
+    expect(ddb.updateItemWithAudit.mock.calls[0][3]).not.toContain('expectedVersion');
+  });
+});
+
+describe('a fee version a price change replaced', () => {
+  it('refuses a save from a page that read it before, writing nothing', async () => {
+    const { service, ddb } = harness({ ...FEE, isActive: false, replacedByFeeStructureId: 'fs-2' });
+    await expect(service.update('school-1', 'fs-1', { description: 'mine', expectedVersion: 3 } as any, ctx))
+      .rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('marks the replaced row, and conditions a versioned save on the mark being absent', async () => {
+    const changed = harness(FEE);
+    await changed.service.update('school-1', 'fs-1', { amount: 5000, expectedVersion: 3 } as any, ctx);
+    const retire = changed.ddb.transactWrite.mock.calls[0][1][1].Update;
+    expect(retire.UpdateExpression).toContain('replacedByFeeStructureId = :newId');
+    const renamed = harness(FEE);
+    await renamed.service.update('school-1', 'fs-1', { description: 'mine', expectedVersion: 3 } as any, ctx);
+    expect(renamed.ddb.updateItemWithAudit.mock.calls[0][5]).toBe('#v = :currentVersion AND attribute_not_exists(replacedByFeeStructureId)');
+  });
+});

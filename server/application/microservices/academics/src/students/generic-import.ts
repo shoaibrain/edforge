@@ -3,6 +3,8 @@ import { normalizeSearch } from '@app/common-utils';
 import type { Student } from '../common/entities/student.entity';
 import { normalizeGender } from '../common/utils/import-normalize';
 import { byConfidence, matchStudent, type StudentMatch } from './student-matching';
+import { normalisePhone } from './contacts/contact-match';
+import { phoneMatches } from './guardian-directory';
 
 type Reason = ImportRowResultDto['reasons'][number];
 
@@ -47,6 +49,14 @@ export function importRelationship(value: string): GuardianRelationship | undefi
 
 const LEFT = new Set<string>(RE_ENROLLABLE_STUDENT_STATUSES);
 
+/** Every number on a guardian the school has marked contactRestricted. */
+function restrictedPhones(roster: Student[]): string[] {
+  return roster.flatMap((s) => (s.guardians ?? [])
+    .filter((g) => g.contactRestricted)
+    .flatMap((g) => [g.phone, g.alternatePhone])
+    .filter((p): p is string => !!normalisePhone(p)));
+}
+
 /**
  * ACAD-6.B07 (#1263.2, ADR-08) — the returning student a row's
  * high-confidence matches point to: exactly one match, and that student has
@@ -85,6 +95,9 @@ export function classifyGenericRows(
 ): ClassifiedRow[] {
   const candidates = roster.filter((s) => !s.mergedIntoStudentId);
   const seen = new Map<string, number>();
+  const restricted = restrictedPhones(roster);
+  // A sheet has no column for the mark, so a guardian on a marked number keeps it on the new record.
+  const marked = (phone: string) => restricted.some((p) => phoneMatches(p, phone));
   return rows.map((raw, i): ClassifiedRow => {
     const row = i + 1;
     const fix = (code: ImportRowReasonCode, field: string, message: string): ClassifiedRow => ({ row, outcome: 'fix', reasons: [reason(code, message, { field })], matches: [] });
@@ -148,6 +161,7 @@ export function classifyGenericRows(
       };
     }
     if (sectionFix) return { ...sectionFix, matches };
+    const primary = Math.max(0, guardianRows.findIndex((g) => !marked(g.phone)));
     const dto: CreateStudentDto = {
       firstName,
       lastName,
@@ -161,9 +175,10 @@ export function classifyGenericRows(
         relationship: (g.relationship && importRelationship(g.relationship)) || 'guardian',
         phone: g.phone || undefined,
         email: g.email || undefined,
-        isPrimary: i === 0,
+        isPrimary: i === primary,
         hasPortalAccess: false,
-        canPickup: true,
+        canPickup: !marked(g.phone),
+        ...(marked(g.phone) && { contactRestricted: true }),
       })) : undefined,
     } as CreateStudentDto;
     return {
