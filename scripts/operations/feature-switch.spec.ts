@@ -97,6 +97,18 @@ describe('feature-switch', () => {
     });
   });
 
+  it.each(Object.keys(TEST_ONLY_SWITCHES))('refuses %s under the pilot label even when the two ids differ', async (name) => {
+    const table = fakeSsm({ [TEST_ONLY_SWITCHES[name].services[0]]: {} });
+    await expect(run(table, { name, which: 'pilot', tenant: TENANT, pilot: OTHER })).rejects.toThrow('never the pilot');
+    expect(table.writes).toEqual([]);
+  });
+
+  it.each(Object.keys(TEST_ONLY_SWITCHES))('refuses %s when the pilot id is not set', async (name) => {
+    const table = fakeSsm({ [TEST_ONLY_SWITCHES[name].services[0]]: {} });
+    await expect(run(table, { mode: 'apply', name, pilot: undefined, expect: `${TEST_ONLY_SWITCHES[name].services[0]}:1` })).rejects.toThrow("the pilot's id");
+    expect(table.writes).toEqual([]);
+  });
+
   it('refuses a run that does not say which tenant it is', async () => {
     await expect(run(fakeSsm({ finance: {} }), { which: undefined })).rejects.toThrow('test or pilot');
   });

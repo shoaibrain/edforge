@@ -19,7 +19,7 @@ For either tenant, only switches that let people read something are listed. A se
 | `acadApprovalsInbox` | teachers, in the app, when a leader presses Remind |
 | `acadStaffSelfLeave` | no one |
 | `acadResidentialLateBack` | wardens, admins and guardians, about a boarder who is not back (in the app and by push) |
-| `acadResidentialFamily` | no one |
+| `acadResidentialFamily` | guardians, when a pass is asked for their child (in the app and by push) |
 
 None sends a text or an email.
 
@@ -33,7 +33,7 @@ Do this **before** merging: a workflow that names a missing environment creates 
 2. Turn off "Allow administrators to bypass configured protection rules".
 3. Deployment branches and tags: Selected, add `main`.
 4. Environment variable `AWS_REGION`.
-5. Environment secrets `TENANT_ID_TEST`, `TENANT_ID_PILOT`, and (after the next step) `AWS_ROLE_ARN`. Leave the pilot id out until the pilot is meant to be changeable.
+5. Environment secrets `TENANT_ID_TEST`, `TENANT_ID_PILOT`, and (after the next step) `AWS_ROLE_ARN`. The test-only switches do not run until `TENANT_ID_PILOT` is set, because the script needs it to refuse the pilot. Each run for the pilot still needs its own approval.
 
 **AWS**, IAM, Roles, Create role, custom trust policy, name `edforge-github-oidc-feature-switches`:
 

@@ -51,7 +51,7 @@ export const TEST_ONLY_SWITCHES: Readonly<Record<string, { services: readonly Se
   acadApprovalsInbox: { services: ['academics'], messages: 'teachers, in the app, when a leader presses Remind' },
   acadStaffSelfLeave: { services: ['identity'], messages: null },
   acadResidentialLateBack: { services: ['academics'], messages: 'wardens, admins and guardians, about a boarder who is not back (in the app and by push)' },
-  acadResidentialFamily: { services: ['academics'], messages: null },
+  acadResidentialFamily: { services: ['academics'], messages: 'guardians, when a pass is asked for their child (in the app and by push)' },
 };
 
 export type Which = 'test' | 'pilot';
@@ -110,6 +110,9 @@ export async function featureSwitch(
   const services = testOnly?.services ?? (has(SWITCHES) ? SWITCHES[input.name] : undefined);
   if (!services) throw new Refusal(`${input.name} cannot be changed here: only the listed switches can`);
   if (input.which !== 'test' && input.which !== 'pilot') throw new Refusal('tenant must be test or pilot');
+  if (testOnly && !input.pilot) {
+    throw new Refusal(`${input.name} needs the pilot's id to be set first, so the pilot can be refused`);
+  }
   // The second check catches the pilot's id saved under the test secret.
   if (testOnly && (input.which !== 'test' || input.tenant === input.pilot)) {
     throw new Refusal(`${input.name} can be changed for the test workspace only, never the pilot`);
