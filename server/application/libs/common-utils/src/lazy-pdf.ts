@@ -7,6 +7,8 @@
  * (lazy-pdf.spec.ts checks).
  */
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 export const pdfRenderer = (): typeof import('@aibrains/pdf-renderer') => require('@aibrains/pdf-renderer');
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 export const reactPdf = (): typeof import('@react-pdf/renderer') => require('@react-pdf/renderer');
