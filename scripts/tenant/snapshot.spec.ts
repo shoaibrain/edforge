@@ -1,4 +1,4 @@
-import { checkManifest, chunk, extraKeys, keyOf, parseArgs, parseSnapshotLines } from './snapshot';
+import { checkManifest, chunk, extraKeys, keyOf, parseArgs, parseSnapshotLines, restorePlan } from './snapshot';
 
 describe('tenant snapshot', () => {
   const line = (tenantId: string, entityKey: string) => JSON.stringify({ tenantId: { S: tenantId }, entityKey: { S: entityKey } });
@@ -49,5 +49,14 @@ describe('tenant snapshot', () => {
     const item = (k: string) => ({ tenantId: { S: 't1' }, entityKey: { S: k } });
     expect(extraKeys(['t1|a', 't1|b', 't1|new'], [item('a'), item('b')])).toEqual(['t1|new']);
     expect(keyOf(item('a'))).toBe('t1|a');
+  });
+
+  it('never restores a stored attendance day, and removes the ones in the table', () => {
+    const item = (key: string) => ({ tenantId: { S: 't1' }, entityKey: { S: key } });
+    const row = item('SCH_ATTEND#2026-09-01#a');
+    const sheet = item('ATTDAYSHEET#s#2026-09-01');
+    const added = item('SCH_ATTEND#2026-09-02#b');
+    expect(restorePlan([row, sheet], [row, sheet, added], [])).toEqual({ write: [row], remove: [sheet] });
+    expect(restorePlan([row], [sheet, added], [keyOf(added)])).toEqual({ write: [row], remove: [sheet, added] });
   });
 });

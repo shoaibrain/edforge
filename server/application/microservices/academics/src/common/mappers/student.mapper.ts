@@ -426,10 +426,11 @@ function mapGuardianEntityToDto(entity: EntityGuardian, all: EntityGuardian[]): 
  * notes, programmes, the poverty flag, notes on a disability). A guardian
  * marked `contactRestricted` keeps their name and relationship but loses their
  * contact details and workplace, here and as an emergency contact, unless the
- * reader is that guardian. Staff responses are not changed.
+ * reader is that guardian. `StudentsService.withMarkElsewhere` does the same
+ * for staff who do not keep the record.
  */
 const STAFF_ONLY_FIELDS = ['notes', 'specialPrograms', 'belowPovertyLine'] as const;
-const RESTRICTED_CONTACT_FIELDS = ['email', 'phone', 'phoneType', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
+export const RESTRICTED_CONTACT_FIELDS = ['email', 'phone', 'phoneType', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
 
 const digits = (phone: string | undefined): string => (phone ?? '').replace(/\D/g, '');
 const words = (name: string | undefined): string => (name ?? '').toLowerCase().split(/\s+/).filter(Boolean).sort().join(' ');
@@ -442,8 +443,22 @@ export function forPortalReader<T extends StudentResponseDto | StudentListItemDt
   if (out.disabilities) out.disabilities = out.disabilities.map(({ notes: _, ...d }: { notes?: string }) => d);
 
   const hidden = (entity.guardians ?? []).map((g) => !!g.contactRestricted && g.userId !== readerUserId);
-  if (!hidden.includes(true)) return out as T;
-  out.guardians = out.guardians?.map((g: Record<string, unknown>, i: number) => {
+  return withoutContactDetails(out as T, entity, hidden);
+}
+
+/**
+ * The record with the guardians at `hidden` (by position) left with name and
+ * relationship only, and without the emergency contacts that are them: the same
+ * name, one of their numbers, or a number `blocked` names.
+ */
+export function withoutContactDetails<T extends object>(
+  dto: T,
+  entity: Pick<Student, 'guardians'>,
+  hidden: boolean[],
+  blocked: (phone: string | undefined) => boolean = () => false,
+): T {
+  const out = { ...dto } as Record<string, any>;
+  out.guardians &&= out.guardians.map((g: Record<string, unknown>, i: number) => {
     if (!hidden[i]) return g;
     const masked = { ...g };
     for (const field of RESTRICTED_CONTACT_FIELDS) delete masked[field];
@@ -453,9 +468,11 @@ export function forPortalReader<T extends StudentResponseDto | StudentListItemDt
   const restricted = (entity.guardians ?? []).filter((_, i) => hidden[i]);
   const numbers = restricted.flatMap((g) => [digits(g.phone), digits(g.alternatePhone)]).filter(Boolean);
   const names = new Set(restricted.map((g) => words(`${g.firstName} ${g.lastName}`)));
-  out.emergencyContacts = out.emergencyContacts?.filter(
+  out.emergencyContacts &&= out.emergencyContacts.filter(
     (c: { name?: string; phone?: string; alternatePhone?: string }) =>
-      !names.has(words(c.name)) && ![digits(c.phone), digits(c.alternatePhone)].some((d) => d && numbers.some((n) => sameNumber(n, d))),
+      !names.has(words(c.name))
+      && !blocked(c.phone) && !blocked(c.alternatePhone)
+      && ![digits(c.phone), digits(c.alternatePhone)].some((d) => d && numbers.some((n) => sameNumber(n, d))),
   );
   return out as T;
 }

@@ -71,6 +71,7 @@ import {
 } from '../students/contacts/contact-rows';
 import { matchesPrimaryContact, normaliseEmail, normalisePhone } from '../students/contacts/contact-match';
 import { readingGuardians } from '../common/record-access';
+import { loadContactBlock, type ContactBlock } from '../messaging/contact-block';
 
 export interface ListFamiliesParams {
   /** Case-insensitive name-prefix filter (matched against gsi1sk uppercase). */
@@ -109,6 +110,10 @@ function fillMissing(primary: FamilyPrimaryContactDto, g: Pick<Guardian, 'phone'
   };
 }
 
+/** Whether the family's typed payer contact is someone marked "no contact" on a child. */
+const payerMarked = (block: ContactBlock, f: Pick<FamilyResponseDto, 'primaryContact' | 'payerContactId'>): boolean =>
+  block.person({ contactId: f.payerContactId, email: f.primaryContact?.email, phone: f.primaryContact?.phone });
+
 /** A Teacher keeps the number to call and gets no email. */
 function withoutEmail(dto: FamilyResponseDto): FamilyResponseDto {
   const { email: _, ...primaryContact } = dto.primaryContact ?? ({} as FamilyPrimaryContactDto);
@@ -120,12 +125,12 @@ function withoutEmail(dto: FamilyResponseDto): FamilyResponseDto {
  * when it names a guardian of one of the reader's own children who is not
  * contact-restricted (the reader themselves always counts).
  */
-function forFamilyReader(dto: FamilyResponseDto, userId: string, children: Student[]): FamilyResponseDto {
+function forFamilyReader(dto: FamilyResponseDto, userId: string, children: Student[], block: ContactBlock): FamilyResponseDto {
   const named = children
     .filter((c) => readingGuardians(c).some((g) => g.userId === userId))
     .flatMap((c) => c.guardians ?? [])
     .filter((g) => matchesPrimaryContact(dto.primaryContact, g));
-  const show = named.length > 0 && named.every((g) => g.userId === userId || !g.contactRestricted);
+  const show = named.length > 0 && named.every((g) => g.userId === userId || !block.person(g));
   const { notes: _, ...rest } = dto;
   return show || !dto.primaryContact ? rest : { ...rest, primaryContact: { name: dto.primaryContact.name } };
 }
@@ -182,7 +187,8 @@ export class FamiliesService {
     this.logger.log(
       `Family created: familyId=${familyId} schoolId=${schoolId} by=${context.userId}`,
     );
-    return familyEntityToDto(entity);
+    const [created] = await this.withoutMarkedContacts([familyEntityToDto(entity)], context.tenantId);
+    return created;
   }
 
   async getFamily(
@@ -193,10 +199,11 @@ export class FamiliesService {
     this.logger.debug(`getFamily: entry, familyId=${familyId} schoolId=${schoolId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entity = await this.getActiveFamilyOrThrow(client, context.tenantId, familyId, schoolId);
-    if (!this.contacts) return { ...familyEntityToDto(entity), guardians: [] };
+    const [family] = await this.withoutMarkedContacts([familyEntityToDto(entity)], context.tenantId);
+    if (!this.contacts) return { ...family, guardians: [] };
     const members = await this.dynamoDBClient.query<FamilyMemberEntity>(client, context.tenantId, `FAMILY_MEMBER#${familyId}#`);
     const guardians = await this.contacts.familyGuardians(client, context, schoolId, entity.payerContactId, members.items.map((m) => m.studentId));
-    return { ...familyEntityToDto(entity), guardians };
+    return { ...family, guardians };
   }
 
   async listFamilies(
@@ -238,7 +245,7 @@ export class FamiliesService {
     );
 
     return {
-      items: result.items.map(familyEntityToDto),
+      items: await this.withoutMarkedContacts(result.items.map(familyEntityToDto), context.tenantId),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
@@ -259,6 +266,7 @@ export class FamiliesService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getActiveFamilyOrThrow(client, context.tenantId, familyId, schoolId);
+    dto = await this.keepWithheldContact(dto, existing, context.tenantId);
 
     const now = new Date().toISOString();
     const updateParts: string[] = [
@@ -343,7 +351,8 @@ export class FamiliesService {
     this.logger.log(
       `Family updated: familyId=${familyId} schoolId=${schoolId} fields=${Object.keys(dto).join(',')} by=${context.userId}`,
     );
-    return familyEntityToDto(updated);
+    const [response] = await this.withoutMarkedContacts([familyEntityToDto(updated)], context.tenantId);
+    return response;
   }
 
   /**
@@ -582,11 +591,12 @@ export class FamiliesService {
       ? siblingRows.filter((m) => readingGuardians(siblingStudentById.get(m.studentId)).some((g) => g.userId === linkedTo))
       : siblingRows;
     const dto = familyEntityToDto(family);
+    const [staffDto] = linkedTo ? [dto] : await this.withoutMarkedContacts([dto], context.tenantId);
     return {
       // Cut as the student record is for the same reader.
       family: linkedTo
-        ? forFamilyReader(dto, linkedTo, await this.ownChildren(client, context.tenantId, studentId, siblingStudentById))
-        : opts.fullContact ? dto : withoutEmail(dto),
+        ? forFamilyReader(dto, linkedTo, await this.ownChildren(client, context.tenantId, studentId, siblingStudentById), await loadContactBlock(this.dynamoDBClient, context.tenantId))
+        : opts.fullContact ? staffDto : withoutEmail(staffDto),
       siblings: visibleSiblings.map((m) => ({
         studentId: m.studentId,
         studentName: m.studentName,
@@ -596,6 +606,23 @@ export class FamiliesService {
         status: siblingStudentById.get(m.studentId)?.status,
       })),
     };
+  }
+
+  /** Staff reads name a marked payer contact and leave out the phone and email. */
+  private async withoutMarkedContacts<T extends FamilyResponseDto>(families: T[], tenantId: string): Promise<T[]> {
+    if (!families.some((f) => f.primaryContact?.phone || f.primaryContact?.email)) return families;
+    const block = await loadContactBlock(this.dynamoDBClient, tenantId);
+    return families.map((f) => (f.primaryContact && payerMarked(block, f) ? { ...f, primaryContact: { name: f.primaryContact.name } } : f));
+  }
+
+  /** A form that saves back the name alone, as it was sent it, keeps the stored phone and email. */
+  private async keepWithheldContact(dto: UpdateFamilyDto, existing: FamilyEntity, tenantId: string): Promise<UpdateFamilyDto> {
+    const sent = dto.primaryContact;
+    const stored = existing.primaryContact;
+    if (!sent || !stored || sent.phone || sent.email || sent.name.trim().toLowerCase() !== stored.name.trim().toLowerCase()) return dto;
+    if (!stored.phone && !stored.email) return dto;
+    const block = await loadContactBlock(this.dynamoDBClient, tenantId);
+    return payerMarked(block, existing) ? { ...dto, primaryContact: stored } : dto;
   }
 
   /** The rows of the guardian's own children in the family, the asked-for one included. */

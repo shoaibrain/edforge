@@ -94,6 +94,15 @@ describe('BillingMessagesService.send', () => {
     await expect(svc.send(dto(), context)).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  it('queues no family tap for a guardian marked on a sibling\'s contact record, under another number', async () => {
+    const { svc, messages } = build('Principal', {
+      ...student([{ firstName: 'Nan', lastName: 'Lane', contactId: 'c-1', phone: '15550101' }]),
+      'STUDENT#sibling': { entityKey: 'STUDENT#sibling', guardians: [{ contactId: 'c-1', phone: '15550199', contactRestricted: true }] },
+    });
+    await expect(svc.send(dto(), context)).resolves.toEqual({ status: 'no_family' });
+    expect(messages.send).not.toHaveBeenCalled();
+  });
+
   it('in-app and a content-free push to each guardian with a login, never one with a contact restriction', async () => {
     const { svc, messages } = build('Principal', student([
       { userId: U1, firstName: 'Sarah', lastName: 'Lane', isPrimary: true },

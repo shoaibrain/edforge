@@ -6,7 +6,7 @@
  * School validation requires Identity service call.
  */
 
-import { loadContactBlock } from '../messaging/contact-block';
+import { loadContactBlock, type ContactBlock } from '../messaging/contact-block';
 import { createHash } from 'crypto';
 import { PeopleTagsService } from '../people-tags/people-tags.service';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
@@ -69,6 +69,8 @@ import {
   buildFullName,
   studentEntityToDto,
   forPortalReader,
+  RESTRICTED_CONTACT_FIELDS,
+  withoutContactDetails,
   forStaffReader,
   studentListItemForRole,
   studentEntityToProfileDto,
@@ -85,7 +87,7 @@ import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { rosterMatchesSearch } from './student-search';
-import { primaryGuardianPhone, seesFullContact } from './guardian-directory';
+import { primaryGuardianPhone, seesFullContact, NO_CONTACT_KEEPERS } from './guardian-directory';
 import { RECORD_FIELDS, healthChanged, readableRecordFields, withoutFields } from './health-fields';
 import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
@@ -803,7 +805,7 @@ export class StudentsService {
     if (pastEnrollments && (await flag('academics', 'historicalStudentView')) === 'on') {
       return this.historicalView(student, schoolId!, pastEnrollments);
     }
-    const view = this.recordView(studentEntityToDto(student), student, context, { recordScope: readerScope, scopeRole, portal: portalReader });
+    const view = await this.withMarkElsewhere(this.recordView(studentEntityToDto(student), student, context, { recordScope: readerScope, scopeRole, portal: portalReader }), student, context, portalReader, scopeRole);
     if (portalReader) return view;
     return resolvedSchoolId ? (await this.withEntrySource(client, resolvedSchoolId, context, [view]))[0] : view;
   }
@@ -1023,8 +1025,9 @@ export class StudentsService {
     const phoneView: GuardianPhoneView = scope.type !== 'student' && (await academicFlagOn('acadStudentListPhone', context.tenantId))
       ? (fullContact ? 'full' : 'masked')
       : undefined;
+    const block = phoneView ? await loadContactBlock(this.dynamoDBClient, context.tenantId) : undefined;
     const toItem = (s: Student) => {
-      const item = this.toStudentListItem(s, scope.role, phoneView);
+      const item = this.toStudentListItem(s, scope.role, phoneView, block);
       const view = scope.type === 'student' ? forPortalReader(item, s, context.userId) : forStaffReader(item as StudentResponseDto, this.staffReader(scope.role, context));
       const readable = readableRecordFields(s, context.userId, context.role, scope);
       return withoutFields(view, RECORD_FIELDS.filter((field) => !readable.has(field)));
@@ -1736,6 +1739,7 @@ export class StudentsService {
 
     // Convert DTO to entity fields using mapper
     const entityUpdates = updateStudentDtoToEntity(updateStudentDto);
+    await this.keepUnseenContacts(entityUpdates, student, context);
     // A field the writer cannot see is not theirs to change, whatever the page sends back.
     const hidden = await this.withheldFromWriter(student, context);
     const notSaved = notSavedNames(entityUpdates, hidden);
@@ -2341,7 +2345,7 @@ export class StudentsService {
       attendanceSummary,
       classrooms,
     );
-    return this.recordView(profile, studentEntity, context, { recordScope: readerScope, scopeRole, portal: portalReader });
+    return this.withMarkElsewhere(this.recordView(profile, studentEntity, context, { recordScope: readerScope, scopeRole, portal: portalReader }), studentEntity, context, portalReader, scopeRole);
   }
 
   /**
@@ -3812,7 +3816,68 @@ export class StudentsService {
    */
   private async toStudentResponse(student: Student, context: RequestContext, schoolId = student.primarySchoolId): Promise<StudentResponseDto> {
     const scope = await this.callerScope(context, schoolId);
-    return this.recordView(studentEntityToDto(student), student, context, { recordScope: scope, scopeRole: scope?.role, portal: scope?.type === 'student' });
+    const portal = scope?.type === 'student';
+    return this.withMarkElsewhere(this.recordView(studentEntityToDto(student), student, context, { recordScope: scope, scopeRole: scope?.role, portal }), student, context, portal, scope?.role);
+  }
+
+  /**
+   * For staff, `contactRestrictedElsewhere` on a guardian entry that is not marked itself but whose person (or number)
+   * is marked "no contact" on another entry. Read-only: the write schema drops it, so a save copies no mark.
+   * Only the roles that keep the record get a marked person's contact details.
+   */
+  private async withMarkElsewhere<T extends { guardians?: Array<{ guardianId?: string }> }>(view: T, student: Student, context: RequestContext, portal: boolean, scopeRole?: string): Promise<T> {
+    const keeps = !portal && this.keepsNoContactDetails(scopeRole, context);
+    if (!view.guardians?.length && (keeps || !('emergencyContacts' in view))) return view;
+    const block = await this.noContactBlock(student, context);
+    // A family reader is told nothing: a person marked on another child is cut like one marked on this record.
+    if (portal) {
+      const cut = (student.guardians ?? []).map((g) => g.userId !== context.userId && !!block?.person(g));
+      return withoutContactDetails(view, student, cut, block?.number);
+    }
+    const elsewhere = new Set((student.guardians ?? []).filter((g) => !g.contactRestricted && block?.person(g)).map((g) => g.guardianId));
+    const marked = elsewhere.size && view.guardians
+      ? { ...view, guardians: view.guardians.map((g) => (elsewhere.has(g.guardianId!) ? { ...g, contactRestrictedElsewhere: true } : g)) }
+      : view;
+    if (keeps) return marked;
+    const hidden = (student.guardians ?? []).map((g) => g.userId !== context.userId && (!!g.contactRestricted || elsewhere.has(g.guardianId)));
+    return withoutContactDetails(marked, student, hidden, block?.number);
+  }
+
+  /** A warning on top of the record: the record still opens, cut by its own marks, when the tenant-wide read fails. */
+  private noContactBlock(student: Student, context: RequestContext): Promise<ContactBlock | undefined> {
+    return loadContactBlock(this.dynamoDBClient, context.tenantId).catch((error: Error) => {
+      this.logger.warn({ action: 'guardian.mark_elsewhere_unread', studentId: student.studentId, error: error.name });
+      return undefined;
+    });
+  }
+
+  private keepsNoContactDetails(scopeRole: string | undefined, context: RequestContext): boolean {
+    const { role, fullContact } = this.staffReader(scopeRole, context);
+    // No role is the fail-open school scope, which reads the record in full (see `staffReader`).
+    return role ? NO_CONTACT_KEEPERS.has(role) : fullContact;
+  }
+
+  /** A writer who was not given a marked person's details saves without them: the stored ones stay. */
+  private async keepUnseenContacts(updates: Partial<Student>, student: Student, context: RequestContext): Promise<void> {
+    if (!updates.guardians && !updates.emergencyContacts) return;
+    const scope = await this.callerScope(context, student.primarySchoolId);
+    // A role that cannot be looked up is not taken for a keeper's: keeping the stored details is the safe side.
+    if (context.role === 'TenantAdmin' || (scope && this.keepsNoContactDetails(scope.role, context))) {
+      return;
+    }
+    const block = await this.noContactBlock(student, context);
+    const hidden = (student.guardians ?? []).filter((g) => g.userId !== context.userId && (g.contactRestricted || block?.person(g)));
+    updates.guardians &&= updates.guardians.map((g) => {
+      const stored = hidden.find((h) => h.guardianId === g.guardianId);
+      if (!stored) return g;
+      const unseen = RESTRICTED_CONTACT_FIELDS.filter((field) => g[field] === undefined && stored[field] !== undefined);
+      return { ...g, ...Object.fromEntries(unseen.map((field) => [field, stored[field]])) };
+    });
+    if (!updates.emergencyContacts) return;
+    const all = student.emergencyContacts ?? (student.emergencyContact ? [student.emergencyContact] : []);
+    const shown = withoutContactDetails({ emergencyContacts: all }, { guardians: hidden }, hidden.map(() => true), block?.number).emergencyContacts;
+    const sent = new Set(updates.emergencyContacts.map((c) => c.name));
+    updates.emergencyContacts = [...updates.emergencyContacts, ...all.filter((c) => !shown.includes(c) && !sent.has(c.name))];
   }
 
   /** A scope that cannot be resolved reads as no role: a reply after a write must not fail on it. */
@@ -3851,9 +3916,9 @@ export class StudentsService {
   /**
    * Convert to the slim list-item DTO (no guardian PII) for the LIST endpoint.
    */
-  private toStudentListItem(student: Student, scopeRole: string | undefined, phoneView?: GuardianPhoneView): StudentListItemDto {
+  private toStudentListItem(student: Student, scopeRole: string | undefined, phoneView?: GuardianPhoneView, block?: ContactBlock): StudentListItemDto {
     const item = studentListItemForRole(student, scopeRole);
-    return phoneView ? { ...item, ...primaryGuardianPhone(student, phoneView === 'full') } : item;
+    return phoneView ? { ...item, ...primaryGuardianPhone(student, phoneView === 'full', block) } : item;
   }
 }
 

@@ -63,6 +63,7 @@ describe('IdCardsService', () => {
       { studentId: S1, studentName: 'A', rollNumber: '2' },
     ];
     const ddb: any = {
+      getSystemClient: () => ({}),
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(opts.section === undefined ? { sectionId: SECTION, courseName: 'Class 5', sectionNumber: 'A', academicYearId: 'y1' } : opts.section),
       queryGSI: jest.fn().mockResolvedValue({ items: members, hasMore: false }),
@@ -160,5 +161,16 @@ describe('IdCardsService', () => {
     await svc.render(SECTION, q(), ctx);
     const card = jest.mocked(renderIdCardPdf).mock.calls[0][0].data.cards[0];
     expect([card.guardianName, card.guardianPhone]).toEqual([name, phone]);
+  }, 30_000);
+
+  it('never prints a guardian marked no contact on a sibling', async () => {
+    flags({ acadIdCards: 'enforce' });
+    const { svc, ddb } = build({ members: [{ studentId: S1, rollNumber: '1' }] });
+    const mother = { firstName: 'Sita', lastName: 'Rai', phone: '9801234567', isPrimary: true };
+    ddb.batchGetItems.mockResolvedValue([{ studentId: S1, firstName: 'Asha', lastName: 'Rai', guardians: [mother] }]);
+    ddb.query.mockImplementation(async (_c: unknown, _t: string, prefix: string) => ({ items: prefix === 'STUDENT#' ? [{ guardians: [{ ...mother, contactRestricted: true }] }] : [], hasMore: false }));
+    jest.mocked(renderIdCardPdf).mockClear();
+    await svc.render(SECTION, q(), ctx);
+    expect(jest.mocked(renderIdCardPdf).mock.calls[0][0].data.cards[0].guardianPhone).toBeUndefined();
   }, 30_000);
 });

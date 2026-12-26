@@ -25,6 +25,7 @@ const payerContact = (over: Record<string, unknown> = {}) => ({ contactId: C1, f
 
 function build(rows: Record<string, any>, contacts: Record<string, any> = {}) {
   const ddb: any = {
+    getSystemClient: () => ({}),
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: () => 'tbl',
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),

@@ -12,6 +12,7 @@ import { renderIdCardPdf, type IdCardData } from '@aibrains/pdf-renderer';
 import { ID_CARDS_MAX, type IdCardsQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage, sniffContentType, DocumentObjectStorage } from '@app/common-utils';
 import { guardianToCall } from '../attendance/guardian-contact';
+import { loadContactBlock } from '../messaging/contact-block';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -108,11 +109,12 @@ export class IdCardsService {
     const checks = await this.checks.issue(client, members.map((m) => ({ studentId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
       kind: 'student_id_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }),
     }, context);
+    const block = await loadContactBlock(this.dynamoDb, context.tenantId);
     const cards: IdCardData[] = members.map((m) => {
       const s = students.get(m.studentId);
       const check = checks.get(m.studentId);
       // Never a guardian marked no contact: the next one, or none.
-      const guardian = s && guardianToCall(s);
+      const guardian = s && guardianToCall(s, block);
       return {
         name: (s && studentName(s)) || m.studentName?.trim() || m.studentNumber || m.studentId,
         studentNumber: s?.studentNumber ?? m.studentNumber,

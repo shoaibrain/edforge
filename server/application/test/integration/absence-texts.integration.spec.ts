@@ -37,6 +37,7 @@ describe('absence texts (DynamoDB Local, ACAD-9.B02)', () => {
     for (const level of ['log', 'debug', 'error'] as const) jest.spyOn(Logger.prototype, level).mockImplementation(() => {});
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', schoolId }), checkStudentInScope: async () => true };
     svc = new AbsenceTextsService(ddb, dataScope, new AcademicAuditService(ddb), new SmsWalletService(ddb));
     for (const [studentId, phone] of [[asha, '9801234567'], [bikash, '9807654321'], [chandra, undefined]] as const) {

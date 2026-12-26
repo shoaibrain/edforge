@@ -54,6 +54,7 @@ describe('shared guardians (DynamoDB Local, ACAD-6.B02)', () => {
     await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.map((Item) => ({ PutRequest: { Item: JSON.parse(JSON.stringify(Item)) } })) } }));
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', role: 'Principal' }) };
     directory = new GuardianDirectoryService(ddb, dataScope);
     contacts = new SharedContactsService(ddb, new (require('../../microservices/academics/src/students/contacts/contacts.service').ContactsService)(ddb, dataScope, new AcademicAuditService(ddb), directory));

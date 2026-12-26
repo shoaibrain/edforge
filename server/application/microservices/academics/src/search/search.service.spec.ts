@@ -137,7 +137,7 @@ describe('a typed phone number finds the contact, without the number (#2401, #24
 
   function withRealDirectory(scope: { type: string; role: string; studentIds?: string[] }) {
     const dataScope = { resolveScope: jest.fn().mockResolvedValue({ schoolId: SCHOOL, ...scope }) };
-    const db = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: roster }) };
+    const db = { getSystemClient: () => ({}), query: async () => ({ items: [] }), getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: roster }) };
     const directory = new GuardianDirectoryService(db as never, dataScope as never);
     const identityClient = { checkPermission: jest.fn().mockResolvedValue({ allowed: true }) };
     const empty = { listStudents: jest.fn().mockResolvedValue({ items: [], hasMore: false }), listSections: jest.fn().mockResolvedValue({ items: [], hasMore: false }) };

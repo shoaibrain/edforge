@@ -39,6 +39,7 @@ import {
   SchoolAttendance,
   SCHOOL_DAY_FIELDS,
 } from '../common/entities/school-attendance.entity';
+import { openSchoolDays, type DayReader } from '../common/services/attendance-day-sheet';
 import { Enrollment } from '../common/entities/enrollment.entity';
 import { CourseSection } from '../common/entities/course.entity';
 import { sectionOperational } from '../common/section-operational';
@@ -654,7 +655,7 @@ export class AttendanceService {
         );
         return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
       });
-      return rows.filter(a => a.date >= startDate && a.date <= endDate).map(toRead);
+      return this.withMarkerNames(rows.filter(a => a.date >= startDate && a.date <= endDate).map(toRead), scope.type, context);
     }
 
     // Fallback: no date range — query all attendance records for this student
@@ -669,7 +670,19 @@ export class AttendanceService {
       365,
     );
 
-    return result.items.map(toRead);
+    return this.withMarkerNames(result.items.map(toRead), scope.type, context);
+  }
+
+  /** Names who last set each mark other than present, for staff only. A name that cannot be read is left out. */
+  private async withMarkerNames(rows: AttendanceResponseDto[], scopeType: string, context: RequestContext): Promise<AttendanceResponseDto[]> {
+    if (scopeType === 'student' || !(await academicFlagOn('acadAttendanceMarkerName', context.tenantId))) return rows;
+    const marker = (r: AttendanceResponseDto) => (r.status === 'present' ? undefined : r.updatedBy ?? r.createdBy);
+    const ids = [...new Set(rows.map(marker).filter((id): id is string => !!id))];
+    const names = new Map(await Promise.all(ids.map(async (id) => [id, await this.identityClient.getUserDisplayName(id, context)] as const)));
+    return rows.map((r) => {
+      const markedByName = names.get(marker(r) ?? '');
+      return markedByName ? { ...r, markedByName } : r;
+    });
   }
 
   /**
@@ -693,6 +706,7 @@ export class AttendanceService {
      * rate, not the breakdown.
      */
     includeSectionGranular = false,
+    readDay?: DayReader,
   ): Promise<DailyAttendanceSummaryDto> {
     this.logger.debug(`getDailyAttendanceSummary: entry, schoolId=${schoolId}, date=${date}, academicYearId=${academicYearId || 'none'}, hasCachedEnrollments=${!!cachedEnrollments}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -701,10 +715,7 @@ export class AttendanceService {
     // #1665 — every page: a school with over 1,000 records on one date must
     // not lose the later ones.
     const result = {
-      items: await this.everyGSIPage<SchoolAttendance>(
-        client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#',
-        undefined, undefined, SCHOOL_DAY_FIELDS,
-      ),
+      items: await (readDay ? readDay(date) : this.schoolDayRows(client, context.tenantId, schoolId, date)),
     };
 
     // Row-level security: filter attendance records by user's data scope
@@ -1150,22 +1161,30 @@ export class AttendanceService {
       }
     }
 
-    // Ticket 11: Pre-fetch enrollments once for the entire trend period
-    let cachedEnrollments: Enrollment[] | undefined;
-    if (academicYearId) {
-      try {
-        const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-        const enrollmentResult = {
-          items: await this.everyGSIPage<Enrollment>(
-            client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${academicYearId}`,
+    // A year's enrolments are read once for the whole trend. Without an
+    // academicYearId each date belongs to the year that holds it.
+    const byYear = new Map<string, Promise<Enrollment[] | undefined>>();
+    const enrollmentsOf = (yearId: string | undefined): Promise<Enrollment[] | undefined> => {
+      if (!yearId) return Promise.resolve(undefined);
+      let found = byYear.get(yearId);
+      if (!found) {
+        found = this.dynamoDBClient.getClient(context.tenantId, context.jwtToken)
+          .then((client) => this.everyGSIPage<Enrollment>(
+            client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${yearId}`,
             'entityType = :entityType', { ':entityType': 'ENROLLMENT' },
-          ),
-        };
-        cachedEnrollments = enrollmentResult.items;
-      } catch (error) {
-        this.logger.warn(`Failed to pre-fetch enrollments for trend: ${error}`);
+          ))
+          .catch((error) => {
+            this.logger.warn(`Failed to pre-fetch enrollments for trend: ${error}`);
+            return undefined;
+          });
+        byYear.set(yearId, found);
       }
-    }
+      return found;
+    };
+
+    const readDay = await this.openDays(
+      await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), context, schoolId, dates,
+    );
 
     // Task 1.7: Process in parallel batches of 10
     const summaries: DailyAttendanceSummaryDto[] = [];
@@ -1177,7 +1196,10 @@ export class AttendanceService {
         batch.map(async (dateStr): Promise<DailyAttendanceSummaryDto | null> => {
           const schoolDay = instructional?.has(dateStr);
           try {
-            const summary = await this.getDailyAttendanceSummary(schoolId, dateStr, context, academicYearId, cachedEnrollments);
+            const summary = await this.getDailyAttendanceSummary(
+              schoolId, dateStr, context, academicYearId,
+              await enrollmentsOf(academicYearId ?? (await this.yearForDate(schoolId, dateStr, context))), false, readDay,
+            );
             const recorded = ((summary as { totalRecorded?: number }).totalRecorded ?? 0) > 0;
             // #1790: records on a day the calendar says is not a school day are an anomaly, not a school day.
             if (recorded) return { ...summary, dayState: 'recorded', ...(instructional && !schoolDay && { offDay: true }) };
@@ -1529,16 +1551,11 @@ export class AttendanceService {
     const byStudent = new Map<string, SchoolAttendance[]>();
     let partial = false;
     const FETCH_BATCH_SIZE = 10;
+    const readDay = await this.openDays(client, context, schoolId, dates);
     for (let i = 0; i < dates.length; i += FETCH_BATCH_SIZE) {
       const batch = await Promise.all(dates.slice(i, i + FETCH_BATCH_SIZE).map(async (date) => {
         try {
-          return await queryEveryPage<SchoolAttendance>(async (startKey, limit) => {
-            const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-              client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-              undefined, undefined, undefined, limit, true, startKey, SCHOOL_DAY_FIELDS,
-            );
-            return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-          });
+          return await readDay(date);
         } catch (err) {
           this.logger.warn(`school-day read failed for date=${date}: ${err}`);
           partial = true;
@@ -1772,18 +1789,13 @@ export class AttendanceService {
     const FETCH_BATCH_SIZE = 10;
     const allRecords: SchoolAttendance[] = [];
     const unavailable: string[] = [];
+    const readDay = await this.openDays(client, context, schoolId, dates);
     for (let i = 0; i < dates.length; i += FETCH_BATCH_SIZE) {
       const batch = dates.slice(i, i + FETCH_BATCH_SIZE);
       const batchResults = await Promise.all(
         batch.map(async (date) => {
           try {
-            return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
-              const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-                client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-                undefined, undefined, undefined, pageSize, true, startKey, SCHOOL_DAY_FIELDS,
-              );
-              return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
-            }, 1000);
+            return await readDay(date);
           } catch (err) {
             this.logger.warn(`getStudentTrends: GSI3 query failed for date=${date}: ${err}`);
             unavailable.push(date);
@@ -1905,18 +1917,13 @@ export class AttendanceService {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       const fetched: SchoolAttendance[] = [];
       const FETCH_BATCH_SIZE = 10;
+      const readDay = await this.openDays(client, context, schoolId, dates);
       for (let i = 0; i < dates.length; i += FETCH_BATCH_SIZE) {
         const batch = dates.slice(i, i + FETCH_BATCH_SIZE);
         const batchResults = await Promise.all(
           batch.map(async (date) => {
             try {
-              return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
-                const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-                  client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-                  undefined, undefined, undefined, pageSize, true, startKey, SCHOOL_DAY_FIELDS,
-                );
-                return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
-              }, 1000);
+              return await readDay(date);
             } catch (err) {
               this.logger.warn(`getStudentRates: GSI3 query failed for date=${date}: ${err}`);
               unavailable.push(date);
@@ -2455,6 +2462,24 @@ export class AttendanceService {
   ): Promise<void> {
     await assertAttendanceDate(date, identityAttendanceDateReads(this.identityClient, schoolId, date, context,
       (what, err) => this.logger.warn(`Attendance date check: ${what} unavailable for ${date}, allowing: ${(err as Error)?.message}`)));
+  }
+
+  /** One date's school-day rows, every page, with `SCHOOL_DAY_FIELDS` only. */
+  private schoolDayRows(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, date: string): Promise<SchoolAttendance[]> {
+    return this.everyGSIPage<SchoolAttendance>(
+      client, 'GSI3', GSIKeyBuilder.attendanceDate(tenantId, schoolId, date), 'SCH_ATTEND#',
+      undefined, undefined, SCHOOL_DAY_FIELDS,
+    );
+  }
+
+  /** `schoolDayRows`, answered from the stored day sheets when `acadAttendanceDaySheets` is on. */
+  private openDays(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, dates: readonly string[]): Promise<DayReader> {
+    return openSchoolDays({
+      tableName: () => this.dynamoDBClient.getTableName(),
+      client, context, schoolId, dates,
+      readRows: (date) => this.schoolDayRows(client, context.tenantId, schoolId, date),
+      logger: this.logger,
+    });
   }
 
   private everyGSIPage<T>(
