@@ -383,7 +383,7 @@ describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
     ]));
   });
 
-  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, SectionAttentionService, SectionAddClassService, SchoolCalendarService, AcademicAggregatesStaffOnlyGuard])(
+  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, SectionAttentionService, SectionAddClassService, SchoolCalendarService, AttendancePolicyResolverService, AcademicAggregatesStaffOnlyGuard])(
     'every constructor dependency of %p is provided by SectionsModule',
     (provider) => {
       const providers = getModuleProviders(SectionsModule);
