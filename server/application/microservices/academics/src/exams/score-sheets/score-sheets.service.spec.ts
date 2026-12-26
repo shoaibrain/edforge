@@ -476,6 +476,16 @@ describe('a course that spans more grades than the exam', () => {
     expect(items.find((i) => i.sectionId === SEC_A)!.progress).toMatchObject({ students: 1 });
   });
 
+  it('sends a mixed classroom without asking about the other grade, with the list\'s counts', async () => {
+    setExamGrades();
+    toGrade6('stu-2');
+    await enter('teacherA', 'stu-1', 70);
+    const sent = await svc.sheets.transition(EXAM, S, 'submit', ref(), ctx('teacherA'));
+    const { items } = await svc.sheets.list(EXAM, S, ctx('vp'), MATH);
+    expect(sent.progress).toMatchObject({ students: 1, missing: 0 });
+    expect(sent.progress).toEqual(items.find((i) => i.sectionId === SEC_A)!.progress);
+  });
+
   it('keeps every classroom when the exam names no grade', async () => {
     toGrade6('stu-3');
     expect(await sheetsOfMath()).toContain(SEC_B);

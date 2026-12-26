@@ -692,7 +692,9 @@ export class ScoreSheetsService {
       const loose = await this.unassignedStudents(client, context, schoolId, exam, [ec], await this.paperSections(client, context, schoolId, exam.academicYearId, new Set([ec.courseId])));
       return { sectionId, studentIds: loose.get(ec.examCourseId) ?? new Set() };
     }
-    const sections = (await this.paperSections(client, context, schoolId, exam.academicYearId, new Set([ec.courseId]))).get(ec.courseId) ?? [];
+    const sectionsByCourse = await this.paperSections(client, context, schoolId, exam.academicYearId, new Set([ec.courseId]));
+    await this.keepExamGrades(client, context, schoolId, exam, sectionsByCourse, await this.sheetRows(client, context, exam.examId));
+    const sections = sectionsByCourse.get(ec.courseId) ?? [];
     const section = sections.find((s) => s.sectionId === sectionId);
     if (!section) {
       throw new NotFoundException({ code: 'SCORE_SHEET_SECTION_NOT_FOUND', message: "The classroom is not one of this paper's course classrooms this year", meta: { sectionId } });
@@ -970,9 +972,10 @@ export class ScoreSheetsService {
   ): Promise<void> {
     const examGrades = new Set(exam.gradeLevels ?? []);
     if (examGrades.size === 0) return;
-    const others = new Set((await this.gsi<Enrollment>(client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${exam.academicYearId}#`))
-      .filter((e) => ACTIVE_ENROLLMENT.has(e.status) && !examGrades.has(e.gradeLevel))
-      .map((e) => e.studentId));
+    const active = (await this.gsi<Enrollment>(client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${exam.academicYearId}#`))
+      .filter((e) => ACTIVE_ENROLLMENT.has(e.status));
+    const others = new Set(active.filter((e) => !examGrades.has(e.gradeLevel)).map((e) => e.studentId));
+    for (const e of active) if (examGrades.has(e.gradeLevel)) others.delete(e.studentId);
     const withSheet = new Set([...sheets.values()].map((s) => s.sectionId));
     for (const [courseId, sections] of sectionsByCourse) {
       sectionsByCourse.set(courseId, sections.flatMap((section) => {

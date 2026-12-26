@@ -145,6 +145,7 @@ export class ExamProgressService {
     const examGrades = new Set(exam.gradeLevels ?? []);
     // A teacher's classrooms can hold grades the exam is not for.
     const otherGrades = new Set(examGrades.size === 0 ? [] : active.filter((e) => !examGrades.has(e.gradeLevel)).map((e) => e.studentId));
+    for (const e of active) if (examGrades.has(e.gradeLevel)) otherGrades.delete(e.studentId);
 
     const papers: ExamPaperProgressDto[] = [];
     for (const ec of live) {
