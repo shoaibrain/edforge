@@ -52,7 +52,7 @@ describe('the residence for the family', () => {
     const made = await t.as('Student').ask(SCHOOL, S1, { ...ask(), expectedOut: soon(-1) }, ctx);
     expect(t.messages.send).toHaveBeenCalledTimes(1);
     const sent = t.messages.send.mock.calls[0][1];
-    expect(sent.recipients).toEqual(['guardian:mum']);
+    expect(sent).toMatchObject({ recipients: ['guardian:mum'], link: `/home?residence=${S1}` });
     expect(`${sent.title} ${sent.body}`).not.toContain('holiday');
     expect(await code(t.as('Parent').agree(SCHOOL, S1, made.leaveId, { decision: 'agree' }, ctx))).toBe('RESIDENTIAL_LEAVE_LAPSED');
     expect(await t.as('Parent').agree(SCHOOL, S1, made.leaveId, { decision: 'decline' }, ctx)).toMatchObject({ status: 'rejected' });

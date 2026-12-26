@@ -102,7 +102,7 @@ export class ResidentialFamilyService {
       await this.messages.send({ tenantId: context.tenantId }, {
         schoolId, source: 'residential.pass_waiting', dedupeKey: leaveId, category: 'general', recipients, studentId,
         title: 'A pass is waiting for your answer', body: 'A residence pass has been asked for. Agree or decline it before the leaving time.',
-        channels: ['in_app', 'push'],
+        link: `/home?residence=${studentId}`, channels: ['in_app', 'push'],
       });
     } catch (err) {
       this.logger.error({ action: 'residential.pass_waiting.failed', leaveId, error: (err as Error).name });
