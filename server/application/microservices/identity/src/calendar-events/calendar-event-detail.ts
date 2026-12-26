@@ -21,6 +21,9 @@ export interface CalendarEventDetail extends BaseEntity {
   kind?: CalendarAddKind;
   /** Notes for the staff it is for. Never sent to families or students. */
   notes?: string;
+  /** The class a teacher's event is for, with its name when it was added. */
+  sectionId?: string;
+  className?: string;
   /** Who added the event through "add one event": only they may undo it. */
   addedBy?: string;
 }
@@ -95,7 +98,7 @@ export const putCalendarEventDetailSchema = z
 export type PutCalendarEventDetailDto = z.infer<typeof putCalendarEventDetailSchema>;
 
 /** The kinds "add one event" takes (ext:EventKindDescriptor). No school stays on the whole-day write. */
-export const CALENDAR_ADD_KINDS = ['school', 'club', 'drill', 'deadline', 'staff_meeting', 'fees'] as const;
+export const CALENDAR_ADD_KINDS = ['school', 'club', 'drill', 'deadline', 'staff_meeting', 'fees', 'academic', 'health'] as const;
 export type CalendarAddKind = (typeof CALENDAR_ADD_KINDS)[number];
 
 /** How each kind is stored as an Ed-Fi calendar event. */
@@ -106,6 +109,8 @@ export const ADD_KIND_EVENT_TYPE: Record<CalendarAddKind, CalendarEvent['eventTy
   deadline: 'other',
   staff_meeting: 'other',
   fees: 'other',
+  academic: 'school_program',
+  health: 'other',
 };
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -122,6 +127,8 @@ export const addCalendarEventSchema = z
     notes: z.string().trim().min(1).max(1000).optional(),
     audience: z.enum(['whole_school', 'staff']),
     familiesSee: z.boolean().optional(),
+    /** The class a teacher's event is for (#2682). */
+    sectionId: z.string().min(1).max(64).optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
@@ -164,6 +171,8 @@ export interface CalendarEventItemDto {
   /** Staff answer only: the kind and notes of an event added through "add one event". */
   kind?: CalendarAddKind;
   notes?: string;
+  sectionId?: string;
+  className?: string;
   /** True when this caller added the event, so may undo it. */
   addedByMe?: boolean;
 }
@@ -305,6 +314,7 @@ export function toEventItem(
     ...(detail?.expectedHeadcount !== undefined && { expectedHeadcount: detail.expectedHeadcount }),
     ...(detail?.kind && { kind: detail.kind }),
     ...(detail?.notes && { notes: detail.notes }),
+    ...(detail?.sectionId && { sectionId: detail.sectionId, className: detail.className }),
     ...(detail?.addedBy && { addedByMe: detail.addedBy === viewer.userId }),
     changeStamp: stamp,
     ...(detail?.updatedAt && { changedAt: detail.updatedAt }),

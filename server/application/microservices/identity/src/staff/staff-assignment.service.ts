@@ -593,10 +593,10 @@ export class StaffAssignmentService {
       client, context.tenantId, StaffKeyBuilder.staff(staffId)
     );
     if (staff?.userId) {
-      await this.roleSyncService.deactivateRoleAssignment(
+      await this.roleSyncService.endStaffAssignmentRole(
         staff.userId,
         existing.schoolId,
-        'staff_assignment_ended',
+        staffId,
         context,
       ).catch(err => this.logger.error('Failed to deactivate role assignment on assignment end', err));
     }

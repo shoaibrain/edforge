@@ -118,8 +118,10 @@ export function build(opts: { role?: string; scopeType?: string } = {}) {
     getStaffIfExists: jest.fn(async (staffId: string) => (staffId.startsWith('stranger') ? null : { staffId, primarySchoolId: SCHOOL })),
   };
   const wardens = new ResidentialWardensService(ddb, identity);
+  const collectors: any = { listCollectorsForRiders: jest.fn().mockResolvedValue({}) };
+  identity.getTenantTimezone = jest.fn().mockResolvedValue(null);
   const svc = new ResidentialService(ddb, scope, audit, fees as any, wardens);
-  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc, identity), ddb, events, student, fees, audit, scope, identity, wardens };
+  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc, identity, collectors), ddb, events, student, fees, audit, scope, identity, wardens, collectors };
 }
 
 export async function setUp(svc: ResidentialService, restrictedTo?: Array<'female' | 'male'>) {

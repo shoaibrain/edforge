@@ -119,6 +119,16 @@ export interface AttendanceSummary {
 }
 
 /**
+ * What the reads that walk a school's days load from each row. A year at 2,000
+ * students is 440,000 rows, and unmarshalling the whole row took most of the
+ * request. A field one of those reads starts to use has to be listed here.
+ */
+export const SCHOOL_DAY_FIELDS = [
+  'entityType', 'schoolId', 'studentId', 'studentName', 'academicYearId', 'date',
+  'status', 'halfDay', 'dayWeight', 'derivedFrom', 'isActive', 'isTestRecord',
+] as const;
+
+/**
  * Create a new SchoolAttendance entity with proper keys
  */
 export function createSchoolAttendanceEntity(

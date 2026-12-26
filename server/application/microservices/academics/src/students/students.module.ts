@@ -59,6 +59,8 @@ import { ImportMappingsService } from './import-mappings';
 import { ImportMappingsController } from './import-mappings.controller';
 import { PeopleTagsModule } from '../people-tags/people-tags.module';
 import { ImportUndoService } from './import-undo.service';
+import { RecordAccessController } from './record-access.controller';
+import { RecordAccessService } from './record-access.service';
 
 @Module({
   imports: [
@@ -71,7 +73,7 @@ import { ImportUndoService } from './import-undo.service';
     // #1948 — tag and group filters on the student list.
     PeopleTagsModule,
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, StudentDocumentPhotoController, GuardianConsentController, InquiriesController, PublicInquiriesController, StudentDocumentMatchController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, StudentDocumentPhotoController, GuardianConsentController, InquiriesController, PublicInquiriesController, StudentDocumentMatchController, RecordAccessController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -110,6 +112,7 @@ import { ImportUndoService } from './import-undo.service';
     ContactsService,
     // ACAD-6.B08 — saved import column mappings.
     ImportMappingsService,
+    RecordAccessService,
   ],
   exports: [StudentsService, StudentIdService, IemisImportJobsService, StudentTimelineService, IemisImportStagingService, AcademicsJobsDispatcherService],
 })

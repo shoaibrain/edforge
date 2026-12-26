@@ -250,6 +250,16 @@ describe('stand-in bus', () => {
   });
 });
 
+describe('reading the transport settings', () => {
+  it('answers the stored phone without row internals, and null when none is stored', async () => {
+    on();
+    const stored = { tenantId: 't', entityKey: 'k', transportPhone: '01-5550199', updatedAt: '2027-02-01T00:00:00.000Z', updatedBy: 'u' };
+    expect(await build({ [TripEventKeys.settings(SCHOOL)]: stored }).service.settings(SCHOOL, ctx))
+      .toEqual({ schoolId: SCHOOL, transportPhone: '01-5550199', updatedAt: stored.updatedAt });
+    expect(await build({}).service.settings(SCHOOL, ctx)).toEqual({ schoolId: SCHOOL, transportPhone: null });
+  });
+});
+
 describe('crew on the family bus view', () => {
   const rows = (guardians: object[] = []) => ({
     [TransportKeys.assignment(SCHOOL, STUDENT)]: { routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate' },
