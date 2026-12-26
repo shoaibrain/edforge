@@ -17,7 +17,7 @@ export interface PaperCheck {
 }
 
 /** Room the check area takes above the page's bottom margin, in millimetres. */
-export const CHECK_FOOTER_MARGIN_MM = 20;
+export const CHECK_FOOTER_MARGIN_MM = 21;
 
 const styles = StyleSheet.create({
   subject: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: DEFAULT_SPACING.sm },
@@ -59,12 +59,12 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 22,
+    bottom: 31,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
     marginHorizontal: 24,
-    paddingTop: DEFAULT_SPACING.xs,
+    paddingTop: 2,
     borderTopWidth: 1,
     borderTopColor: DEFAULT_COLORS.borderStrong,
   },
@@ -151,7 +151,7 @@ export const CheckFooter: React.FC<{ check: PaperCheck; number: string; langs: r
   return (
     <View style={styles.check} fixed>
       <View style={styles.checkLeft}>
-        <Svg width={54} height={54} viewBox={`-2 -2 ${qr.modules + 4} ${qr.modules + 4}`}>
+        <Svg width={52} height={52} viewBox={`-4 -4 ${qr.modules + 8} ${qr.modules + 8}`}>
           <Path d={qr.d} fill="#000000" />
         </Svg>
         <View style={styles.checkText}>
