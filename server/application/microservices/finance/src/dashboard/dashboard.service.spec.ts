@@ -57,8 +57,8 @@ function makeMockDdb() {
       .fn<(...args: AnyArgs) => Promise<{ items: unknown[]; lastEvaluatedKey?: string; hasMore: boolean }>>()
       .mockResolvedValue({ items: [], hasMore: false }),
     writeStamp: jest
-      .fn<(...args: AnyArgs) => Promise<{ revision: number; wroteAt: number } | null>>()
-      .mockResolvedValue({ revision: 1, wroteAt: 0 }),
+      .fn<(...args: AnyArgs) => Promise<{ revision: number; busyUntil: number } | null>>()
+      .mockResolvedValue({ revision: 1, busyUntil: 0 }),
   };
 }
 
@@ -84,12 +84,12 @@ describe('DashboardService.fetchAllEntities — base64 cursor decode (hotfix 202
     expect(ddb.queryGSI).toHaveBeenCalledTimes(4);
 
     row = paid;
-    ddb.writeStamp.mockResolvedValue({ revision: 2, wroteAt: Date.now() });
+    ddb.writeStamp.mockResolvedValue({ revision: 2, busyUntil: Date.now() });
     expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(700);
   });
 
   it('holds nothing worked out just after a write, while the index may still trail it', async () => {
-    ddb.writeStamp.mockResolvedValue({ revision: 2, wroteAt: Date.now() });
+    ddb.writeStamp.mockResolvedValue({ revision: 2, busyUntil: Date.now() });
     let row = invoice;
     serve(() => row);
     await service.getSummary(SCHOOL, CTX);

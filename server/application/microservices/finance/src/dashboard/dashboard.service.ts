@@ -8,7 +8,7 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
  *
  * A summary is held in memory for up to 5 minutes and answered again only while
  * the tenant's write stamp has not moved, so a payment handled by any instance
- * shows in the next read.
+ * shows in the next read. Nothing is held while writes may still land.
  */
 
 import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
@@ -920,7 +920,7 @@ export class DashboardService {
       recentInvoices,
     };
 
-    if (stamp && Date.now() - stamp.wroteAt > SETTLE_MS) {
+    if (stamp && Date.now() - stamp.busyUntil > SETTLE_MS) {
       this.cache.set(cacheKey, { data: summary, expiresAt: Date.now() + CACHE_TTL_MS, revision: stamp.revision });
     }
 

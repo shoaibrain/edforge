@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { DynamoDBClientService } from './dynamodb-client.service';
 
 // jest.setup.js mocks every command as { type, params }.
@@ -18,7 +18,9 @@ const stampMoves = (sent: Sent[]) => sent.filter((c) => c.params.Key?.entityKey 
 const row = { tenantId: 't-1', entityKey: 'INVOICE#1' };
 
 describe('the finance write stamp', () => {
-  const svc = new DynamoDBClientService();
+  let svc: DynamoDBClientService;
+  beforeEach(() => { svc = new DynamoDBClientService(); });
+  afterEach(() => { jest.useRealTimers(); });
 
   it.each([
     ['put', (c: never) => svc.putItem(c, row)],
@@ -26,10 +28,10 @@ describe('the finance write stamp', () => {
     ['delete', (c: never) => svc.deleteItem(c, 't-1', 'INVOICE#1')],
     ['batch', (c: never) => svc.batchWriteItems(c, [{ PutRequest: { Item: row } }])],
     ['transaction', (c: never) => svc.transactWrite(c, [{ Update: { TableName: 'x', Key: row, UpdateExpression: 'SET a = :a' } }])],
-  ])('moves on a %s', async (_name, write) => {
+  ])('moves before a %s', async (_name, write) => {
     const { client, sent } = fake();
     await write(client);
-    expect(sent.map((c) => c.params.Key?.entityKey === 'FINANCE_WRITE_STAMP')).toEqual([true, false, true]);
+    expect(sent.map((c) => c.params.Key?.entityKey === 'FINANCE_WRITE_STAMP')).toEqual([true, false]);
     expect(stampMoves(sent)[0].params.Key.tenantId).toBe('t-1');
   });
 
@@ -38,9 +40,23 @@ describe('the finance write stamp', () => {
     await expect(svc.transactWrite(client, [{ Put: { TableName: 'x', Item: row } }])).resolves.toBeUndefined();
   });
 
-  it('moves when a write fails, and the failure is the write\u2019s own', async () => {
-    const { client, sent } = fake((c) => c.type === 'PutCommand');
-    await expect(svc.putItem(client, row)).rejects.toThrow('no');
+  it('moves once for writes close together, and again once that has passed', async () => {
+    jest.useFakeTimers({ now: 1_000_000 });
+    const { client, sent } = fake();
+    for (let i = 0; i < 5; i++) await svc.putItem(client, row);
+    expect(stampMoves(sent)).toHaveLength(1);
+    expect(stampMoves(sent)[0].params.ExpressionAttributeValues[':until']).toBe(1_020_000);
+    jest.setSystemTime(1_010_000);
+    await svc.putItem(client, row);
+    expect(stampMoves(sent)).toHaveLength(2);
+    await svc.putItem(client, { tenantId: 't-2', entityKey: 'INVOICE#1' });
+    expect(stampMoves(sent)).toHaveLength(3);
+  });
+
+  it('tries a failed move again at the next write', async () => {
+    const { client, sent } = fake((c) => c.params.Key?.entityKey === 'FINANCE_WRITE_STAMP');
+    await svc.putItem(client, row);
+    await svc.putItem(client, row);
     expect(stampMoves(sent)).toHaveLength(2);
   });
 });
