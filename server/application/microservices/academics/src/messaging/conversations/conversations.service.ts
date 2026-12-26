@@ -65,6 +65,13 @@ const leadParty = (schoolId: string) => `lead:${schoolId}`;
 /** Who answers families at the school office: the leaders and office staff, never teachers. */
 const OFFICE_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 const officeParty = (schoolId: string) => `office:${schoolId}`;
+/**
+ * A tenant admin with no staff record: an account that answers the school office
+ * inbox. It is not a published party kind, so it is kept on stored rows and never
+ * put in a response.
+ */
+const ACCOUNT_PREFIX = 'account:';
+const isAccountParty = (party: string) => party.startsWith(ACCOUNT_PREFIX);
 const STUDENT_OFFICE_REFUSED = { code: 'STUDENT_OFFICE_MESSAGES_OFF', message: 'Students cannot write to the school office here' };
 const OFFICE_LABEL = 'School office';
 const GUARDIAN_RESTRICTED = { code: 'CONVERSATION_GUARDIAN_RESTRICTED', message: 'This parent or guardian cannot be messaged about this child' };
@@ -204,7 +211,7 @@ export class ConversationsService {
   /** The caller's own party at the school and, for a guardian or student, the children they are linked to. */
   private async caller(schoolId: string, context: RequestContext): Promise<Caller> {
     const party = await this.parties.party(schoolId, context);
-    if (!party) throw new NotFoundException({ code: 'NO_MESSAGE_PARTY', message: 'You have no messaging profile at this school' });
+    if (!party) return this.accountCaller(schoolId, context);
     const kind = partyOf(party).kind as Caller['kind'];
     if (kind === 'staff') {
       const office = (await academicFlagOn('acadOfficeInbox', context.tenantId)) && OFFICE_ROLES.has((await this.dataScope.resolveScope(context.userId, schoolId, context)).role ?? '');
@@ -213,6 +220,19 @@ export class ConversationsService {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const linked = scope.studentIds ?? [];
     return { party, kind, studentIds: kind === 'student' ? linked.slice(0, 1) : linked, office: false };
+  }
+
+  /**
+   * The tenant admin runs every school in the workspace and need not be on any
+   * school's staff. With the office inbox on they read and answer it as the
+   * office; they have no inbox of their own and start no conversation. Anyone
+   * else without a staff record has no place in messages.
+   */
+  private async accountCaller(schoolId: string, context: RequestContext): Promise<Caller> {
+    const none = new NotFoundException({ code: 'NO_MESSAGE_PARTY', message: 'You have no messaging profile at this school' });
+    if ((await this.dataScope.resolveScope(context.userId, schoolId, context)).role !== 'TenantAdmin') throw none;
+    if (!(await academicFlagOn('acadOfficeInbox', context.tenantId))) throw none;
+    return { party: `${ACCOUNT_PREFIX}${context.userId}`, kind: 'staff', studentIds: [], office: true };
   }
 
   /** Announces a file for a conversation and returns the presigned upload. The file is attached by naming its id in a send. */
@@ -554,7 +574,8 @@ export class ConversationsService {
 
   async list(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
     const who = await this.caller(query.schoolId, context);
-    if (who.office) await this.watchOffice(who, query.schoolId, context.tenantId, now);
+    // Watchers are pushed by staff id, so an account without a record is not one.
+    if (who.office && !isAccountParty(who.party)) await this.watchOffice(who, query.schoolId, context.tenantId, now);
     return this.listFor(who, query, context, now);
   }
 
@@ -609,6 +630,8 @@ export class ConversationsService {
   async start(dto: StartConversationDto, context: RequestContext, now: Date = new Date()): Promise<StartConversationResultDto> {
     const who = await this.caller(dto.schoolId, context);
     const caller = who.party;
+    // The other side of a new conversation would have no one to name.
+    if (isAccountParty(caller)) throw new ForbiddenException({ code: 'CONVERSATION_PARTY_NOT_ALLOWED', message: 'You cannot message that person' });
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
 
@@ -912,6 +935,8 @@ export class ConversationsService {
    */
   async assign(conversationId: string, dto: AssignConversationDto, context: RequestContext, now: Date = new Date()): Promise<ConversationSummaryDto> {
     const { who, conv, link } = await this.officeConversation(conversationId, dto.schoolId, context);
+    // Only someone on the staff can hold a conversation.
+    if (!dto.staffId && isAccountParty(who.party)) throw new BadRequestException({ code: 'OFFICE_ASSIGNEE_INVALID', message: 'Choose who in the office takes this' });
     const selfId = who.party.slice('staff:'.length);
     const staffId = dto.staffId ?? selfId;
     const label = staffId === selfId ? await this.staffLabel(staffId, dto.schoolId, context) : await this.officeStaffLabel(staffId, dto.schoolId, context);
@@ -1301,10 +1326,10 @@ function officeDto(c: ConversationEntity): ConversationOfficeDto {
   return {
     state: closed ? 'closed' : 'open',
     ...(c.assignee ? { assignee: { party: partyOf(c.assignee.party), ...(c.assignee.label ? { label: c.assignee.label } : {}) } } : {}),
-    ...(c.assignee && c.assignedBy ? { assignedBy: partyOf(c.assignedBy) } : {}),
+    ...(c.assignee && c.assignedBy && !isAccountParty(c.assignedBy) ? { assignedBy: partyOf(c.assignedBy) } : {}),
     ...(c.assignee && c.assignedAt ? { assignedAt: c.assignedAt } : {}),
     ...(closed && c.closedAt ? { closedAt: c.closedAt } : {}),
-    ...(closed && c.closedBy ? { closedBy: partyOf(c.closedBy) } : {}),
+    ...(closed && c.closedBy && !isAccountParty(c.closedBy) ? { closedBy: partyOf(c.closedBy) } : {}),
     version: c.officeVersion ?? 0,
   };
 }
@@ -1334,5 +1359,5 @@ function thumbnailOf(a: Pick<AttachmentEntity, 'fileType' | 'storageKey'>): stri
 }
 
 function toMessage(m: MessageEntity, staffView = false): ConversationMessageDto {
-  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy ? { sentBy: partyOf(m.sentBy) } : {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}), ...(m.event ? { event: m.event } : {}), sentAt: m.sentAt };
+  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy && !isAccountParty(m.sentBy) ? { sentBy: partyOf(m.sentBy) } : {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}), ...(m.event ? { event: m.event } : {}), sentAt: m.sentAt };
 }
