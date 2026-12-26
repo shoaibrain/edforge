@@ -59,7 +59,7 @@ import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
 import { staffOnDate } from '../sections/section-staff';
-import { assertExcusedOnLateOnly, excusedAfter, isLate } from './excused-late';
+import { assertExcusedOnLateOnly, excusedAfter } from './excused-late';
 import { markEvent } from './mark-event';
 import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
@@ -75,6 +75,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { resolveAttendanceYear, YearSpan } from './attendance-year';
 import { SchoolAttendancDerivationService } from '../common/services/school-attendance-derivation.service';
+import { isAtCheckedSchool } from '../common/school-boundary';
 
 // In-memory caches
 interface YearCacheEntry {
@@ -238,6 +239,7 @@ export class SectionAttendanceService {
         dto.date, dto.sectionId, dto.studentId,
         { status: dto.status, notes: dto.notes, excuseReason: dto.excuseReason, excused: dto.excused, ...(dto.expectedVersion !== undefined && { expectedVersion: dto.expectedVersion }) },
         context,
+        dto.schoolId,
       );
     }
 
@@ -277,7 +279,17 @@ export class SectionAttendanceService {
       },
     );
 
-    await this.audit.put(client, context, entity, undefined, markEvent(dto.schoolId, entity.entityKey, undefined, entity));
+    try {
+      await this.audit.put(client, context, entity, 'attribute_not_exists(entityKey)', markEvent(dto.schoolId, entity.entityKey, undefined, entity));
+    } catch (error) {
+      if ((error as { name?: string }).name !== 'ConditionalCheckFailedException') throw error;
+      const stored = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, entity.entityKey, true);
+      throw new ConflictException({
+        code: 'ATTENDANCE_VERSION_CONFLICT',
+        message: 'This mark changed since you loaded it. Refresh and try again.',
+        meta: { studentId: dto.studentId, currentVersion: stored?.version ?? 0 },
+      });
+    }
 
     this.eventsService.publishSectionAttendanceRecorded(
       context.tenantId, dto.sectionId, dto.studentId,
@@ -380,7 +392,7 @@ export class SectionAttendanceService {
     }));
     let existingRecords: SectionAttendance[] = [];
     try {
-      if (!dayState) existingRecords = await this.dynamoDBClient.batchGetItems<SectionAttendance>(client, existingKeys);
+      if (!dayState) existingRecords = await this.dynamoDBClient.batchGetItems<SectionAttendance>(client, existingKeys, true);
     } catch (error) {
       this.logger.warn(`Batch existence check failed, falling back to individual creates: ${error}`);
     }
@@ -403,8 +415,9 @@ export class SectionAttendanceService {
     for (const record of dayState ? [] : records) {
       const expected = versionChecked ? record.expectedVersion : undefined;
       const rowKey = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
-      const guard = expected === undefined ? undefined
-        : expected === 0 ? 'attribute_not_exists(#version) OR #version = :expectedVersion' : '#version = :expectedVersion';
+      // Every change to a stored mark is conditioned: on the version the page read when it says one, else on the one read here.
+      let guard: string | undefined;
+      let readVersion: number | undefined;
       try {
         const resolvedName = studentNameMap.get(record.studentId);
         // A row the page read but the batch read missed is read again before it counts as gone.
@@ -444,6 +457,8 @@ export class SectionAttendanceService {
         }
 
         if (existing) {
+          readVersion = expected ?? existing.version ?? 0;
+          guard = readVersion === 0 ? 'attribute_not_exists(#version) OR #version = :expectedVersion' : '#version = :expectedVersion';
 
           // Update existing section attendance record (re-derive Ed-Fi descriptors
           // from the reason, not the free-text note).
@@ -479,7 +494,7 @@ export class SectionAttendanceService {
           } else if (existing.excused) {
             expr += ' REMOVE excused';
           }
-          if (guard) updateValues[':expectedVersion'] = expected;
+          updateValues[':expectedVersion'] = readVersion;
           await this.audit.update(
             client,
             context,
@@ -527,43 +542,14 @@ export class SectionAttendanceService {
             written.set(record.studentId, { result: 'created', version: 1 });
           } catch (putError: any) {
             if (putError.name === 'ConditionalCheckFailedException') {
-              // Concurrent create — fall through to update
-              this.logger.debug(`Concurrent create for student ${record.studentId} in section ${bulkDto.sectionId}, updating`);
-              const fallbackEdfi = populateEdFiDescriptors(record.status, reason, excused);
-              const fallbackUpdateExpr =
-                'SET #status = :status, checkInTime = :checkInTime, note = :note, reason = :reason, ' +
-                'studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, ' +
-                'attendanceEventCategory = :aec, educationalEnvironment = :ee, attendanceEventReason = :aer, ' +
-                '#version = if_not_exists(#version, :zero) + :inc'
-                // A late save that says nothing leaves the other writer's flag alone.
-                + (excused ? ', excused = :excused' : !isLate(record.status) || record.excused === false ? ' REMOVE excused' : '');
-              await this.audit.update(
-                client,
-                context,
-                entity.entityKey,
-                fallbackUpdateExpr,
-                {
-                  ':status': record.status,
-                  ':checkInTime': record.checkInTime || null,
-                  ':note': record.notes || null,
-                  ':reason': reason || null,
-                  ':studentName': resolvedName,
-                  ':updatedAt': now,
-                  ':updatedBy': context.userId,
-                  ':aec': fallbackEdfi.attendanceEventCategory,
-                  ':ee': fallbackEdfi.educationalEnvironment,
-                  ':aer': fallbackEdfi.attendanceEventReason || null,
-                  ':inc': 1,
-                  ':zero': 0,
-                  ...(excused && { ':excused': true }),
-                  ...(guard && { ':expectedVersion': expected }),
-                },
-                guard,
-                { '#status': 'status', '#version': 'version' },
-                markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity),
-              );
-              results.updated++;
-              written.set(record.studentId, { result: 'updated', version: 2 });
+              // Someone else marked this student first. The same mark is already saved; a different one is not written over.
+              const stored = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, entity.entityKey, true);
+              if (stored && stored.status === record.status && (stored.note || null) === (record.notes || null)
+                && (stored.reason || null) === (reason || null) && (stored.excused === true) === excused) {
+                written.set(record.studentId, { result: 'unchanged', version: stored.version ?? 0 });
+              } else {
+                conflict(record.studentId, stored?.version ?? 0);
+              }
             } else {
               throw putError;
             }
@@ -725,6 +711,7 @@ export class SectionAttendanceService {
     studentId: string,
     updateDto: UpdateSectionAttendanceDto,
     context: RequestContext,
+    checkedSchoolId?: string,
   ): Promise<SectionAttendanceResponseDto> {
     this.logger.debug(`updateSectionAttendance: entry, sectionId=${sectionId}, studentId=${studentId}, date=${date}, newStatus=${updateDto.status || 'unchanged'}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -735,7 +722,7 @@ export class SectionAttendanceService {
       EntityKeyBuilder.sectionAttendance(date, sectionId, studentId),
     );
 
-    if (!existing) {
+    if (!existing || !isAtCheckedSchool(existing, checkedSchoolId, context)) {
       throw new NotFoundException('Section attendance record not found');
     }
 

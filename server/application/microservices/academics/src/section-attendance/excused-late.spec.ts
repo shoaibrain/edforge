@@ -94,16 +94,16 @@ describe('excused late (#2554)', () => {
 
   it('correction: the flag alone can be set, and is refused on a mark that is not late', async () => {
     const h = build({});
-    await h.service.updateSectionAttendance(DATE, SECTION, S1, { excused: true } as any, context);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { excused: true } as any, context, SCHOOL);
     expect(updateOf(h.ddb).values[':excused']).toBe(true);
     const absent = build({ status: 'absent' });
-    await expect(absent.service.updateSectionAttendance(DATE, SECTION, S1, { excused: true } as any, context))
+    await expect(absent.service.updateSectionAttendance(DATE, SECTION, S1, { excused: true } as any, context, SCHOOL))
       .rejects.toMatchObject({ response: { code: 'ATTENDANCE_EXCUSED_NEEDS_LATE' } });
   });
 
   it('correction: leaving late removes it', async () => {
     const h = build({ excused: true });
-    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'present' } as any, context);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'present' } as any, context, SCHOOL);
     expect(updateOf(h.ddb).expr).toContain('REMOVE excused');
   });
 
@@ -111,7 +111,7 @@ describe('excused late (#2554)', () => {
     const h = build({}, true);
     await h.service.recordBulkSectionAttendance(bulk({ status: 'late', excused: true }), context);
     await h.service.recordSectionAttendance({ schoolId: SCHOOL, sectionId: SECTION, date: DATE, studentId: S1, status: 'late', excused: true } as any, context);
-    await h.service.updateSectionAttendance(DATE, SECTION, S1, { excused: false } as any, context);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { excused: false } as any, context, SCHOOL);
     expect(h.writer.write.mock.calls.map((c) => c[2].rows[0].excused)).toEqual([true, true, false]);
   });
 });

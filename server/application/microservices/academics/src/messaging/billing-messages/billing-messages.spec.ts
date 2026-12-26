@@ -24,6 +24,7 @@ const doc = (over: Partial<FinanceBillingMessage> = {}): FinanceBillingMessage =
 function build(role = 'Accountant', rows: Record<string, any> = {}, recorded: FinanceBillingMessage | null = doc()) {
   const ddb: any = {
     getClient: jest.fn(async () => ({})),
+    getSystemClient: () => ({}),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
     batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => keys.map((k) => rows[k.entityKey]).filter(Boolean)),
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: Object.values(rows).filter((r) => r.entityKey?.startsWith(prefix)), hasMore: false })),
@@ -93,6 +94,15 @@ describe('BillingMessagesService.send', () => {
     await expect(svc.send(dto(), context)).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  it('queues no family tap for a guardian marked on a sibling\'s contact record, under another number', async () => {
+    const { svc, messages } = build('Principal', {
+      ...student([{ firstName: 'Nan', lastName: 'Lane', contactId: 'c-1', phone: '15550101' }]),
+      'STUDENT#sibling': { entityKey: 'STUDENT#sibling', guardians: [{ contactId: 'c-1', phone: '15550199', contactRestricted: true }] },
+    });
+    await expect(svc.send(dto(), context)).resolves.toEqual({ status: 'no_family' });
+    expect(messages.send).not.toHaveBeenCalled();
+  });
+
   it('in-app and a content-free push to each guardian with a login, never one with a contact restriction', async () => {
     const { svc, messages } = build('Principal', student([
       { userId: U1, firstName: 'Sarah', lastName: 'Lane', isPrimary: true },
@@ -103,7 +113,7 @@ describe('BillingMessagesService.send', () => {
     expect(res).toMatchObject({ status: 'queued', reach: { inApp: 1, push: 1, whatsapp: 0 }, recipients: [{ party: `guardian:${U1}`, name: 'Sarah Lane' }] });
     expect((res as { sendIds: string[] }).sendIds).toHaveLength(2);
     const [inbox, push] = messages.send.mock.calls.map((c: unknown[]) => c[1]);
-    expect(inbox).toMatchObject({ source: 'finance.receipt', category: 'billing', channels: ['in_app'], recipients: [`guardian:${U1}`], title: 'Receipt R-0042', link: '/fees' });
+    expect(inbox).toMatchObject({ studentId: STUDENT, source: 'finance.receipt', category: 'billing', channels: ['in_app'], recipients: [`guardian:${U1}`], title: 'Receipt R-0042', link: '/fees' });
     expect(push).toMatchObject({ channels: ['push'], body: BILLING_PUSH_BODY });
     expect(push.body).not.toContain('Ava');
   });
@@ -112,7 +122,7 @@ describe('BillingMessagesService.send', () => {
     const { svc, messages } = build('Accountant', student([{ firstName: 'Sarah', lastName: 'Lane', isPrimary: true }]), doc({ kind: 'invoice', documentId: 'inv-1', number: 'INV-0042', dueDate: '2026-12-31', paidOn: undefined }));
     const res = await svc.send(dto({ kind: 'invoice', documentId: 'inv-1' }), context);
     expect(res).toMatchObject({ status: 'queued', reach: { inApp: 0, push: 0, whatsapp: 1 }, recipients: [{ party: `family:${STUDENT}`, name: 'Sarah Lane' }] });
-    expect(messages.send.mock.calls[0][1]).toMatchObject({ source: 'finance.invoice', channels: ['whatsapp'], recipients: [`family:${STUDENT}`] });
+    expect(messages.send.mock.calls[0][1]).toMatchObject({ studentId: STUDENT, source: 'finance.invoice', channels: ['whatsapp'], recipients: [`family:${STUDENT}`] });
   });
 
   it('answers no_family and disabled without sending more', async () => {
@@ -181,6 +191,13 @@ describe('BillingMessagesService.delivery', () => {
     const { items } = await svc.delivery({ schoolId: SCHOOL, sendIds: [S1, S2] }, context);
     expect(items[0]).toMatchObject({ sendId: S1, found: true, people: [{ party: `guardian:${U1}`, outcomes: { in_app: { status: 'sent', readAt: '2026-12-23T10:00:00.000Z' } } }] });
     expect(items[1].people[0].outcomes.whatsapp).toEqual({ status: 'sent', reason: 'queued_for_staff', at: '2026-12-23T09:00:06.000Z', staff: { status: 'opened', at: '2026-12-23T09:30:00.000Z' } });
+  });
+
+  it('names a person withheld as "no contact" and why', async () => {
+    const rows = sys(S1, 'finance.invoice');
+    Object.assign(Object.values(rows)[0], { withheldNoContact: [`guardian:${U1}`] });
+    const { items } = await build('Principal', rows).svc.delivery({ schoolId: SCHOOL, sendIds: [S1] }, context);
+    expect(items[0].people).toEqual([{ party: `guardian:${U1}`, claimedAt: '2026-12-23T09:00:00.000Z', outcomes: { in_app: { status: 'skipped', reason: 'contact_restricted', at: '2026-12-23T09:00:00.000Z' } } }]);
   });
 
   it('a send that is not a finance send, or unknown, reads as not found', async () => {

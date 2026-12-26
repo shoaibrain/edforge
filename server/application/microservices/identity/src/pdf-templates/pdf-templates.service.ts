@@ -34,6 +34,7 @@
  *   - Reads use the tenant-scoped credentials from `DynamoDBClientService`.
  */
 
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import {
   Injectable,
   Logger,
@@ -50,7 +51,7 @@ import { AuditedWriteService } from '../common/services/audited-write.service';
 import { EntityKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { Tenant } from '../common/entities/tenant.entity';
 import type { School } from '../common/entities/school.entity';
-import { DOC_TYPES, isDocType, templateDefaultsFor, type Archetype, type DocType } from '@aibrains/pdf-renderer';
+import type { Archetype, DocType } from '@aibrains/pdf-renderer';
 import {
   PdfTemplate,
   PdfTemplateCurrentResponse,
@@ -159,7 +160,7 @@ export class PdfTemplatesService {
     // Lazy-default path: compute descriptor defaults for this archetype.
     // No DDB write — the row only exists after explicit operator save in C.2.x.
     const archetype = (tenant.archetype ?? 'GENERIC') as Archetype;
-    const defaults = templateDefaultsFor(typedDocType, archetype, DEFAULT_LOCALE);
+    const defaults = pdfRenderer().templateDefaultsFor(typedDocType, archetype, DEFAULT_LOCALE);
 
     this.logger.debug(
       `Lazy-default template for schoolId=${schoolId} docType=${typedDocType} ` +
@@ -346,10 +347,10 @@ export class PdfTemplatesService {
   }
 
   private docTypeOf(docType: string): DocType {
-    if (!isDocType(docType)) {
+    if (!pdfRenderer().isDocType(docType)) {
       throw new BadRequestException({
         errorCode: 'PDF_TEMPLATE_UNKNOWN_DOC_TYPE',
-        message: `Unknown docType '${docType}'. Known: ${DOC_TYPES.join(', ')}.`,
+        message: `Unknown docType '${docType}'. Known: ${pdfRenderer().DOC_TYPES.join(', ')}.`,
       });
     }
     return docType;

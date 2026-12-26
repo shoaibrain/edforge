@@ -24,6 +24,8 @@
 
 import { DynamoDBClient, ScanCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { unmarshall, marshall } from '@aws-sdk/util-dynamodb';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { markAttendanceDay } from './operations/attendance-day-mark';
 
 // ============================================================================
 // Configuration
@@ -34,6 +36,7 @@ const REGION = process.env.AWS_REGION || 'ap-south-1';
 const DRY_RUN = process.env.DRY_RUN === 'true';
 
 const client = new DynamoDBClient({ region: REGION });
+const doc = DynamoDBDocumentClient.from(client);
 
 // ============================================================================
 // Main
@@ -78,6 +81,7 @@ async function main() {
       }
 
       try {
+        await markAttendanceDay(doc, TABLE_NAME, row.tenantId, row.date);
         await client.send(new UpdateItemCommand({
           TableName: TABLE_NAME,
           Key: marshall({ tenantId: row.tenantId, entityKey: row.entityKey }),

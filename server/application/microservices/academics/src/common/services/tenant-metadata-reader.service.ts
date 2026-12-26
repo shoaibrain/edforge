@@ -102,6 +102,25 @@ export class TenantMetadataReaderService {
   }
 
   /**
+   * When a school's academic year ends, read with the service's own grant: a
+   * caller of one school may hold no role at the school whose year it is. Only
+   * the date is projected. `undefined` when there is no such year row.
+   */
+  async getAcademicYearEndDate(tenantId: string, schoolId: string, yearId: string): Promise<string | undefined> {
+    const response = await this.ddb.send(
+      new GetItemCommand({
+        TableName: this.identityTable,
+        Key: {
+          tenantId: { S: tenantId },
+          entityKey: { S: `SCHOOL#${schoolId}#YEAR#${yearId}` },
+        },
+        ProjectionExpression: 'endDate',
+      }),
+    );
+    return response.Item?.endDate?.S;
+  }
+
+  /**
    * Resolve the tenant's archetype (cached, immutable). The contract is the
    * key to honest degradation:
    *   - returns the archetype on success (and caches it forever);

@@ -32,7 +32,7 @@ import { SignatureLine } from '../components/SignatureLine';
 import { CHECK_FOOTER_MARGIN_MM, CheckFooter, FigureBox, PaperSubject, type FigureBoxProps, type PaperCheck } from '../components/PaperParts';
 import { rupeesInWords } from '../core/words';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { academicYearLabel, formatDate, formatCurrency } from '../core/format';
+import { academicYearLabel, formatDate, formatCurrency, formatNamedAmount } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { keepWordsWhole, toPrintable } from '../core/text';
@@ -372,10 +372,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   // ISO code prefix is added by the shared-types implementation as the
   // fallback shape). When showSymbol is true the symbol/native symbol is used.
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   // Rows use the totals' formatter without the symbol, so they add up to the
   // subtotal printed under them (and carry paisa, which formatNumber drops).
   const renderMoney = (v: number): string =>
