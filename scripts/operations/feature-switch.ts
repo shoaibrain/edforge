@@ -6,9 +6,10 @@
  *   TENANT_ID=<id> npx ts-node ... scripts/operations/feature-switch.ts preview|apply \
  *     --switch <name> --value on|off|unset [--expect <versions from preview>]
  *
- * Only the switches in SWITCHES can be changed: each only lets people read
- * something. A switch that can send anything to a real person is not listed,
- * and adding one to the list is a reviewed change. Only the tenant's own
+ * Only listed switches can be changed, and adding one is a reviewed change.
+ * SWITCHES, for either tenant: each only lets people read something.
+ * TEST_ONLY_SWITCHES, for the test workspace only, whose people are made up:
+ * some let a flow write and message inside the app. Only the tenant's own
  * `<switch>@tenant:<id>` key is written; every other entry is kept.
  *
  * The workflow logs are public: nothing here prints a tenant id, a parameter
@@ -41,6 +42,19 @@ export const SWITCHES: Readonly<Record<string, readonly Service[]>> = {
   finOwedBySection: ['finance'],
   finPageReads: ['finance'],
 };
+
+/** Never the pilot. `messages` says who the switch can message once on; null means no one. */
+export const TEST_ONLY_SWITCHES: Readonly<Record<string, { services: readonly Service[]; messages: string | null }>> = {
+  acadTransportTripEvents: { services: ['academics'], messages: null },
+  acadTransportHandovers: { services: ['academics'], messages: 'guardians, about their own child on a bus trip (in the app, and by push where bus push is on)' },
+  acadStudentLeave: { services: ['academics'], messages: null },
+  acadApprovalsInbox: { services: ['academics'], messages: 'teachers, in the app, when a leader presses Remind' },
+  acadStaffSelfLeave: { services: ['identity'], messages: null },
+  acadResidentialLateBack: { services: ['academics'], messages: 'wardens, admins and guardians, about a boarder who is not back (in the app and by push)' },
+  acadResidentialFamily: { services: ['academics'], messages: null },
+};
+
+export type Which = 'test' | 'pilot';
 
 export type Value = 'on' | 'off' | 'unset';
 
@@ -88,11 +102,18 @@ export function planChange(raw: string, name: string, tenant: string, value: Val
 
 export async function featureSwitch(
   ssm: Pick<SSMClient, 'send'>,
-  input: { mode: 'preview' | 'apply'; name: string; value: Value; tenant: string; expect?: string },
+  input: { mode: 'preview' | 'apply'; name: string; value: Value; which: Which; tenant: string; pilot?: string; expect?: string },
   log: (line: string) => void,
 ): Promise<{ versions: string }> {
-  const services = Object.prototype.hasOwnProperty.call(SWITCHES, input.name) ? SWITCHES[input.name] : undefined;
-  if (!services) throw new Refusal(`${input.name} cannot be changed here: only the listed read-only switches can`);
+  const has = (list: object) => Object.prototype.hasOwnProperty.call(list, input.name);
+  const testOnly = has(TEST_ONLY_SWITCHES) ? TEST_ONLY_SWITCHES[input.name] : undefined;
+  const services = testOnly?.services ?? (has(SWITCHES) ? SWITCHES[input.name] : undefined);
+  if (!services) throw new Refusal(`${input.name} cannot be changed here: only the listed switches can`);
+  if (input.which !== 'test' && input.which !== 'pilot') throw new Refusal('tenant must be test or pilot');
+  // The second check catches the pilot's id saved under the test secret.
+  if (testOnly && (input.which !== 'test' || input.tenant === input.pilot)) {
+    throw new Refusal(`${input.name} can be changed for the test workspace only, never the pilot`);
+  }
   if (!['on', 'off', 'unset'].includes(input.value)) throw new Refusal('value must be on, off or unset');
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.tenant)) throw new Refusal('The tenant id secret is missing or is not an id');
 
@@ -109,6 +130,7 @@ export async function featureSwitch(
   }
   const versions = plans.map((p) => `${p.service}:${p.version}`).join(',');
 
+  if (testOnly) log(`${input.name} can message: ${testOnly.messages ?? 'no one'}`);
   for (const { service, change } of plans) {
     log(`${input.name} (${service}): this tenant ${change.before} -> ${input.value}; every tenant ${change.every}; `
       + `on the test list ${change.onTestList ? 'yes' : 'no'}; ${change.others} other entries kept`);
@@ -136,7 +158,10 @@ async function main(): Promise<void> {
   if (mode !== 'preview' && mode !== 'apply') throw new Refusal('First argument must be preview or apply');
   const { versions } = await featureSwitch(
     new SSMClient({ region: process.env.AWS_REGION }),
-    { mode, name: get('--switch') ?? '', value: get('--value') as Value, tenant: process.env.TENANT_ID ?? '', expect: get('--expect') },
+    {
+      mode, name: get('--switch') ?? '', value: get('--value') as Value, which: get('--which') as Which,
+      tenant: process.env.TENANT_ID ?? '', pilot: process.env.PILOT_TENANT_ID || undefined, expect: get('--expect'),
+    },
     (line) => {
       console.log(line);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n`);

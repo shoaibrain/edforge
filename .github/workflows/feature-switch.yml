@@ -1,6 +1,6 @@
 name: Feature switch (one tenant)
 
-# Turns one read-only feature switch on or off for one tenant. The preview job
+# Turns one listed feature switch on or off for one tenant. The preview job
 # changes nothing and prints the way back; the apply job writes. Each job waits
 # for a required reviewer of the `feature-switches` environment, so approving
 # the second job is approving what the first one printed.
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       switch:
-        description: 'Switch (only switches that message nobody are listed)'
+        description: 'Switch (the last seven are for the test workspace only)'
         required: true
         type: choice
         options:
@@ -35,6 +35,14 @@ on:
           - acadStudentClassSection
           - acadStudentEntrySource
           - acadStudentListPhone
+          # Test workspace only (TEST_ONLY_SWITCHES in the script).
+          - acadTransportTripEvents
+          - acadTransportHandovers
+          - acadStudentLeave
+          - acadApprovalsInbox
+          - acadStaffSelfLeave
+          - acadResidentialLateBack
+          - acadResidentialFamily
       value:
         description: 'on, off, or unset (back to the default for every tenant)'
         required: true
@@ -80,7 +88,9 @@ jobs:
           TENANT_ID: ${{ secrets[format('TENANT_ID_{0}', inputs.tenant)] }}
           SWITCH: ${{ inputs.switch }}
           VALUE: ${{ inputs.value }}
-        run: npx ts-node --transpile-only --compiler-options '{"module":"commonjs"}' scripts/operations/feature-switch.ts preview --switch "$SWITCH" --value "$VALUE"
+          WHICH: ${{ inputs.tenant }}
+          PILOT_TENANT_ID: ${{ secrets.TENANT_ID_PILOT }}
+        run: npx ts-node --transpile-only --compiler-options '{"module":"commonjs"}' scripts/operations/feature-switch.ts preview --switch "$SWITCH" --value "$VALUE" --which "$WHICH"
 
   apply:
     name: 2 · apply ${{ inputs.switch }} = ${{ inputs.value }} (${{ inputs.tenant }})
@@ -104,5 +114,7 @@ jobs:
           TENANT_ID: ${{ secrets[format('TENANT_ID_{0}', inputs.tenant)] }}
           SWITCH: ${{ inputs.switch }}
           VALUE: ${{ inputs.value }}
+          WHICH: ${{ inputs.tenant }}
+          PILOT_TENANT_ID: ${{ secrets.TENANT_ID_PILOT }}
           EXPECT: ${{ needs.preview.outputs.versions }}
-        run: npx ts-node --transpile-only --compiler-options '{"module":"commonjs"}' scripts/operations/feature-switch.ts apply --switch "$SWITCH" --value "$VALUE" --expect "$EXPECT"
+        run: npx ts-node --transpile-only --compiler-options '{"module":"commonjs"}' scripts/operations/feature-switch.ts apply --switch "$SWITCH" --value "$VALUE" --which "$WHICH" --expect "$EXPECT"
