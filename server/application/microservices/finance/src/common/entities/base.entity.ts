@@ -167,6 +167,9 @@ export const EntityKeyBuilder = {
     `PAYMENT_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
   /** FIN-3.16 — the tenant's time zone as finance last resolved it (one row per tenant). */
   tenantTimezone: (): string => 'TENANT_TIMEZONE',
+  /** The last payment recorded from this exact content by this cashier: the same one sent again returns it. */
+  paymentSend: (schoolId: string, contentHash: string): string =>
+    `PAYMENT_SEND#${schoolId}#${contentHash}`,
   /** FIN-3.6 — one refund per key, per school. */
   refundIdempotency: (schoolId: string, idempotencyKey: string): string =>
     `REFUND_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,

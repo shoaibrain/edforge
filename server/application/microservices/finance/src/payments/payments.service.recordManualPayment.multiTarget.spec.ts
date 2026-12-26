@@ -266,7 +266,8 @@ describe('recordManualPayment — FB-4.4 multi-target composition', () => {
 
     // 1 payment + 3 invoice applies + (2 ledger + 1 update for S1) + (1 ledger + 1 update for S2)
     // + 1 audit row per student (FIN-4.2)
-    expect(items).toHaveLength(11);
+    expect(items).toHaveLength(12);
+    expect(items[11].Put.Item).toMatchObject({ entityType: 'PAYMENT_SEND' });
     expect(items[9].Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', studentId: STUDENT_1, amount: 1500 });
     expect(items[10].Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', studentId: STUDENT_2, amount: 1500 });
     expect(items[9].Put.Item.refs.invoiceIds).toEqual([INVOICE_A, INVOICE_B]);
