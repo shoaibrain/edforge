@@ -422,6 +422,13 @@ export const transportSettingsSchema = z.object({
   transportPhone: z.string().trim().min(3).max(30).regex(/^[0-9+()\-\s]+$/, 'digits, spaces, + ( ) -').nullable(),
 }).strict();
 
+/** The stored settings, for the settings page. `transportPhone` null means the school's own phone is used. */
+export interface TransportSettingsView {
+  schoolId: string;
+  transportPhone: string | null;
+  updatedAt?: string;
+}
+
 export type TripEventDto = z.infer<typeof tripEventSchema>;
 export type StandInDto = z.infer<typeof standInSchema>;
 export type ClearStandInDto = z.infer<typeof clearStandInSchema>;

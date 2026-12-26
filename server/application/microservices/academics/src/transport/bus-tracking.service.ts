@@ -26,7 +26,7 @@ import { TripEventKeys, firstNameOf, standInExpiry } from './trip-events-rules';
 import { tripEventsOn } from './trip-events-gate';
 import {
   BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type ClearStandInDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type MyTripsResponseDto,
-  type NotRidingEntryDto, type OtherCollectorEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
+  type NotRidingEntryDto, type OtherCollectorEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type TransportSettingsDto, type TransportSettingsView, type TripEventDto, type TripLocationsDto,
   type TripStopEventsDto,
 } from '@aibrains/shared-types';
 
@@ -452,6 +452,13 @@ export class BusTrackingService {
       if (failedAt(error, 0)) throw new NotFoundException({ code: 'TRANSPORT_STANDIN_NOT_FOUND', message: 'No stand-in bus is set for this day and direction', meta: { routeId } });
       throw error;
     }
+  }
+
+  async settings(schoolId: string, context: RequestContext): Promise<TransportSettingsView> {
+    const client = await this.open(context);
+    await tripEventsOn(context);
+    const row = await this.dynamoDb.getItem<TransportSettings>(client, context.tenantId, TripEventKeys.settings(schoolId), true);
+    return { schoolId, transportPhone: row?.transportPhone ?? null, ...(row && { updatedAt: row.updatedAt }) };
   }
 
   /** The number a driver calls for help; null goes back to the school's own phone. */

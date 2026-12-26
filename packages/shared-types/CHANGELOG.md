@@ -9,6 +9,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [0.131.0] — prepared 2026-12-25 (publish is an owner action)
 
 ### Added
+- Academics transport: `TransportSettingsView`, read with `GET /academics/transport/settings?schoolId`.
 - Residence leave: `collectorCheck` on a leave, and `collectedBy` on its exit (`residentialLeaveExitSchema`).
 - Health room: `setHealthRoomSchema`, `place` on a visit, `readings` and `removeReadingAt`, `room` on the day view.
 - Academics: the dashboard overview response (`dashboardOverviewSchema`, `DashboardOverviewDto` and its parts).

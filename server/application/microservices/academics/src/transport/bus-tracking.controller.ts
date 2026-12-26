@@ -103,6 +103,12 @@ export class BusTrackingController {
     return this.bus.clearStandIn(routeId, q, contextOf(t, req));
   }
 
+  @Get('settings')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  settings(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.settings(q.schoolId, contextOf(t, req));
+  }
+
   @Put('settings')
   @RequirePermission({ resource: 'transport', action: 'manage' })
   saveSettings(@Body() dto: TransportSettingsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
