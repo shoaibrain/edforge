@@ -186,6 +186,8 @@ export const updateExamCourseSchema = z.object({
   sittingDate: dateSchema.nullable().optional(),
   startTime: timeSchema.nullable().optional(),
   endTime: timeSchema.nullable().optional(),
+  /** Who writes this paper (#2426): a current staff member of the school; null clears. */
+  setterStaffId: z.string().min(1).max(64).nullable().optional(),
 }).refine(
   componentsSumToMax,
   { message: 'component fullMarks must sum to maxMarks', path: ['components'] },
@@ -198,6 +200,8 @@ export type UpdateExamCourseDto = z.infer<typeof updateExamCourseSchema>;
 // ============================================
 
 export const examCourseResponseSchema = z.object({
+  /** Who writes this paper (#2426). Absent when nobody is chosen. */
+  setterStaffId: z.string().optional(),
   examCourseId: z.string().uuid(),
   examId: z.string().uuid(),
   schoolId: z.string().uuid(),

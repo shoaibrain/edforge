@@ -143,4 +143,45 @@ describe('AdmitCardsService', () => {
     expect(lastSittingDay([{ subject: 'A', date: '2027-02-12' }, { subject: 'B' }])).toBeUndefined();
     expect(lastSittingDay([])).toBeUndefined();
   });
+
+  it('records who has a card, adding to an earlier print, and still prints when that record fails', async () => {
+    flags({ acadAdmitCards: 'enforce' });
+    const { svc, ddb } = build();
+    ddb.putItem = jest.fn();
+    await svc.render(EXAM, q(), ctx);
+    expect(ddb.putItem.mock.calls[0][1]).toMatchObject({ entityKey: `ADMIT_PRINT#${SCHOOL}#${EXAM}#${SECTION}`, entityType: 'ADMIT_CARD_PRINT', studentIds: [S1, S2] });
+    ddb.putItem.mockRejectedValue(new Error('down'));
+    await expect(svc.render(EXAM, q(), ctx)).resolves.toMatchObject({ fileName: 'Class-5-A_Third-Term-Exam_admit-cards.pdf' });
+  }, 30_000);
+
+  it('keeps the earlier students when only some are printed again', async () => {
+    flags({ acadAdmitCards: 'enforce' });
+    const { svc, ddb } = build();
+    const read = ddb.getItem.getMockImplementation();
+    ddb.getItem.mockImplementation(async (...args: unknown[]) => (String(args[2]).startsWith('ADMIT_PRINT#') ? { studentIds: [S1, S2] } : read(...args)));
+    ddb.putItem = jest.fn();
+    await svc.render(EXAM, q({ students: S2 }), ctx);
+    expect(ddb.putItem.mock.calls[0][1].studentIds).toEqual([S1, S2]);
+  }, 30_000);
+
+  it('says which classrooms are printed, counting a student once', async () => {
+    flags({ acadAdmitCards: 'enforce' });
+    const { svc, ddb } = build();
+    ddb.query = jest.fn().mockResolvedValue({ items: [
+      { sectionId: 'a', studentIds: [S1, S2], printedAt: 't1' }, { sectionId: 'b', studentIds: [S2], printedAt: 't2' },
+    ] });
+    await expect(svc.printStatus(EXAM, SCHOOL, ctx)).resolves.toEqual({
+      printed: [{ sectionId: 'a', students: 2, printedAt: 't1' }, { sectionId: 'b', students: 1, printedAt: 't2' }], students: 2,
+    });
+    expect(ddb.query.mock.calls[0][2]).toBe(`ADMIT_PRINT#${SCHOOL}#${EXAM}#`);
+  });
+
+  it.each(['Teacher', 'Staff', 'Accountant', 'Counselor', 'Nurse', 'Parent', 'Student'])('does not tell %s what is printed', async (role) => {
+    flags({ acadAdmitCards: 'enforce' });
+    expect(await code(build({ role }).svc.printStatus(EXAM, SCHOOL, ctx))).toBe('ADMIT_CARDS_FORBIDDEN');
+  });
+
+  it('has no print status while acadAdmitCards is off', async () => {
+    expect(await code(build().svc.printStatus(EXAM, SCHOOL, ctx))).toBe('ADMIT_CARDS_DISABLED');
+  });
 });
