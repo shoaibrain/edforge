@@ -176,6 +176,9 @@ export class DataScopeService {
         scope = { type: 'school', schoolId, role };
       } else if (role === 'Teacher') {
         // Teacher: section-scoped (see only their students)
+        if (!staffId && roleResponse.staffLinkUnread) {
+          throw this.scopeUnavailable('Caller', `${userId} at ${schoolId}`, new Error('own staff link unread'));
+        }
         if (!staffId) {
           // Fail-closed: Teacher without staffId gets empty scope, not school-wide
           this.logger.warn(`Teacher ${userId} has no staffId — restricting to empty scope`);
@@ -208,10 +211,9 @@ export class DataScopeService {
         throw error;
       }
 
-      // Configurable fail mode: fail-closed (default) throws 403, fail-open returns school scope
+      // Configurable fail mode: fail-closed (default) answers 503 "try again", fail-open returns school scope
       if (FAIL_CLOSED) {
-        this.logger.error(`Scope resolution failed for ${userId} at ${schoolId} (fail-closed): ${error.message}`);
-        throw new ForbiddenException('Unable to resolve data scope — access denied');
+        throw this.scopeUnavailable('Caller', `${userId} at ${schoolId}`, error);
       }
       // Fail-open (opt-in only): if scope resolution fails, default to school scope
       this.logger.error(`Scope resolution failed for ${userId} at ${schoolId} (fail-open): ${error.message}`);

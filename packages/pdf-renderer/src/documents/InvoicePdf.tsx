@@ -437,7 +437,10 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   // With nothing paid or credited, "Paid 0.00", "Due" and "This invoice" all repeat
   // the grand total, and "Due" reads as a second answer beside "Total due".
   const restatesGrandTotal =
-    !!totalDue && !(data.amountPaid > 0) && !(data.amountCredited && data.amountCredited > 0);
+    !!totalDue &&
+    !(data.amountPaid > 0) &&
+    !(data.amountCredited && data.amountCredited > 0) &&
+    data.amountDue === data.grandTotal;
 
   const owing = data.status === 'issued' || data.status === 'partially_paid' || data.status === 'overdue';
   const howToPay =

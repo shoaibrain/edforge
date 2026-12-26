@@ -46,6 +46,7 @@ import { assertPaperSitting } from './paper-sitting';
 import { paperScheduleWarnings, type ExamScheduleWarning, type PaperSitting } from './exam-schedule-warnings';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { acceptsExamCourseMutations, isExamTombstoned } from './exam-state-machine';
+import { asked } from '@app/common-utils';
 
 @Injectable()
 export class ExamCoursesService {
@@ -336,7 +337,7 @@ export class ExamCoursesService {
   private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
     if (typeof this.identityClient?.checkPermission !== 'function') return false;
-    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    const decision = asked(await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context));
     return !!decision?.allowed;
   }
 
