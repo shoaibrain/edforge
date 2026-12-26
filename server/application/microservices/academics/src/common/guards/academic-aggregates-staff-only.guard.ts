@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { IdentityClientService } from '../services/identity-client.service';
+import { lookupFailed, permissionCheckUnavailable } from '@app/common-utils';
 
 const STAFF_ROLES = new Set(['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse']);
 
@@ -33,6 +34,7 @@ export class AcademicAggregatesStaffOnlyGuard implements CanActivate {
         : undefined;
     } catch (error) {
       this.logger.warn(`academic aggregates: could not resolve the caller's role (${(error as Error).message}); refusing`);
+      if (lookupFailed(error)) throw permissionCheckUnavailable();
     }
     if (role && STAFF_ROLES.has(role)) return true;
 

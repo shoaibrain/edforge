@@ -1,4 +1,6 @@
 import * as fs from 'fs';
+import { HealthAlertController } from '../health-alerts/health-alert.controller';
+import { HealthAlertService } from '../health-alerts/health-alert.service';
 import * as path from 'path';
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
@@ -50,6 +52,8 @@ interface Covered {
 
 const SRC = path.join(__dirname, '..');
 const covered: Covered[] = [
+  // the nurse's health alert
+  { controller: HealthAlertController, handler: 'set', service: HealthAlertService, method: 'set', file: 'health-alerts/health-alert.service.ts', actions: ['STUDENT_HEALTH_ALERT_SET', 'STUDENT_HEALTH_ALERT_REMOVED'] },
   // incidents (#2419): report, edit, note, close, tell the family, the family's acknowledgement
   { controller: IncidentsController, handler: 'create', service: IncidentsService, method: 'create', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_REPORTED'] },
   { controller: IncidentsController, handler: 'update', service: IncidentsService, method: 'update', file: 'incidents/incidents.service.ts', actions: ['INCIDENT_EDITED'] },
@@ -123,7 +127,7 @@ const exempt: Record<string, string> = {
   'StudentsController.undoGenericImport': 'undo of an import job; each removal is the one-student removal (deleteStudent, exempt above) and each enrollment it ends goes through withdrawStudent',
 };
 
-const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController, ApprovalsController, IncidentsController];
+const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController, ApprovalsController, IncidentsController, HealthAlertController];
 const WRITES = new Set([RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE]);
 // The day-state writer (#1658) audits every transaction it commits (attendance-day-writer.spec.ts).
 const WRITER = /this\.(audit|auditService\(\)|academicAudit\(\))\.(commit|put|update|transact)\(|AttendanceDayWriter\(this\.dynamoDBClient, this\.audit\)/;

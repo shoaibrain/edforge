@@ -69,6 +69,7 @@ import {
 } from '@app/auth/decorators/require-permission.decorator';
 import { IdentityClientService } from '../services/identity-client.service';
 import { AuditLoggerService } from '@app/logger';
+import { lookupUnavailable, permissionCheckUnavailable } from '@app/common-utils';
 
 interface PermissionCacheEntry {
   allowed: boolean;
@@ -221,6 +222,7 @@ export class PermissionGuard implements CanActivate {
 
       if (result.reason === SCHOOL_ARCHIVED) throw schoolArchivedError();
 
+      if (lookupUnavailable(result)) throw permissionCheckUnavailable();
       this.cachePermissionDecision(cacheKey, result.allowed);
 
       if (!result.allowed) {

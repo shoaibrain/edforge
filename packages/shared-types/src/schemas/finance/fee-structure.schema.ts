@@ -124,6 +124,8 @@ export type CreateFeeStructureDto = z.infer<typeof createFeeStructureSchema>;
 // ============================================================================
 
 export const updateFeeStructureSchema = z.object({
+  /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
+  expectedVersion: z.number().int().min(0).optional(),
   name: z.string().min(1).max(200).optional(),
   description: z.string().max(1000).optional(),
   amount: moneyAmount().optional(),

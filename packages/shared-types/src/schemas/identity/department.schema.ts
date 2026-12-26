@@ -123,12 +123,19 @@ export const municipalityConfigSchema = z.object({
 export type MunicipalityConfigDto = z.infer<typeof municipalityConfigSchema>;
 
 export const updateSchoolConfigSchema = z.object({
+  /** The version the page read; a later one refuses the write with VERSION_CONFLICT. */
+  expectedVersion: z.number().int().min(0).optional(),
   academicCalendarType: academicCalendarTypeSchema.optional(),
   gradingScale: schoolGradingScaleSchema.optional(),
   attendanceRequired: z.boolean().optional(),
   // Attendance Domain epic (S2.T1): per-school attendance mode override.
   attendancePolicy: attendancePolicySchema.optional(),
   schoolDays: z.array(z.number().int().min(0).max(6)).optional(),
+  /**
+   * The first day (AD) a new school week applies, after today. Allows the
+   * change while a school year is open; earlier days keep their record.
+   */
+  schoolDaysFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be YYYY-MM-DD').optional(),
   startTime: z.string().regex(timeRegex, 'Must be HH:MM format').optional(),
   endTime: z.string().regex(timeRegex, 'Must be HH:MM format').optional(),
   periodDuration: z.number().int().min(15).max(120).optional(),
@@ -148,6 +155,7 @@ export type UpdateSchoolConfigDto = z.infer<typeof updateSchoolConfigSchema>;
 
 export const schoolConfigResponseSchema = z.object({
   schoolId: z.string(),
+  version: z.number().int().optional(),
   // S0.4: calendarSystem is the school's primary calendar system (bikram_sambat
   // for PABSON, gregorian otherwise). It lives on the School entity itself but
   // is surfaced here as a read-through so frontend `DateInput` components can
@@ -164,6 +172,10 @@ export const schoolConfigResponseSchema = z.object({
   // (inherited from the tenant default at create time; optional for legacy rows).
   attendancePolicy: attendancePolicySchema.optional(),
   schoolDays: z.array(z.number().int()),
+  /** A week still to come: `schoolDays` above is the one in force today. */
+  schoolDaysChange: z.object({ from: z.string(), schoolDays: z.array(z.number().int()) }).optional(),
+  /** How many days ahead a week change may start; absent on a server that can't take a start date. */
+  schoolDaysFromMaxDaysAhead: z.number().int().optional(),
   startTime: z.string(),
   endTime: z.string(),
   periodDuration: z.number().int(),

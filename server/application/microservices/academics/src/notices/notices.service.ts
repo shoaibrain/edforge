@@ -488,7 +488,7 @@ export class NoticesService {
   /** The grades and classrooms, on `now`, of the family reader's students at this school. */
   private async familyReach(client: DynamoDBDocumentClient, studentIds: string[], schoolId: string, context: RequestContext, now: string): Promise<FamilyReach> {
     const reach: FamilyReach = { gradeLevels: new Set(), sectionIds: new Set() };
-    const today = now.slice(0, 10);
+    const today = await this.peopleTags.schoolToday(context);
     for (const studentId of studentIds) {
       const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
       if (student?.currentGradeLevel && student.status !== 'inactive') reach.gradeLevels.add(student.currentGradeLevel);
@@ -502,7 +502,8 @@ export class NoticesService {
         return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
       }, 100);
       for (const e of rows) {
-        const began = (e.beginDate ?? e.enrolledAt)?.slice(0, 10);
+        // With no start date the association began when it was written, so it has begun.
+        const began = e.beginDate?.slice(0, 10);
         if (e.schoolId === schoolId && (!began || began <= today)) reach.sectionIds.add(e.sectionId);
       }
     }

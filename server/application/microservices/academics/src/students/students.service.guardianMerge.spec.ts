@@ -303,7 +303,7 @@ describe('updateStudent — removing a linked guardian removes its link row (COR
     const [items] = [dynamoDBClient.transactWrite.mock.calls[0][1]];
     expect(items[0].Update).toMatchObject({
       Key: { tenantId: TENANT, entityKey: `STUDENT#${STUDENT_ID}` },
-      ConditionExpression: 'attribute_exists(entityKey)',
+      ConditionExpression: expect.stringMatching(/attribute_exists\(entityKey\).*#version/),
     });
     expect(items[0].Update.ExpressionAttributeValues[':guardians'].map((g: any) => g.guardianId)).toEqual([GUARDIAN_B]);
     expect(items[1]).toEqual({ Delete: { TableName: 'edforge-academics-basic', Key: linkKey(LINKED_USER_ID) } });
@@ -335,5 +335,34 @@ describe('updateStudent — removing a linked guardian removes its link row (COR
     const { svc, dynamoDBClient } = build({ guardians: [storedGuardian()] });
     dynamoDBClient.transactWrite.mockRejectedValueOnce(new Error('Transaction cancelled'));
     await expect(svc.updateStudent(STUDENT_ID, { guardians: [] }, ctx)).rejects.toThrow('Transaction cancelled');
+  });
+});
+
+describe('updateStudent — the "no contact" mark is cleared only by saying so', () => {
+  const marked = () => [storedGuardian({ contactRestricted: true, userId: undefined, hasPortalAccess: false })];
+  const save = async (guardian: Record<string, unknown>) => {
+    const { svc, dynamoDBClient } = build({ guardians: marked() });
+    await svc.updateStudent(STUDENT_ID, { guardians: [guardian] }, ctx);
+    return writtenGuardians(dynamoDBClient)![0];
+  };
+
+  it('a save that leaves the field out keeps the mark', async () => {
+    expect((await save(payloadGuardian({ firstName: 'Renamed' }))).contactRestricted).toBe(true);
+  });
+
+  it.each([
+    ['without an id', { guardianId: undefined }],
+    ['with an id the record does not have', { guardianId: GUARDIAN_B }],
+  ])('the same person sent back %s keeps the mark', async (_n, extra) => {
+    expect((await save(payloadGuardian(extra))).contactRestricted).toBe(true);
+  });
+
+  it('someone else added in their place is not marked', async () => {
+    const other = payloadGuardian({ guardianId: undefined, relationship: 'mother', firstName: 'Other', email: 'other@example.test' });
+    expect((await save(other)).contactRestricted).toBeUndefined();
+  });
+
+  it('an explicit false clears it', async () => {
+    expect((await save(payloadGuardian({ contactRestricted: false }))).contactRestricted).toBeFalsy();
   });
 });

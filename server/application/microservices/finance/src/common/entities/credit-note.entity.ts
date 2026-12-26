@@ -44,6 +44,8 @@ export interface CreditNoteEntity extends BaseEntity {
   gsi1sk: string;
   gsi2pk: string;
   gsi2sk: string;
+  /** Set when the create carried an idempotency key: what that key was first used for. */
+  bodyHash?: string;
 }
 
 export function createCreditNoteEntity(

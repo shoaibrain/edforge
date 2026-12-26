@@ -23,7 +23,7 @@ import { sameYear } from './fee-billable';
 import { feeCleanupReport, findPossibleDuplicates, type FeeCleanupReport, type PossibleDuplicate } from './fee-reports';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
-import { localIsoDate } from '@app/common-utils';
+import { localIsoDate, VERSION_CONFLICT } from '@app/common-utils';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
 import type {
@@ -698,6 +698,7 @@ export class FeeStructuresService {
       client,
       context.tenantId,
       entityKey,
+      { consistentRead: dto.expectedVersion !== undefined },
     );
     if (!existing) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
@@ -705,12 +706,17 @@ export class FeeStructuresService {
     if (existing.deletedAt) {
       throw new NotFoundException(`Fee structure ${feeStructureId} has been deleted`);
     }
+    // A page that says which version it read never writes over a later one.
+    const replaced = !existing.isActive && !!existing.replacedByFeeStructureId;
+    if (dto.expectedVersion !== undefined && (dto.expectedVersion !== existing.version || replaced)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
+    }
 
     // Only fields whose value differs count. A client that sends the whole
     // form must not turn a rename into a new price version.
     const current = { ...existing, assignmentMode: existing.assignmentMode ?? 'grade' };
     const updateFields = Object.entries(dto).filter(
-      ([key, v]) => key !== 'reason' && v !== undefined && !sameValue(v, (current as any)[key]),
+      ([key, v]) => key !== 'reason' && key !== 'expectedVersion' && v !== undefined && !sameValue(v, (current as any)[key]),
     );
     if (updateFields.length === 0) return feeStructureEntityToDto(existing);
 
@@ -788,7 +794,7 @@ export class FeeStructuresService {
             Update: {
               TableName: this.dynamoDBClient.getTableName(),
               Key: { tenantId: context.tenantId, entityKey: existing.entityKey },
-              UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId',
+              UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId, replacedByFeeStructureId = :newId',
               ConditionExpression: '#v = :currentVersion AND isActive = :true',
               ExpressionAttributeNames: { '#v': 'version' },
               ExpressionAttributeValues: {
@@ -797,6 +803,7 @@ export class FeeStructuresService {
                 ':now': now,
                 ':userId': context.userId,
                 ':currentVersion': existing.version,
+                ':newId': newId,
               },
             },
           },
@@ -876,7 +883,7 @@ export class FeeStructuresService {
       entityKey,
       `SET ${setParts.join(', ')}`,
       exprValues,
-      '#v = :currentVersion',
+      dto.expectedVersion === undefined ? '#v = :currentVersion' : '#v = :currentVersion AND attribute_not_exists(replacedByFeeStructureId)',
       exprNames,
       buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
         action: 'fee_structure.updated',

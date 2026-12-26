@@ -19,6 +19,7 @@ import type { CourseSection } from '../common/entities/course.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
 import type { SectionAttendance } from '../common/entities/section-attendance.entity';
 import type { DataScopeService } from '../common/services/data-scope.service';
+import { filterByWorkScope } from '../common/services/work-scope';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { IdentityClientService } from '../common/services/identity-client.service';
 import { attendanceEntityToDto } from '../common/mappers/attendance.mapper';
@@ -149,7 +150,7 @@ export async function listAttendance(
 
   // A group narrows after the read, so a page can come back short while `hasMore` is still true.
   const live = page.items.filter((r) => (r as { isActive?: boolean }).isActive !== false && (!groupMembers || groupMembers.has(r.studentId)));
-  const scoped = dataScope.filterByStudentScope(scope, live);
+  const scoped = filterByWorkScope(dataScope, scope, live, context.userId);
   const items: AttendanceListItemDto[] = scoped.map((r) =>
     bySection ? sectionRecordToDto(r as SectionAttendance) : attendanceEntityToDto(r as SchoolAttendance),
   );

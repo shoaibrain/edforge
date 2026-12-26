@@ -92,6 +92,49 @@ describe('POST /users/:id/invitations (CORE-8.B04)', () => {
   });
 });
 
+describe('a person marked "no contact" is sent no invitation', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const marked = { email: 'pat@example.test', contactRestricted: true };
+  function withMarks(user: Record<string, unknown> | null, guardians: object[]) {
+    const h = build(user);
+    h.table.rows.set(`${T}|SCHOOL#s1`, { tenantId: T, entityKey: 'SCHOOL#s1', entityType: 'SCHOOL', schoolId: 's1' });
+    Object.assign((h.svc as unknown as { contactMarks: object }).contactMarks, {
+      ddb: { send: jest.fn().mockResolvedValue({ Items: [{ studentId: 'st1', guardians }] }) },
+    });
+    Object.assign(h.table, { queryGSI: jest.fn().mockResolvedValue({ items: [] }) });
+    return h;
+  }
+  const parent = { status: 'pending', email: 'pat@example.test', cognitoUsername: 'pat@example.test', firstName: 'Pat', lastName: 'Rai', createdAt: daysAgo(2) };
+
+  it.each([
+    ['their login', [{ userId: 'u1', contactRestricted: true }]],
+    ['their email', [marked]],
+    ['their number and name', [{ phone: '9800000001', firstName: 'Pat', lastName: 'Rai', contactRestricted: true }]],
+  ])('a resend is refused when the mark is on %s', async (_n, guardians) => {
+    const { svc, send, table } = withMarks({ ...parent, phone: '9800000001' }, guardians);
+    const err = await svc.sendInvitation('u1', ctx).catch((e) => e);
+    expect(err.getResponse?.()).toMatchObject({ code: 'CONTACT_RESTRICTED' });
+    expect(resendCalls(send)).toEqual([]);
+    expect([...table.rows.values()].filter((r) => r.entityType === 'USER_INVITATION')).toHaveLength(0);
+  });
+
+  it('a number alone is not a person: someone else on a marked number is still invited', async () => {
+    const { svc, send } = withMarks({ ...parent, email: 'kim@example.test', cognitoUsername: 'kim@example.test', firstName: 'Kim', phone: '9800000001' }, [
+      { phone: '9800000001', firstName: 'Pat', lastName: 'Rai', contactRestricted: true },
+    ]);
+    await svc.sendInvitation('u1', ctx);
+    expect(resendCalls(send)).toHaveLength(1);
+  });
+
+  it('a new login for a marked email is refused before Cognito is called', async () => {
+    const { svc, send } = withMarks(null, [marked]);
+    const err = await svc.createUser({ email: ' Pat@example.test ', firstName: 'Ne', lastName: 'Wu' } as never, ctx).catch((e) => e);
+    expect(err.getResponse?.()).toMatchObject({ code: 'CONTACT_RESTRICTED' });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
 describe('placeholder emails (EMAIL_NOT_DELIVERABLE)', () => {
   afterEach(() => jest.restoreAllMocks());
 

@@ -54,9 +54,10 @@ describe('shared guardians (DynamoDB Local, ACAD-6.B02)', () => {
     await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.map((Item) => ({ PutRequest: { Item: JSON.parse(JSON.stringify(Item)) } })) } }));
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', role: 'Principal' }) };
     directory = new GuardianDirectoryService(ddb, dataScope);
-    contacts = new SharedContactsService(ddb, dataScope, new AcademicAuditService(ddb), directory);
+    contacts = new SharedContactsService(ddb, new (require('../../microservices/academics/src/students/contacts/contacts.service').ContactsService)(ddb, dataScope, new AcademicAuditService(ddb), directory));
   });
 
   afterAll(async () => {
@@ -111,9 +112,9 @@ describe('shared guardians (DynamoDB Local, ACAD-6.B02)', () => {
   });
 
   it('a row that moved meanwhile fails the whole edit and nothing changes', async () => {
-    const svc = contacts as any;
-    const realRows = svc.rowsOf.bind(svc);
-    jest.spyOn(svc, 'rowsOf').mockImplementationOnce(async (...args: unknown[]) => {
+    const svc = (contacts as any).contacts;
+    const realRows = svc.linkedRows.bind(svc);
+    jest.spyOn(svc, 'linkedRows').mockImplementationOnce((...a: unknown[]) => realRows(...a)).mockImplementationOnce(async (...args: unknown[]) => {
       const rows = await realRows(...args);
       await client.send(new UpdateCommand({
         TableName: table, Key: { tenantId, entityKey: EntityKeyBuilder.student(kids[1]) },

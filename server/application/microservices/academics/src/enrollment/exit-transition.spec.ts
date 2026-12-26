@@ -32,7 +32,7 @@ function harness(enrollment: Record<string, unknown> = { version: 7 }) {
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: jest.fn().mockReturnValue(true) };
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
-  const identity = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
+  const identity = { getTenantTimezone: jest.fn().mockResolvedValue(null), getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
   const service = new EnrollmentService(ddb as any, identity as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
   service.financeWebhooks = { send: jest.fn() } as never;
   return { service, ddb, row };
@@ -270,5 +270,17 @@ describe('enrollment gsi1sk stays in sync on gradeLevel change (#1594)', () => {
     const [, , , expression, values] = ddb.updateItem.mock.calls[0];
     expect(expression).not.toContain('gsi1sk');
     expect(values).not.toHaveProperty(':gsi1sk');
+  });
+});
+
+describe('the no-show date is the school\'s day, not the UTC one', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('is the 16th in Nepal while UTC still says the 15th', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const { service, ddb } = harness();
+    (service as any).identityClient.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+    await service.markNoShow(SCHOOL, YEAR, STUDENT, ctx);
+    expect(Object.values(associationUpdate(ddb).ExpressionAttributeValues)).toContain('2026-12-16');
   });
 });

@@ -28,6 +28,8 @@ import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
 import { guardianRecipients, isOpenGuardian, isRestrictedGuardian, studentIsCurrent } from '../family-recipients';
 import type { MessagingSettingsEntity } from '../staff-messages.service';
+import { loadContactBlock } from '../contact-block';
+import { readingGuardians } from '../../common/record-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -65,6 +67,13 @@ const leadParty = (schoolId: string) => `lead:${schoolId}`;
 /** Who answers families at the school office: the leaders and office staff, never teachers. */
 const OFFICE_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 const officeParty = (schoolId: string) => `office:${schoolId}`;
+/**
+ * A tenant admin with no staff record: an account that answers the school office
+ * inbox. It is not a published party kind, so it is kept on stored rows and never
+ * put in a response.
+ */
+const ACCOUNT_PREFIX = 'account:';
+const isAccountParty = (party: string) => party.startsWith(ACCOUNT_PREFIX);
 const STUDENT_OFFICE_REFUSED = { code: 'STUDENT_OFFICE_MESSAGES_OFF', message: 'Students cannot write to the school office here' };
 const OFFICE_LABEL = 'School office';
 const GUARDIAN_RESTRICTED = { code: 'CONVERSATION_GUARDIAN_RESTRICTED', message: 'This parent or guardian cannot be messaged about this child' };
@@ -204,7 +213,7 @@ export class ConversationsService {
   /** The caller's own party at the school and, for a guardian or student, the children they are linked to. */
   private async caller(schoolId: string, context: RequestContext): Promise<Caller> {
     const party = await this.parties.party(schoolId, context);
-    if (!party) throw new NotFoundException({ code: 'NO_MESSAGE_PARTY', message: 'You have no messaging profile at this school' });
+    if (!party) return this.accountCaller(schoolId, context);
     const kind = partyOf(party).kind as Caller['kind'];
     if (kind === 'staff') {
       const office = (await academicFlagOn('acadOfficeInbox', context.tenantId)) && OFFICE_ROLES.has((await this.dataScope.resolveScope(context.userId, schoolId, context)).role ?? '');
@@ -213,6 +222,19 @@ export class ConversationsService {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const linked = scope.studentIds ?? [];
     return { party, kind, studentIds: kind === 'student' ? linked.slice(0, 1) : linked, office: false };
+  }
+
+  /**
+   * The tenant admin runs every school in the workspace and need not be on any
+   * school's staff. With the office inbox on they read and answer it as the
+   * office; they have no inbox of their own and start no conversation. Anyone
+   * else without a staff record has no place in messages.
+   */
+  private async accountCaller(schoolId: string, context: RequestContext): Promise<Caller> {
+    const none = new NotFoundException({ code: 'NO_MESSAGE_PARTY', message: 'You have no messaging profile at this school' });
+    if ((await this.dataScope.resolveScope(context.userId, schoolId, context)).role !== 'TenantAdmin') throw none;
+    if (!(await academicFlagOn('acadOfficeInbox', context.tenantId))) throw none;
+    return { party: `${ACCOUNT_PREFIX}${context.userId}`, kind: 'staff', studentIds: [], office: true };
   }
 
   /** Announces a file for a conversation and returns the presigned upload. The file is attached by naming its id in a send. */
@@ -411,6 +433,10 @@ export class ConversationsService {
     if (who.kind !== 'staff' || !conv.studentId || officeGuardian(conv)) return;
     const addressees = conv.members.filter((m) => !m.readOnly).map((m) => m.party);
     if ((await this.restrictedParties(tenantId, conv.studentId, addressees)).size > 0) throw new ForbiddenException(GUARDIAN_RESTRICTED);
+    const guardians = addressees.filter((p) => p.startsWith('guardian:'));
+    if (guardians.length === 0) return;
+    const block = await loadContactBlock(this.ddb, tenantId);
+    if (guardians.some((p) => block.login(partyOf(p).id))) throw new ForbiddenException(GUARDIAN_RESTRICTED);
   }
 
   private async officeGuardianRestricted(tenantId: string, conv: ConversationEntity): Promise<boolean> {
@@ -505,13 +531,14 @@ export class ConversationsService {
     const students = studentIds.size
       ? await this.ddb.batchGetItems<Student>(client, [...studentIds].map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })))
       : [];
+    const block = students.some((s) => s.guardians?.some((g) => g.userId)) ? await loadContactBlock(this.ddb, context.tenantId) : undefined;
     for (const student of students) {
       if (student.tenantId !== context.tenantId || !studentIsCurrent(student, schoolId) || !UUID_RE.test(student.studentId)) continue;
       const about = { studentId: student.studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       add(items, { party: { kind: 'student', id: student.studentId }, kind: 'student', name: about.name, about });
       for (const g of student.guardians ?? []) {
         const name = `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim();
-        if (g.userId && isOpenGuardian(student, g.userId) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
+        if (g.userId && isOpenGuardian(student, g.userId) && !block?.login(g.userId) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
       }
     }
     return { items, partial };
@@ -528,7 +555,7 @@ export class ConversationsService {
     for (const studentId of who.studentIds) {
       const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
       if (!student || student.status === 'inactive' || !UUID_RE.test(studentId)) continue;
-      if (who.kind === 'guardian' && !student.guardians?.some((g) => g.userId === me)) continue;
+      if (who.kind === 'guardian' && !readingGuardians(student).some((g) => g.userId === me)) continue;
       if (who.kind === 'student' && me !== studentId) continue;
       const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       if (office && (who.kind === 'guardian' || studentIsCurrent(student, schoolId))) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
@@ -554,7 +581,8 @@ export class ConversationsService {
 
   async list(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
     const who = await this.caller(query.schoolId, context);
-    if (who.office) await this.watchOffice(who, query.schoolId, context.tenantId, now);
+    // Watchers are pushed by staff id, so an account without a record is not one.
+    if (who.office && !isAccountParty(who.party)) await this.watchOffice(who, query.schoolId, context.tenantId, now);
     return this.listFor(who, query, context, now);
   }
 
@@ -609,6 +637,8 @@ export class ConversationsService {
   async start(dto: StartConversationDto, context: RequestContext, now: Date = new Date()): Promise<StartConversationResultDto> {
     const who = await this.caller(dto.schoolId, context);
     const caller = who.party;
+    // The other side of a new conversation would have no one to name.
+    if (isAccountParty(caller)) throw new ForbiddenException({ code: 'CONVERSATION_PARTY_NOT_ALLOWED', message: 'You cannot message that person' });
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
 
@@ -713,7 +743,7 @@ export class ConversationsService {
     const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student || !studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That child is not at this school' });
     const guardianLabel = (userId: string) => {
-      const g = student.guardians?.find((x) => x.userId === userId);
+      const g = readingGuardians(student).find((x) => x.userId === userId);
       return g ? `${g.firstName} ${g.lastName}`.trim() : undefined;
     };
     const studentLabel = `${student.firstName} ${student.lastName}`.trim();
@@ -723,6 +753,7 @@ export class ConversationsService {
     if (familyParty.kind === 'guardian' && guardianLabel(familyParty.id) === undefined) throw notAllowed();
     // A guardian under a custody or no-contact restriction is never listed, and naming one anyway is refused.
     if (familyParty.kind === 'guardian' && !isOpenGuardian(student, familyParty.id)) throw notAllowed();
+    if (familyParty.kind === 'guardian' && staffCaller && (await loadContactBlock(this.ddb, context.tenantId)).login(familyParty.id)) throw notAllowed();
     const teacherLabel = staffCaller ? await this.staffLabel(teacherId, dto.schoolId, context) : await this.familyStaffLabel(teacherId, dto.schoolId, context);
     if (teacherLabel === undefined) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That teacher is not at this school' });
     const familyLabel = familyParty.kind === 'student' ? studentLabel : guardianLabel(familyParty.id);
@@ -772,7 +803,7 @@ export class ConversationsService {
       if (!studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'You are not enrolled at this school' });
       return { labels, callerLabel: `${student.firstName} ${student.lastName}`.trim(), watchers: [], studentId };
     }
-    const guardian = student.guardians?.find((g) => g.userId === partyOf(who.party).id);
+    const guardian = readingGuardians(student).find((g) => g.userId === partyOf(who.party).id);
     if (!guardian) throw notAllowed();
     return {
       labels,
@@ -912,6 +943,8 @@ export class ConversationsService {
    */
   async assign(conversationId: string, dto: AssignConversationDto, context: RequestContext, now: Date = new Date()): Promise<ConversationSummaryDto> {
     const { who, conv, link } = await this.officeConversation(conversationId, dto.schoolId, context);
+    // Only someone on the staff can hold a conversation.
+    if (!dto.staffId && isAccountParty(who.party)) throw new BadRequestException({ code: 'OFFICE_ASSIGNEE_INVALID', message: 'Choose who in the office takes this' });
     const selfId = who.party.slice('staff:'.length);
     const staffId = dto.staffId ?? selfId;
     const label = staffId === selfId ? await this.staffLabel(staffId, dto.schoolId, context) : await this.officeStaffLabel(staffId, dto.schoolId, context);
@@ -1186,7 +1219,7 @@ export class ConversationsService {
       if (recipients.length === 0) return;
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId, source: 'messages.new', dedupeKey: `${conversationId}:${seq}`, category: 'general', recipients,
-        title: senderLabel.slice(0, 120), body: 'New message', link: `/messages/${conversationId}`, channels: ['push'], ...(studentId ? { studentId } : {}),
+        title: senderLabel.slice(0, 120), pushTitle: 'New message', body: 'New message', link: `/messages/${conversationId}`, channels: ['push'], ...(studentId ? { studentId } : {}),
       });
     } catch (err) {
       this.logger.warn({ action: 'conversations.notify_failed', conversationId, seq, error: err instanceof Error ? err.message : 'unknown' });
@@ -1301,10 +1334,10 @@ function officeDto(c: ConversationEntity): ConversationOfficeDto {
   return {
     state: closed ? 'closed' : 'open',
     ...(c.assignee ? { assignee: { party: partyOf(c.assignee.party), ...(c.assignee.label ? { label: c.assignee.label } : {}) } } : {}),
-    ...(c.assignee && c.assignedBy ? { assignedBy: partyOf(c.assignedBy) } : {}),
+    ...(c.assignee && c.assignedBy && !isAccountParty(c.assignedBy) ? { assignedBy: partyOf(c.assignedBy) } : {}),
     ...(c.assignee && c.assignedAt ? { assignedAt: c.assignedAt } : {}),
     ...(closed && c.closedAt ? { closedAt: c.closedAt } : {}),
-    ...(closed && c.closedBy ? { closedBy: partyOf(c.closedBy) } : {}),
+    ...(closed && c.closedBy && !isAccountParty(c.closedBy) ? { closedBy: partyOf(c.closedBy) } : {}),
     version: c.officeVersion ?? 0,
   };
 }
@@ -1334,5 +1367,5 @@ function thumbnailOf(a: Pick<AttachmentEntity, 'fileType' | 'storageKey'>): stri
 }
 
 function toMessage(m: MessageEntity, staffView = false): ConversationMessageDto {
-  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy ? { sentBy: partyOf(m.sentBy) } : {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}), ...(m.event ? { event: m.event } : {}), sentAt: m.sentAt };
+  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy && !isAccountParty(m.sentBy) ? { sentBy: partyOf(m.sentBy) } : {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}), ...(m.event ? { event: m.event } : {}), sentAt: m.sentAt };
 }

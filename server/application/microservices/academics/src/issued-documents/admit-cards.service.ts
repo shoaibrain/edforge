@@ -5,6 +5,7 @@
  * classroom's grade sits, from the exam's timetable. Nothing is stored; one
  * audit row records who printed which students' cards, before any photo read.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { renderAdmitCardPdf, type AdmitCardData, type AdmitCardPaper } from '@aibrains/pdf-renderer';
 import type { AdmitCardsQueryDto, AdmitCardPrintStatusDto } from '@aibrains/shared-types';
@@ -130,7 +131,7 @@ export class AdmitCardsService {
         ...(check && { verifyUrl: check.verifyUrl, cardNumber: check.cardNumber }),
       };
     });
-    const buffer = await renderAdmitCardPdf({
+    const buffer = await pdfRenderer().renderAdmitCardPdf({
       data: { examName: exam.examName, papers, cards },
       template: look.template,
       branding: look.branding,
