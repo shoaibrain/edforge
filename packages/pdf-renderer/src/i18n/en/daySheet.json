@@ -5,7 +5,7 @@
   "receipt": "Receipt No.",
   "student": "Student",
   "method": "Method",
-  "takenBy": "Recorded by",
+  "takenBy": "Received by",
   "amount": "Amount",
   "voided": "Voided",
   "byMethod": "Totals by method",
@@ -18,5 +18,6 @@
   "countedBy": "Counted by",
   "checkedBy": "Checked by",
   "printed": "Printed",
-  "notCounted": "Not counted"
+  "notCounted": "Not counted",
+  "refunded": "{amount} refunded"
 }

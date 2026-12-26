@@ -30,6 +30,8 @@ export interface DaySheetPayment {
   takenBy?: string;
   amount: number;
   voided?: boolean;
+  /** Already taken off `amount`; printed under it so the reader sees why. */
+  refunded?: number;
 }
 
 export interface DaySheetDocumentData {
@@ -109,7 +111,7 @@ export const DaySheetPdf: React.FC<DocumentComponentProps<DaySheetDocumentData, 
               receipt: { primary: p.receiptNumber, secondary: p.voided ? label('voided') : undefined },
               student: { primary: p.studentName },
               method: { primary: p.method, secondary: p.takenBy },
-              amount: { primary: money(p.amount), secondary: p.voided ? label('notCounted') : undefined },
+              amount: { primary: money(p.amount), secondary: p.voided ? label('notCounted') : p.refunded ? t('daySheet', 'refunded', lang, { amount: money(p.refunded) }) : undefined },
             }))}
           />
         )}

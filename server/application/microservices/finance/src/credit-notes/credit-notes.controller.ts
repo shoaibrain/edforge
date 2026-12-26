@@ -3,9 +3,10 @@ import {
   Get, Post, Delete,
   Body, Param, Query,
   UseGuards, Req,
-  HttpCode, HttpStatus, ParseUUIDPipe,
+  HttpCode, HttpStatus, ParseUUIDPipe, Res,
 } from '@nestjs/common';
-import { Request } from 'express';
+import { Request, Response } from 'express';
+import { CreditNotePdfService } from './credit-note-pdf.service';
 import { CreditNotesService } from './credit-notes.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
@@ -19,7 +20,10 @@ import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 @Controller('finance/schools/:schoolId/credit-notes')
 @UseGuards(JwtAuthGuard)
 export class CreditNotesController {
-  constructor(private readonly creditNotesService: CreditNotesService) {}
+  constructor(
+    private readonly creditNotesService: CreditNotesService,
+    private readonly creditNotePdf: CreditNotePdfService,
+  ) {}
 
   @Post()
   @UseGuards(PermissionGuard, FinanceStaffGuard)
@@ -80,6 +84,26 @@ export class CreditNotesController {
   ): Promise<CreditNoteHistory> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.creditNotesService.history(schoolId, creditNoteId, context);
+  }
+
+  @Get(':id/pdf')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async getPdf(
+    @Param('schoolId') schoolId: string,
+    @Param('id') creditNoteId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    const { buffer, reference } = await this.creditNotePdf.render(schoolId, creditNoteId, buildRequestContext(tenant, req, schoolId));
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${reference}.pdf"`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(buffer);
   }
 
   @Get(':id')

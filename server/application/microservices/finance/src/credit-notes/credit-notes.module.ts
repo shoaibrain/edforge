@@ -12,6 +12,10 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { InvoicesModule } from '../invoices/invoices.module';
 
+import { CreditNotePdfService } from './credit-note-pdf.service';
+import { SchoolPaperService } from '../common/pdf/school-paper.service';
+import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
+
 @Module({
   // FIN-5.11 — apply lowers the invoice's charge through InvoicesService.
   imports: [AuthModule, HttpClientModule, InvoicesModule],
@@ -19,6 +23,9 @@ import { InvoicesModule } from '../invoices/invoices.module';
   providers: [
     CreditNotesService,
     CreditNoteReasonsService,
+    CreditNotePdfService,
+    SchoolPaperService,
+    PdfLogoOptimizerService,
     DynamoDBClientService,
     FinanceEventsService,
     IdentityClientService,

@@ -5,7 +5,7 @@
   "paymentDate": "Payment Date",
   "paymentMethod": "Payment Method",
   "transactionId": "Transaction ID",
-  "paidBy": "Recorded By",
+  "paidBy": "Received by",
   "invoiceNumber": "Invoice No.",
   "invoiceRef": "Against Invoice",
   "academicYear": "Academic Year",
