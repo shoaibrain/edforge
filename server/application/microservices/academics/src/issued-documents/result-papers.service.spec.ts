@@ -21,7 +21,7 @@ const card = (id: string, patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
-function build(opts: { enrollments?: any[]; cards?: Record<string, any[]> } = {}) {
+function build(opts: { enrollments?: any[]; cards?: Record<string, any[]>; archetype?: string } = {}) {
   const enrollments = opts.enrollments ?? [{ enrollmentId: 'en-1', schoolId: SCHOOL, tenantId: 't' }];
   const cards = opts.cards ?? { 'en-1': [card('rc-1')] };
   const ddb: any = {
@@ -36,7 +36,9 @@ function build(opts: { enrollments?: any[]; cards?: Record<string, any[]> } = {}
     }),
   };
   const identity: any = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'y-2082', name: '2082', startDate: '2025-04-14' }, { yearId: 'y-2083', name: '2083', startDate: '2026-04-14' }]) };
-  return { svc: new ResultPapersService(ddb, identity), ddb };
+  const svc = new ResultPapersService(ddb, identity);
+  (svc as any).metadataReader = { getArchetype: jest.fn().mockResolvedValue(opts.archetype) };
+  return { svc, ddb };
 }
 
 describe('gradeSheetFormat', () => {
@@ -106,6 +108,46 @@ describe('ResultPapersService', () => {
     expect(out.years.map((y) => y.academicYear)).toEqual(['2082', '2083']);
     expect(out.years.map((y) => y.gpa)).toEqual([3.0, 3.8]);
     expect(out.cumulativeGpa).toBe(3.6);
+  });
+
+  describe('a result with an NG subject', () => {
+    const scoredNg = () => card('rc-1', { courseScores: [
+      { courseId: 'c-sci', examCourseId: 'ec', courseName: 'Science', rawScore: 80, maxMarks: 100, grade: 'A', gpa: 3.6, isPassing: true },
+      { courseId: 'c-eng', examCourseId: 'ec', courseName: 'English', rawScore: 20, maxMarks: 100, grade: 'NG', gpa: 0, isPassing: false },
+    ], termGpa: 1.8 });
+
+    it('prints no grade point for that subject and no GPA for a Nepal school', async () => {
+      const { svc } = build({ archetype: 'PABSON', cards: { 'en-1': [scoredNg()] } });
+      const sheet = await svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx);
+      expect(sheet.term.gpa).toBeUndefined();
+      expect(sheet.term.finalGrade).toBe('A');
+      expect(sheet.term.subjects.map((s) => s.gradePoint)).toEqual([3.6, undefined]);
+      const transcript = await svc.transcript({} as any, SCHOOL, STUDENT, ctx);
+      expect(transcript.cumulativeGpa).toBeUndefined();
+      expect(transcript.years[0].gpa).toBeUndefined();
+    });
+
+    it('refuses the paper when the kind of school cannot be read, only where an NG subject needs it', async () => {
+      const failing = jest.fn().mockRejectedValue(new Error('AccessDenied'));
+      const { svc } = build({ cards: { 'en-1': [scoredNg()] } });
+      (svc as any).metadataReader = { getArchetype: failing };
+      expect(await code(svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx))).toBe('SCHOOL_PROFILE_UNAVAILABLE');
+      expect(await code(svc.transcript({} as any, SCHOOL, STUDENT, ctx))).toBe('SCHOOL_PROFILE_UNAVAILABLE');
+
+      const clean = build({ cards: { 'en-1': [card('rc-1', { courseScores: [] })] } }).svc;
+      (clean as any).metadataReader = { getArchetype: failing };
+      failing.mockClear();
+      expect(await code(clean.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx))).toBe('ok');
+      expect(failing).not.toHaveBeenCalled();
+    });
+
+    it('prints as before for any other school', async () => {
+      const { svc } = build({ archetype: 'GENERIC', cards: { 'en-1': [scoredNg()] } });
+      const sheet = await svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx);
+      expect(sheet.term.gpa).toBe(1.8);
+      expect(sheet.term.subjects.map((s) => s.gradePoint)).toEqual([3.6, 0]);
+      expect((await svc.transcript({} as any, SCHOOL, STUDENT, ctx)).cumulativeGpa).toBeDefined();
+    });
   });
 
   it('a transcript with no published final result is refused', async () => {

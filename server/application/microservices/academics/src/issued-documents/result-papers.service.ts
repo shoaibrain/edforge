@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { DocType, GradeSheetFormat, GradeSheetSubject, GradeSheetTerm } from '@aibrains/pdf-renderer';
 import { schoolGradeToCanonical } from '@aibrains/shared-types';
@@ -10,6 +10,7 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { ResultCard, ResultCardCourseScore } from '../common/entities/result-card.entity';
 import type { Course } from '../common/entities/course.entity';
 import type { Exam } from '../common/entities/exam.entity';
+import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 
 /** The template each grade-sheet layout prints on. */
 export const GRADE_SHEET_DOC_TYPE: Record<GradeSheetFormat, DocType> = {
@@ -48,6 +49,18 @@ export function cumulativeGpaOf(terms: GradeSheetTerm[]): number | undefined {
   return gpas.length > 0 ? round2(gpas.reduce((a, b) => a + b, 0) / gpas.length) : undefined;
 }
 
+const hasNg = (term: GradeSheetTerm) => term.subjects.some((s) => s.grade === 'NG');
+
+/** Nepal: an NG subject has no grade point, and a result with one states no GPA. */
+function withoutNgPoints(term: GradeSheetTerm): GradeSheetTerm {
+  if (!hasNg(term)) return term;
+  // Keys are removed, not set to undefined: the paper's content is stored as it is.
+  const printed = { ...term, subjects: term.subjects.map((s) => ({ ...s })) };
+  delete printed.gpa;
+  for (const subject of printed.subjects) if (subject.grade === 'NG') delete subject.gradePoint;
+  return printed;
+}
+
 /**
  * #1858 B7 — what a grade-sheet or a transcript prints, read from the
  * student's published result cards at this school. Read only: it never
@@ -55,6 +68,8 @@ export function cumulativeGpaOf(terms: GradeSheetTerm[]): number | undefined {
  */
 @Injectable()
 export class ResultPapersService {
+  private metadataReader?: TenantMetadataReaderService;
+
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
     private readonly identity: IdentityClientService,
@@ -68,7 +83,8 @@ export class ResultPapersService {
     }
     const years = await this.identity.getAcademicYears(schoolId, context).catch(() => []);
     const term = await this.termOf(client, schoolId, card, years, context);
-    return { format: gradeSheetFormat(term.gradeLevel), term };
+    const printed = (await this.nepalNg([term], context)) ? withoutNgPoints(term) : term;
+    return { format: gradeSheetFormat(printed.gradeLevel), term: printed };
   }
 
   /** The student's newest published card for one exam, or undefined. */
@@ -90,10 +106,26 @@ export class ResultPapersService {
     const years = await this.identity.getAcademicYears(schoolId, context).catch(() => []);
     const start = (yearId: string) => years.find((y) => y.yearId === yearId)?.startDate ?? '';
     const ordered = [...byYear.values()].sort((a, b) => start(a.academicYearId).localeCompare(start(b.academicYearId)) || (a.publishedAt ?? '').localeCompare(b.publishedAt ?? ''));
-    const terms: GradeSheetTerm[] = [];
-    for (const c of ordered) terms.push(await this.termOf(client, schoolId, c, years, context));
-    const cumulativeGpa = cumulativeGpaOf(terms);
+    const read: GradeSheetTerm[] = [];
+    for (const c of ordered) read.push(await this.termOf(client, schoolId, c, years, context));
+    const withheld = await this.nepalNg(read, context);
+    const terms = withheld ? read.map(withoutNgPoints) : read;
+    const cumulativeGpa = withheld ? undefined : cumulativeGpaOf(terms);
     return { years: terms, ...(cumulativeGpa !== undefined && { cumulativeGpa }) };
+  }
+
+  /**
+   * Whether these results are a Nepal school's with an NG subject. An issued
+   * paper is stored and reprinted as it is, so a failed read refuses it rather
+   * than guess the kind of school.
+   */
+  private async nepalNg(terms: GradeSheetTerm[], context: RequestContext): Promise<boolean> {
+    if (!terms.some(hasNg)) return false;
+    this.metadataReader ??= new TenantMetadataReaderService();
+    const archetype = await this.metadataReader.getArchetype(context.tenantId).catch(() => {
+      throw new ServiceUnavailableException({ code: 'SCHOOL_PROFILE_UNAVAILABLE', message: 'The paper could not be prepared. Try again.' });
+    });
+    return archetype === 'PABSON';
   }
 
   private async termOf(
