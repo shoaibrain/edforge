@@ -4,6 +4,7 @@ import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
   Injectable,
+  Optional,
   Logger,
   NotFoundException,
   BadRequestException,
@@ -106,6 +107,7 @@ import type {
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import { PaperCheckService, type MoneyPaper } from '../common/services/paper-check.service';
 import { nameByCurrentYear } from '../common/utils/year-names';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
@@ -1308,7 +1310,37 @@ export class InvoicesService {
     // #1589 — optional for the same spec-harness reason. Without it no opt-in
     // fee is billed (an unknown assignment never bills).
     private readonly feeAssignmentResolver?: FeeAssignmentResolver,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
+
+  /** The check address a money paper prints, or undefined while the switch is off. */
+  async printCheck(paper: MoneyPaper, context: RequestContext): Promise<string | undefined> {
+    return this.paperCheck?.mark(paper, context);
+  }
+
+  async withdrawCheck(id: string, tenantId: string): Promise<void> {
+    await this.paperCheck?.withdraw(id, tenantId);
+  }
+
+  /** A draft was never given to anyone, so it carries no code. */
+  async invoiceCheckAddress(invoice: InvoiceEntity, context: RequestContext): Promise<string | undefined> {
+    if (invoice.status === 'draft') return undefined;
+    return this.printCheck({
+      kind: 'invoice',
+      id: invoice.invoiceId,
+      schoolName: invoice.schoolName,
+      number: invoice.invoiceNumber,
+      studentName: invoice.studentName,
+      issuedOn: invoice.issuedDate,
+      content: {
+        number: invoice.invoiceNumber,
+        issuedDate: invoice.issuedDate,
+        grandTotal: invoice.grandTotal,
+        currency: invoice.currency,
+      },
+      withdrawn: invoice.status === 'cancelled',
+    }, context);
+  }
 
   /**
    * EPIC-FB settled semantics (epic §3.3; FB-3.3/FB-3.4) — the ONE
@@ -4552,8 +4584,10 @@ export class InvoicesService {
       ? { ...brandingResult.urls, logo: optimizedLogoSrc }
       : undefined;
 
+    const printed = currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice;
     const buffer = await renderInvoiceToPdfBuffer({
-      invoice: currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      verifyUrl: await this.invoiceCheckAddress(printed, context),
+      invoice: printed,
       branding: brandingResult.branding,
       urls: urlsWithOptimizedLogo,
       templateConfig,
@@ -5063,6 +5097,8 @@ export class InvoicesService {
       if (!reread) throw new NotFoundException(`Invoice ${invoiceId} not found`);
       updated = reread;
     }
+
+    if (dto.status === 'cancelled') await this.withdrawCheck(invoiceId, context.tenantId);
 
     if (dto.status) {
       this.eventsService.publishInvoiceStatusChanged(

@@ -46,6 +46,8 @@ import { receiptStateNote, type ReceiptState } from './receipt-state';
 import { creditedAtReceipt } from './receipt-credits';
 
 export interface RenderReceiptInput {
+  /** The public check address the paper's code opens; absent while the switch is off. */
+  verifyUrl?: string;
   /** Source-of-truth payment: one that completed, possibly voided or refunded since (`state`). */
   payment: PaymentEntity;
   /** Voided / refunded since it was taken; absent = a plain completed receipt. */
@@ -323,6 +325,7 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     // full-pay (the typical case) but distinct for partial-pay where a
     // future PR would render a separate `outstandingBalance` line.
     paidAmount: payment.amount,
+    ...(input.verifyUrl ? { check: { url: input.verifyUrl } } : {}),
     currency: payment.currency,
     ...(input.balanceAfter !== undefined ? { balanceAfter: input.balanceAfter } : {}),
     taxableAmount: isMultiTarget ? multiAllocated : taxableAmount,

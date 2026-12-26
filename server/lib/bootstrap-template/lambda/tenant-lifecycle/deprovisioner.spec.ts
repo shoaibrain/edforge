@@ -128,7 +128,7 @@ describe('tenant deprovisioner', () => {
 
     expect(calls(cognitoSend, 'AdminDeleteUserCommand').map((c) => c.input.Username)).toEqual(['admin@example.com', 'teacher@example.com']);
     expect(calls(cognitoSend, 'DeleteGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', GroupName: 'tenant-1' });
-    expect(calls(ddbSend, 'QueryCommand').map((c) => c.input.TableName)).toEqual(['edforge-academics-basic', ...SERVICE_TABLES, 'edforge-analytics']);
+    expect(calls(ddbSend, 'QueryCommand').map((c) => c.input.TableName)).toEqual(['edforge-academics-basic', 'edforge-finance-basic', ...SERVICE_TABLES, 'edforge-analytics']);
     const batches = calls(ddbSend, 'BatchWriteItemCommand');
     expect(batches).toHaveLength(3);
     expect(batches[0].input.RequestItems['edforge-identity-basic']).toHaveLength(3);
@@ -154,7 +154,7 @@ describe('tenant deprovisioner', () => {
       const base = ddbSend.getMockImplementation()!;
       ddbSend.mockImplementation(async (cmd: Cmd) => {
         if (name(cmd) === 'QueryCommand' && cmd.input.KeyConditionExpression?.includes('begins_with')) {
-          return { Items: entityKeys.map((k) => ({ entityKey: { S: k } })) };
+          return { Items: cmd.input.TableName === 'edforge-academics-basic' ? entityKeys.map((k) => ({ entityKey: { S: k } })) : [] };
         }
         if (name(cmd) === 'DeleteItemCommand') return onDelete(cmd);
         return base(cmd);
@@ -181,6 +181,16 @@ describe('tenant deprovisioner', () => {
       const order = ddbSend.mock.calls.map((c) => name(c[0]));
       expect(order.lastIndexOf('DeleteItemCommand')).toBeLessThan(order.indexOf('BatchWriteItemCommand'));
       expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+    });
+
+    it('finds the invoices and receipts finance marked', async () => {
+      withIssued([]);
+      const base = ddbSend.getMockImplementation()!;
+      ddbSend.mockImplementation(async (cmd: Cmd) => (name(cmd) === 'QueryCommand' && cmd.input.TableName === 'edforge-finance-basic' && cmd.input.KeyConditionExpression?.includes('begins_with')
+        ? { Items: [{ entityKey: { S: `ISSUED_DOCUMENT#invoice#${DOC_A}` } }] }
+        : base(cmd)));
+      await freshHandler()(offboarding(), CONTEXT);
+      expect(calls(ddbSend, 'DeleteItemCommand').map((c) => c.input.Key.pk.S)).toEqual([`DOC_VERIFY#${DOC_A}`]);
     });
 
     it('skips serial counters and malformed keys, and leaves a row that is gone or names another tenant', async () => {
