@@ -275,6 +275,52 @@ describe('school week change from a date', () => {
     expect(t.config().weekChange).toBeUndefined();
   });
 
+  /** A change from 01-01 that moves 01-03 and then fails, taken over once stale. */
+  async function halfway() {
+    const t = school([day('2027-01-03', true), day('2027-01-10', true)]);
+    t.failures.push((key) => key.endsWith('2027-01-10'));
+    await expect(t.change()).rejects.toThrow('write failed');
+    t.failures.length = 0;
+    jest.setSystemTime(new Date(NOW.getTime() + WEEK_CHANGE_STALE_MS + 1));
+    return t;
+  }
+
+  it('after a save that stopped halfway, a later date puts the earlier days back', async () => {
+    const t = await halfway();
+    await t.change(MON_FRI, '2027-01-05');
+    expect(t.date('2027-01-03').isInstructionalDay).toBe(true);
+    expect(t.date('2027-01-10').isInstructionalDay).toBe(false);
+  });
+
+  it('after a save that stopped halfway, withdrawing from a later date leaves no day behind', async () => {
+    const t = await halfway();
+    await t.change(SUN_FRI, '2027-01-05');
+    expect(t.date('2027-01-03').isInstructionalDay).toBe(true);
+    expect(t.date('2027-01-10').isInstructionalDay).toBe(true);
+    expect(t.config().weekChange).toBeUndefined();
+  });
+
+  it('remembers the first halfway save when a second one also stops', async () => {
+    const t = await halfway();
+    const SUN_THU = [0, 1, 2, 3, 4];
+    t.failures.push((key) => key.endsWith('2027-01-03'));
+    await expect(t.change(SUN_THU, '2027-01-05')).rejects.toThrow('write failed');
+    t.failures.length = 0;
+    jest.setSystemTime(new Date(NOW.getTime() + 2 * WEEK_CHANGE_STALE_MS + 2));
+    await t.change(SUN_FRI, '2027-01-07');
+    expect(t.date('2027-01-01').isInstructionalDay).toBe(true);
+    expect(t.date('2027-01-03').isInstructionalDay).toBe(true);
+    expect(t.config().weekChange).toBeUndefined();
+  });
+
+  it('leaves days that have begun as they are when a halfway save is taken over late', async () => {
+    const t = await halfway();
+    jest.setSystemTime(new Date('2027-01-04T06:00:00Z'));
+    await t.change(SUN_FRI, '2027-01-05');
+    expect(t.date('2027-01-03').isInstructionalDay).toBe(false);
+    expect(t.date('2027-01-10').isInstructionalDay).toBe(true);
+  });
+
   it('keeps the old week until the date, and lets the change be moved or withdrawn before it', async () => {
     const t = school([day('2027-01-03', true), day('2027-01-10', true)]);
     await expect(t.change()).resolves.toMatchObject({ schoolDaysChange: { from: FROM, schoolDays: MON_FRI } });

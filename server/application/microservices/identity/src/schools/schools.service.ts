@@ -2027,28 +2027,38 @@ export class SchoolsService {
         message: 'The school days are already being changed. Try again in a minute.',
       });
     }
+    // Days a halfway save or a change still ahead may have moved go back first,
+    // from the earliest of them; a day that has begun is never rewritten.
+    const tomorrow = addDays(today, 1);
+    const stale = pending ? [pending.schoolDays, ...(pending.earlierWeeks ?? [])] : [];
+    const [takeBack] = [ahead?.from, pending && (pending.from > tomorrow ? pending.from : tomorrow)]
+      .filter((d): d is string => !!d)
+      .sort();
+    const held: readonly number[] = ahead ? ahead.previousSchoolDays : current;
     const startedAt = new Date().toISOString();
     const guard = versionGuard(config);
+    const claim = {
+      from: takeBack && takeBack < from ? takeBack : from,
+      schoolDays: [...next],
+      ...(stale.length > 0 && { earlierWeeks: stale }),
+      startedAt,
+    };
     const claimed = await this.dynamoDBClient.updateItem<SchoolConfiguration>(
       client,
       context.tenantId,
       EntityKeyBuilder.schoolConfig(schoolId),
       'SET #weekChange = :change, #version = if_not_exists(#version, :zero) + :inc',
-      { ':change': { from, schoolDays: [...next], startedAt }, ':zero': 0, ':inc': 1, ...guard.values },
+      { ':change': claim, ':zero': 0, ':inc': 1, ...guard.values },
       guard.condition,
       { '#weekChange': 'weekChange', '#version': 'version' },
     ).catch((err) => {
       return versionConflictOr(err, guard);
     });
-    const stale = pending ? [pending.schoolDays] : [];
-    let held: readonly number[] = current;
-    if (ahead) {
-      held = ahead.previousSchoolDays;
-      await applyWeekChange(this.dynamoDBClient, client, { schoolId, from: ahead.from, previous: [current, ...stale], next: held }, context);
+    if (takeBack) {
+      await applyWeekChange(this.dynamoDBClient, client, { schoolId, from: takeBack, previous: [held, current, ...stale], next: held }, context);
     }
     const changes = !sameWeek(held, next);
-    // A halfway change may have moved days that the chosen week moves back.
-    if (changes || pending) {
+    if (changes) {
       const previous = [held, current, ...stale];
       const { daysWritten, daysMoved } = await applyWeekChange(this.dynamoDBClient, client, { schoolId, from, previous, next }, context);
       this.logger.log(`School week changed from ${from}: school=${schoolId} daysWritten=${daysWritten} daysMoved=${daysMoved}`);

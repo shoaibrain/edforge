@@ -68,8 +68,12 @@ export interface SchoolConfiguration extends BaseEntity {
 
   // Schedule Settings
   schoolDays: number[];    // 0=Sun, 1=Mon, ... 6=Sat
-  /** A school-week change being written; removed when the new week is stored. */
-  weekChange?: { from: string; schoolDays: number[]; startedAt: string };
+  /**
+   * A school-week change being written; removed when the new week is stored. If
+   * it stops halfway, the next one takes back every day from `from` that may
+   * follow `schoolDays` or one of the `earlierWeeks`.
+   */
+  weekChange?: { from: string; schoolDays: number[]; earlierWeeks?: number[][]; startedAt: string };
   /** The last change from a date: until `from` the school runs `previousSchoolDays`. */
   schoolDaysChange?: { from: string; previousSchoolDays: number[] };
   startTime: string;       // e.g., "08:00"
