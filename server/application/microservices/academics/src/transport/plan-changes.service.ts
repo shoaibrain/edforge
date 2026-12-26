@@ -13,6 +13,7 @@ import type { TransportAssignment } from './transport.service';
 import type { LiveTrip } from './bus-tracking.service';
 import { BusKeys } from './bus-tracking-rules';
 import { CollectorsService } from '../collectors/collectors.service';
+import { afternoonCutoff } from './transport-school-rules';
 import {
   PlanKeys, addIsoDays, byDateThenDirection, notRidingEntries, planChangeId, planExpiry, tripStarted,
   type PlanAuthor, type PlanChange, type PlanRouteDay,
@@ -21,6 +22,8 @@ import {
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+
+const localHourMinute = (timeZone: string, at: Date) => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
 
 async function studentChanges(
   dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, schoolId: string, studentId: string,
@@ -165,6 +168,13 @@ export class PlanChangesService {
     const dates = [...body.dates].sort();
     const directions = [...body.directions].sort() as BusTripDirection[];
     if (dates.includes(today)) await this.refuseIfStarted(client, schoolId, assignment.routeId, today, directions, timeZone, now, context);
+    // The school's cut-off binds families; the office can still record a late change.
+    if (dates.includes(today) && directions.includes('from_school') && !LEADER_ROLES.has(by.relation)) {
+      const cutoff = await afternoonCutoff(this.dynamoDb, client, context, schoolId);
+      if (cutoff && localHourMinute(timeZone, now) >= cutoff) {
+        throw new ConflictException({ code: 'TRANSPORT_PLAN_PAST_CUTOFF', message: 'Today’s trip home can no longer be changed here; call the school', meta: { cutoff } });
+      }
+    }
 
     const { kind, collectorId } = body;
     if (collectorId) {

@@ -15,6 +15,7 @@ import { TransportFeesService } from './transport-fees.service';
 import { BusAlertsService } from './bus-alerts.service';
 import { PlanChangesController } from './plan-changes.controller';
 import { PlanChangesService } from './plan-changes.service';
+import { TransportRulesService } from './transport-rules.service';
 import { MessagingModule } from '../messaging/messaging.module';
 import { CollectorsModule } from '../collectors/collectors.module';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
@@ -24,6 +25,6 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 @Module({
   imports: [CollectorsModule, AuthModule, HttpClientModule, MessagingModule],
   controllers: [TransportController, BusTrackingController, PlanChangesController],
-  providers: [TransportService, BusTrackingService, PlanChangesService, BusAlertsService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, SchoolCalendarService, TenantMetadataReaderService],
+  providers: [TransportService, BusTrackingService, PlanChangesService, TransportRulesService, BusAlertsService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, SchoolCalendarService, TenantMetadataReaderService],
 })
 export class TransportModule {}
