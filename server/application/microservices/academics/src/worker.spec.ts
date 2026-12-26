@@ -6,7 +6,7 @@ import { HttpClientService } from '@app/http-client';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { newOutboxItem } from '@app/common-utils';
 import { StaffLeaveNotice } from './messaging/staff-leave-notice';
-import { SystemMessagesService } from './messaging/system-messages.service';
+import { SystemMessagesService } from './messaging/system/system-messages.service';
 
 const body = (over: Record<string, unknown> = {}) => JSON.stringify({
   version: 1, jobId: 'j1', jobType: 'iemis_import', tenantId: 'tenant-1', schoolId: 's1', stagingKey: 'tenant=tenant-1/iemis-import/j1.json', enrollInAcademicYearId: 'ay1',
