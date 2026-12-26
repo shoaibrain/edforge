@@ -20,6 +20,7 @@ type Sections = Map<string, string> | null;
 function service(invoices: Partial<InvoiceEntity>[], sections: Sections) {
   const ddb = {
     getClient: jest.fn<() => Promise<unknown>>().mockResolvedValue({}),
+    writeStamp: jest.fn(async () => null),
     queryGSI: jest.fn(async (...args: unknown[]) => ({ items: args[3] === 'INVOICE' ? invoices : [], hasMore: false })),
   };
   const identity = {

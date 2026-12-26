@@ -6,9 +6,9 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
  * Queries invoices and payments in the school partition and computes
  * totals, counts, and collection rates server-side.
  *
- * Every call reads the rows afresh. A copy kept in memory would answer with
- * figures from before a payment: the API runs as many instances, and a write
- * handled by one cannot clear another's copy.
+ * A summary is held in memory for up to 5 minutes and answered again only while
+ * the tenant's write stamp has not moved, so a payment handled by any instance
+ * shows in the next read.
  */
 
 import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
@@ -332,6 +332,17 @@ export interface DashboardSummary {
   }>;
 }
 
+interface CacheEntry {
+  data: DashboardSummary;
+  expiresAt: number;
+  revision: number;
+}
+
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** The summary reads an index that trails a write by a moment: nothing worked out this soon after one is held. */
+const SETTLE_MS = 10_000;
+
 /** Max items per entity type to prevent runaway queries */
 const MAX_ITEMS = 10_000;
 
@@ -346,6 +357,7 @@ const roundMethods = (m: MethodTotals | undefined): MethodTotals => ({
 @Injectable()
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
+  private readonly cache = new Map<string, CacheEntry>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -365,7 +377,20 @@ export class DashboardService {
     const bySectionOn = await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
     const pageReadsOn = await financeFlagOn('finPageReads', context.tenantId).catch(() => false);
     const feeType = bySectionOn && pageReadsOn ? filters.feeType : undefined;
+    const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`
+      // #2365: bySection is read with the caller's own academics scope, so one caller's copy is never another's.
+      + (bySectionOn ? `:bySection:${context.userId}` : '')
+      + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '')
+      + (filters.term ? `:term:${filters.term.termId}` : '');
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // Read before the rows, so a write during the reads leaves this copy behind.
+    const stamp = await this.dynamoDBClient.writeStamp(client, context.tenantId);
+    const cached = this.cache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now() && cached.revision === stamp?.revision) {
+      return cached.data;
+    }
+
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
     // Fetch all invoices, payments, and (FB-5.5) stored-active agreement
@@ -894,6 +919,10 @@ export class DashboardService {
       recentPayments,
       recentInvoices,
     };
+
+    if (stamp && Date.now() - stamp.wroteAt > SETTLE_MS) {
+      this.cache.set(cacheKey, { data: summary, expiresAt: Date.now() + CACHE_TTL_MS, revision: stamp.revision });
+    }
 
     return summary;
   }

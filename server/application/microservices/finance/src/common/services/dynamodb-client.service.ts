@@ -38,6 +38,8 @@ const tenantClients = new TenantClientCache((credentials) =>
 export const tenantDocumentClient = (tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> =>
   tenantClients.get(tenantId, jwtToken);
 
+const WRITE_STAMP_KEY = 'FINANCE_WRITE_STAMP';
+
 @Injectable()
 export class DynamoDBClientService implements OnApplicationShutdown {
   private readonly logger = new Logger(DynamoDBClientService.name);
@@ -84,11 +86,50 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     item: T,
     conditionExpression?: string
   ): Promise<void> {
-    await client.send(new PutCommand({
+    await this.stamped(client, item.tenantId, () => client.send(new PutCommand({
       TableName: this.tableName,
       Item: item,
       ConditionExpression: conditionExpression,
-    }));
+    })));
+  }
+
+  /**
+   * The tenant's write stamp: a counter every write through this service moves,
+   * so a figure worked out from the rows can tell whether they have changed
+   * since. Null when it cannot be read; then nothing held may be trusted.
+   */
+  async writeStamp(client: DynamoDBDocumentClient, tenantId: string): Promise<{ revision: number; wroteAt: number } | null> {
+    try {
+      const { Item } = await client.send(new GetCommand({
+        TableName: this.tableName,
+        Key: { tenantId, entityKey: WRITE_STAMP_KEY },
+        ConsistentRead: true,
+      }));
+      return { revision: Number(Item?.revision ?? 0), wroteAt: Number(Item?.wroteAt ?? 0) };
+    } catch (error) {
+      this.logger.warn(`write stamp not read: ${(error as Error).name}`);
+      return null;
+    }
+  }
+
+  /** Runs a write and moves the stamp, also when the write fails (it may still have committed). Stamping never fails the write. */
+  private async stamped<T>(client: DynamoDBDocumentClient, tenantId: unknown, write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } finally {
+      if (typeof tenantId === 'string') {
+        try {
+          await client.send(new UpdateCommand({
+            TableName: this.tableName,
+            Key: { tenantId, entityKey: WRITE_STAMP_KEY },
+            UpdateExpression: 'SET wroteAt = :now ADD revision :one',
+            ExpressionAttributeValues: { ':now': Date.now(), ':one': 1 },
+          }));
+        } catch (error) {
+          this.logger.warn(`write stamp not moved: ${(error as Error).name}`);
+        }
+      }
+    }
   }
 
   /** Puts `item` and its ledger audit row in one transaction. */
@@ -376,7 +417,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     expressionAttributeNames?: Record<string, string>
   ): Promise<T> {
     try {
-      const result = await client.send(new UpdateCommand({
+      const result = await this.stamped(client, tenantId, () => client.send(new UpdateCommand({
         TableName: this.tableName,
         Key: { tenantId, entityKey },
         UpdateExpression: updateExpression,
@@ -384,7 +425,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
         ExpressionAttributeNames: expressionAttributeNames,
         ConditionExpression: conditionExpression,
         ReturnValues: 'ALL_NEW',
-      }));
+      })));
       return result.Attributes as T;
     } catch (error: any) {
       if (error.name === 'ConditionalCheckFailedException') {
@@ -403,12 +444,12 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     conditionExpression?: string,
     expressionAttributeValues?: Record<string, any>
   ): Promise<void> {
-    await client.send(new DeleteCommand({
+    await this.stamped(client, tenantId, () => client.send(new DeleteCommand({
       TableName: this.tableName,
       Key: { tenantId, entityKey },
       ConditionExpression: conditionExpression,
       ExpressionAttributeValues: expressionAttributeValues,
-    }));
+    })));
   }
 
   async batchGetItems<T>(
@@ -456,7 +497,14 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     items: Array<{ PutRequest?: { Item: any }; DeleteRequest?: { Key: any } }>
   ): Promise<void> {
     if (items.length === 0) return;
+    const first = items[0].PutRequest?.Item ?? items[0].DeleteRequest?.Key;
+    await this.stamped(client, first?.tenantId, () => this.writeChunks(client, items));
+  }
 
+  private async writeChunks(
+    client: DynamoDBDocumentClient,
+    items: Array<{ PutRequest?: { Item: any }; DeleteRequest?: { Key: any } }>
+  ): Promise<void> {
     const chunks: typeof items[] = [];
     for (let i = 0; i < items.length; i += 25) {
       chunks.push(items.slice(i, i + 25));
@@ -496,6 +544,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     transactItems: TransactWriteCommandInput['TransactItems'],
   ): Promise<void> {
     if (!transactItems || transactItems.length === 0) return;
-    await client.send(new TransactWriteCommand({ TransactItems: transactItems }));
+    const [first] = transactItems;
+    const row = first.Put?.Item ?? first.Update?.Key ?? first.Delete?.Key ?? first.ConditionCheck?.Key;
+    await this.stamped(client, row?.tenantId, () => client.send(new TransactWriteCommand({ TransactItems: transactItems })));
   }
 }
