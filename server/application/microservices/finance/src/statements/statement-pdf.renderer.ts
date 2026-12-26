@@ -12,16 +12,10 @@
  * of a JSX loader.
  */
 
+import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import * as React from 'react';
-import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
-import {
-  schoolPaperFields,
-  StatementPdf,
-  type StatementTemplateConfig,
-  type StatementDocumentData,
-  type PdfBranding,
-  type PdfLocaleSettings,
-} from '@aibrains/pdf-renderer';
+import type { DocumentProps } from '@react-pdf/renderer';
+import type { StatementTemplateConfig, StatementDocumentData, PdfBranding, PdfLocaleSettings } from '@aibrains/pdf-renderer';
 import type { AccountStatement } from '@aibrains/shared-types';
 import type {
   SchoolBrandingResponse,
@@ -107,7 +101,7 @@ export async function renderStatementToPdfBuffer(
     accentColor: branding?.colorPalette?.accent,
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
-    ...schoolPaperFields({ branding, urls }),
+    ...pdfRenderer().schoolPaperFields({ branding, urls }),
   };
 
   const settings: PdfLocaleSettings = {
@@ -117,7 +111,7 @@ export async function renderStatementToPdfBuffer(
       templateConfig.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat',
   };
 
-  const element = React.createElement(StatementPdf, {
+  const element = React.createElement(pdfRenderer().StatementPdf, {
     data,
     template: templateConfig,
     branding: pdfBranding,
@@ -128,5 +122,5 @@ export async function renderStatementToPdfBuffer(
   // Document-rooted element and TypeScript cannot see through the React.FC
   // wrapper to know that `StatementPdf` returns one. Safe — every render
   // canary in the package's statement-pdf spec exercises it.
-  return renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
+  return reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
 }

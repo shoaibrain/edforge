@@ -7,8 +7,9 @@
  * PDF is rendered on request, and one audit row records who printed which
  * students' cards, written before any photo is read.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderIdCardPdf, type IdCardData } from '@aibrains/pdf-renderer';
+import type { IdCardData } from '@aibrains/pdf-renderer';
 import { ID_CARDS_MAX, type IdCardsQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage, sniffContentType, DocumentObjectStorage } from '@app/common-utils';
 import { guardianToCall } from '../attendance/guardian-contact';
@@ -124,7 +125,7 @@ export class IdCardsService {
         ...(check && { verifyUrl: check.verifyUrl, cardNumber: check.cardNumber }),
       };
     });
-    const buffer = await renderIdCardPdf({
+    const buffer = await pdfRenderer().renderIdCardPdf({
       data: { cards, layout: query.layout, validUntil },
       template: look.template,
       branding: look.branding,

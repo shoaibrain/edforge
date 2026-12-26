@@ -28,16 +28,10 @@
  * C.1.5 — keeps finance webpack pipeline untouched.
  */
 
+import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import * as React from 'react';
-import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
-import {
-  schoolPaperFields,
-  ReceiptPdf,
-  type ReceiptTemplateConfig,
-  type ReceiptDocumentData,
-  type PdfBranding,
-  type PdfLocaleSettings,
-} from '@aibrains/pdf-renderer';
+import type { DocumentProps } from '@react-pdf/renderer';
+import type { ReceiptTemplateConfig, ReceiptDocumentData, PdfBranding, PdfLocaleSettings } from '@aibrains/pdf-renderer';
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type {
@@ -350,7 +344,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
     accentColor: branding?.colorPalette?.accent,
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
-    ...schoolPaperFields({ branding, urls }),
+    ...pdfRenderer().schoolPaperFields({ branding, urls }),
     // **V1 letterhead-deferred** (Path E decision 2026-05-27 PM) — mirrors
     // the invoice-pdf.renderer.ts comment. Custom letterhead PNGs are not
     // forwarded to the renderer in V1; <BrandedHeader> + <BrandedFooter>
@@ -365,7 +359,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
       templateConfig.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat',
   };
 
-  const element = React.createElement(ReceiptPdf, {
+  const element = React.createElement(pdfRenderer().ReceiptPdf, {
     data,
     template: templateConfig,
     branding: pdfBranding,
@@ -374,5 +368,5 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
 
   // Same cast-at-boundary rationale as invoice-pdf.renderer.ts — strict
   // `ReactElement<DocumentProps>` vs the FC-wrapped element type.
-  return renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
+  return reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
 }

@@ -1,11 +1,8 @@
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import {
-  formatSerial as formatTemplateSerial, genericTemplateDefaults, renderCertificatePdf, renderGradeSheetPdf, renderTranscriptPdf, toPdfBranding,
-  type CertificateDocumentData, type DocType, type GradeSheetDocumentData, type GradeSheetStudent, type PdfNumbering, type PdfTemplateConfig,
-  type TranscriptDocumentData,
-} from '@aibrains/pdf-renderer';
+import type { CertificateDocumentData, DocType, GradeSheetDocumentData, GradeSheetStudent, PdfNumbering, PdfTemplateConfig, TranscriptDocumentData } from '@aibrains/pdf-renderer';
 import {
   ISSUED_DOCUMENT_SERIAL_PREFIX, RESULT_DOCUMENT_TYPES, gregorianToBs,
   type IssueDocumentDto, type IssuedDocumentDownloadDto, type IssuedDocumentListDto, type IssuedDocumentResponseDto,
@@ -87,7 +84,7 @@ export function docTypeOf(content: IssuedPaperContent): DocType {
 /** Printing when identity cannot answer: the type's defaults with dual dates and no page numbers. */
 export function fallbackTemplate(docType: DocType): PdfTemplateConfig {
   return {
-    ...genericTemplateDefaults(docType, 'GENERIC'),
+    ...pdfRenderer().genericTemplateDefaults(docType, 'GENERIC'),
     dateFormat: 'dual',
     numberFormat: 'auto-from-workspace',
     currencyDisplay: 'symbol',
@@ -108,7 +105,7 @@ export const activeTransferCertificateKey = (studentId: string) => `ISSUED_DOCUM
 
 /** The serial in the school's numbering for the kind, else `TC-2083-0001`. */
 export function formatSerial(type: IssuedDocumentType, year: number, n: number, numbering?: PdfNumbering): string {
-  return formatTemplateSerial(numbering ?? { prefix: ISSUED_DOCUMENT_SERIAL_PREFIX[type], includeYear: true, digits: 4 }, year, n);
+  return pdfRenderer().formatSerial(numbering ?? { prefix: ISSUED_DOCUMENT_SERIAL_PREFIX[type], includeYear: true, digits: 4 }, year, n);
 }
 
 /** The counter's year: one running count across years when the school's numbering leaves the year out. */
@@ -503,7 +500,7 @@ export class IssuedDocumentsService {
     return {
       template,
       timezone: timezone ?? undefined,
-      branding: toPdfBranding(branding, school?.name),
+      branding: pdfRenderer().toPdfBranding(branding, school?.name),
       settings: { defaultLocale: 'en-US', defaultCurrency: '', defaultCalendarSystem: template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat' },
       stamp: {
         docType,
@@ -561,15 +558,15 @@ type PrintedResults =
 
 function renderPaper(data: IssuedPaperContent, look: Look): Promise<Buffer> {
   const page = { template: look.template, branding: look.branding, settings: look.settings };
-  if (data.kind === 'grade_sheet') return renderGradeSheetPdf({ data, ...page });
-  if (data.kind === 'transcript') return renderTranscriptPdf({ data, ...page });
-  return renderCertificatePdf({ data, ...page });
+  if (data.kind === 'grade_sheet') return pdfRenderer().renderGradeSheetPdf({ data, ...page });
+  if (data.kind === 'transcript') return pdfRenderer().renderTranscriptPdf({ data, ...page });
+  return pdfRenderer().renderCertificatePdf({ data, ...page });
 }
 
 export interface Look {
   template: PdfTemplateConfig;
   timezone?: string;
-  branding: Parameters<typeof renderCertificatePdf>[0]['branding'];
-  settings: Parameters<typeof renderCertificatePdf>[0]['settings'];
+  branding: Parameters<typeof import('@aibrains/pdf-renderer').renderCertificatePdf>[0]['branding'];
+  settings: Parameters<typeof import('@aibrains/pdf-renderer').renderCertificatePdf>[0]['settings'];
   stamp: LookStamp;
 }

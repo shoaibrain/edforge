@@ -5,8 +5,9 @@
  * printed date follows that template's date format: B.S., or B.S. with A.D.
  * beneath in dual mode.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderClassListPdf, type ClassListRow, type ClassListTemplateConfig, type PdfTemplateConfig } from '@aibrains/pdf-renderer';
+import type { ClassListRow, ClassListTemplateConfig, PdfTemplateConfig } from '@aibrains/pdf-renderer';
 import type { SectionRosterPdfQueryDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -92,7 +93,7 @@ export class SectionRosterPdfService {
     };
     const classroomName = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
     const printedOn = query.printedOn ?? (await schoolDay(this.identityClient, context));
-    const buffer = await renderClassListPdf({
+    const buffer = await pdfRenderer().renderClassListPdf({
       data: {
         classroomName,
         courseName: section.sectionName ? section.courseName : undefined,
