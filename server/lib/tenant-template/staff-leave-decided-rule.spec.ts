@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { App, Stack } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
@@ -13,5 +15,10 @@ describe('TenantTemplateStack.routeStaffLeaveDecided', () => {
       EventPattern: { source: ['edforge.identity-service'], 'detail-type': ['StaffLeaveDecided'] },
       Targets: [Match.objectLike({ DeadLetterConfig: Match.anyValue() })],
     });
+  });
+
+  it('is wired into the academics worker', () => {
+    const source = readFileSync(join(__dirname, 'tenant-template-stack.ts'), 'utf8');
+    expect(source).toMatch(/^\s*TenantTemplateStack\.routeStaffLeaveDecided\(this, props\.eventBusName, worker\.fn,/m);
   });
 });

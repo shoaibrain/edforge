@@ -5,6 +5,8 @@ import { IemisImportStagingService } from './students/iemis-import-staging.servi
 import { HttpClientService } from '@app/http-client';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { newOutboxItem } from '@app/common-utils';
+import { StaffLeaveNotice } from './messaging/staff-leave-notice';
+import { SystemMessagesService } from './messaging/system-messages.service';
 
 const body = (over: Record<string, unknown> = {}) => JSON.stringify({
   version: 1, jobId: 'j1', jobType: 'iemis_import', tenantId: 'tenant-1', schoolId: 's1', stagingKey: 'tenant=tenant-1/iemis-import/j1.json', enrollInAcademicYearId: 'ay1',
@@ -205,5 +207,17 @@ describe('academics workerHandler — messaging chunks (#1798)', () => {
     expect(await handler(event(chunkBody({ recipients: Array.from({ length: 26 }, (_, i) => G(i)) }), 'm9'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm9' }] });
     const down = appWithTable(new Error('throttled'));
     expect(await createWorkerHandler({ getApp: async () => down.app as never, logger })(event(chunkBody(), 'm10'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm10' }] });
+  });
+});
+
+describe('academics workerHandler — staff leave decision', () => {
+  it('hands identity StaffLeaveDecided to the leave notice', async () => {
+    const handle = jest.spyOn(StaffLeaveNotice.prototype, 'handle').mockResolvedValue('queued');
+    const app = { get: jest.fn() };
+    const decided = { source: 'edforge.identity-service', 'detail-type': 'StaffLeaveDecided', detail: {} };
+    expect(await createWorkerHandler({ getApp: async () => app as never, logger })(decided as never)).toEqual({ batchItemFailures: [] });
+    expect(app.get).toHaveBeenCalledWith(SystemMessagesService, { strict: false });
+    expect(handle).toHaveBeenCalledWith(decided);
+    handle.mockRestore();
   });
 });
