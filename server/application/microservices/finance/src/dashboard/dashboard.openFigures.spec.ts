@@ -1,0 +1,69 @@
+/**
+ * `figures=open` reads only open and draft bills; every figure it returns must
+ * equal the full read's, to the paisa.
+ */
+import { DashboardService } from './dashboard.service';
+
+const SCHOOL = 'school-1';
+const ctx = { tenantId: 'tenant-1', userId: 'u', jwtToken: 'jwt', role: 'TenantAdmin' } as any;
+
+const bill = (n: number, status: string, over: Record<string, unknown> = {}) => ({
+  invoiceId: `inv-${n}`, invoiceNumber: `INV-${n}`, studentId: `stu-${n % 4}`, studentName: 'S', schoolId: SCHOOL,
+  academicYear: '2026-27', gradeLevel: '3', status, lineItems: [], subtotal: 1000.1, discountTotal: 0, grandTotal: 1000.1,
+  amountPaid: 0, amountDue: 1000.1, issuedDate: '2026-04-01', dueDate: '2026-04-15', createdAt: '2026-04-01T00:00:00Z', ...over,
+});
+
+const BILLS = [
+  bill(1, 'overdue'),
+  bill(2, 'issued'),
+  bill(3, 'issued', { dueDate: '2999-01-01' }),
+  bill(4, 'partially_paid', { amountPaid: 400.05, amountDue: 600.05 }),
+  bill(5, 'partially_paid', { amountPaid: 1, amountDue: 999.1, dueDate: '2999-01-01' }),
+  bill(6, 'overdue', { dueDate: '2999-01-01' }),
+  bill(7, 'paid', { amountPaid: 1000.1, amountDue: 0 }),
+  bill(8, 'cancelled', { amountDue: 0 }),
+  bill(9, 'written_off', { amountDue: 0 }),
+  bill(10, 'draft'),
+  bill(11, 'draft', { academicYear: '2025-26' }),
+  bill(12, 'overdue', { academicYear: '2025-26' }),
+  bill(13, 'issued', { amountDue: 0 }), // fully credited
+];
+
+function service() {
+  const asked: string[] = [];
+  const dynamoDBClient = {
+    getClient: jest.fn().mockResolvedValue({}),
+    batchGetItems: jest.fn().mockResolvedValue([]),
+    queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => {
+      asked.push(prefix);
+      const items = prefix === 'INVOICE' ? BILLS
+        : prefix.startsWith('INVOICE#') ? BILLS.filter((b) => `INVOICE#${b.status}#` === prefix) : [];
+      return { items, hasMore: false };
+    }),
+  };
+  return { service: new DashboardService(dynamoDBClient as any), asked };
+}
+
+describe('DashboardService.getOpenFigures', () => {
+  it.each([[{}], [{ academicYear: '2026-27' }]])('matches the full read with filters %j', async (filters) => {
+    const full = await service().service.getSummary(SCHOOL, ctx, filters);
+    const open = await service().service.getOpenFigures(SCHOOL, ctx, filters);
+
+    for (const key of ['overdue', 'pastDuePartiallyPaid', 'draftTotals', 'overdueAccounts', 'truncated'] as const) {
+      expect(open[key]).toEqual(full[key]);
+    }
+    for (const status of ['draft', 'issued', 'partially_paid', 'overdue']) {
+      expect(open.invoicesByStatus[status]).toBe(full.invoicesByStatus[status]);
+    }
+    expect(full.overdue).toBeGreaterThan(0);
+  });
+
+  it('reads only open and draft bills, and leaves the other figures out', async () => {
+    const { service: s, asked } = service();
+    const open = await s.getOpenFigures(SCHOOL, ctx);
+
+    expect(asked.sort()).toEqual(['INVOICE#draft#', 'INVOICE#issued#', 'INVOICE#overdue#', 'INVOICE#partially_paid#']);
+    expect(Object.keys(open).sort()).toEqual(['draftTotals', 'figures', 'invoicesByStatus', 'overdue', 'overdueAccounts', 'pastDuePartiallyPaid', 'truncated']);
+    expect(Object.keys(open.invoicesByStatus)).not.toContain('paid');
+  });
+});
