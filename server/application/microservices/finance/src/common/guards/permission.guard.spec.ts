@@ -428,4 +428,16 @@ describe('Finance PermissionGuard', () => {
       expect(identityClient.checkPermission).toHaveBeenCalledTimes(2);
     });
   });
+
+  it('answers 503 and remembers nothing when the identity check does not answer', async () => {
+    identityClient.checkPermission
+      .mockResolvedValueOnce({ allowed: false, reason: 'Permission check unavailable' })
+      .mockResolvedValueOnce({ allowed: true });
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' });
+    const context = createMockContext(mockUser, { schoolId: 'school-1' });
+
+    await expect(guard.canActivate(context)).rejects.toMatchObject({ status: 503 });
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(mockLogPermissionDenied).not.toHaveBeenCalled();
+  });
 });

@@ -23,6 +23,7 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  ServiceUnavailableException,
   BadRequestException,
   ConflictException,
   Logger,
@@ -87,10 +88,23 @@ function schoolArchivedError(): ConflictException {
   });
 }
 
+/** The identity check did not answer: refuse this request, but as retryable, and remember nothing. */
+function isUnanswered(result: { allowed: boolean; reason?: string }): boolean {
+  return !result.allowed && !!result.reason?.startsWith('Permission check unavailable');
+}
+
+function permissionUnanswered(): ServiceUnavailableException {
+  return new ServiceUnavailableException({
+    code: 'IDENTITY_UNAVAILABLE',
+    errorCode: 'IDENTITY_UNAVAILABLE',
+    message: 'The permission check could not be completed; try again',
+  });
+}
+
 /** What a permission-check answer says about the school: archived, not archived, or nothing (the check failed). */
 function archivedStateOf(result: { allowed: boolean; reason?: string }): boolean | undefined {
   if (result.reason === SCHOOL_ARCHIVED) return true;
-  if (!result.allowed && result.reason?.startsWith('Permission check unavailable')) return undefined;
+  if (isUnanswered(result)) return undefined;
   return false;
 }
 
@@ -230,7 +244,7 @@ export class PermissionGuard implements CanActivate {
     }
 
     // Cache the decision
-    this.cachePermissionDecision(cacheKey, result.allowed);
+    if (!isUnanswered(result)) this.cachePermissionDecision(cacheKey, result.allowed);
 
     if (!result.allowed) {
       if (await this.sectionStaffGrants(context, request, schoolId)) return true;
@@ -239,6 +253,7 @@ export class PermissionGuard implements CanActivate {
       if (await this.wardenGrants(context, request, schoolId)) return true;
       if (await this.absenceQueueGrants(context, request, schoolId)) return true;
       if (await this.alternativeGrants(context, request, schoolId)) return true;
+      if (isUnanswered(result)) throw permissionUnanswered();
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -275,6 +290,7 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
         userRole: user.globalRole,
       });
+      if (isUnanswered(result)) throw permissionUnanswered();
       allowed = result.allowed;
       this.cachePermissionDecision(cacheKey, allowed);
     }
@@ -349,7 +365,7 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
         userRole: user.globalRole,
       });
-      this.cachePermissionDecision(cacheKey, result.allowed);
+      if (!isUnanswered(result)) this.cachePermissionDecision(cacheKey, result.allowed);
       return result.allowed;
     } catch {
       return false;

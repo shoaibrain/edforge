@@ -57,6 +57,7 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  ServiceUnavailableException,
   BadRequestException,
   NotFoundException,
   ConflictException,
@@ -89,6 +90,19 @@ function schoolArchivedError(): ConflictException {
     code: SCHOOL_ARCHIVED,
     errorCode: SCHOOL_ARCHIVED,
     message: 'This school is archived and read-only. A TenantAdmin can unarchive it.',
+  });
+}
+
+/** The identity check did not answer: refuse this request, but as retryable, and remember nothing. */
+function isUnanswered(result: { allowed: boolean; reason?: string }): boolean {
+  return !result.allowed && !!result.reason?.startsWith('Permission check unavailable');
+}
+
+function permissionUnanswered(): ServiceUnavailableException {
+  return new ServiceUnavailableException({
+    code: 'IDENTITY_UNAVAILABLE',
+    errorCode: 'IDENTITY_UNAVAILABLE',
+    message: 'The permission check could not be completed; try again',
   });
 }
 
@@ -220,6 +234,8 @@ export class PermissionGuard implements CanActivate {
       );
 
       if (result.reason === SCHOOL_ARCHIVED) throw schoolArchivedError();
+
+      if (isUnanswered(result)) throw permissionUnanswered();
 
       this.cachePermissionDecision(cacheKey, result.allowed);
 

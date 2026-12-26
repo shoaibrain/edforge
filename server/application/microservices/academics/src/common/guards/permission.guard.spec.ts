@@ -3,6 +3,7 @@ import { ExecutionContext, ForbiddenException, BadRequestException, ConflictExce
 import { Reflector } from '@nestjs/core';
 import { PermissionGuard } from './permission.guard';
 import { IdentityClientService } from '../services/identity-client.service';
+import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
 
 // Mock AuditLoggerService (instantiated inline in the guard, not injected)
 jest.mock('@app/logger', () => ({
@@ -328,4 +329,16 @@ describe('PermissionGuard', () => {
       expect(await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).toBe(true);
     });
   });
+
+  it('answers 503 and remembers nothing when the identity check does not answer', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockImplementation((key) => (key === PERMISSION_KEY ? { resource: 'grades', action: 'view' } : undefined));
+    identityClient.checkPermission
+      .mockResolvedValueOnce({ allowed: false, reason: 'Permission check unavailable' })
+      .mockResolvedValueOnce({ allowed: true });
+    const context = createMockContext(mockUser, { schoolId: 'school-1' });
+
+    await expect(guard.canActivate(context)).rejects.toMatchObject({ status: 503 });
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+  });
 });
+
