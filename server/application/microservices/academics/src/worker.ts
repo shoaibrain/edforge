@@ -20,6 +20,7 @@ import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardia
 import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, PortalAccessChangedPublisher } from './students/portal-access-lifecycle';
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
+import { RESIDENTIAL_BACK_SAFE, RESIDENTIAL_LATE_BACK, ResidentialLateBackHandler } from './residential/residential-late-back';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
 import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler } from './record-documents/paper-expiry-warning';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
@@ -221,6 +222,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     new IdentityTableScheduleAuthority(identityReader(process.env)),
     app.get(SystemMessagesService, { strict: false }),
   );
+  const lateBack = new ResidentialLateBackHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const paperExpiry = new PaperExpiryWarningHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const collectorPhotos = new CollectorPhotoRetention(ddb, app.get(AcademicAuditService, { strict: false }), new S3Client({}));
   return {
@@ -260,6 +262,13 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // #2388 — a paper's owner and its managers are warned 60 and 30 days before it runs out.
     [PAPER_EXPIRY_WARNING]: async (item) => {
       await paperExpiry.handle(item);
+    },
+    // #2439 — wardens and guardians are told when a boarder is not back from a pass.
+    [RESIDENTIAL_LATE_BACK]: async (item) => {
+      await lateBack.handle(item);
+    },
+    [RESIDENTIAL_BACK_SAFE]: async (item) => {
+      await lateBack.backSafe(item);
     },
     // #1798 — one send becomes its delivery chunks on the messaging queue.
     [MESSAGE_FANOUT]: async (item) => {

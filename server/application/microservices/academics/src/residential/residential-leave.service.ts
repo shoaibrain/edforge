@@ -8,25 +8,28 @@
  * requested → approved → out → returned
  *     ↘ rejected   ↘ cancelled (from requested or approved)
  */
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type {
   CancelResidentialLeaveDto,
   CreateResidentialLeaveDto,
   DecideResidentialLeaveDto,
+  ExtendResidentialLeaveDto,
   ListResidentialLeavesQueryDto,
   ResidentialLeaveExitDto,
   ResidentialLeaveMovementDto,
   ResidentialLeaveResponseDto,
 } from '@aibrains/shared-types';
-import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { CollectorKeys, type CollectorRow, type NeverHandToRow } from '../collectors/collectors.service';
+import { CollectorKeys, CollectorsService, type CollectorRow, type NeverHandToRow } from '../collectors/collectors.service';
 import { checkCollector, type CollectorCheck, type Person } from './leave-collector-rules';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { backSafeItem, lateBackItems } from './residential-late-back';
 import { ResidentialKeys, ResidentialService, failedAt, type Client, type ResidencyRow } from './residential.service';
 
 type LeaveStatus = ResidentialLeaveResponseDto['status'];
@@ -44,11 +47,15 @@ export interface ResidentialLeaveRow {
   reason: string;
   destination?: string;
   collectedBy?: string;
+  collectorId?: string;
+  lateNoticeAt?: string;
+  familyLateNoticeAt?: string;
   expectedOut: string;
   expectedReturn: string;
   actualOut?: string;
   actualReturn?: string;
   requestedBy: string;
+  familyAgreement?: 'waiting' | 'agreed' | 'declined';
   decidedBy?: string;
   decidedAt?: string;
   decisionNote?: string;
@@ -71,6 +78,7 @@ export class ResidentialLeaveService {
     private readonly audit: AcademicAuditService,
     private readonly residential: ResidentialService,
     private readonly identity: IdentityClientService,
+    private readonly collectors: CollectorsService,
   ) {}
 
   /** Open leaves by default (one guard row per student); history and other statuses need a student. */
@@ -101,7 +109,13 @@ export class ResidentialLeaveService {
   }
 
   async create(schoolId: string, dto: CreateResidentialLeaveDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
-    const client = await this.residential.gate(schoolId, context);
+    return this.place(await this.residential.gate(schoolId, context), schoolId, dto, context);
+  }
+
+  /** Writes a requested pass; the caller has already decided who may ask. */
+  async place(
+    client: Client, schoolId: string, dto: CreateResidentialLeaveDto, context: RequestContext, familyAgreement?: 'waiting' | 'agreed',
+  ): Promise<ResidentialLeaveResponseDto> {
     const stay = await this.dynamoDb.getItem<{ residencyId: string; schoolId: string }>(client, context.tenantId, ResidentialKeys.studentStay(dto.studentId));
     const residency = stay?.schoolId === schoolId
       ? await this.dynamoDb.getItem<ResidencyRow>(client, context.tenantId, ResidentialKeys.residency(schoolId, stay.residencyId))
@@ -109,6 +123,7 @@ export class ResidentialLeaveService {
     if (!stay || !residency || residency.status !== 'active') {
       throw new NotFoundException({ code: 'NOT_RESIDENT', message: 'The student has no live stay at this school' });
     }
+    const collector = await this.collector(schoolId, dto.studentId, dto.expectedOut, dto, context);
     const now = new Date().toISOString();
     const leaveId = randomUUID();
     const row: ResidentialLeaveRow = {
@@ -118,6 +133,8 @@ export class ResidentialLeaveService {
       requestedBy: context.userId, createdAt: now, updatedAt: now, updatedBy: context.userId,
       ...(dto.destination && { destination: dto.destination }),
       ...(dto.collectedBy && { collectedBy: dto.collectedBy }),
+      ...collector,
+      ...(familyAgreement && { familyAgreement }),
     };
     const check = await this.allowedToCollect(client, row, context);
     try {
@@ -149,6 +166,9 @@ export class ResidentialLeaveService {
     const client = await this.residential.gate(schoolId, context);
     const leave = await this.leave(client, schoolId, leaveId, context);
     this.expect(leave, ['requested']);
+    if (dto.decision === 'approve' && leave.familyAgreement === 'waiting') {
+      throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_AWAITING_FAMILY', message: 'A guardian has not agreed to this pass yet' });
+    }
     const now = new Date().toISOString();
     const status: LeaveStatus = dto.decision === 'approve' ? 'approved' : 'rejected';
     const next: ResidentialLeaveRow = {
@@ -169,12 +189,17 @@ export class ResidentialLeaveService {
     this.expect(leave, ['approved']);
     const at = this.when(dto.at);
     const now = new Date().toISOString();
-    const next: ResidentialLeaveRow = {
-      ...leave, status: 'out', actualOut: at, updatedAt: now, updatedBy: context.userId,
-      ...(dto.collectedBy && { collectedBy: dto.collectedBy }), ...(dto.note && { outNote: dto.note }),
-    };
+    const base: ResidentialLeaveRow = { ...leave, status: 'out', actualOut: at, updatedAt: now, updatedBy: context.userId, ...(dto.note && { outNote: dto.note }) };
+    // A name given at the exit is checked before anything on the pass can replace it.
+    if (dto.collectedBy) await this.allowedToCollect(client, { ...base, collectedBy: dto.collectedBy, collectorId: undefined }, context);
+    // The collector on the pass is checked again on the day of the exit: the list may have changed since.
+    const named = dto.collectorId ?? (dto.collectedBy ? undefined : leave.collectorId);
+    const collector = await this.collector(schoolId, leave.studentId, at, { collectorId: named, collectedBy: dto.collectedBy }, context);
+    const next: ResidentialLeaveRow = { ...base, ...(dto.collectedBy && { collectedBy: dto.collectedBy }), ...collector };
+    // Someone else took the student: the collector on the pass no longer describes the exit.
+    if (dto.collectedBy && !collector.collectorId) delete next.collectorId;
     const check = await this.allowedToCollect(client, next, context);
-    await this.transition(client, leave, next, false, context, { action: 'RESIDENTIAL_LEAVE_OUT', after: { leaveId, actualOut: at } });
+    await this.transition(client, leave, next, false, context, { action: 'RESIDENTIAL_LEAVE_OUT', after: { leaveId, actualOut: at } }, await this.lateWatch(next, context));
     return toLeave(next, Date.now(), undefined, check);
   }
 
@@ -191,7 +216,7 @@ export class ResidentialLeaveService {
     const next: ResidentialLeaveRow = { ...leave, status: 'returned', actualReturn: at, updatedAt: now, updatedBy: context.userId, ...(dto.note && { returnNote: dto.note }) };
     await this.transition(client, leave, next, true, context, {
       action: 'RESIDENTIAL_LEAVE_RETURNED', after: { leaveId, actualReturn: at, late: Date.parse(at) > Date.parse(leave.expectedReturn) },
-    });
+    }, this.backSafe(leave, context));
     return toLeave(next, Date.now());
   }
 
@@ -203,6 +228,105 @@ export class ResidentialLeaveService {
     const next: ResidentialLeaveRow = { ...leave, status: 'cancelled', updatedAt: now, updatedBy: context.userId, ...(dto.note && { decisionNote: dto.note }) };
     await this.transition(client, leave, next, true, context, { action: 'RESIDENTIAL_LEAVE_CANCELLED', after: { leaveId }, ...(dto.note && { reason: dto.note }) });
     return toLeave(next, Date.now());
+  }
+
+  /** A guardian agrees or declines a pass their child asked for; declining closes it. */
+  async answerAsFamily(client: Client, schoolId: string, studentId: string, leaveId: string, decision: 'agree' | 'decline', context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+    const leave = await this.own(client, schoolId, studentId, leaveId, context);
+    this.expect(leave, ['requested']);
+    if (leave.familyAgreement !== 'waiting') {
+      throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_NOT_WAITING', message: 'This pass is not waiting for a guardian' });
+    }
+    const agreed = decision === 'agree';
+    const next: ResidentialLeaveRow = {
+      ...leave, familyAgreement: agreed ? 'agreed' : 'declined', status: agreed ? 'requested' : 'rejected',
+      updatedAt: new Date().toISOString(), updatedBy: context.userId,
+    };
+    await this.transition(client, leave, next, !agreed, context, {
+      action: agreed ? 'RESIDENTIAL_LEAVE_FAMILY_AGREED' : 'RESIDENTIAL_LEAVE_FAMILY_DECLINED', after: { leaveId, status: next.status },
+    });
+    return toLeave(next, Date.now());
+  }
+
+  /** The family takes back a request the school has not decided. */
+  async withdrawAsFamily(client: Client, schoolId: string, studentId: string, leaveId: string, caller: 'student' | 'guardian', context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+    const leave = await this.own(client, schoolId, studentId, leaveId, context);
+    this.expect(leave, ['requested']);
+    if (!leave.familyAgreement || (caller === 'student' && leave.requestedBy !== context.userId)) {
+      throw new ForbiddenException({ code: 'RESIDENTIAL_LEAVE_NOT_YOURS', message: 'Only whoever asked for this pass, or a guardian for a family request, can take it back' });
+    }
+    const next: ResidentialLeaveRow = { ...leave, status: 'cancelled', updatedAt: new Date().toISOString(), updatedBy: context.userId };
+    await this.transition(client, leave, next, true, context, { action: 'RESIDENTIAL_LEAVE_CANCELLED', after: { leaveId } });
+    return toLeave(next, Date.now());
+  }
+
+  /** A student's passes, newest exit first. */
+  async ofStudent(client: Client, schoolId: string, studentId: string, context: RequestContext): Promise<ResidentialLeaveRow[]> {
+    return (await this.all<ResidentialLeaveRow>(client, ResidentialKeys.leavePrefix(schoolId), context))
+      .filter((r) => r.studentId === studentId)
+      .sort((a, b) => b.expectedOut.localeCompare(a.expectedOut));
+  }
+
+  private async own(client: Client, schoolId: string, studentId: string, leaveId: string, context: RequestContext): Promise<ResidentialLeaveRow> {
+    const leave = await this.leave(client, schoolId, leaveId, context);
+    if (leave.studentId !== studentId) throw new NotFoundException({ code: 'RESIDENTIAL_LEAVE_NOT_FOUND', message: `Leave ${leaveId} not found at the school` });
+    return leave;
+  }
+
+  private lateBackOn(context: RequestContext): Promise<boolean> {
+    return academicFlagOn('acadResidentialLateBack', context.tenantId);
+  }
+
+  /** The check that runs at the expected return, written with the exit itself. */
+  private async lateWatch(leave: ResidentialLeaveRow, context: RequestContext): Promise<Parameters<AcademicAuditService['commit']>[2]> {
+    if (!(await this.lateBackOn(context))) return [];
+    const outbox = new AcademicsOutbox(this.dynamoDb);
+    return lateBackItems(context.tenantId, leave).map((item) => outbox.transactPut(item));
+  }
+
+  /** Written with the return, for whoever was told the student was late. */
+  private backSafe(leave: ResidentialLeaveRow, context: RequestContext): Parameters<AcademicAuditService['commit']>[2] {
+    if (!leave.lateNoticeAt && !leave.familyLateNoticeAt) return [];
+    return [new AcademicsOutbox(this.dynamoDb).transactPut(backSafeItem(context.tenantId, { schoolId: leave.schoolId, leaveId: leave.leaveId }))];
+  }
+
+  /** A later return for a student already out; the late checks move with it. Before the exit, the pass is the school's decision. */
+  async extend(schoolId: string, leaveId: string, dto: ExtendResidentialLeaveDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
+    const access = await this.residential.access(schoolId, context);
+    const leave = await this.leave(access.client, schoolId, leaveId, context);
+    const client = this.residential.keeps(access, leave.residenceId);
+    if (!(await this.lateBackOn(context))) {
+      throw new ConflictException({ code: 'RESIDENTIAL_LATE_BACK_DISABLED', message: 'Late-back checks are not turned on for this tenant', meta: { flag: 'acadResidentialLateBack' } });
+    }
+    this.expect(leave, ['out']);
+    const expectedReturn = iso(dto.expectedReturn);
+    if (Date.parse(expectedReturn) <= Math.max(Date.now(), Date.parse(leave.expectedReturn))) {
+      throw new BadRequestException({ code: 'RETURN_NOT_LATER', message: 'The new return must be later than the old one and still ahead', meta: { expectedReturn: leave.expectedReturn } });
+    }
+    const next: ResidentialLeaveRow = { ...leave, expectedReturn, updatedAt: new Date().toISOString(), updatedBy: context.userId };
+    await this.transition(client, leave, next, false, context, {
+      action: 'RESIDENTIAL_LEAVE_EXTENDED', after: { leaveId, expectedReturn }, ...(dto.note && { reason: dto.note }),
+    }, await this.lateWatch(next, context));
+    return toLeave(next, Date.now());
+  }
+
+  /**
+   * With the late-back and collectors switches on, whoever takes the student is
+   * someone on their list for that day; a typed name is refused.
+   */
+  private async collector(
+    schoolId: string, studentId: string, at: string, dto: { collectorId?: string; collectedBy?: string }, context: RequestContext,
+  ): Promise<{ collectorId?: string; collectedBy?: string }> {
+    if (!dto.collectorId && !dto.collectedBy) return {};
+    if (!(await this.lateBackOn(context)) || !(await academicFlagOn('acadCollectors', context.tenantId))) return {};
+    const date = localIsoDate(await this.identity.getTenantTimezone(context).catch(() => null), new Date(at));
+    const listed = dto.collectorId
+      ? (await this.collectors.listCollectorsForRiders(schoolId, [studentId], date, context))[studentId]?.items.find((i) => i.collectorId === dto.collectorId)
+      : undefined;
+    if (!listed) {
+      throw new UnprocessableEntityException({ code: 'COLLECTOR_NOT_ON_LIST', message: "Only a person on the student's collectors list can collect them", meta: { date } });
+    }
+    return { collectorId: listed.collectorId, collectedBy: listed.name };
   }
 
   // ── helpers ─────────────────────────────────────────────────────────
@@ -253,13 +377,14 @@ export class ResidentialLeaveService {
   private async transition(
     client: Client, leave: ResidentialLeaveRow, next: ResidentialLeaveRow, closes: boolean, context: RequestContext,
     event: { action: string; after: Record<string, unknown>; reason?: string },
+    also: Parameters<AcademicAuditService['commit']>[2] = [],
   ): Promise<void> {
     try {
       await this.audit.commit(client, context, [
         {
           Put: {
             TableName: this.table, Item: next,
-            ConditionExpression: '#s = :was', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':was': leave.status },
+            ConditionExpression: '#s = :was AND updatedAt = :read', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':was': leave.status, ':read': leave.updatedAt },
           },
         },
         ...(closes ? [{
@@ -268,6 +393,7 @@ export class ResidentialLeaveService {
             ConditionExpression: 'leaveId = :id', ExpressionAttributeValues: { ':id': leave.leaveId },
           },
         }] : []),
+        ...also,
       ], [{
         schoolId: leave.schoolId, action: event.action, target: { type: 'student', id: leave.studentId },
         before: { leaveId: leave.leaveId, status: leave.status }, after: event.after,
@@ -333,10 +459,14 @@ function toLeave(r: ResidentialLeaveRow, now: number, studentName?: string, coll
     ...(collectorCheck && { collectorCheck }),
     ...(r.destination && { destination: r.destination }),
     ...(r.collectedBy && { collectedBy: r.collectedBy }),
+    ...(r.collectorId && { collectorId: r.collectorId }),
+    ...(r.lateNoticeAt && { lateNoticeAt: r.lateNoticeAt }),
+    ...(r.familyLateNoticeAt && { familyLateNoticeAt: r.familyLateNoticeAt }),
     ...(r.actualOut && { actualOut: r.actualOut }),
     ...(r.actualReturn && { actualReturn: r.actualReturn }),
     ...(r.decidedBy && { decidedBy: r.decidedBy }),
     ...(r.decidedAt && { decidedAt: r.decidedAt }),
+    ...(r.familyAgreement && { familyAgreement: r.familyAgreement }),
     ...(r.decisionNote && { decisionNote: r.decisionNote }),
   };
 }

@@ -70,6 +70,8 @@ export interface SystemMessageInput {
   /** Hold delivery until then (quiet hours); the outbox sweep sends it. */
   notBefore?: Date;
   /** The push is never held over quiet hours. Defaults to true for the TIME_CRITICAL_CATEGORIES. */
+  /** A child is unaccounted for: the push ignores quiet hours and a muted category. */
+  safetyAlert?: true;
   timeCritical?: boolean;
   /** A push not sent by then is dropped, not sent late (the inbox row still arrives). */
   staleAfter?: Date;
@@ -108,6 +110,7 @@ export interface SystemMessageEntity {
   staleAfter?: string;
   /** Set on push sends while `acadPushQuietHold` is on: a push in quiet hours is held, not dropped. */
   quietHold?: true;
+  safetyAlert?: true;
   ttl: number;
 }
 
@@ -252,12 +255,12 @@ export class SystemMessagesService {
   }
 
   /** How the push of this send treats quiet hours, decided once at send time with the verified tenant. */
-  private async pushFields(context: SystemMessageContext, input: SystemMessageInput, from: Date): Promise<Pick<SystemMessageEntity, 'timeCritical' | 'staleAfter' | 'quietHold'>> {
+  private async pushFields(context: SystemMessageContext, input: SystemMessageInput, from: Date): Promise<Pick<SystemMessageEntity, 'timeCritical' | 'staleAfter' | 'quietHold' | 'safetyAlert'>> {
     const timeCritical = input.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(input.category);
     const staleAfter = input.staleAfter
       ?? (timeCritical ? new Date(from.getTime() + (TIME_CRITICAL_STALE_MINUTES[input.category] ?? DEFAULT_STALE_MINUTES) * 60_000) : undefined);
     const quietHold = await academicFlagOn('acadPushQuietHold', context.tenantId);
-    return { timeCritical, ...(staleAfter ? { staleAfter: staleAfter.toISOString() } : {}), ...(quietHold ? { quietHold: true as const } : {}) };
+    return { timeCritical, ...(input.safetyAlert && { safetyAlert: true as const }), ...(staleAfter ? { staleAfter: staleAfter.toISOString() } : {}), ...(quietHold ? { quietHold: true as const } : {}) };
   }
 
   /**

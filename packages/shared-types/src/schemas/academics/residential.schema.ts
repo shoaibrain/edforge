@@ -265,9 +265,42 @@ export const createResidentialLeaveSchema = z
     destination: z.string().trim().max(200).optional(),
     /** Who collects the student, as written on the pass. */
     collectedBy: z.string().trim().max(120).optional(),
+    /** The person from the student's collectors list; needed instead of `collectedBy` once the late-back switch is on. */
+    collectorId: z.string().uuid().optional(),
   })
   .refine((v) => Date.parse(v.expectedReturn) > Date.parse(v.expectedOut), { message: 'The return must be after the exit', path: ['expectedReturn'] });
 export type CreateResidentialLeaveDto = z.infer<typeof createResidentialLeaveSchema>;
+
+/** A student or a guardian asking for a pass. Who collects stays with the school. */
+export const familyResidentialLeaveSchema = z
+  .object({
+    expectedOut: instant,
+    expectedReturn: instant,
+    reason: z.string().trim().min(1).max(500),
+    destination: z.string().trim().max(200).optional(),
+  })
+  .strict()
+  .refine((v) => Date.parse(v.expectedReturn) > Date.parse(v.expectedOut), { message: 'The return must be after the exit', path: ['expectedReturn'] });
+export type FamilyResidentialLeaveDto = z.infer<typeof familyResidentialLeaveSchema>;
+
+export const familyLeaveAgreementSchema = z.object({ decision: z.enum(['agree', 'decline']) }).strict();
+export type FamilyLeaveAgreementDto = z.infer<typeof familyLeaveAgreementSchema>;
+
+/** What a student or guardian reads of a pass: no staff ids or staff notes. */
+export interface FamilyResidentialPass {
+  leaveId: string;
+  status: (typeof RESIDENTIAL_LEAVE_STATUSES)[number];
+  familyAgreement?: 'waiting' | 'agreed' | 'declined';
+  reason: string;
+  destination?: string;
+  expectedOut: string;
+  expectedReturn: string;
+}
+
+export interface StudentRoomResponse {
+  room: { residenceName: string; roomName: string; bed: string; roommates: Array<{ firstName: string; bed: string }> } | null;
+  passes: FamilyResidentialPass[];
+}
 
 export const decideResidentialLeaveSchema = z.object({
   decision: z.enum(['approve', 'reject']),
@@ -279,8 +312,13 @@ export type DecideResidentialLeaveDto = z.infer<typeof decideResidentialLeaveSch
 export const residentialLeaveMovementSchema = z.object({
   at: instant.optional(),
   note: note.optional(),
+  /** Read on mark-out only: who from the collectors list takes the student. */
+  collectorId: z.string().uuid().optional(),
 });
 export type ResidentialLeaveMovementDto = z.infer<typeof residentialLeaveMovementSchema>;
+
+export const extendResidentialLeaveSchema = z.object({ expectedReturn: instant, note: note.optional() }).strict();
+export type ExtendResidentialLeaveDto = z.infer<typeof extendResidentialLeaveSchema>;
 
 /** The exit may name who actually came, which is checked before it is recorded. */
 export const residentialLeaveExitSchema = residentialLeaveMovementSchema.extend({ collectedBy: z.string().trim().min(1).max(120).optional() });
@@ -308,6 +346,10 @@ export const residentialLeaveResponseSchema = z.object({
   reason: z.string(),
   destination: z.string().optional(),
   collectedBy: z.string().optional(),
+  collectorId: z.string().optional(),
+  /** When the wardens, then the guardians, were told the student was not back. */
+  lateNoticeAt: z.string().optional(),
+  familyLateNoticeAt: z.string().optional(),
   /** `collectedBy` against the student's record: on the list, not on it, or someone who must not collect. */
   collectorCheck: z.enum(['listed', 'not_listed', 'blocked']).optional(),
   expectedOut: z.string(),
@@ -319,6 +361,8 @@ export const residentialLeaveResponseSchema = z.object({
   decidedBy: z.string().optional(),
   decidedAt: z.string().optional(),
   decisionNote: z.string().optional(),
+  /** Set on a pass the family asked for; `waiting` until a guardian agrees. */
+  familyAgreement: z.enum(['waiting', 'agreed', 'declined']).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
