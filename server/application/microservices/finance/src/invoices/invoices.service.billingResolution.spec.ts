@@ -1697,3 +1697,25 @@ describe('a bulk job bill keeps the year id', () => {
     expect(h.written()[0]).toMatchObject({ academicYearId: 'ay-2083' });
   });
 });
+
+describe('issue date is the school\'s day, not the UTC day', () => {
+  // 00:15 on 16 Dec in Kathmandu, 18:30 on 15 Dec in UTC.
+  beforeEach(() => jest.useFakeTimers({ now: new Date('2026-12-15T18:30:00Z'), advanceTimers: true }));
+  afterEach(() => jest.useRealTimers());
+
+  it('one student', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto(), ctx);
+    expect(h.written()[0].issuedDate).toBe('2026-12-16');
+  });
+
+  it('bulk job', async () => {
+    const h = harness();
+    await h.service.generateForBulkWorker(
+      SCHOOL_ID,
+      dto({ preAllocatedInvoiceNumber: 'INV-NEW', cachedSchoolName: 'Saraswati School', cachedCurrency: 'NPR' }),
+      ctx,
+    );
+    expect(h.written()[0].issuedDate).toBe('2026-12-16');
+  });
+});

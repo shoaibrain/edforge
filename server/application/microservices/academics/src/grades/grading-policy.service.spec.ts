@@ -311,7 +311,7 @@ describe('GradingPolicyService', () => {
       expect(result).toHaveLength(2);
       expect(result.filter(policy => policy.isDefault)).toEqual([
         expect.objectContaining({ policyName: 'Standard grading policy', letterGrades: expect.arrayContaining([
-          expect.objectContaining({ letter: 'NG', isTerminalFail: true }),
+          expect.objectContaining({ letter: 'NG', isPassing: false, maxPercentage: 34.99 }),
         ]) }),
       ]);
       expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
@@ -403,7 +403,7 @@ describe('GradingPolicyService', () => {
 
       const scale = await service.getEffectiveGradeScale('school-001', mockContext);
       expect(scale.minimumPassingGrade).toBe(35);
-      expect(scale.letterGrades).toContainEqual(expect.objectContaining({ letter: 'NG', isTerminalFail: true }));
+      expect(scale.letterGrades).toContainEqual(expect.objectContaining({ letter: 'NG', isPassing: false, maxPercentage: 34.99 }));
       expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
     });
   });
@@ -453,28 +453,44 @@ describe('GradingPolicyService', () => {
       (svc as any).getTenantMetadataReader = (): typeof mockResolver => mockResolver;
     }
 
-    it('PABSON archetype → seeds 10-letter CEHRD scale incl. NG', async () => {
+    it('PABSON archetype → seeds the 2083 scale: D from 35, NG below it', async () => {
       stubResolver(service, 'PABSON');
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 
       const policy = await service.ensureDefaultPolicy('school-001', mockContext);
 
       expect(policy.gpaScale).toBe('4.0');
-      expect(policy.letterGrades).toHaveLength(10);
       const letters = policy.letterGrades.map((l) => l.letter);
-      expect(letters).toEqual([
-        'A+', 'A', 'B+', 'B', 'C+', 'C', 'D+', 'D', 'E', 'NG',
-      ]);
+      expect(letters).toEqual(['A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'NG']);
+      expect(policy.minimumPassingGrade).toBe(35);
       const ng = policy.letterGrades.find((l) => l.letter === 'NG');
       expect(ng).toBeDefined();
       expect(ng!.isPassing).toBe(false);
-      expect(ng!.isTerminalFail).toBe(true);
+      expect(ng).toMatchObject({ minPercentage: 0, maxPercentage: 34.99 });
+      expect(ng!.isTerminalFail).toBeFalsy();
       expect(ng!.gpaPoints).toBe(0);
       // P1.5a — PABSON default is the Division scheme (Saraswati's printed bands).
       expect(policy.schemeType).toBe('division');
       expect(policy.divisions?.map((d) => d.label)).toEqual([
         'Distinction', 'First Division', 'Second Division', 'Third Division',
       ]);
+    });
+
+    it('PABSON archetype → a school can save the seeded scale back, NG range and all', async () => {
+      stubResolver(service, 'PABSON');
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+      const { letterGrades } = await service.ensureDefaultPolicy('school-001', mockContext);
+      const save = (scale: typeof letterGrades) => service.createGradingPolicy(
+        {
+          schoolId: 'school-001', policyName: 'Nepal', gpaScale: '4.0', letterGrades: scale,
+          categoryWeights: defaultCategoryWeights, roundingRule: 'nearest', minimumPassingGrade: 35,
+        },
+        mockContext,
+      );
+
+      await expect(save(letterGrades)).resolves.toMatchObject({ letterGrades });
+      await expect(save(letterGrades.map((l) => (l.letter === 'NG' ? { ...l, maxPercentage: 30 } : l))))
+        .rejects.toThrow('Gap in grading scale');
     });
 
     it('GENERIC archetype → seeds 5-letter US scale (letter_gpa scheme)', async () => {

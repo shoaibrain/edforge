@@ -41,7 +41,8 @@ import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
-import { TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
@@ -257,7 +258,7 @@ export class UsersService {
               primarySchoolId: createUserDto.schoolId,
               role: createUserDto.staffRole,
               employmentType: 'full_time',
-              hireDate: now.split('T')[0],  // YYYY-MM-DD
+              hireDate: localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
               email,
               departmentId: createUserDto.departmentId,
             },

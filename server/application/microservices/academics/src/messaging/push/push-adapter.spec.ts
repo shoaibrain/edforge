@@ -69,6 +69,18 @@ describe('PushAdapter skips, never sends, when', () => {
   });
 });
 
+describe('PushAdapter contact settings', () => {
+  it.each([
+    [true, { status: 'skipped', reason: 'contact_restricted' }],
+    [false, { status: 'sent' }],
+  ])('checks the guardian again at delivery for a note about one child (restricted: %s)', async (contactRestricted, outcome) => {
+    const { adapter, ddb } = build({ subs: [sub(fcm(1))], message: { studentId: 's-1' } });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key.startsWith('STUDENT#') ? { guardians: [{ userId: PARTY.slice('guardian:'.length), contactRestricted }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual(outcome);
+  });
+});
+
 describe('PushAdapter sending', () => {
   it('sends one encrypted, VAPID-signed push per device, never following a redirect', async () => {
     const { adapter, fetchFn } = build({ subs: [sub(fcm(1)), sub(fcm(2))] });
@@ -127,40 +139,26 @@ describe('PushAdapter sending', () => {
   });
 });
 
-describe('PushAdapter lock-screen payload (acadPushTitleOnly)', () => {
+describe('PushAdapter lock-screen payload', () => {
   const sentPayload = () => JSON.parse((jest.mocked(webPush.encryptPushPayload).mock.calls.at(-1)![1] as Buffer).toString('utf8'));
-  const body = 'Leo Ortiz was marked absent from Grade 4 this morning.';
+  const message = { title: 'A note from school about Leo', body: 'Leo Ortiz was marked absent from Grade 4 this morning.' };
 
-  beforeEach(() => jest.mocked(academicFlagOn).mockClear());
-
-  it('off: the push carries the body as before', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(false);
-    const { adapter } = build({ subs: [sub(fcm(1))], message: { body } });
+  it('carries fixed words, the link and the tag, never the message\'s title or body', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1)), sub(fcm(2))], message });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    expect(academicFlagOn).toHaveBeenCalledWith('acadPushTitleOnly', TENANT);
-    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', body, link: '/transport', category: 'transport', tag: SEND });
+    expect(sentPayload()).toEqual({ title: 'Message from school', link: '/transport', tag: SEND });
   });
 
-  it('on: the push carries the title, the link and the tag, never the body', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(true);
-    const { adapter } = build({ subs: [sub(fcm(1)), sub(fcm(2))], message: { body } });
+  it('says what the sender chose from the fixed list', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { ...message, pushTitle: 'A note from school', link: undefined } });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    const payload = sentPayload();
-    expect(payload).toEqual({ title: 'Bus 4 is late', link: '/transport', tag: SEND });
-    expect(JSON.stringify(payload)).not.toContain('Leo');
+    expect(sentPayload()).toEqual({ title: 'A note from school', tag: SEND });
   });
 
-  it('on, with no link: only the title and the tag', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(true);
-    const { adapter } = build({ subs: [sub(fcm(1))], message: { body, link: undefined } });
+  it('ignores words that are not on the list', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { ...message, pushTitle: 'About Leo' as never } });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', tag: SEND });
-  });
-
-  it('the switch is not read when nothing would be sent', async () => {
-    const { adapter } = build({ subs: [] });
-    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'no_subscription' });
-    expect(academicFlagOn).not.toHaveBeenCalled();
+    expect(JSON.stringify(sentPayload())).not.toContain('Leo');
   });
 });
 

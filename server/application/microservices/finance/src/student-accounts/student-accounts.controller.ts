@@ -45,7 +45,7 @@ export function parseEnrollmentFilter(raw: unknown): EnrollmentFilter | undefine
 
 const rankingQuerySchema = studentAccountsListQuerySchema.pick({
   sort: true, minDaysLate: true, include: true,
-  late: true, over60: true, previousDues: true, gradeLevel: true, familyId: true, onAgreement: true, neverPaid: true, view: true,
+  late: true, over60: true, previousDues: true, gradeLevel: true, familyId: true, onAgreement: true, neverPaid: true, view: true, classSectionYear: true,
 });
 
 /** `sort`, `minDaysLate` and `include` on the account list; an empty value is absent, anything invalid a 400. */
@@ -100,7 +100,8 @@ export class StudentAccountsController {
     }
     const enrollmentFilter = parseEnrollmentFilter(enrollment);
     const { late, over60, previousDues, gradeLevel, familyId, onAgreement, neverPaid, view } = query;
-    const ranking = parseRankingQuery({ sort, minDaysLate, include, late, over60, previousDues, gradeLevel, familyId, onAgreement, neverPaid, view });
+    const { classSectionYear } = query;
+    const ranking = parseRankingQuery({ sort, minDaysLate, include, late, over60, previousDues, gradeLevel, familyId, onAgreement, neverPaid, view, classSectionYear });
     const context = buildRequestContext(tenant, req, schoolId);
     if (ranking.view === 'families') {
       return this.studentAccountsService.familiesView(schoolId, context, {
@@ -228,7 +229,7 @@ export class StudentAccountsController {
       dto.asOf,
       dto.note,
       context,
-      { confirmExistingHistory: dto.confirmExistingHistory },
+      { confirmExistingHistory: dto.confirmExistingHistory, expectedAmount: dto.expectedAmount },
     );
 
     // PD.1.6 mapper passes through opening-balance fields + computes

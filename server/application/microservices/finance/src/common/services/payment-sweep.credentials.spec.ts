@@ -46,3 +46,22 @@ describe('PaymentSweepService and gateway credentials (#1943)', () => {
     expect(updateItem).toHaveBeenCalled();
   });
 });
+
+describe('PaymentSweepService receipt month', () => {
+  it('numbers a swept receipt by the stored school zone', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-31T18:45:00Z'), advanceTimers: true });
+    const send = jest.fn(async (cmd: unknown) =>
+      (cmd as any).type === 'ScanCommand' ? { Items: [payment] } : { Item: { isEnabled: true, gateway: 'esewa', credentialsRef: '/ref' } });
+    const ddb = {
+      getSystemClient: () => ({ send }), getTableName: () => 'tbl', updateItem: jest.fn(),
+      getItem: jest.fn().mockResolvedValue({ timeZone: 'Asia/Kathmandu' }),
+    } as never;
+    const registry = { hasAdapter: () => true, getAdapter: () => ({ verifyPayment: jest.fn(async () => ({ success: true })) }) } as never;
+    const sequence = { nextReceiptNumber: jest.fn().mockResolvedValue('RCP-1') };
+
+    await new PaymentSweepService(ddb, registry, sequence as never, { getForJob: jest.fn(async () => ({ secretKey: 'sk' })) } as never).sweep();
+    jest.useRealTimers();
+
+    expect(sequence.nextReceiptNumber).toHaveBeenCalledWith(expect.anything(), 't1', 's1', undefined, '2027-01-01');
+  });
+});
