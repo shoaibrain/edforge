@@ -344,7 +344,7 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 const SETTLE_MS = 10_000;
 
 /** Max items per entity type to prevent runaway queries */
-const MAX_ITEMS = 10_000;
+const MAX_ITEMS = 30_000;
 
 const OPEN_STATUSES = new Set(['issued', 'partially_paid', 'overdue']);
 

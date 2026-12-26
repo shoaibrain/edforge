@@ -697,7 +697,7 @@ describe('DashboardService — FIN-8.10 truncation flag and outstanding definiti
     const res = await service.getSummary(SCHOOL, CTX);
 
     expect(res.truncated).toBe(true);
-    expect(ddb.queryGSI.mock.calls.filter((c) => c[3] === 'INVOICE')).toHaveLength(20);
+    expect(ddb.queryGSI.mock.calls.filter((c) => c[3] === 'INVOICE')).toHaveLength(60);
   });
 
   it('is not truncated when the last page lands exactly on the ceiling', async () => {
@@ -706,7 +706,7 @@ describe('DashboardService — FIN-8.10 truncation flag and outstanding definiti
     ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
       if (args[3] !== 'PAYMENT') return { items: [], hasMore: false };
       call++;
-      return call < 20
+      return call < 60
         ? { items: page, lastEvaluatedKey: encodeCursor({ k: String(call) }), hasMore: true }
         : { items: page, hasMore: false };
     });

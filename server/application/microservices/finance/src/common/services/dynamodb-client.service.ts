@@ -112,23 +112,32 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     }
   }
 
-  /** Runs a write and moves the stamp, also when the write fails (it may still have committed). Stamping never fails the write. */
+  /**
+   * Moves the stamp before a write and again after it, also when the write fails
+   * (it may still have committed). Before: an instance that stops mid-write has
+   * already marked it. After: nothing worked out during the write stays good.
+   * Stamping never fails the write.
+   */
   private async stamped<T>(client: DynamoDBDocumentClient, tenantId: unknown, write: () => Promise<T>): Promise<T> {
+    await this.moveStamp(client, tenantId);
     try {
       return await write();
     } finally {
-      if (typeof tenantId === 'string') {
-        try {
-          await client.send(new UpdateCommand({
-            TableName: this.tableName,
-            Key: { tenantId, entityKey: WRITE_STAMP_KEY },
-            UpdateExpression: 'SET wroteAt = :now ADD revision :one',
-            ExpressionAttributeValues: { ':now': Date.now(), ':one': 1 },
-          }));
-        } catch (error) {
-          this.logger.warn(`write stamp not moved: ${(error as Error).name}`);
-        }
-      }
+      await this.moveStamp(client, tenantId);
+    }
+  }
+
+  private async moveStamp(client: DynamoDBDocumentClient, tenantId: unknown): Promise<void> {
+    if (typeof tenantId !== 'string') return;
+    try {
+      await client.send(new UpdateCommand({
+        TableName: this.tableName,
+        Key: { tenantId, entityKey: WRITE_STAMP_KEY },
+        UpdateExpression: 'SET wroteAt = :now ADD revision :one',
+        ExpressionAttributeValues: { ':now': Date.now(), ':one': 1 },
+      }));
+    } catch (error) {
+      this.logger.warn(`write stamp not moved: ${(error as Error).name}`);
     }
   }
 

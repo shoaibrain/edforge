@@ -29,7 +29,7 @@ describe('the finance write stamp', () => {
   ])('moves on a %s', async (_name, write) => {
     const { client, sent } = fake();
     await write(client);
-    expect(stampMoves(sent)).toHaveLength(1);
+    expect(sent.map((c) => c.params.Key?.entityKey === 'FINANCE_WRITE_STAMP')).toEqual([true, false, true]);
     expect(stampMoves(sent)[0].params.Key.tenantId).toBe('t-1');
   });
 
@@ -41,6 +41,6 @@ describe('the finance write stamp', () => {
   it('moves when a write fails, and the failure is the write\u2019s own', async () => {
     const { client, sent } = fake((c) => c.type === 'PutCommand');
     await expect(svc.putItem(client, row)).rejects.toThrow('no');
-    expect(stampMoves(sent)).toHaveLength(1);
+    expect(stampMoves(sent)).toHaveLength(2);
   });
 });
