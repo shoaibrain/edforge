@@ -95,8 +95,8 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
                 const names = d.invigilators.join(', ');
                 return (
                   <View key={d.room} style={styles.tr} wrap={false}>
-                    <Text style={[styles.td, styles.colDate]}>{i === 0 ? formatDate(d.date, dateFormat) : ''}</Text>
-                    <Text style={[styles.td, styles.colTime]}>{i === 0 ? time : ''}</Text>
+                    <Text style={[styles.td, styles.colDate, font(formatDate(d.date, dateFormat))]}>{i === 0 ? formatDate(d.date, dateFormat) : ''}</Text>
+                    <Text style={[styles.td, styles.colTime, font(time)]}>{i === 0 ? time : ''}</Text>
                     <Text style={[styles.td, styles.colRoom, font(d.room)]}>{toPrintable(d.room)}</Text>
                     <Text style={[styles.td, styles.colNames, font(names)]}>{toPrintable(names)}</Text>
                   </View>
@@ -113,7 +113,7 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
         {data.load.map((l) => (
           <View key={l.name} style={styles.tr} wrap={false}>
             <Text style={[styles.td, styles.colName, font(l.name)]}>{toPrintable(l.name)}</Text>
-            <Text style={[styles.td, styles.colCount]}>{String(l.duties)}</Text>
+            <Text style={[styles.td, styles.colCount, font(String(l.duties))]}>{String(l.duties)}</Text>
           </View>
         ))}
         <Text style={styles.footer} fixed render={({ pageNumber, totalPages }) => `${pageNumber} / ${totalPages}`} />

@@ -95,7 +95,7 @@ export const SeatPlanPdf: React.FC<Props> = (props) => {
           <View key={`${room.room}-${c.className}`} style={styles.tr} wrap={false}>
             <Text style={[styles.td, styles.colRoom, font(room.room)]}>{i === 0 ? toPrintable(room.room) : ''}</Text>
             <Text style={[styles.td, styles.colClass, font(c.className)]}>{toPrintable(c.className)}</Text>
-            <Text style={[styles.td, styles.colCount]}>{String(c.count)}</Text>
+            <Text style={[styles.td, styles.colCount, font(String(c.count))]}>{String(c.count)}</Text>
           </View>
         )))}
       </RpdfPage>
@@ -112,7 +112,7 @@ export const SeatPlanPdf: React.FC<Props> = (props) => {
             </View>
             {room.seats.map((s) => (
               <View key={s.seat} style={styles.tr} wrap={false}>
-                <Text style={[styles.td, styles.colSeat]}>{String(s.seat)}</Text>
+                <Text style={[styles.td, styles.colSeat, font(String(s.seat))]}>{String(s.seat)}</Text>
                 <Text style={[styles.td, styles.colNumber, font(s.studentNumber ?? '')]}>{toPrintable(s.studentNumber ?? '')}</Text>
                 <Text style={[styles.td, styles.colName, font(s.name)]}>{toPrintable(s.name)}</Text>
                 <Text style={[styles.td, styles.colClass, font(s.className)]}>{toPrintable(s.className)}</Text>
