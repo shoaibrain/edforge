@@ -683,27 +683,13 @@ export class SectionsService {
     // queryGSI over a partition full of soft-deleted section tombstones returns
     // a near-empty page + hasMore=true. queryGSIFilled drains until the page is
     // filled (or the partition is exhausted).
-    const result = await this.dynamoDBClient.queryGSIFilled<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'SECTION#',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-      expressionNames,
-      limit,
-      true,
-      exclusiveStartKey,
-    );
-
     // Authoritative total — first page only (client reads pages[0].total).
     // A filtered Query counts after the Limit, so item count understates the
     // match count; a COUNT pass over the same key + filter is cheap and correct.
-    let total: number | undefined;
-    if (!cursor) {
+    const countTotal = async (): Promise<number | undefined> => {
+      if (cursor) return undefined;
       try {
-        total = await this.dynamoDBClient.countGSI(
+        return await this.dynamoDBClient.countGSI(
           client,
           'GSI1',
           GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
@@ -717,8 +703,25 @@ export class SectionsService {
         this.logger.warn(
           `listSections: authoritative total unavailable for schoolId=${schoolId} — ${(err as Error).message}; continuing without total`,
         );
+        return undefined;
       }
-    }
+    };
+    const [result, total] = await Promise.all([
+      this.dynamoDBClient.queryGSIFilled<CourseSection>(
+        client,
+        'GSI1',
+        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+        'SECTION#',
+        'begins_with',
+        filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
+        Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
+        expressionNames,
+        limit,
+        true,
+        exclusiveStartKey,
+      ),
+      countTotal(),
+    ]);
 
     this.logger.debug(`listSections: resultCount=${result.items.length}, hasMore=${result.hasMore}, total=${total ?? 'n/a'}`);
     return {

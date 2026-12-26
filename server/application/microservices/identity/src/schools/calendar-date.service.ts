@@ -1014,11 +1014,13 @@ export class CalendarDateService {
         warnings.push('No academic sessions found for this year. Create sessions to track per-term instructional days.');
       }
 
+      // A merge keeps operator rows, which the generated list leaves out.
+      const yearRows = preservedDates.size > 0 ? await this.yearDates(schoolId, yearId, context) : calendarDates;
       const sortedSessions = [...sessions].sort((a, b) => a.beginDate.localeCompare(b.beginDate));
       const countedDates = new Set<string>();
 
       for (const session of sortedSessions) {
-        const sessionDates = calendarDates.filter(
+        const sessionDates = yearRows.filter(
           cd => cd.date >= session.beginDate &&
                 cd.date <= session.endDate &&
                 cd.isInstructionalDay &&

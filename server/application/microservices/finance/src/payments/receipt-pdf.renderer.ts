@@ -28,17 +28,10 @@
  * C.1.5 — keeps finance webpack pipeline untouched.
  */
 
+import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import * as React from 'react';
-import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
-import {
-  schoolPaperFields,
-  ReceiptPdf,
-  type ReceiptTemplateConfig,
-  type ReceiptDocumentData,
-  type PdfBranding,
-  type PdfLocaleSettings,
-  formatDate,
-} from '@aibrains/pdf-renderer';
+import type { DocumentProps } from '@react-pdf/renderer';
+import type { ReceiptTemplateConfig, ReceiptDocumentData, PdfBranding, PdfLocaleSettings } from '@aibrains/pdf-renderer';
 import { localIsoDate } from '@app/common-utils';
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -272,7 +265,7 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
   const schoolDay = (at: string) => (at.includes('T') ? localIsoDate(input.timeZone, new Date(at)) : at);
   // Void and refund days read as the payment date does, in the school's calendar.
   const stateNote = input.state
-    ? receiptStateNote(input.state, formatAmount, (at) => formatDate(schoolDay(at), input.templateConfig.dateFormat, locale))
+    ? receiptStateNote(input.state, formatAmount, (at) => pdfRenderer().formatDate(schoolDay(at), input.templateConfig.dateFormat, locale))
     : undefined;
   // #1484 — fee-line discounts given with this payment; not money received.
   const discountsNote = payment.discounts && payment.discounts.length > 0
@@ -358,7 +351,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
     accentColor: branding?.colorPalette?.accent,
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
-    ...schoolPaperFields({ branding, urls }),
+    ...pdfRenderer().schoolPaperFields({ branding, urls }),
     // **V1 letterhead-deferred** (Path E decision 2026-05-27 PM) — mirrors
     // the invoice-pdf.renderer.ts comment. Custom letterhead PNGs are not
     // forwarded to the renderer in V1; <BrandedHeader> + <BrandedFooter>
@@ -373,7 +366,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
       templateConfig.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat',
   };
 
-  const element = React.createElement(ReceiptPdf, {
+  const element = React.createElement(pdfRenderer().ReceiptPdf, {
     data,
     template: templateConfig,
     branding: pdfBranding,
@@ -382,5 +375,5 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
 
   // Same cast-at-boundary rationale as invoice-pdf.renderer.ts — strict
   // `ReactElement<DocumentProps>` vs the FC-wrapped element type.
-  return renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
+  return reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
 }
