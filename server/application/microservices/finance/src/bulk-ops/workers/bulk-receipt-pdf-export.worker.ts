@@ -91,6 +91,7 @@ import {
   prewarmInvoiceRenderer,
 } from '../../invoices/invoice-pdf.renderer';
 import { renderReceiptToPdfBuffer } from '../../payments/receipt-pdf.renderer';
+import { receiptState } from '../../payments/receipt-state';
 import { PassThrough } from 'stream';
 import type { ReceiptTemplateConfig } from '@aibrains/pdf-renderer';
 import { mergePdfBuffers } from '@aibrains/pdf-renderer';
@@ -468,10 +469,12 @@ export class BulkReceiptPdfExportWorker {
                     return account?.studentName ?? null;
                   },
                 });
-                const invoice = sources.invoice;
+                const invoice = sources.invoice
+                  && ((await this.invoicesService.inCurrentYearNames?.(input.schoolId, [sources.invoice], context))?.[0] ?? sources.invoice);
                 // 4) Render.
                 const pdfBuffer = await renderReceiptToPdfBuffer({
                   payment,
+                  state: receiptState(payment),
                   invoice: invoice && currentSchoolName
                     ? { ...invoice, schoolName: currentSchoolName }
                     : invoice,

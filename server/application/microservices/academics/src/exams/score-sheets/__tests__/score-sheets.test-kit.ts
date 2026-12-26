@@ -229,7 +229,11 @@ export function build(table: FakeTable) {
     resolveScope: jest.fn(async (userId: string) => scopeOf((Object.keys(users) as Actor[]).find((a) => users[a] === userId)!)),
   };
   const audit = new AcademicAuditService(table.ddb as never);
-  const sheets = new ScoreSheetsService(table.ddb as never, dataScope as never, audit);
+  const sheets = new ScoreSheetsService(table.ddb as never, dataScope as never, audit, {
+    staffNamesAtSchool: async (_school: string, ids: string[]) => new Map(ids.map((id) => [id, `Staff ${id}`])),
+    getUserDisplayName: async (userId: string) => `User ${userId}`,
+    getTenantTimezone: async () => null,
+  } as never);
   const events = new Proxy({}, { get: () => () => Promise.resolve() }) as never;
   const scores = new ExamScoresService(table.ddb as never, events, dataScope as never, sheets);
   return { sheets, scores, dataScope };

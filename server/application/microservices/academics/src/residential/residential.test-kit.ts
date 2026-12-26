@@ -114,6 +114,7 @@ export function build(opts: { role?: string; scopeType?: string } = {}) {
   const identity: any = {
     getUserRole: jest.fn().mockResolvedValue(null),
     getOwnStaffId: jest.fn().mockResolvedValue({ failed: false }),
+    getTenantTimezone: jest.fn(async () => 'UTC'),
     getStaffIfExists: jest.fn(async (staffId: string) => (staffId.startsWith('stranger') ? null : { staffId, primarySchoolId: SCHOOL })),
   };
   const wardens = new ResidentialWardensService(ddb, identity);

@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import { paymentStatusEnum, paymentGatewayEnum, manualPaymentGatewayEnum, currencyEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
+import { refundBillSchema, refundReturnMethodEnum } from './refund.schema';
 
 /** True for a `YYYY-MM-DD` string naming a date that exists (rejects 2026-02-30). */
 function isRealIsoDate(value: string): boolean {
@@ -31,6 +32,8 @@ export const refundResponseSchema = z.object({
   status: z.enum(['pending', 'completed', 'failed']),
   refundedAt: z.string().nullable(),
   createdAt: z.string(),
+  /** #2672 — how a direct refund went back; absent when none was named. */
+  returnMethod: refundReturnMethodEnum.optional(),
 });
 
 export type Refund = z.infer<typeof refundResponseSchema>;
@@ -154,6 +157,8 @@ export const paymentResponseSchema = z.object({
   createdByName: z.string().optional(),
   /** The guardian or other person who paid at the counter, when the operator entered one. */
   payerName: z.string().optional(),
+  /** #2673: a card payment taken by card or by a phone wallet. */
+  paidWith: z.enum(['card', 'phone_wallet']).optional(),
   receiptNumber: z.string().nullable(),
   metadata: z.record(z.unknown()).default({}),
   refunds: z.array(refundResponseSchema).default([]),
@@ -557,6 +562,8 @@ export type ManualPaymentApplicationInput = z.infer<typeof manualPaymentApplicat
  * Exactly ONE of `invoiceId` / `applications` must be provided
  * (superRefine below).
  */
+export const cardPaidWithEnum = z.enum(['card', 'phone_wallet']);
+
 export const recordManualPaymentSchema = z.object({
   /** Single-target shape. Mutually exclusive with `applications`. */
   invoiceId: uuidSchema.optional(),
@@ -581,6 +588,8 @@ export const recordManualPaymentSchema = z.object({
   notes: z.string().max(500).optional(),
   /** #1507: who handed over the money at the counter (a guardian), free text; echoed as `payerName`. */
   payerName: z.string().trim().min(1).max(100).optional(),
+  /** #2673: with `gateway: card` only: the card itself, or a wallet on a phone. */
+  paidWith: cardPaidWithEnum.optional(),
   /**
    * FIN-3.3 — a calendar date, `YYYY-MM-DD`, that exists. Anything else
    * (including '' and 'not-a-date') is a 400. Not after the school's
@@ -597,6 +606,10 @@ export const recordManualPaymentSchema = z.object({
 }).superRefine((dto, ctx) => {
   const hasSingle = dto.invoiceId !== undefined;
   const hasMulti = dto.applications !== undefined;
+
+  if (dto.paidWith !== undefined && dto.gateway !== 'card') {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'paidWith goes with a card payment only', path: ['paidWith'] });
+  }
 
   const checkDiscounts = (
     entry: { discounts?: CounterDiscountInput[]; discountReason?: string },
@@ -802,6 +815,13 @@ export type RefundMode = z.infer<typeof refundModeEnum>;
 
 export const createRefundWithModeSchema = createRefundSchema.extend({
   mode: refundModeEnum.optional(),
+  /**
+   * #2672 — the bills the money comes back from, as on a refund request: with
+   * `bills`, `returnMethod` is required, each bill appears once and they add up
+   * to `amount`. Both need the school's finMoneyApprovals switch.
+   */
+  bills: z.array(refundBillSchema).min(1).max(20).optional(),
+  returnMethod: refundReturnMethodEnum.optional(),
 });
 
 export type CreateRefundWithModeDto = z.infer<typeof createRefundWithModeSchema>;
@@ -841,6 +861,8 @@ export const receiptSchema = z.object({
   taxTotal: z.number(),
   discountTotal: z.number(),
   grandTotal: z.number(),
+  /** Taken off the bill by credits and charge adjustments before this receipt was issued. Absent when nothing was. */
+  amountCredited: z.number().optional(),
   taxBreakdown: z.object({
     panNumber: z.string().optional(),
     vatNumber: z.string().optional(),
@@ -861,6 +883,8 @@ export const receiptSchema = z.object({
   /** Status `refunded` / `partially_refunded`: the refunds that did not fail, summed, and the latest one's date. */
   refundedAmount: z.number().optional(),
   refundedAt: z.string().optional(),
+  /** A cheque the bank has not cleared yet. Absent once it clears, and on older servers. */
+  clearance: z.enum(['pending']).optional(),
   /** #1484 — fee-line discounts given with this payment. Not money received. */
   discounts: z.array(paymentDiscountSchema).optional(),
 });

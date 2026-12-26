@@ -650,6 +650,7 @@ export class FamilyLeaveAgreementDtoZ extends createZodDto(sharedTypes.familyLea
 export class ExtendResidentialLeaveDtoZ extends createZodDto(sharedTypes.extendResidentialLeaveSchema) {}
 export class DecideResidentialLeaveDtoZ extends createZodDto(sharedTypes.decideResidentialLeaveSchema) {}
 export class ResidentialLeaveMovementDtoZ extends createZodDto(sharedTypes.residentialLeaveMovementSchema) {}
+export class ResidentialLeaveExitDtoZ extends createZodDto(sharedTypes.residentialLeaveExitSchema) {}
 export class CancelResidentialLeaveDtoZ extends createZodDto(sharedTypes.cancelResidentialLeaveSchema) {}
 export class ListResidentialLeavesQueryDtoZ extends createZodDto(sharedTypes.listResidentialLeavesQuerySchema) {}
 export class SaveRollCallDtoZ extends createZodDto(sharedTypes.saveRollCallSchema) {}

@@ -320,6 +320,10 @@ export type ResidentialLeaveMovementDto = z.infer<typeof residentialLeaveMovemen
 export const extendResidentialLeaveSchema = z.object({ expectedReturn: instant, note: note.optional() }).strict();
 export type ExtendResidentialLeaveDto = z.infer<typeof extendResidentialLeaveSchema>;
 
+/** The exit may name who actually came, which is checked before it is recorded. */
+export const residentialLeaveExitSchema = residentialLeaveMovementSchema.extend({ collectedBy: z.string().trim().min(1).max(120).optional() });
+export type ResidentialLeaveExitDto = z.infer<typeof residentialLeaveExitSchema>;
+
 export const cancelResidentialLeaveSchema = z.object({ note: note.optional() });
 export type CancelResidentialLeaveDto = z.infer<typeof cancelResidentialLeaveSchema>;
 
@@ -346,6 +350,8 @@ export const residentialLeaveResponseSchema = z.object({
   /** When the wardens, then the guardians, were told the student was not back. */
   lateNoticeAt: z.string().optional(),
   familyLateNoticeAt: z.string().optional(),
+  /** `collectedBy` against the student's record: on the list, not on it, or someone who must not collect. */
+  collectorCheck: z.enum(['listed', 'not_listed', 'blocked']).optional(),
   expectedOut: z.string(),
   expectedReturn: z.string(),
   actualOut: z.string().optional(),

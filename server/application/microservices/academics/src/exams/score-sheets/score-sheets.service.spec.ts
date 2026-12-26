@@ -1,3 +1,4 @@
+import { ScoreSheetsService } from './score-sheets.service';
 /**
  * #2380 — score sheets end to end on an in-memory table: the lifecycle with
  * who and when, the role table on the service, version conflicts, change
@@ -73,6 +74,39 @@ describe('#2380 list', () => {
     const items = (await svc.sheets.list(EXAM, S, ctx('vp'), SCI)).items.filter((i) => i.sectionId === 'sec-sci-a');
     expect(Object.fromEntries(items.map((i) => [i.part, i.progress.entered]))).toEqual({ theory: 1, practical: 0 });
     expect(items.find((i) => i.part === 'theory')!.partLabel).toBe('Theory');
+  });
+});
+
+describe('names on the sheet list', () => {
+  it('names the classroom teachers, who submitted and who checked; leaves out what has no name', async () => {
+    const section = table.get(`SECTION#${S}#${SEC_A}`)!;
+    table.seed({ ...section, primaryTeacherId: 't-1', primaryTeacherName: 'Elena Cooper' });
+    const key = { examCourseId: MATH, sectionId: SEC_A, part: 'whole' };
+    await svc.sheets.transition(EXAM, S, 'submit', { ...key, expectedVersion: 0, acknowledgeMissing: true }, ctx('teacherA'));
+    await svc.sheets.transition(EXAM, S, 'check', { ...key, expectedVersion: 1 }, ctx('vp'));
+
+    const { items } = await svc.sheets.list(EXAM, S, ctx('vp'), MATH);
+    const a = items.find((i) => i.sectionId === SEC_A)!;
+    expect(a).toMatchObject({ teachers: [{ staffId: 't-1', name: 'Elena Cooper' }], submittedByName: `User ${users.teacherA}`, checkedByName: `User ${users.vp}` });
+    const b = items.find((i) => i.sectionId === SEC_B)!;
+    expect(b).not.toHaveProperty('teachers');
+    expect(b).not.toHaveProperty('submittedByName');
+  });
+
+  it('names co-teachers through identity and leaves other classroom staff out', async () => {
+    const section = table.get(`SECTION#${S}#${SEC_A}`)!;
+    table.seed({
+      ...section, primaryTeacherId: 't-1', primaryTeacherName: 'Elena Cooper',
+      staff: [
+        { staffId: 't-1', classroomPosition: 'TeacherOfRecord' },
+        { staffId: 't-2', classroomPosition: 'AssistantTeacher' },
+        { staffId: 't-3', classroomPosition: 'SubstituteTeacher' },
+      ],
+    });
+    const { items } = await svc.sheets.list(EXAM, S, ctx('vp'), MATH);
+    expect(items.find((i) => i.sectionId === SEC_A)!.teachers).toEqual([
+      { staffId: 't-1', name: 'Elena Cooper' }, { staffId: 't-2', name: 'Staff t-2' },
+    ]);
   });
 });
 
@@ -368,7 +402,9 @@ describe('#2380 change requests after checking', () => {
   it('a teacher lists only requests on their own classrooms', async () => {
     await checked();
     await ask('teacherA', 'stu-2', 50, 1);
-    expect((await svc.sheets.listChangeRequests(EXAM, S, ctx('teacherA'))).items).toHaveLength(1);
+    expect((await svc.sheets.listChangeRequests(EXAM, S, ctx('teacherA'))).items).toEqual([
+      expect.objectContaining({ requestedByName: `User ${users.teacherA}` }),
+    ]);
     expect((await svc.sheets.listChangeRequests(EXAM, S, ctx('teacherB'))).items).toHaveLength(0);
     expect((await svc.sheets.listChangeRequests(EXAM, S, ctx('vp'), { status: 'approved' })).items).toHaveLength(0);
   });
@@ -399,5 +435,24 @@ describe('#2380 history', () => {
     const first = await enter('teacherA', 'stu-1', 30);
     expect(await errorOf(svc.sheets.history(EXAM, S, first.examScoreId, ctx('teacherB')))).toBeInstanceOf(ForbiddenException);
     await expect(svc.sheets.history(EXAM, S, first.examScoreId, ctx('teacherA'))).resolves.toBeDefined();
+  });
+});
+
+describe('a paper\'s teachers are those on the school\'s day', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('counts a teacher who starts today in Nepal, while UTC still says yesterday', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const section = { entityType: 'SECTION', sectionId: 'sec', courseId: 'c', academicYearId: 'y', staff: [{ staffId: 'new', classroomPosition: 'TeacherOfRecord', beginDate: '2026-12-16' }] };
+    const ddb = { queryGSI: jest.fn(async (_c: unknown, _i: string, _p: string, sk: string) => ({ items: sk.startsWith('SECTION#') ? [section] : [] })) };
+    const service = Object.create(ScoreSheetsService.prototype);
+    Object.assign(service, {
+      dynamoDb: ddb,
+      identityClient: { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') },
+      gsi: async () => [],
+    });
+    service.gsi = async (_c: unknown, _i: string, _p: string, sk: string) => (sk.startsWith('SECTION#') ? [section] : []);
+    const out = await service.paperSections({}, { tenantId: 't' }, 's', 'y', new Set(['c']));
+    expect(out.get('c')[0].teachers).toEqual([{ staffId: 'new' }]);
   });
 });

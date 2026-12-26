@@ -27,6 +27,7 @@
  */
 
 import axios from 'axios';
+import { randomUUID } from 'crypto';
 import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
@@ -93,6 +94,7 @@ async function main(): Promise<void> {
       gateway: 'cash',
       paidAt: new Date().toISOString(),
       reference: `smoke-c1-${stamp}`,
+      idempotencyKey: randomUUID(),
     },
   );
   check('POST /payments/manual returns 2xx', ok2xx(paymentRes.status), {

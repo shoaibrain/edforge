@@ -20,6 +20,7 @@ import {
   ExtendResidentialLeaveDtoZ,
   ListResidentialLeavesQueryDtoZ,
   ResidentialLeaveMovementDtoZ,
+  ResidentialLeaveExitDtoZ,
   EndResidencyDtoZ,
   HostelFeePreviewQueryDtoZ,
   ListResidenciesQueryDtoZ,
@@ -174,7 +175,7 @@ export class ResidentialController {
   @ResidenceWardenAccess()
   leaveOut(
     @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
-    @Body() dto: ResidentialLeaveMovementDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
+    @Body() dto: ResidentialLeaveExitDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
   ): Promise<ResidentialLeaveResponseDto> {
     return this.leaves.markOut(schoolId, leaveId, dto, contextOf(tenant, req));
   }

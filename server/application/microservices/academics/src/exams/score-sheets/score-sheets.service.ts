@@ -71,6 +71,9 @@ import {
   type Mark,
   type SheetPermission,
 } from './score-sheet.rules';
+import { IdentityClientService } from '../../common/services/identity-client.service';
+import { staffOnDate, teachingRoleOnDate } from '../../sections/section-staff';
+import { schoolDay } from '../../common/services/school-day';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -84,6 +87,7 @@ interface PaperSection {
   sectionId: string;
   sectionName?: string;
   studentIds: Set<string>;
+  teachers?: Array<{ staffId: string; name?: string }>;
 }
 
 /**
@@ -145,6 +149,12 @@ export class ScoreSheetGate {
   }
 }
 
+function teachersOf(section: CourseSection, date: string): Array<{ staffId: string; name?: string }> {
+  return [...new Set(staffOnDate(section, date).map((m) => m.staffId))]
+    .filter((id) => ['primary', 'co'].includes(teachingRoleOnDate(section, id, date) ?? ''))
+    .map((staffId) => ({ staffId, ...(staffId === section.primaryTeacherId && section.primaryTeacherName && { name: section.primaryTeacherName }) }));
+}
+
 function disabled(): NotFoundException {
   return new NotFoundException({ code: 'SCORE_SHEETS_DISABLED', message: 'Score sheets are not turned on for this school', meta: { flag: 'acadScoreSheets' } });
 }
@@ -170,6 +180,7 @@ export class ScoreSheetsService {
     private readonly ddb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
+    private readonly identityClient: IdentityClientService,
   ) {}
 
   // ==========================================================================
@@ -249,7 +260,32 @@ export class ScoreSheetsService {
         }
       }
     }
-    return { examId, examStatus: exam.status, items };
+    return { examId, examStatus: exam.status, items: await this.named(items, sectionsByCourse, schoolId, context) };
+  }
+
+  /** Adds the names people read: the classroom's teachers, who submitted and who checked. An unreadable name is left out. */
+  private async named(items: ScoreSheetResponseDto[], sectionsByCourse: Map<string, PaperSection[]>, schoolId: string, context: RequestContext): Promise<ScoreSheetResponseDto[]> {
+    const teachers = new Map([...sectionsByCourse.values()].flat().map((s) => [s.sectionId, s.teachers ?? []]));
+    const unnamed = [...new Set(items.flatMap((i) => teachers.get(i.sectionId) ?? []).filter((t) => !t.name).map((t) => t.staffId))];
+    const [staffNames, userNames] = await Promise.all([
+      unnamed.length > 0 ? this.identityClient.staffNamesAtSchool(schoolId, unnamed, context) : new Map<string, string>(),
+      this.userNames(items.flatMap((i) => [i.submittedBy, i.checkedBy]), context),
+    ]);
+    return items.map((item) => {
+      const known = (teachers.get(item.sectionId) ?? []).flatMap((t) => {
+        const name = t.name ?? staffNames.get(t.staffId);
+        return name ? [{ staffId: t.staffId, name }] : [];
+      });
+      const submittedByName = userNames.get(item.submittedBy ?? '');
+      const checkedByName = userNames.get(item.checkedBy ?? '');
+      return { ...item, ...(known.length > 0 && { teachers: known }), ...(submittedByName && { submittedByName }), ...(checkedByName && { checkedByName }) };
+    });
+  }
+
+  private async userNames(userIds: Array<string | undefined>, context: RequestContext): Promise<Map<string, string>> {
+    const ids = [...new Set(userIds.filter((id): id is string => !!id))];
+    const names = await Promise.all(ids.map((id) => this.identityClient.getUserDisplayName(id, context)));
+    return new Map(ids.flatMap((id, i) => (names[i] ? [[id, names[i]!] as const] : [])));
   }
 
   async transition(
@@ -460,7 +496,8 @@ export class ScoreSheetsService {
       rows = rows.filter((c) => c.sectionIds.some((s) => this.teaches(scope, courseOf.get(c.examCourseId) ?? '', s)));
     }
     rows.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
-    return { items: rows.map(changeDto) };
+    const names = await this.userNames(rows.map((r) => r.requestedBy), context);
+    return { items: rows.map((r) => ({ ...changeDto(r), ...(names.has(r.requestedBy) && { requestedByName: names.get(r.requestedBy) }) })) };
   }
 
   async decideChangeRequest(
@@ -903,12 +940,14 @@ export class ScoreSheetsService {
     const rosters = await Promise.all(sections.map((s) => this.gsi<SectionEnrollment>(
       client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${s.sectionId}#`, 'isActive = :isActive', { ':isActive': true },
     )));
+    const today = await schoolDay(this.identityClient, context);
     sections.forEach((s, i) => {
       const list = out.get(s.courseId!) ?? [];
       list.push({
         sectionId: s.sectionId,
         sectionName: s.sectionName ?? s.sectionNumber,
         studentIds: new Set(rosters[i].map((e) => e.studentId).filter((id): id is string => !!id)),
+        teachers: teachersOf(s, today),
       });
       out.set(s.courseId!, list);
     });

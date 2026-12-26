@@ -22,8 +22,17 @@ export class ChildTeachersService {
   ) {}
 
   async teachingStaffIds(studentId: string, schoolId: string, context: RequestContext): Promise<Set<string>> {
-    const client = this.ddb.getSystemClient();
     const today = localIsoDate(await this.identity.getTenantTimezone(context));
+    const staff = new Set<string>();
+    for (const section of await this.sectionsOn(studentId, schoolId, today, context)) {
+      for (const s of staffOnDate(section, today)) staff.add(s.staffId);
+    }
+    return staff;
+  }
+
+  /** The live classrooms at the school the child is enrolled in on `today`. */
+  async sectionsOn(studentId: string, schoolId: string, today: string, context: RequestContext): Promise<CourseSection[]> {
+    const client = this.ddb.getSystemClient();
     // GSI2's key is the bare student id, shared across tenants, so the tenant is filtered too.
     const enrolments = await queryEveryPage<SectionEnrollment>(async (startKey, pageSize) => {
       const r = await this.ddb.queryGSI<SectionEnrollment>(
@@ -38,12 +47,12 @@ export class ChildTeachersService {
       const began = (e.beginDate ?? e.enrolledAt)?.slice(0, 10);
       if (e.schoolId === schoolId && (!began || began <= today)) sectionIds.add(e.sectionId);
     }
-    const staff = new Set<string>();
+    const sections: CourseSection[] = [];
     for (const sectionId of sectionIds) {
       const section = await this.ddb.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
       if (!section || section.isActive === false || section.schoolId !== schoolId) continue;
-      for (const s of staffOnDate(section, today)) staff.add(s.staffId);
+      sections.push(section);
     }
-    return staff;
+    return sections;
   }
 }

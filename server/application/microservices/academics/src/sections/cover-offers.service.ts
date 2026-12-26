@@ -406,6 +406,7 @@ export class CoverOffersService {
         category: 'notice',
         recipients: [`staff:${staffId}`],
         title: `Cover cancelled: ${offer.sectionName}`.slice(0, 120),
+        pushTitle: 'Cover cancelled',
         body: `You are no longer covering ${offer.sectionName}${offer.periodName ? `, ${offer.periodName}` : ''}${offer.startTime ? ` at ${offer.startTime}` : ''} today.`.slice(0, 1000),
         channels: ['in_app', 'push'],
       });

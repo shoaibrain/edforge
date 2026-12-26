@@ -58,7 +58,7 @@ async function reportTable(): Promise<Record<Persona, string[] | number>> {
   });
   jest.spyOn(h.identityClient, 'getOwnStaffId').mockImplementation(async (userId: unknown) => ({ staffId: STAFF_ID[userId as string], failed: false }));
   const service = new SectionEnrollmentService(table as never, {} as never, new DataScopeService(h.identityClient, table as never), {} as never, {} as never);
-  const controller = new SectionsController({} as never, service, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+  const controller = new SectionsController({} as never, service, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
   const seen = new Map<string, string[]>();
   const outcome = await roleTable(h, { controller: SectionsController, handler: SectionsController.prototype.getGradeMismatches, query: { schoolId: SCHOOL } },
     async (tenant, req) => {
