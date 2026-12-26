@@ -43,7 +43,7 @@ import { DataScopeService, type DataScope } from '../services/data-scope.service
 import { PORTAL_RESULTS_READ_KEY } from '../decorators/portal-results-read.decorator';
 import { ABSENCE_QUEUE_ACCESS_KEY } from '../decorators/absence-queue-access.decorator';
 import { absenceQueueRolesOn, officeStaffAt } from '../../messaging/absence-access';
-import { academicFlagOn } from '@app/common-utils';
+import { academicFlagOn, lookupFailed, lookupUnavailable, permissionCheckUnavailable } from '@app/common-utils';
 
 /** Permission decision cache entry */
 interface PermissionCacheEntry {
@@ -57,6 +57,8 @@ interface GuardRequest {
   query?: Record<string, unknown>;
   body?: Record<string, unknown>;
   headers?: { authorization?: string };
+  /** Set when an alternative permission could not be looked up. */
+  alternativeUnavailable?: boolean;
   /** Set when the section-staff grant let the request through (ACAD-4.B01). */
   sectionStaffGrant?: string;
   /** Set when `@PortalResultsRead` let the request through: the service must keep to this scope. */
@@ -90,7 +92,7 @@ function schoolArchivedError(): ConflictException {
 /** What a permission-check answer says about the school: archived, not archived, or nothing (the check failed). */
 function archivedStateOf(result: { allowed: boolean; reason?: string }): boolean | undefined {
   if (result.reason === SCHOOL_ARCHIVED) return true;
-  if (!result.allowed && result.reason?.startsWith('Permission check unavailable')) return undefined;
+  if (lookupUnavailable(result)) return undefined;
   return false;
 }
 
@@ -200,6 +202,7 @@ export class PermissionGuard implements CanActivate {
         if (await this.wardenGrants(context, request, schoolId)) return true;
         if (await this.absenceQueueGrants(context, request, schoolId)) return true;
         if (await this.alternativeGrants(context, request, schoolId)) return true;
+        if (request.alternativeUnavailable) throw permissionCheckUnavailable();
         throw new ForbiddenException(
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
@@ -229,8 +232,8 @@ export class PermissionGuard implements CanActivate {
       if (archived) throw schoolArchivedError();
     }
 
-    // Cache the decision
-    this.cachePermissionDecision(cacheKey, result.allowed);
+    const unavailable = lookupUnavailable(result);
+    if (!unavailable) this.cachePermissionDecision(cacheKey, result.allowed);
 
     if (!result.allowed) {
       if (await this.sectionStaffGrants(context, request, schoolId)) return true;
@@ -239,6 +242,7 @@ export class PermissionGuard implements CanActivate {
       if (await this.wardenGrants(context, request, schoolId)) return true;
       if (await this.absenceQueueGrants(context, request, schoolId)) return true;
       if (await this.alternativeGrants(context, request, schoolId)) return true;
+      if (unavailable || request.alternativeUnavailable) throw permissionCheckUnavailable();
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -275,6 +279,7 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
         userRole: user.globalRole,
       });
+      if (lookupUnavailable(result)) throw permissionCheckUnavailable();
       allowed = result.allowed;
       this.cachePermissionDecision(cacheKey, allowed);
     }
@@ -306,7 +311,8 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       });
       return scope.type === 'student';
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -329,7 +335,8 @@ export class PermissionGuard implements CanActivate {
       if (scope.type !== 'student' && scope.role !== 'Teacher') return false;
       request.portalResultsScope = scope;
       return true;
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -349,9 +356,11 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
         userRole: user.globalRole,
       });
-      this.cachePermissionDecision(cacheKey, result.allowed);
+      if (lookupUnavailable(result)) request.alternativeUnavailable = true;
+      else this.cachePermissionDecision(cacheKey, result.allowed);
       return result.allowed;
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -370,7 +379,8 @@ export class PermissionGuard implements CanActivate {
         role: user.globalRole,
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       }, schoolId);
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }
@@ -394,7 +404,8 @@ export class PermissionGuard implements CanActivate {
       const scope = await this.dataScope.resolveScope(user.userId, schoolId, scopeContext);
       if (!roles.includes(scope.role ?? '')) return false;
       return scope.role !== 'Staff' || await officeStaffAt(this.identityClient, schoolId, scopeContext);
-    } catch {
+    } catch (error) {
+      if (lookupFailed(error)) request.alternativeUnavailable = true;
       return false;
     }
   }

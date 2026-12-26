@@ -1,5 +1,5 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
-import { flag } from '@app/common-utils';
+import { flag, lookupFailed, permissionCheckUnavailable } from '@app/common-utils';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { RequestContext } from '../common/entities';
@@ -50,6 +50,7 @@ export class FamiliesStaffOnlyGuard implements CanActivate {
     };
     let role: string | undefined;
     let allowed = false;
+    let unanswered = false;
     try {
       role = schoolId
         ? (await this.identityClient.getUserRole(user.userId, schoolId, httpContext, user.email, user.emailVerified))?.role
@@ -75,12 +76,15 @@ export class FamiliesStaffOnlyGuard implements CanActivate {
         if (allowed) req[OWN_FAMILY_SIBLINGS_KEY] = user.userId;
       }
     } catch (error) {
+      unanswered = lookupFailed(error);
       this.logger.warn(`families: could not resolve the caller's role (${(error as Error).message}); refusing`);
     }
     if (allowed) {
       req[FAMILY_READER_ROLE_KEY] = role;
       return true;
     }
+
+    if (unanswered) throw permissionCheckUnavailable();
 
     this.logger.warn(`families: refused role=${role ?? 'none'} userId=${user.userId} schoolId=${schoolId}`);
     throw new ForbiddenException({ code: 'FAMILIES_STAFF_ONLY', message: 'Family details are visible to school staff' });
