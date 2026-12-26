@@ -13,6 +13,7 @@ import { familyEntityToDto } from '../common/mappers/family.mapper';
 import { GuardianDirectoryService, gatherGuardians, phoneMatches, seesFullContact, toDirectoryItem } from '../students/guardian-directory';
 import { normalisePhone } from '../students/contacts/contact-match';
 import { listFingerprint } from '../students/student-list-order';
+import { loadContactBlock } from '../messaging/contact-block';
 
 const DEFAULT_LIMIT = 20;
 
@@ -107,10 +108,11 @@ export class FamilySearchService {
     const fullContact = seesFullContact(scope.role, context.role);
     const sorted = [...households.values()].sort((a, b) => label(a).localeCompare(label(b)));
     const limit = query.limit ?? DEFAULT_LIMIT;
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
     const page = sorted.slice(offset, offset + limit).map((h): FamilySearchItemDto => ({
       family: h.family ? familyEntityToDto(h.family) : null,
       children: toChildren(h.children),
-      guardians: gatherGuardians(context.tenantId, h.children).map((g) => toDirectoryItem(g, fullContact)),
+      guardians: gatherGuardians(context.tenantId, h.children, block.person).map((g) => toDirectoryItem(g, fullContact)),
       matchedOn: [...h.matchedOn].sort(),
     }));
     const next = offset + page.length;
@@ -138,12 +140,13 @@ export class FamilySearchService {
       if (s) childrenOf.get(m.familyId)?.set(s.studentId, s);
     }
     const fullContact = seesFullContact(scope.role, context.role);
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
     return families.map((f) => {
       const children = [...childrenOf.get(f.id)!.values()];
       return {
         ...f,
         children: toChildren(children),
-        guardians: gatherGuardians(context.tenantId, children).map((g) => toDirectoryItem(g, fullContact)),
+        guardians: gatherGuardians(context.tenantId, children, block.person).map((g) => toDirectoryItem(g, fullContact)),
       };
     });
   }

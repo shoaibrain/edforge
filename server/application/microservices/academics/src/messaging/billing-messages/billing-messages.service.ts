@@ -138,7 +138,7 @@ export class BillingMessagesService {
         const push = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.messageId}:push`, recipients: parties, title: BILLING_PUSH_TITLE, body: BILLING_PUSH_BODY, channels: ['push'] });
         return { status: answer(inbox, push), sendIds: [inbox.sendId, push.sendId], reach: { inApp: parties.length, push: parties.length, whatsapp: 0 }, recipients };
       }
-      const open = guardians.filter((g) => !g.contactRestricted && !block.login(g.userId) && !block.number(g.phone));
+      const open = guardians.filter((g) => !block.person(g));
       const primary = open.find((g) => g.isPrimary) ?? open[0];
       if (!primary) {
         this.logger.warn({ action: 'billing_message.withheld', reason: 'contact_restricted', studentId: dto.studentId });

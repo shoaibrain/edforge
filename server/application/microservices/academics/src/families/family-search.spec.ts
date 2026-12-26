@@ -37,6 +37,7 @@ describe('studentMatches', () => {
 describe('FamilySearchService.search', () => {
   function build(roster: any[], families: any[], members: any[], scope: any = { type: 'school', role: 'Principal' }) {
     const ddb: any = {
+      getSystemClient: () => ({}),
       getClient: jest.fn().mockResolvedValue({}),
       queryGSI: jest.fn().mockResolvedValue({ items: families, hasMore: false }),
       query: jest.fn().mockResolvedValue({ items: members, hasMore: false }),
@@ -83,7 +84,7 @@ describe('FamilySearchService.withMembers — the families list with include=mem
   const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'User' } as any;
   const dto = (familyId: string) => ({ id: familyId, schoolId: SCHOOL, name: `${familyId} family`, primaryContact: { name: 'x' }, createdBy: 'x', createdAt: 'x', updatedAt: 'x' }) as any;
   function build(roster: any[], members: any[], scope: any = { type: 'school', role: 'Principal' }) {
-    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn().mockResolvedValue({ items: members, hasMore: false }) };
+    const ddb: any = { getSystemClient: () => ({}), getClient: jest.fn().mockResolvedValue({}), query: jest.fn().mockResolvedValue({ items: members, hasMore: false }) };
     const directory: any = { roster: jest.fn().mockResolvedValue(roster) };
     return { svc: new FamilySearchService(ddb, { resolveScope: jest.fn().mockResolvedValue(scope) } as any, directory), ddb, directory };
   }
@@ -92,6 +93,13 @@ describe('FamilySearchService.withMembers — the families list with include=mem
     s('c', { firstName: 'Chandra', guardians: [] }), s('m', { mergedIntoStudentId: 'a' }),
   ];
   const members = [{ familyId: 'f1', studentId: 'b' }, { familyId: 'f1', studentId: 'a' }, { familyId: 'f1', studentId: 'm' }, { familyId: 'f2', studentId: 'c' }, { familyId: 'elsewhere', studentId: 'a' }];
+
+  it('marks a guardian whose mark is on a child outside the family', async () => {
+    const { svc, ddb } = build(roster, members);
+    ddb.query.mockImplementation(async (_c: unknown, _t: string, prefix: string) => ({ items: prefix === 'STUDENT#' ? [{ guardians: [g({ contactRestricted: true })] }] : members, hasMore: false }));
+    const [item] = await svc.withMembers(SCHOOL, [dto('f1')], ctx);
+    expect(item.guardians!.find((x) => x.students[0].studentId === 'a')!.contactRestricted).toBe(true);
+  });
 
   it('gives each family its children (sorted, with grade and status) and its guardians, the search household shape', async () => {
     const { svc } = build(roster, members);
@@ -123,7 +131,7 @@ describe('FamilySearchService.withMemberIds — the families list with includeMe
   const dto = (familyId: string) => ({ id: familyId, schoolId: SCHOOL, name: `${familyId} family`, primaryContact: { name: 'x' }, createdBy: 'x', createdAt: 'x', updatedAt: 'x' }) as any;
   const members = [{ familyId: 'f1', studentId: 'b' }, { familyId: 'f1', studentId: 'a' }, { familyId: 'f2', studentId: 'c' }, { familyId: 'elsewhere', studentId: 'a' }];
   function build(scope: any = { type: 'school', role: 'Principal' }) {
-    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn().mockResolvedValue({ items: members, hasMore: false }) };
+    const ddb: any = { getSystemClient: () => ({}), getClient: jest.fn().mockResolvedValue({}), query: jest.fn().mockResolvedValue({ items: members, hasMore: false }) };
     const directory: any = { roster: jest.fn() };
     return { svc: new FamilySearchService(ddb, { resolveScope: jest.fn().mockResolvedValue(scope) } as any, directory), ddb, directory };
   }

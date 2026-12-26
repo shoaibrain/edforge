@@ -29,6 +29,7 @@ import {
   type StudentContactEntity,
 } from '../../common/entities/contact.entity';
 import { guardianLinkFields } from '../../common/mappers/student.mapper';
+import { loadContactBlock, type ContactBlock } from '../../messaging/contact-block';
 import { GuardianDirectoryService, guardianKey, maskPhone, seesFullContact } from '../guardian-directory';
 import { normaliseEmail, normalisePhone } from './contact-match';
 import {
@@ -252,11 +253,12 @@ export class ContactsService {
         .map((c) => [c.contactId, c]),
     );
 
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
     let all = [...groups.entries()].map(([key, rows]) => {
       const contactId = rows.find((r) => r.guardian.contactId)?.guardian.contactId;
       const contact = contactId ? contacts.get(contactId) : undefined;
       const familyIds = [...new Set(rows.map((r) => families.get(r.student.studentId)).filter((f): f is string => !!f))];
-      return { raw: rawPerson(contact, rows), dto: toContactDto(key, contact, rows, familyIds, fullContact) };
+      return { raw: rawPerson(contact, rows), dto: toContactDto(key, contact, rows, familyIds, fullContact, block) };
     });
     all = all
       .filter(({ raw }) => query.missingPhone === undefined || query.missingPhone === !raw.phones.length)
@@ -295,7 +297,8 @@ export class ContactsService {
     if (!rows.length) throw new NotFoundException({ code: 'CONTACT_NOT_FOUND', message: 'No contact with this id at the school', meta: { contactUniqueId } });
     const families = await this.memberFamilies(client, context.tenantId, new Set(rows.map((r) => r.student.studentId)));
     const familyIds = [...new Set(rows.map((r) => families.get(r.student.studentId)).filter((f): f is string => !!f))];
-    return toContactDto(guardianKey(context.tenantId, rows[0].guardian, rows[0].student.studentId), contact, rows, familyIds, fullContact);
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
+    return toContactDto(guardianKey(context.tenantId, rows[0].guardian, rows[0].student.studentId), contact, rows, familyIds, fullContact, block);
   }
 
   // ==========================================================================
@@ -425,6 +428,9 @@ export class ContactsService {
     const full = seesFullContact(scope.role, context.role);
     const students = await this.dynamoDBClient.batchGetItems<Student>(client, studentIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
     const byKey = new Map<string, FamilyGuardianSummaryDto>();
+    // This shape has no "no contact" field, so a marked person is listed by name only.
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
+    const marked = new Set(students.flatMap((s) => (s.guardians ?? []).filter(block.person).map((g) => guardianKey(context.tenantId, g, s.studentId))));
     for (const student of students) {
       if (student.mergedIntoStudentId) continue;
       for (const g of student.guardians ?? []) {
@@ -434,8 +440,8 @@ export class ContactsService {
           ...(g.contactId && { contactId: g.contactId }),
           firstName: g.firstName,
           lastName: g.lastName,
-          ...(g.phone && { phone: full ? g.phone : maskPhone(g.phone) }),
-          ...(g.email && { email: full ? g.email : maskEmail(g.email) }),
+          ...(!marked.has(key) && g.phone && { phone: full ? g.phone : maskPhone(g.phone) }),
+          ...(!marked.has(key) && g.email && { email: full ? g.email : maskEmail(g.email) }),
           contactMasked: !full,
           relationships: [],
           studentIds: [],
@@ -518,7 +524,7 @@ function linkStatusOf(g: Guardian): GuardianLinkStatus {
   return guardianLinkFields(g).linkStatus ?? 'missing';
 }
 
-export function toContactDto(key: string, contact: ContactEntity | undefined, rows: Row[], familyIds: string[], fullContact: boolean): ContactResponseDto {
+export function toContactDto(key: string, contact: ContactEntity | undefined, rows: Row[], familyIds: string[], fullContact: boolean, block?: Pick<ContactBlock, 'person'>): ContactResponseDto {
   const p: Partial<ContactPerson> & { firstName: string; lastName: string } = contact ?? rows[0].guardian;
   const phones = [
     p.phone && { telephoneNumber: fullContact ? p.phone : maskPhone(p.phone)!, ...(p.phoneType && { telephoneNumberType: p.phoneType }), orderOfPriority: 1 },
@@ -549,7 +555,7 @@ export function toContactDto(key: string, contact: ContactEntity | undefined, ro
       isPrimary: !!r.guardian.isPrimary,
       legalGuardian: !!r.guardian.isLegalGuardian,
       canPickup: r.guardian.canPickup !== false,
-      contactRestricted: !!r.guardian.contactRestricted,
+      contactRestricted: !!r.guardian.contactRestricted || !!block?.person(r.guardian),
       portalAccess: linkStatusOf(r.guardian),
     })),
     familyIds,

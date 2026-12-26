@@ -29,6 +29,7 @@ function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; t
     return [];
   };
   const ddb: any = {
+    getSystemClient: () => ({}),
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: () => 'table',
     batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => (keys.length ? byPrefix(keys[0].entityKey) : [])),
@@ -65,6 +66,15 @@ async function grantedConsent(n: number, phone = '+977 980-1234567') {
   await b.svc.recordConsent({ schoolId: SCHOOL, studentId: sid(n), guardianId: 'g-1', channel: 'sms', status: 'granted', evidence: { method: 'signed_form' } }, ctx);
   return b.audit.commit.mock.calls[0][2][0].Put.Item;
 }
+
+it('holds back a guardian marked no contact on a sibling', async () => {
+  flags('on');
+  const sibling = { studentId: 'sibling', guardians: [guardian({ guardianId: 'g-9', contactRestricted: true })] };
+  const { svc, ddb } = build({ students: [student(1)], attendance: [absent(1)] });
+  ddb.query.mockResolvedValue({ items: [student(1), sibling] });
+  const res = await svc.send({ schoolId: SCHOOL, date: DATE, studentIds: [sid(1)], dryRun: true }, ctx);
+  expect(res.recipients[0]).toMatchObject({ status: 'suppressed', reason: 'contact_restricted' });
+});
 
 describe('absence text bodies', () => {
   it('a send names a school, a day and 1–200 students; unknown fields are named', () => {

@@ -12,6 +12,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { loadContactBlock, type ContactBlock } from '../messaging/contact-block';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { normaliseEmail, normalisePhone } from './contacts/contact-match';
 import { guardianToCall } from '../attendance/guardian-contact';
@@ -70,7 +71,7 @@ export interface GatheredGuardian extends Omit<GuardianDirectoryItemDto, 'email'
 }
 
 /** CORE-11.B05 (GP-08) — one entry per guardian, gathered across the given students, sorted by name. */
-export function gatherGuardians(tenantId: string, students: Student[]): GatheredGuardian[] {
+export function gatherGuardians(tenantId: string, students: Student[], marked?: (g: Guardian) => boolean): GatheredGuardian[] {
   const byKey = new Map<string, GatheredGuardian>();
   for (const s of students) {
     for (const g of s.guardians ?? []) {
@@ -79,7 +80,7 @@ export function gatherGuardians(tenantId: string, students: Student[]): Gathered
       const entry = byKey.get(key) ?? { key, firstName: g.firstName, lastName: g.lastName, linkStatus: status, students: [] };
       entry.email ??= g.email;
       entry.phone ??= g.phone;
-      if (g.contactRestricted) entry.contactRestricted = true;
+      if (g.contactRestricted || marked?.(g)) entry.contactRestricted = true;
       if (LINK_RANK[status] < LINK_RANK[entry.linkStatus]) entry.linkStatus = status;
       entry.students.push({
         studentId: s.studentId, guardianId: g.guardianId, firstName: s.firstName, lastName: s.lastName,
@@ -125,15 +126,16 @@ export function toDirectoryItem(g: GatheredGuardian, fullContact: boolean): Guar
 /**
  * The student list's `guardianPhone` (flag `acadStudentListPhone`), with whose
  * it is: the phone, name and relationship of the guardian to call (`guardianToCall`: the primary, else the first, not
- * marked contactRestricted), in full or masked as `toDirectoryItem` sends it,
+ * marked "no contact" on any child), in full or masked as `toDirectoryItem` sends it,
  * so the full number never reaches a masked reader and a no-contact number
  * never appears.
  */
 export function primaryGuardianPhone(
   student: Pick<Student, 'guardians'>,
   fullContact: boolean,
+  block?: Pick<ContactBlock, 'person'>,
 ): { guardianName?: string; guardianRelationship?: Guardian['relationship']; guardianPhone?: string; guardianPhoneMasked?: true } {
-  const guardian = guardianToCall(student);
+  const guardian = guardianToCall(student, block);
   const masked = maskPhone(guardian?.phone);
   if (!guardian || !masked) return {};
   const name = [guardian.firstName, guardian.lastName].map((part) => part?.trim()).filter(Boolean).join(' ');
@@ -169,7 +171,8 @@ export class GuardianDirectoryService {
     const current = inScope.filter((s) => !GONE.has(s.status) && (!narrowTo || narrowTo.has(s.studentId)));
 
     const fullContact = seesFullContact(scope.role, context.role);
-    const all = gatherGuardians(context.tenantId, current)
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
+    const all = gatherGuardians(context.tenantId, current, block.person)
       .filter((g) => !query.linkStatus || g.linkStatus === query.linkStatus)
       .filter((g) => matchesSearch(g, query.search, fullContact));
 

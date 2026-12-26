@@ -94,6 +94,7 @@ type Paged<T> = { items: T[]; hasMore: boolean; lastEvaluatedKey?: string };
 
 interface MockDdb {
   getClient: jest.Mock<(...args: AnyArgs) => Promise<unknown>>;
+  getSystemClient: jest.Mock<(...args: AnyArgs) => unknown>;
   getTableName: jest.Mock<() => string>;
   putItem: jest.Mock<(...args: AnyArgs) => Promise<void>>;
   getItem: jest.Mock<(...args: AnyArgs) => Promise<unknown>>;
@@ -108,6 +109,7 @@ interface MockDdb {
 function makeMockDdb(): MockDdb {
   return {
     getClient: jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockResolvedValue({}),
+    getSystemClient: jest.fn<(...args: AnyArgs) => unknown>().mockReturnValue({}),
     getTableName: jest.fn<() => string>().mockReturnValue('edforge-academics-test'),
     putItem: jest.fn<(...args: AnyArgs) => Promise<void>>().mockResolvedValue(undefined),
     getItem: jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockResolvedValue(null),

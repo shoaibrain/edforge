@@ -200,7 +200,8 @@ describe('GOLDEN — single-target recordManualPayment transact composition (pre
     const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
 
     // 1. Exact ordering: payment, invoice apply, ledger, account, then the FIN-4.1 audit Put.
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(6);
+    expect(items[5].Put?.Item?.entityType).toBe('PAYMENT_SEND');
     expect(items[4].Put?.Item).toEqual(expect.objectContaining({
       entityType: 'FINANCE_AUDIT',
       action: 'payment.recorded',
@@ -273,8 +274,9 @@ describe('GOLDEN — single-target recordManualPayment transact composition (pre
     await service.recordManualPayment(SCHOOL_ID, dto, ctx);
 
     const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(6);
+    expect(items).toHaveLength(7);
     expect(items[5].Put?.Item?.entityType).toBe('FINANCE_AUDIT');
+    expect(items[6].Put?.Item?.entityType).toBe('PAYMENT_SEND');
     const payment = items[0].Put.Item as PaymentEntity;
     expect(payment.applications).toEqual([
       { targetType: 'invoice', invoiceId: INVOICE_ID, amount: 1500 },

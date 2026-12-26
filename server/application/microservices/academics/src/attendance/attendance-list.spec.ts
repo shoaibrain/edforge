@@ -17,6 +17,8 @@ const sectionRow = (n: number, sectionId: string, status: string) => ({
 function make(opts: { scope?: any; staffId?: string; rows?: any[]; students?: any[]; contacts?: any[]; sections?: any[] } = {}) {
   const page = { items: opts.rows ?? [], hasMore: true, lastEvaluatedKey: 'next-cursor' };
   const ddb = {
+    getSystemClient: () => ({}),
+    query: async () => ({ items: [] }),
     getClient: jest.fn().mockResolvedValue({}),
     queryGSI: jest.fn(async (_c: unknown, index: string, _pk: string, sk: string) =>
       index === 'GSI1' ? { items: opts.sections ?? [], hasMore: false } : page),

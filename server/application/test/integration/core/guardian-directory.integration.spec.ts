@@ -39,6 +39,7 @@ describe('guardian directory (CORE-11.B05, DynamoDB Local)', () => {
     process.env.TABLE_NAME = table;
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
     const dataScope = { resolveScope: async () => ({ type: 'school', schoolId: SCHOOL, role: 'Principal' }) };
     svc = new GuardianDirectoryService(ddb, dataScope as never);
     await seed('st-1', SCHOOL, 'Asha', [guardian('Sita', 'sita@example.test')]);

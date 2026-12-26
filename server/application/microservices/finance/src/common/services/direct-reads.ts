@@ -11,6 +11,7 @@
  */
 
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, QueryCommandOutput } from '@aws-sdk/lib-dynamodb';
+import { contactBlockOf, type ContactBlock, type ContactGuardian } from '@app/common-utils';
 import type { RequestContext } from '../entities/base.entity';
 import type { AcademicYearRow, SchoolTermRow } from './identity-client.service';
 
@@ -128,8 +129,8 @@ export class DirectReads {
 
   /**
    * Per student, who to call about the account: the primary guardian on the
-   * academics student row (else the first one), skipping contact-restricted
-   * guardians, with the name and phone of the linked Contact row when it is
+   * academics student row (else the first one), skipping anyone marked "no
+   * contact" on this child or any other (`contactBlockOf`), with the name and phone of the linked Contact row when it is
    * live. Null when no guardian can be contacted; a student whose row could
    * not be read is left out of the map.
    */
@@ -140,6 +141,8 @@ export class DirectReads {
         .Item as Record<string, unknown> | undefined;
     const contacts = new Map<string, PayerContact | null>();
     const ids = [...new Set(studentIds)];
+    if (ids.length === 0) return contacts;
+    const block = await this.contactBlock(context);
     let next = 0;
     const worker = async () => {
       while (next < ids.length) {
@@ -150,7 +153,7 @@ export class DirectReads {
         } catch {
           continue;
         }
-        const guardian = pickGuardian(student?.guardians);
+        const guardian = pickGuardian(student?.guardians, block);
         if (!guardian) {
           contacts.set(studentId, null);
           continue;
@@ -165,6 +168,12 @@ export class DirectReads {
     };
     await Promise.all(Array.from({ length: Math.min(PAYER_CONTACT_CONCURRENCY, ids.length) }, worker));
     return contacts;
+  }
+
+  /** The tenant's one "no contact" answer, from every student record. */
+  private async contactBlock(context: RequestContext): Promise<ContactBlock> {
+    const students = await this.queryAll(context, academicsTable(), 'STUDENT#', { filter: 'entityType = :entityType', values: { ':entityType': 'STUDENT' } });
+    return contactBlockOf(students.flatMap((s) => (Array.isArray(s.guardians) ? (s.guardians as ContactGuardian[]) : [])));
   }
 
   private async queryAll(
@@ -194,10 +203,10 @@ export class DirectReads {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 
-function pickGuardian(guardians: unknown): Record<string, unknown> | undefined {
+function pickGuardian(guardians: unknown, block: ContactBlock): Record<string, unknown> | undefined {
   if (!Array.isArray(guardians)) return undefined;
   const usable = guardians.filter(
-    (g): g is Record<string, unknown> => !!g && typeof g === 'object' && (g as Record<string, unknown>).contactRestricted !== true,
+    (g): g is Record<string, unknown> => !!g && typeof g === 'object' && (g as Record<string, unknown>).contactRestricted !== true && !block.person(g as ContactGuardian),
   );
   return usable.find((g) => g.isPrimary === true) ?? usable[0];
 }

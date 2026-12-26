@@ -255,7 +255,9 @@ describe('doubled, retried and half-finished money writes (DynamoDB Local)', () 
 
     it('two full payments of one bill at once: one is taken', async () => {
       const b = await billed();
-      const r = await together(2, () => cash(b.invoiceId, 10_000));
+      // Two cashiers: the same cashier sending it twice is one payment sent again (below).
+      const r = await settle([admin, { ...admin, userId: 'admin-2' }].map((who) =>
+        payments.recordManualPayment(SCHOOL, { invoiceId: b.invoiceId, amount: 10_000, gateway: 'cash' } as any, who)));
       expect(r.ok).toHaveLength(1);
       expect((await account(b.studentId)).balance).toBe(0);
       await books(b.studentId);
@@ -281,6 +283,94 @@ describe('doubled, retried and half-finished money writes (DynamoDB Local)', () 
       expect(r.ok).toHaveLength(1);
       expect((await account(b.studentId)).balance).toBe(10_000);
       await books(b.studentId);
+    });
+  });
+
+  describe('a payment sent again with a new key, as the web does after a reopened form', () => {
+    const send = (bill: { invoiceId: string }, over: Record<string, unknown> = {}, as = admin) =>
+      payments.recordManualPayment(SCHOOL, {
+        invoiceId: bill.invoiceId, amount: 4_000, gateway: 'cash', paidDate: day(0), idempotencyKey: uuid(), ...over,
+      } as any, as);
+    const paidOn = async (studentId: string) => (await billsOf(studentId))[0].amountPaid;
+    const serial = (p: { receiptNumber?: string | null }) => Number(p.receiptNumber!.match(/\d+$/)![0]);
+
+    it('returns the first payment, with its receipt number, and takes no second number', async () => {
+      const bill = await billed();
+      const first = await send(bill);
+      const key = uuid();
+      const again = await send(bill, { idempotencyKey: key });
+      expect(again.id).toBe(first.id);
+      expect(again.receiptNumber).toBe(first.receiptNumber);
+      expect((await send(bill, { idempotencyKey: key })).id).toBe(first.id);
+      expect(await paidOn(bill.studentId)).toBe(4_000);
+      expect(serial(await send(await billed()))).toBe(serial(first) + 1);
+      await books(bill.studentId);
+    });
+
+    it('answers a resent full payment with it, not with "already paid"', async () => {
+      const bill = await billed();
+      const first = await send(bill, { amount: 10_000 });
+      expect((await send(bill, { amount: 10_000 })).id).toBe(first.id);
+    });
+
+    it('takes the money once when both arrive together', async () => {
+      const bill = await billed();
+      const { ok } = await together(2, () => send(bill));
+      expect(new Set(ok.map((p) => p.id)).size).toBe(1);
+      expect(await paidOn(bill.studentId)).toBe(4_000);
+      await books(bill.studentId);
+    });
+
+    it('takes a payment that differs in anything', async () => {
+      const bill = await billed();
+      const base = { amount: 1_000 };
+      await send(bill, base);
+      await send(bill, { amount: 1_001 });
+      await send(bill, { ...base, gateway: 'bank_transfer' });
+      await send(bill, { ...base, paidDate: day(-1) });
+      await send(bill, { ...base, referenceNumber: 'R-1' });
+      await send(bill, { ...base, referenceNumber: 'R-2' });
+      await send(bill, { ...base, notes: 'second instalment' });
+      await send(bill, base, { ...admin, userId: 'admin-2' });
+      expect(await paidOn(bill.studentId)).toBe(8_001);
+      await books(bill.studentId);
+    });
+
+    it('takes the same payment again after five minutes', async () => {
+      const bill = await billed();
+      const first = await send(bill);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000 + 1_000);
+      const second = await send(bill);
+      clock.mockRestore();
+      expect(second.id).not.toBe(first.id);
+      expect(await paidOn(bill.studentId)).toBe(8_000);
+    });
+
+    it('takes it again once the first is voided, then guards the new one', async () => {
+      const bill = await billed();
+      const first = await send(bill);
+      await payments.voidPayment(SCHOOL, first.id, 'entered on the wrong bill', admin);
+      const second = await send(bill);
+      expect(second.id).not.toBe(first.id);
+      expect((await send(bill)).id).toBe(second.id);
+      expect(await paidOn(bill.studentId)).toBe(4_000);
+      await books(bill.studentId);
+    });
+
+    it('covers one payment across several bills', async () => {
+      const one = await billed();
+      const two = await billed();
+      const many = () => payments.recordManualPayment(SCHOOL, {
+        amount: 3_000, gateway: 'cash', paidDate: day(0), idempotencyKey: uuid(),
+        applications: [{ invoiceId: one.invoiceId, amount: 1_000 }, { invoiceId: two.invoiceId, amount: 2_000 }],
+      } as any, admin);
+      const { ok } = await together(2, many);
+      expect(new Set(ok.map((p) => p.id)).size).toBe(1);
+      expect((await many()).receiptNumber).toBe(ok[0]!.receiptNumber);
+      expect(await paidOn(one.studentId)).toBe(1_000);
+      expect(await paidOn(two.studentId)).toBe(2_000);
+      await books(one.studentId);
+      await books(two.studentId);
     });
   });
 
@@ -357,6 +447,42 @@ describe('doubled, retried and half-finished money writes (DynamoDB Local)', () 
       await note(b.studentId, 1_000, idempotencyKey);
       const mine = (await credits.list(SCHOOL, admin, {})).items.filter((c: any) => c.studentId === b.studentId);
       expect(mine).toHaveLength(1);
+    });
+
+    const notesOf = async (studentId: string) =>
+      (await credits.list(SCHOOL, admin, {})).items.filter((c: any) => c.studentId === studentId && c.status !== 'cancelled');
+
+    it('a credit note sent twice with no key, as the live web sends it, makes one note', async () => {
+      const b = await billed();
+      const sent = await together(2, () => note(b.studentId));
+      expect(sent.refused).toEqual([]);
+      const again = await note(b.studentId);
+      expect([sent.ok[1]!.id, again.id]).toEqual([sent.ok[0]!.id, sent.ok[0]!.id]);
+      expect(await notesOf(b.studentId)).toHaveLength(1);
+    });
+
+    it('notes with no key that differ in any field are separate notes', async () => {
+      const b = await billed();
+      await note(b.studentId);
+      await note(b.studentId, 999);
+      await credits.create(SCHOOL, { studentId: b.studentId, amount: 1_000, type: 'scholarship', description: 'Another made-up reason', effectiveDate: day(0) } as any, admin);
+      expect(await notesOf(b.studentId)).toHaveLength(3);
+    });
+
+    it('the same note can be made again once it is cancelled, or after two minutes', async () => {
+      const b = await billed();
+      const first = await note(b.studentId);
+      await credits.cancel(SCHOOL, first.id, admin);
+      const second = await note(b.studentId);
+      expect(second.id).not.toBe(first.id);
+      const later = Date.now() + 2 * 60 * 1000 + 1;
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+      try {
+        expect((await note(b.studentId)).id).not.toBe(second.id);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(await notesOf(b.studentId)).toHaveLength(2);
     });
   });
 

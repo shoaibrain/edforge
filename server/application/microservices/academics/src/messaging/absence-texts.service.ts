@@ -31,6 +31,7 @@ import { AttendancePolicyResolverService } from '../attendance/attendance-policy
 import { AbsenceRegister } from './absence-register';
 import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from './absence-access';
 import { guardianRecordBlocked } from '../common/record-access';
+import { loadContactBlock } from './contact-block';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -155,6 +156,7 @@ export class AbsenceTextsService {
     const absent = new Set((await this.dynamoDb.batchGetItems<SchoolAttendance>(client, studentIds.map((id) => key(EntityKeyBuilder.schoolAttendance(date, id)))))
       .filter((a) => a.schoolId === schoolId && a.status === 'absent').map((a) => a.studentId));
     const final = rolesOn ? await this.absenceRegister().finalFor(client, schoolId, date, [...absent], context) : undefined;
+    const block = await loadContactBlock(this.dynamoDb, context.tenantId);
     const primaries = studentIds.map((id) => [id, students.get(id)!.guardians?.find((g) => g.isPrimary)] as const);
     const consentKeys = primaries.filter(([, g]) => g).map(([id, g]) => key(EntityKeyBuilder.messageConsent(id, g!.guardianId, 'sms')));
     const consents = new Map((await this.dynamoDb.batchGetItems<MessageConsentEntity>(client, consentKeys)).map((c) => [`${c.studentId}#${c.guardianId}`, c]));
@@ -164,7 +166,7 @@ export class AbsenceTextsService {
       if (!absent.has(studentId)) return out({ status: 'suppressed', reason: 'not_absent' });
       if (final && !final.has(studentId)) return out({ status: 'suppressed', reason: 'register_not_final' });
       if (!g) return out({ status: 'suppressed', reason: 'no_primary_guardian' });
-      if (g.contactRestricted || guardianRecordBlocked(students.get(studentId), g)) return out({ status: 'suppressed', reason: 'contact_restricted' });
+      if (block.person(g) || guardianRecordBlocked(students.get(studentId), g)) return out({ status: 'suppressed', reason: 'contact_restricted' });
       const digest = phoneDigest(context.tenantId, g.phone);
       if (!digest) return out({ status: 'suppressed', reason: 'no_phone' });
       const consent = consents.get(`${studentId}#${g.guardianId}`);
