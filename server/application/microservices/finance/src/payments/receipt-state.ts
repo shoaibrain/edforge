@@ -67,16 +67,20 @@ function lifecycleState(payment: PaymentForState): ReceiptState {
 }
 
 /** One line for the receipt PDF's notes saying the payment was voided or refunded. */
-export function receiptStateNote(state: ReceiptState, formatAmount: (n: number) => string): string | undefined {
+export function receiptStateNote(
+  state: ReceiptState,
+  formatAmount: (n: number) => string,
+  formatDay: (at: string) => string = (at) => at.slice(0, 10),
+): string | undefined {
   const notes = [
-    lifecycleNote(state, formatAmount),
+    lifecycleNote(state, formatAmount, formatDay),
     state.clearance === 'pending' ? 'Cheque not cleared yet.' : undefined,
   ].filter(Boolean);
   return notes.join('\n') || undefined;
 }
 
-function lifecycleNote(state: ReceiptState, formatAmount: (n: number) => string): string | undefined {
-  const day = (iso?: string) => (iso ? iso.slice(0, 10) : undefined);
+function lifecycleNote(state: ReceiptState, formatAmount: (n: number) => string, formatDay: (at: string) => string): string | undefined {
+  const day = (iso?: string) => (iso ? formatDay(iso) : undefined);
   if (state.status === 'cancelled') {
     return ['Voided', day(state.voidedAt) && `on ${day(state.voidedAt)}`, state.voidReason && `— ${state.voidReason}`]
       .filter(Boolean).join(' ');

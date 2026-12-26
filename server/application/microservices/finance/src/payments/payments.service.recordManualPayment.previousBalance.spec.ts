@@ -287,6 +287,7 @@ describe('the principal’s scenario: prior invoice + this month + arrears, one 
       'LEDGER_ENTRY',
       'update:BILLING_ACCOUNT',
       'FINANCE_AUDIT',
+      'PAYMENT_SEND',
       'PAYMENT_IDEMPOTENCY',
     ]);
   });
@@ -359,7 +360,7 @@ describe('a previous balance on its own, with no invoice', () => {
     const h = family();
     await pay(h);
 
-    expect(kinds(h.transactions[0])).toEqual(['PAYMENT', 'LEDGER_ENTRY', 'update:BILLING_ACCOUNT', 'FINANCE_AUDIT', 'PAYMENT_IDEMPOTENCY']);
+    expect(kinds(h.transactions[0])).toEqual(['PAYMENT', 'LEDGER_ENTRY', 'update:BILLING_ACCOUNT', 'FINANCE_AUDIT', 'PAYMENT_SEND', 'PAYMENT_IDEMPOTENCY']);
     expect(h.elder()).toMatchObject({ balance: 20750, totalPaid: 10000, openingBalanceSettled: 10000 });
     expect(h.invoiceRow(PRIOR)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
     expect(h.books()).toEqual([]);
@@ -539,6 +540,7 @@ describe('two siblings’ previous balances in one payment', () => {
       'update:BILLING_ACCOUNT',
       'FINANCE_AUDIT',
       'FINANCE_AUDIT',
+      'PAYMENT_SEND',
       'PAYMENT_IDEMPOTENCY',
     ]);
     expect(accountUpdate(h.transactions[0], YOUNGER).ExpressionAttributeValues[':toOpening']).toBe(3000);
@@ -598,8 +600,8 @@ describe('invoices and previous balances across siblings', () => {
       ]),
       ctx,
     );
-    // payment + 3 invoices + 5 ledger entries + 2 accounts + 2 audit rows (one per student) + key
-    expect(h.transactions[0]).toHaveLength(14);
+    // payment + 3 invoices + 5 ledger entries + 2 accounts + 2 audit rows (one per student) + send record + key
+    expect(h.transactions[0]).toHaveLength(15);
   });
 });
 

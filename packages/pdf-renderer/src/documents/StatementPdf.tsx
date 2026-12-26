@@ -83,6 +83,8 @@ export interface StatementLineItem {
   date: string;
   /** The day the amount belongs to when it is not `date`, e.g. a previous balance's as-of date. */
   effectiveDate?: string;
+  /** The day a payment was received, when it was recorded on a later day (`date`). */
+  receivedDate?: string;
   description: string;
   debit: number;
   credit: number;
@@ -321,7 +323,9 @@ export const StatementPdf: React.FC<
       primary: line.description,
       ...(line.effectiveDate && line.effectiveDate !== line.date
         ? { secondary: t('statement', 'effectiveAsOf', langs[0], { date: fmt(line.effectiveDate) }) }
-        : {}),
+        : line.receivedDate
+          ? { secondary: t('statement', 'receivedRecorded', langs[0], { received: fmt(line.receivedDate), recorded: fmt(line.date) }) }
+          : {}),
     },
     charges: line.debit ? { primary: renderMoney(line.debit) } : undefined,
     payments: line.credit ? { primary: renderMoney(line.credit) } : undefined,

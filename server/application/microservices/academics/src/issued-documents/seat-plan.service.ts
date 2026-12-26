@@ -4,8 +4,9 @@
  * with neighbouring seats going to different grades. Printed as a PDF by the
  * school administration; nothing is stored, one audit row records the print.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderSeatPlanPdf, type SeatPlanRoom } from '@aibrains/pdf-renderer';
+import type { SeatPlanRoom } from '@aibrains/pdf-renderer';
 import type { SeatPlanQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -141,7 +142,7 @@ export class SeatPlanService {
     }]);
 
     const look = await this.documents.look(schoolId, context, 'SEAT_PLAN');
-    const buffer = await renderSeatPlanPdf({
+    const buffer = await pdfRenderer().renderSeatPlanPdf({
       data: { examName: exam.examName, ...(date && { date }), rooms: plan },
       template: look.template,
       branding: look.branding,

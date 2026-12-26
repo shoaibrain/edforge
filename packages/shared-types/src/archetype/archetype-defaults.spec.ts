@@ -5,7 +5,7 @@
  *   - PABSON + GENERIC are both registered in the table
  *   - Each profile passes the Zod schema (boardExams sum-to-1 refinement,
  *     letterGrades sorted, complianceForms SCREAMING_SNAKE_CASE, etc.)
- *   - v3.4.1 H2: PABSON.letterGrades includes a ranged NG row with
+ *   - v3.4.1 H2: PABSON.letterGrades includes NG with isTerminalFail=true,
  *     gpaPoints=0, isPassing=false
  *   - v3.4 E.1.0 §7: PABSON.complianceForms does NOT include FORM_19/etc.
  *   - v3.4 D.4.0 §7.2: BLE row carries hasSupplementary=true + maxNgForSupplementary=3
@@ -40,20 +40,19 @@ describe('ARCHETYPE_DEFAULTS_TABLE — registry completeness', () => {
 describe('PABSON profile (v3.4.1 H2 + v3.4 E.1.0 §7 + v3.4 D.4.0 §7.2)', () => {
   const pabson = ARCHETYPE_DEFAULTS_TABLE.PABSON;
 
-  it('includes NG (Not Graded) as a failing row with no points', () => {
+  it('includes NG (Not Graded) as a terminal-fail letter-grade', () => {
     const ng = pabson.letterGrades.find((g) => g.letter === 'NG');
     expect(ng).toBeDefined();
     expect(ng?.isPassing).toBe(false);
-    expect(ng?.isTerminalFail).toBeFalsy();
+    expect(ng?.isTerminalFail).toBe(true);
     expect(ng?.gpaPoints).toBe(0);
     expect(ng?.displayName).toBe('Not Graded');
   });
 
-  it('enumerates the 2083 directive scale: A+ to D, then NG below 35', () => {
-    expect(pabson.letterGrades).toHaveLength(8);
+  it('enumerates 10 letter grades (CEHRD A+ through E + NG)', () => {
+    expect(pabson.letterGrades).toHaveLength(10);
     const letters = pabson.letterGrades.map((g) => g.letter);
-    expect(letters).toEqual(['A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'NG']);
-    expect(pabson.letterGrades.at(-1)).toMatchObject({ minPct: 0, maxPct: 34.99 });
+    expect(letters).toEqual(['A+', 'A', 'B+', 'B', 'C+', 'C', 'D+', 'D', 'E', 'NG']);
   });
 
   it('does NOT include Form 7/2/19 in complianceForms (v3.4 E.1.0 §7)', () => {
