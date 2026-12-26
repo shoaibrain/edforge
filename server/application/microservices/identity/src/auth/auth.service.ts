@@ -8,6 +8,7 @@ import {
   Injectable, 
   Logger, 
   UnauthorizedException,
+  NotFoundException,
 } from '@nestjs/common';
 import {
   CognitoIdentityProviderClient,
@@ -193,15 +194,20 @@ export class AuthService {
       });
     } else if (logoutDto.sessionId) {
       // Revoke specific session
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.session(logoutDto.sessionId),
-        'SET #status = :status, updatedAt = :updatedAt',
-        { ':status': 'revoked', ':updatedAt': new Date().toISOString() },
-        'userId = :userId',
-        { '#status': 'status' }
-      );
+      try {
+        await this.dynamoDBClient.updateItem(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.session(logoutDto.sessionId),
+          'SET #status = :status, updatedAt = :updatedAt',
+          { ':status': 'revoked', ':updatedAt': new Date().toISOString(), ':userId': context.userId },
+          'userId = :userId',
+          { '#status': 'status' }
+        );
+      } catch (error: any) {
+        if (error?.name !== 'ConditionalCheckFailedException') throw error;
+        throw new NotFoundException('Session not found');
+      }
 
       this.logger.log(`Session revoked: ${logoutDto.sessionId}`);
 
@@ -466,6 +472,19 @@ export class AuthService {
   ): Promise<{ revokedCount: number }> {
     const client = this.dynamoDBClient.getSystemClient();
 
+    // A failed stamp still ends the sessions and signs out; it is rethrown after.
+    let stampError: unknown;
+    await this.dynamoDBClient.updateItem(
+      client,
+      tenantId,
+      EntityKeyBuilder.user(userId),
+      'SET accessEndedAt = :at',
+      { ':at': Math.floor(Date.now() / 1000) },
+      'attribute_exists(entityKey)',
+    ).catch((error: { name?: string }) => {
+      if (error.name !== 'ConditionalCheckFailedException') stampError = error;
+    });
+
     // 1. Find and revoke all active DynamoDB sessions (every page, CORE-9.B01)
     const sessions: Session[] = [];
     let cursor: string | undefined;
@@ -517,6 +536,7 @@ export class AuthService {
     }
 
     this.logger.log(`Revoked ${revokedCount} session(s) for user ${userId}: ${reason}`);
+    if (stampError) throw stampError;
     return { revokedCount };
   }
 

@@ -213,6 +213,7 @@ export class SectionsController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('cover') cover?: string,
+    @Query('classOf') classOf?: string,
   ): Promise<SectionListResponseDto | SectionTimetableResponseDto | SectionTimetableRangeResponseDto | SectionAttentionResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
     const context = this.buildContext(tenant, req);
@@ -232,7 +233,7 @@ export class SectionsController {
 
     if (view === 'timetable' && (from || to)) {
       const ranged = sectionTimetableRangeQuerySchema.safeParse({
-        schoolId, view, from, to, scope, academicYearId: academicYearId || undefined, limit: limit || undefined, cursor: cursor || undefined,
+        schoolId, view, from, to, scope: scope || undefined, staffId: staffId || undefined, academicYearId: academicYearId || undefined, limit: limit || undefined, cursor: cursor || undefined,
       });
       if (!ranged.success) {
         throw new BadRequestException({
@@ -246,7 +247,7 @@ export class SectionsController {
 
     if (view !== undefined) {
       const parsed = sectionTimetableQuerySchema.safeParse({
-        schoolId, view, date, teacher, staffId, studentId, sectionId, academicYearId: academicYearId || undefined,
+        schoolId, view, date, teacher, staffId, studentId, sectionId, classOf, academicYearId: academicYearId || undefined,
         scope, ...(scope === 'school' && { limit: limit || undefined, cursor: cursor || undefined }), cover: cover || undefined,
       });
       if (!parsed.success) {

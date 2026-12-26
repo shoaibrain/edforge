@@ -76,6 +76,10 @@ function groupBy<T>(items: T[], key: (item: T) => string | undefined): Map<strin
   return out;
 }
 
+// The school-wide reads ask only for what the counts below use.
+const ENROLLMENT_FIELDS = ['sectionId', 'studentId'] as const;
+const ATTENDANCE_FIELDS = ['sectionId', 'studentId', 'status', 'isActive'] as const;
+const GRADE_FIELDS = ['sectionId', 'studentId', 'numericGrade', 'isFinal', 'isPassing', 'assignments'] as const;
 const SECTION_NAME_FIELDS = ['sectionName', 'sectionNumber', 'gradeLevel', 'courseId', 'courseName', 'courseCode', 'primaryTeacherId', 'primaryTeacherName'] as const;
 
 function sectionNames(s: CourseSection): Partial<Record<typeof SECTION_NAME_FIELDS[number], string>> {
@@ -121,10 +125,10 @@ export class SectionsSummaryService {
         `entityType = :type${academicYearId ? ' AND academicYearId = :year' : ''}`,
         { ':type': 'SECTION', ...(academicYearId && { ':year': academicYearId }) })
         .then((rows) => rows.filter((s) => sectionOperational(s))),
-      this.everyPage<SectionEnrollment>(client, 'GSI1', school, 'SEC_ENROLL#', 'isActive = :live', { ':live': true }),
-      this.everyPage<SectionAttendance>(client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#'),
+      this.everyPage<SectionEnrollment>(client, 'GSI1', school, 'SEC_ENROLL#', 'isActive = :live', { ':live': true }, ENROLLMENT_FIELDS),
+      this.everyPage<SectionAttendance>(client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#', undefined, undefined, ATTENDANCE_FIELDS),
       termId
-        ? this.everyPage<Grade>(client, 'GSI1', school, 'GRADE#', 'termId = :term AND attribute_exists(sectionId)', { ':term': termId })
+        ? this.everyPage<Grade>(client, 'GSI1', school, 'GRADE#', 'termId = :term AND attribute_exists(sectionId)', { ':term': termId }, GRADE_FIELDS)
         : Promise.resolve([] as Grade[]),
       this.isSchoolDay(schoolId, academicYearId, date, context),
     ]);
@@ -282,9 +286,9 @@ export class SectionsSummaryService {
     };
   }
 
-  private everyPage<T>(client: Client, index: string, pk: string, skPrefix: string, filter?: string, values?: Record<string, unknown>): Promise<T[]> {
+  private everyPage<T>(client: Client, index: string, pk: string, skPrefix: string, filter?: string, values?: Record<string, unknown>, fields?: readonly string[]): Promise<T[]> {
     return queryEveryPage<T>(async (startKey, limit) => {
-      const page = await this.dynamoDBClient.queryGSI<T>(client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey);
+      const page = await this.dynamoDBClient.queryGSI<T>(client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey, fields);
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
   }

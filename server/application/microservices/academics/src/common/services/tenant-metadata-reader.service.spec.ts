@@ -83,3 +83,23 @@ describe('TenantMetadataReaderService.getArchetype', () => {
     expect(send).toHaveBeenCalledTimes(2); // an undefined archetype is NOT cached → re-read
   });
 });
+
+describe('TenantMetadataReaderService.getAcademicYearEndDate', () => {
+  it('reads only the end date of the named school year', async () => {
+    const { reader, send } = makeReader();
+    send.mockResolvedValue({ Item: { endDate: { S: '2026-04-13' } } });
+
+    expect(await reader.getAcademicYearEndDate('t', 's', 'y')).toBe('2026-04-13');
+    expect((send.mock.calls[0][0] as any).params).toMatchObject({
+      Key: { tenantId: { S: 't' }, entityKey: { S: 'SCHOOL#s#YEAR#y' } },
+      ProjectionExpression: 'endDate',
+    });
+  });
+
+  it('answers undefined for a year that does not exist', async () => {
+    const { reader, send } = makeReader();
+    send.mockResolvedValue({});
+
+    expect(await reader.getAcademicYearEndDate('t', 's', 'y')).toBeUndefined();
+  });
+});

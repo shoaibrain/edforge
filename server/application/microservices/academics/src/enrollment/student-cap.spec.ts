@@ -24,7 +24,7 @@ function build(student: any, platform: { cap?: number; activeStudents?: number }
     transactWrite,
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
   };
-  const identity: any = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
+  const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(null), getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
   const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: () => true, checkStudentInScope: async () => true };
   const events: any = { publishEnrollmentCompleted: jest.fn().mockResolvedValue(undefined) };
   const svc = new EnrollmentService(ddb, identity, dataScope, events, {} as never, new AcademicAuditService(ddb));
@@ -70,5 +70,37 @@ describe('student quota on new enrollments (#1958)', () => {
     const { svc } = build(leaver, { cap: 50, activeStudents: 45 });
     await expect(svc.assertStudentRoom(ctx, 5)).resolves.toBeUndefined();
     await expect(svc.assertStudentRoom(ctx, 6)).rejects.toMatchObject({ response: { code: 'PLAN_STUDENT_CAP', message: expect.stringContaining('Adding 6 students') } });
+  });
+});
+
+describe('a new enrollment with no date starts on the school\'s day', () => {
+  afterEach(() => jest.useRealTimers());
+  function atNepalMidnight() {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const built = build(leaver, {});
+    const putItem = jest.fn().mockResolvedValue(undefined);
+    Object.assign((built.svc as any).dynamoDBClient, { putItem, updateItem: jest.fn().mockResolvedValue({}) });
+    (built.svc as any).identityClient.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+    return built;
+  }
+
+  it('for an imported student', async () => {
+    const { svc } = atNepalMidnight();
+    const year = { yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' } as never;
+    await svc.createEnrollmentForImport({ studentId: 's1', studentName: 'P A', schoolId: SCHOOL, gradeLevel: '6', year, sharedClient: { send: jest.fn().mockResolvedValue({}) } as never, context: ctx });
+    expect(JSON.stringify((svc as any).dynamoDBClient.putItem.mock.calls)).toContain('"entryDate":"2026-12-16"');
+  });
+});
+
+describe('an enrollment entered with no date starts on the school\'s day', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('for one student', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const { svc } = build(leaver, {});
+    (svc as any).identityClient.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+    const built = jest.spyOn(svc, 'buildEnrollment');
+    await svc.createEnrollment({ studentId: 's1', schoolId: SCHOOL, academicYearId: YEAR, gradeLevel: '6' } as never, ctx).catch(() => undefined);
+    expect(JSON.stringify(await built.mock.results[0]?.value)).toContain('"entryDate":"2026-12-16"');
   });
 });

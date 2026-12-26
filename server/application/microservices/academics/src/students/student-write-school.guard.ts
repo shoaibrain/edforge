@@ -23,7 +23,7 @@ export class StudentWriteSchoolGuard implements CanActivate {
     const user = req.user;
     if (user?.globalRole === 'TenantAdmin') return true;
 
-    const guardSchool: string | undefined = req.params?.schoolId || req.query?.schoolId || req.body?.schoolId;
+    const guardSchool: string | undefined = req.params?.schoolId || req.query?.schoolId || req.body?.schoolId || req.checkedSchoolId;
     const bodySchool: string | undefined = req.body?.schoolId;
     let violation: 'SCHOOL_MISMATCH' | 'STUDENT_OTHER_SCHOOL' | undefined;
     if (bodySchool && guardSchool && bodySchool !== guardSchool) {

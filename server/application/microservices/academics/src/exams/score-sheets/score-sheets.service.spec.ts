@@ -1,3 +1,4 @@
+import { ScoreSheetsService } from './score-sheets.service';
 /**
  * #2380 — score sheets end to end on an in-memory table: the lifecycle with
  * who and when, the role table on the service, version conflicts, change
@@ -434,5 +435,59 @@ describe('#2380 history', () => {
     const first = await enter('teacherA', 'stu-1', 30);
     expect(await errorOf(svc.sheets.history(EXAM, S, first.examScoreId, ctx('teacherB')))).toBeInstanceOf(ForbiddenException);
     await expect(svc.sheets.history(EXAM, S, first.examScoreId, ctx('teacherA'))).resolves.toBeDefined();
+  });
+});
+
+describe('a paper\'s teachers are those on the school\'s day', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('counts a teacher who starts today in Nepal, while UTC still says yesterday', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+    const section = { entityType: 'SECTION', sectionId: 'sec', courseId: 'c', academicYearId: 'y', staff: [{ staffId: 'new', classroomPosition: 'TeacherOfRecord', beginDate: '2026-12-16' }] };
+    const ddb = { queryGSI: jest.fn(async (_c: unknown, _i: string, _p: string, sk: string) => ({ items: sk.startsWith('SECTION#') ? [section] : [] })) };
+    const service = Object.create(ScoreSheetsService.prototype);
+    Object.assign(service, {
+      dynamoDb: ddb,
+      identityClient: { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') },
+      gsi: async () => [],
+    });
+    service.gsi = async (_c: unknown, _i: string, _p: string, sk: string) => (sk.startsWith('SECTION#') ? [section] : []);
+    const out = await service.paperSections({}, { tenantId: 't' }, 's', 'y', new Set(['c']));
+    expect(out.get('c')[0].teachers).toEqual([{ staffId: 'new' }]);
+  });
+});
+
+describe('a course that spans more grades than the exam', () => {
+  const setExamGrades = () => table.seed({ ...table.get(`EXAM#${S}#${EXAM}`)!, entityKey: `EXAM#${S}#${EXAM}`, gradeLevels: ['5'] });
+  const toGrade6 = (studentId: string) => table.seed({ ...table.get(`ENROLLMENT#${S}#${enrollmentOf(studentId)}`)!, entityKey: `ENROLLMENT#${S}#${enrollmentOf(studentId)}`, gradeLevel: '6' });
+  const sheetsOfMath = async () => (await svc.sheets.list(EXAM, S, ctx('vp'), MATH)).items.map((i) => i.sectionId);
+
+  it('leaves out a classroom that holds only other grades', async () => {
+    setExamGrades();
+    toGrade6('stu-3');
+    expect(await sheetsOfMath()).not.toContain(SEC_B);
+    expect(await sheetsOfMath()).toContain(SEC_A);
+  });
+
+  it('counts only the exam\'s grades in a mixed classroom', async () => {
+    setExamGrades();
+    toGrade6('stu-2');
+    const { items } = await svc.sheets.list(EXAM, S, ctx('vp'), MATH);
+    expect(items.find((i) => i.sectionId === SEC_A)!.progress).toMatchObject({ students: 1 });
+  });
+
+  it('sends a mixed classroom without asking about the other grade, with the list\'s counts', async () => {
+    setExamGrades();
+    toGrade6('stu-2');
+    await enter('teacherA', 'stu-1', 70);
+    const sent = await svc.sheets.transition(EXAM, S, 'submit', ref(), ctx('teacherA'));
+    const { items } = await svc.sheets.list(EXAM, S, ctx('vp'), MATH);
+    expect(sent.progress).toMatchObject({ students: 1, missing: 0 });
+    expect(sent.progress).toEqual(items.find((i) => i.sectionId === SEC_A)!.progress);
+  });
+
+  it('keeps every classroom when the exam names no grade', async () => {
+    toGrade6('stu-3');
+    expect(await sheetsOfMath()).toContain(SEC_B);
   });
 });

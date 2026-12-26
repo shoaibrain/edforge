@@ -52,6 +52,8 @@ export interface FeeStructureEntity extends BaseEntity {
   enrollmentTypes?: ('new_admission' | 'transfer' | 'returning' | 're_enrollment')[];
   /** #1512 — prices this fee takes from later dates, in date order; billing picks the one in force on the bill's period. */
   priceSchedule?: ScheduledPrice[];
+  /** Set on a version a price change retired, so a page that read it cannot save to it. */
+  replacedByFeeStructureId?: string;
   /** #1512 — on a version a price change created: the fee it changes the price of, when the change waits for a date. */
   scheduledForFeeStructureId?: string;
   /** #1512 — why this version's price was changed. */

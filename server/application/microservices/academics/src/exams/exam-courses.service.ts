@@ -19,6 +19,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { getArchetypeDefaults } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage, asked } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
@@ -28,6 +29,7 @@ import {
   ExamCourse,
   createExamCourseEntity,
 } from '../common/entities/exam-course.entity';
+import type { ExamScore } from '../common/entities/exam-score.entity';
 import { Course } from '../common/entities/course.entity';
 import { Exam } from '../common/entities/exam.entity';
 import {
@@ -46,6 +48,10 @@ import { assertPaperSitting } from './paper-sitting';
 import { paperScheduleWarnings, type ExamScheduleWarning, type PaperSitting } from './exam-schedule-warnings';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { acceptsExamCourseMutations, isExamTombstoned } from './exam-state-machine';
+import { isAtCheckedSchool } from '../common/school-boundary';
+
+const partsKey = (parts?: ExamCourse['components']): string =>
+  JSON.stringify((parts ?? []).map((p) => [p.code, p.label, p.fullMarks, p.passMarks]));
 
 @Injectable()
 export class ExamCoursesService {
@@ -336,8 +342,19 @@ export class ExamCoursesService {
   private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
     if (typeof this.identityClient?.checkPermission !== 'function') return false;
-    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    const decision = asked(await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context));
     return !!decision?.allowed;
+  }
+
+  private async hasMarks(client: any, context: RequestContext, paper: ExamCourse): Promise<boolean> {
+    const rows = await queryEveryPage<ExamScore>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ExamScore>(
+        client, 'GSI1', `tenant#${context.tenantId}#school#${paper.schoolId}`, `exam-score#${paper.examId}#${paper.examCourseId}#`,
+        'begins_with', undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    return rows.some((row) => row.isActive !== false);
   }
 
   // ============================================================================
@@ -359,7 +376,7 @@ export class ExamCoursesService {
       context.tenantId,
       entityKey,
     );
-    if (!existing || (schoolId && existing.schoolId !== schoolId)) {
+    if (!existing || !isAtCheckedSchool(existing, schoolId, context)) {
       throw new NotFoundException(`ExamCourse ${examCourseId} not found`);
     }
 
@@ -396,6 +413,24 @@ export class ExamCoursesService {
       });
     }
 
+    const parts = dto.components === undefined ? existing.components : dto.components ?? undefined;
+    if ((dto.components !== undefined || dto.maxMarks !== undefined) && parts?.length) {
+      const sum = parts.reduce((total, part) => total + part.fullMarks, 0);
+      if (sum !== maxMarks) {
+        throw new BadRequestException({
+          errorCode: 'COMPONENTS_SUM_MISMATCH',
+          message: `The parts add up to ${sum} marks but the full marks are ${maxMarks}.`,
+        });
+      }
+    }
+    const partsChanged = dto.components !== undefined && partsKey(parts) !== partsKey(existing.components);
+    if (partsChanged && await this.hasMarks(client, context, existing)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_COURSE_HAS_MARKS',
+        message: 'This subject already has marks, so its parts cannot be changed.',
+      });
+    }
+
     const now = new Date().toISOString();
     const updateParts: string[] = [
       'updatedAt = :updatedAt',
@@ -423,6 +458,14 @@ export class ExamCoursesService {
       }
     }
     const removeParts: string[] = [];
+    if (partsChanged) {
+      if (parts) {
+        updateParts.push('components = :components');
+        expressionValues[':components'] = parts;
+      } else {
+        removeParts.push('components');
+      }
+    }
     let sittingAfter: PaperSitting | undefined;
     const sittingFields = ['sittingDate', 'startTime', 'endTime'] as const;
     if (sittingFields.some((f) => dto[f] !== undefined)) {
@@ -489,7 +532,7 @@ export class ExamCoursesService {
       context.tenantId,
       entityKey,
     );
-    if (!existing || (schoolId && existing.schoolId !== schoolId)) {
+    if (!existing || !isAtCheckedSchool(existing, schoolId, context)) {
       throw new NotFoundException(`ExamCourse ${examCourseId} not found`);
     }
 
@@ -512,6 +555,13 @@ export class ExamCoursesService {
         errorCode: 'EXAM_LOCKED',
         message: `Cannot remove exam courses while exam.status=${exam.status}`,
         currentStatus: exam.status,
+      });
+    }
+
+    if (await this.hasMarks(client, context, existing)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_COURSE_HAS_MARKS',
+        message: 'This subject already has marks, so it cannot be removed from the exam.',
       });
     }
 

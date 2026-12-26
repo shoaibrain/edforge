@@ -40,7 +40,7 @@ describe('deactivateRole (CORE-4.B05)', () => {
     const ddb = table(rows);
     await new RolesService(ddb as never, {} as never).deactivateRole('u1', S, { reason: 'left' }, admin);
     expect(rows.get(`${T}|${key}`)).toMatchObject({ isActive: false, deactivationReason: 'left' });
-    expect(ddb.updateItem.mock.calls[0][5]).toBe('attribute_exists(entityKey)');
+    expect(ddb.updateItem.mock.calls[0][5]).toBe('(attribute_exists(entityKey)) AND attribute_not_exists(#version)');
   });
 
   it('any other failure is not turned into a 404', async () => {

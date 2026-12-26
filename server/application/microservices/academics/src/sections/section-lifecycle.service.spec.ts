@@ -22,6 +22,7 @@ function setup(rows: Record<string, object | null>, roster = [member('a'), membe
   const scope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isSectionInScope: jest.fn().mockReturnValue(true) };
   const enrollment = {
     moveStudent: jest.fn().mockResolvedValue({}),
+    today: jest.fn().mockResolvedValue(new Date().toISOString().slice(0, 10)),
     endAssociationItems: jest.fn((_c, _s, _sec, studentId: string, end: { reason: string }) => [{ Update: { Key: { entityKey: `SEC_ENROLL#school-1#s1#${studentId}` }, reason: end.reason } }, { Update: 'counter' }]),
   };
   const service = new SectionLifecycleService(db as never, scope as never, new AcademicAuditService(db as never), enrollment as never);
@@ -47,6 +48,13 @@ describe('close a classroom (ACAD-3.B06)', () => {
     expect(endTx[2].Update).toMatchObject({ ConditionExpression: 'currentEnrollment >= :dec', ExpressionAttributeValues: { ':dec': 2 } });
     expect(endTx.slice(3).map((i: { Put: { Item: { action: string; reason: string } } }) => [i.Put.Item.action, i.Put.Item.reason]))
       .toEqual([['SECTION_STUDENT_DROPPED', 'section_closed'], ['SECTION_STUDENT_DROPPED', 'section_closed']]);
+  });
+
+  it('with no last day, closes on the school day', async () => {
+    const { db, enrollment, service } = setup({ [SECTION]: section() });
+    enrollment.today.mockResolvedValue('2026-01-02');
+    await service.close('s1', 'school-1', { reason: 'end_of_year', endRemaining: true }, ctx);
+    expect(db.transactWrite.mock.calls[0][1][0].Update.ExpressionAttributeValues[':endDate']).toBe('2026-01-02');
   });
 
   it('ends at most 40 students per transaction', async () => {
