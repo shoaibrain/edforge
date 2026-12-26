@@ -288,7 +288,7 @@ describe('LeaveService.createLeaveRequest — a staff member asking for their ow
     const putItem = jest.fn().mockResolvedValue(undefined);
     const ddb = {
       getClient: jest.fn().mockResolvedValue({}),
-      getItem: jest.fn().mockResolvedValue({ staffId: 's', firstName: 'A', lastSurname: 'B', primarySchoolId: 'sch' }),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.includes('#LEAVE#') ? undefined : { staffId: 's', firstName: 'A', lastSurname: 'B', primarySchoolId: 'sch' })),
       putItem,
     } as any;
     const svc = new LeaveService(ddb, { publishEvent: jest.fn().mockResolvedValue(undefined) } as any);

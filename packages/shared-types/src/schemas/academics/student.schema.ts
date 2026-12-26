@@ -351,6 +351,8 @@ export const updateStudentSchema = createStudentSchema.partial().omit({
 }).extend({
   /** Required when a TenantAdmin replaces an emisStudentId that is already set; recorded in the academic audit row. */
   emisStudentIdCorrectionReason: z.string().trim().min(1).max(500).optional(),
+  /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
+  expectedVersion: z.number().int().min(0).optional(),
 });
 
 export type UpdateStudentDto = z.infer<typeof updateStudentSchema>;
@@ -360,6 +362,8 @@ export type UpdateStudentDto = z.infer<typeof updateStudentSchema>;
 // ============================================
 
 export const studentResponseSchema = z.object({
+  /** Changes with every write; send it back as `expectedVersion` on an update. */
+  version: z.number().int().optional(),
   studentId: z.string().uuid(),
   schoolId: z.string().uuid(),
   tenantId: z.string(),
