@@ -38,9 +38,9 @@ function diary(date: string, at: string, over: Row = {}): Row {
 }
 
 /** An in-memory academics table; prefix reads return two rows a page. */
-function setup(scope: DataScope, rows: Row[] = [], opts: { enrolled?: boolean; grade?: string; archived?: boolean } = {}) {
+function setup(scope: DataScope, rows: Row[] = [], opts: { enrolled?: boolean; grade?: string; archived?: boolean; section?: Record<string, unknown> } = {}) {
   const table = new Map<string, Row>(rows.map((r) => [r.entityKey, r]));
-  table.set(`SECTION#${SCHOOL}#${SECTION}`, { entityKey: `SECTION#${SCHOOL}#${SECTION}`, sectionId: SECTION, entityType: 'SECTION', gradeLevel: '5', isActive: true });
+  table.set(`SECTION#${SCHOOL}#${SECTION}`, { entityKey: `SECTION#${SCHOOL}#${SECTION}`, sectionId: SECTION, entityType: 'SECTION', gradeLevel: '5', isActive: true, ...opts.section } as Row);
   const enrolment = sectionEnrollmentKey(SCHOOL, SECTION, CHILD);
   if (opts.enrolled !== false) table.set(enrolment, { entityKey: enrolment, isActive: true });
   table.set(`STUDENT#${CHILD}`, { entityKey: `STUDENT#${CHILD}`, studentId: CHILD, status: 'active', currentGradeLevel: opts.grade ?? '5' });
@@ -168,6 +168,13 @@ describe('ClassroomStreamService (#2379)', () => {
     const out = await service.feed(SECTION, q(), ctx('Teacher'));
     expect(out.items.map((i) => i.postId)).toEqual(['hw-2', 'hw-1', 'hw-tie']);
     await expect(service.comments(SECTION, 'notice', 'n-1', q(), ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'STREAM_POST_NOT_FOUND' } });
+  });
+
+  it('names the classroom\'s course on each post, and a notice\'s audience', async () => {
+    const { service } = setup(teacher, posts(), { section: { courseName: 'Mathematics' } });
+    const { items } = await service.feed(SECTION, q(), ctx('Teacher'));
+    expect(items.map((p) => p.courseName)).toEqual(items.map(() => 'Mathematics'));
+    expect(items.find((p) => p.kind === 'notice')!.notice).toEqual({ requiresAck: false, audience: 'families' });
   });
 
   describe('family scoping', () => {

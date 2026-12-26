@@ -105,7 +105,7 @@ export class ClassroomStreamService {
       (await this.commentRows(client, query.schoolId, sectionId, p.kind, p.postId, context)).filter((c) => visibleTo(c, caller)).length));
     return {
       sectionId,
-      items: page.map((p, i) => ({ ...p, commentCount: counts[i], canComment: p.commentsOpen && caller.member })),
+      items: page.map((p, i) => ({ ...p, ...(caller.section.courseName && { courseName: caller.section.courseName }), commentCount: counts[i], canComment: p.commentsOpen && caller.member })),
       ...(posts.length > page.length && { nextCursor: encodeCursor(positionOf(page[page.length - 1])) }),
     };
   }
@@ -385,7 +385,7 @@ function noticePost(n: NoticeEntity): Post {
     authorId: n.createdBy,
     title: n.title,
     text: n.body,
-    notice: { requiresAck: n.requiresAck },
+    notice: { requiresAck: n.requiresAck, audience: n.audience },
     commentsOpen: n.allowComments === true,
   };
 }
