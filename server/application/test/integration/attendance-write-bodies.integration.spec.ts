@@ -1,12 +1,11 @@
 /**
- * ACAD-1.B07 review fix: the school attendance writes (POST, POST bulk, PATCH)
- * run through the real global Zod pipe and the strict-body interceptor over
- * DynamoDB Local. Invalid values are refused before anything is written,
- * the PATCH keeps its optimistic version check, and under
- * acadStrictDtos=enforce an unknown field refuses the whole request.
+ * ATT-S1.04 (#1739): the direct school-day attendance writes (POST, POST bulk,
+ * PATCH) are retired. Over the real routes and DynamoDB Local, each answers
+ * 410 and names section attendance, and nothing is written or changed.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
+import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ZodValidationPipe } from 'nestjs-zod';
@@ -35,20 +34,12 @@ describe('school attendance write bodies (DynamoDB Local, ACAD-1.B07 review)', (
   const oldTable = process.env.TABLE_NAME;
   let app: INestApplication;
   let ddb: DynamoDBClientService;
-  let day = 1;
 
-  const nextDate = () => `2026-10-${String(day++).padStart(2, '0')}`;
-  const read = async (date: string, studentId: string) =>
+  const date = '2026-10-01';
+  const read = async (studentId: string) =>
     ddb.getItem<Record<string, unknown>>(client, tenantId, `SCH_ATTEND#${date}#${studentId}`, true);
   const http = () => request(app.getHttpServer());
-  const record = (date: string, studentId: string) =>
-    http().post('/academics/attendance').send({ studentId, schoolId, date, status: 'absent', notes: 'Fever' });
-  const patch = (date: string, studentId: string, body: object) =>
-    http().patch(`/academics/attendance/${date}/${studentId}`).query({ schoolId }).send(body);
-  const mode = (value?: string) => {
-    if (value) process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStrictDtos: value } });
-    else delete process.env.CORE_FLAGS_JSON;
-  };
+  const retired = { code: 'ATTENDANCE_DIRECT_WRITE_RETIRED' };
 
   beforeAll(async () => {
     await createCoreTable(raw, table);
@@ -80,8 +71,6 @@ describe('school attendance write bodies (DynamoDB Local, ACAD-1.B07 review)', (
     await app.init();
   });
 
-  afterEach(() => mode());
-
   afterAll(async () => {
     await app?.close();
     await deleteCoreTable(raw, table);
@@ -90,64 +79,28 @@ describe('school attendance write bodies (DynamoDB Local, ACAD-1.B07 review)', (
     else process.env.TABLE_NAME = oldTable;
   });
 
-  it('records a valid body and refuses an invalid one before writing', async () => {
-    const date = nextDate();
+  it('POST answers 410 and writes nothing', async () => {
     const studentId = randomUUID();
-    await record(date, studentId).expect(201);
-    expect(await read(date, studentId)).toMatchObject({ status: 'absent', note: 'Fever', version: 1 });
-
-    const other = randomUUID();
-    await http().post('/academics/attendance').send({ studentId: other, schoolId, date, status: 'gone' }).expect(400);
-    await http().post('/academics/attendance').send({ studentId: 'not-a-uuid', schoolId, date, status: 'present' }).expect(400);
-    expect(await read(date, other)).toBeFalsy();
+    const res = await http().post('/academics/attendance').send({ studentId, schoolId, date, status: 'absent' }).expect(410);
+    expect(res.body).toMatchObject(retired);
+    expect(await read(studentId)).toBeFalsy();
   });
 
-  it('records a bulk body and refuses an empty one', async () => {
-    const date = nextDate();
-    const [first, second] = [randomUUID(), randomUUID()];
-    await http().post('/academics/attendance/bulk').send({
-      date, schoolId, records: [{ studentId: first, status: 'present' }, { studentId: second, status: 'late', notes: 'Bus' }],
-    }).expect(201);
-    expect(await read(date, first)).toMatchObject({ status: 'present' });
-    expect(await read(date, second)).toMatchObject({ status: 'late' });
-    await http().post('/academics/attendance/bulk').send({ date, schoolId, records: [] }).expect(400);
+  it('POST bulk answers 410 and writes nothing', async () => {
+    const studentId = randomUUID();
+    const res = await http().post('/academics/attendance/bulk')
+      .send({ date, schoolId, records: [{ studentId, status: 'present' }] }).expect(410);
+    expect(res.body).toMatchObject(retired);
+    expect(await read(studentId)).toBeFalsy();
   });
 
-  it('keeps the PATCH version check: a stale version is 409, the current one saves', async () => {
-    const date = nextDate();
+  it('PATCH answers 410 and leaves the saved row as it was', async () => {
     const studentId = randomUUID();
-    await record(date, studentId).expect(201);
-
-    await patch(date, studentId, { status: 'excused', excuseType: 'medical', expectedVersion: 5 }).expect(409);
-    expect(await read(date, studentId)).toMatchObject({ status: 'absent', version: 1 });
-
-    await patch(date, studentId, { status: 'excused', excuseType: 'medical', expectedVersion: 1 }).expect(200);
-    expect(await read(date, studentId)).toMatchObject({ status: 'excused', excuseType: 'medical', version: 2 });
-  });
-
-  it('off: an unknown PATCH field is dropped and the rest saves', async () => {
-    const date = nextDate();
-    const studentId = randomUUID();
-    await record(date, studentId).expect(201);
-    await patch(date, studentId, { status: 'late', archived: true }).expect(200);
-    const saved = await read(date, studentId);
-    expect(saved).toMatchObject({ status: 'late', version: 2 });
-    expect(saved?.archived).toBeUndefined();
-  });
-
-  it('enforce: an unknown field refuses the whole write and nothing changes', async () => {
-    mode('enforce');
-    const date = nextDate();
-    const studentId = randomUUID();
-    await record(date, studentId).expect(201);
-
-    const res = await patch(date, studentId, { status: 'late', archived: true }).expect(400);
-    expect(res.body).toMatchObject({ code: 'UNKNOWN_FIELDS', meta: { fields: [{ field: 'archived' }] } });
-    expect(await read(date, studentId)).toMatchObject({ status: 'absent', version: 1 });
-
-    const bulk = await http().post('/academics/attendance/bulk').send({
-      date, schoolId, records: [{ studentId: randomUUID(), status: 'present', reason: 'x' }],
-    }).expect(400);
-    expect(bulk.body.meta.fields).toEqual([{ field: 'records[0].reason', message: 'Not a writable field' }]);
+    const row = { tenantId, entityKey: `SCH_ATTEND#${date}#${studentId}`, studentId, schoolId, date, status: 'absent', version: 1 };
+    await client.send(new PutCommand({ TableName: table, Item: row }));
+    const res = await http().patch(`/academics/attendance/${date}/${studentId}`).query({ schoolId })
+      .send({ status: 'late', expectedVersion: 1 }).expect(410);
+    expect(res.body).toMatchObject(retired);
+    expect(await read(studentId)).toEqual(row);
   });
 });

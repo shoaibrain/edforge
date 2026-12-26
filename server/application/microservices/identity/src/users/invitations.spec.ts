@@ -41,6 +41,7 @@ describe('invitation history (CORE-8.B03)', () => {
     const ddb = {
       getClient: jest.fn().mockResolvedValue({}),
       queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+      query: jest.fn().mockResolvedValue({ items: [] }),
       getItem: jest.fn().mockResolvedValue({ tier: 'basic' }),
       putItem: jest.fn(async (_c: unknown, item: Record<string, unknown>) => { puts.push(item); }),
     };

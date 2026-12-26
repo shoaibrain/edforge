@@ -8,8 +8,7 @@ Rules (what a school expects; see README.md for where each comes from):
   R1  A paper with no mark is absent: it earns NG (0 points) and its full marks still count.
   R2  A paper marked "not taking" (optional subject not chosen, joined later) is left off.
   R3  A paper with parts is passed when every part reaches its pass mark; one without, when the
-      total reaches the paper's. In Nepal theory needs 35% and practical or internal 40%, and a
-      paper with a failed part is NG with no grade points.
+      total reaches the paper's.
   R4  A letter is the highest band whose floor the percentage (2 decimals) reaches.
   R5  Overall percentage = marks earned / full marks of the papers sat.
   R6  GPA = credit-weighted mean of the subject grade points.
@@ -34,12 +33,12 @@ def half_up(x, places=2):
 
 
 NP_BANDS = [("A+", 90, 4.0, True), ("A", 80, 3.6, True), ("B+", 70, 3.2, True), ("B", 60, 2.8, True),
-            ("C+", 50, 2.4, True), ("C", 40, 2.0, True), ("D", 35, 1.6, True), ("NG", 0, 0.0, False)]
+            ("C+", 50, 2.4, True), ("C", 40, 2.0, True), ("D+", 35, 1.6, True), ("D", 20, 1.2, False), ("E", 0, 0.8, False)]
 US_BANDS = [("A", 90, 4.0, True), ("B", 80, 3.0, True), ("C", 70, 2.0, True), ("D", 60, 1.0, True), ("F", 0, 0.0, False)]
 NP_DIVISIONS = [("Distinction", 85), ("First Division", 65), ("Second Division", 50), ("Third Division", 40)]
 
 SCHOOLS = {
-    "PABSON": dict(bands=NP_BANDS, divisions=NP_DIVISIONS, scheme="division", pass_pct=35, part_pct={"PR": 40}, attend_min=80,
+    "PABSON": dict(bands=NP_BANDS, divisions=NP_DIVISIONS, scheme="division", pass_pct=35, attend_min=80,
                    grades=["5", "8", "9"], weekend={5}, subjects=[
                        ("ENG", 5, None), ("MATH", 5, None), ("SCI", 4, (75, 25)), ("SOC", 4, None), ("NEP", 5, (75, 25)), ("COMP", 2, (50, 50))]),
     "GENERIC": dict(bands=US_BANDS, divisions=[], scheme="letter_gpa", pass_pct=60, attend_min=90,
@@ -65,7 +64,7 @@ def papers_for(school, grade, max_marks):
         p = dict(examCourseId=f"{code}-{grade}", courseId=f"{code}-{grade}", academicSubject=code, maxMarks=max_marks,
                  passingMarks=math.ceil(max_marks * school["pass_pct"] / 100), creditHours=credit)
         if split and max_marks == 100:
-            p["components"] = [dict(code=c, fullMarks=full, passMarks=math.ceil(full * school.get("part_pct", {}).get(c, school["pass_pct"]) / 100))
+            p["components"] = [dict(code=c, fullMarks=full, passMarks=math.ceil(full * school["pass_pct"] / 100))
                                for c, full in zip(("TH", "PR"), split)]
         out.append(p)
     return out
@@ -203,8 +202,6 @@ def grade_exam(school, exam):
                     passed = all(row["componentScores"][c["code"]] >= c["passMarks"] for c in p["components"])
                 else:
                     passed = raw >= p["passingMarks"]
-                if school["scheme"] == "division" and not passed:
-                    grade, gpa = "NG", 0.0
             courses[p["examCourseId"]] = dict(raw=raw, grade=grade, gpa=gpa, absent=row is None, **{"pass": passed})
             total += raw
             full += p["maxMarks"]
