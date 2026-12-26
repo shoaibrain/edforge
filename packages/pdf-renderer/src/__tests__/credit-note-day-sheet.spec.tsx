@@ -35,6 +35,8 @@ describe('day sheet', () => {
     expect(page).toContain('200.20');
     expect(page).toContain('Payments: 3');
     expect(page).toContain('Voided');
+    expect(page).toContain('Not counted');
+    expect(page).not.toContain('(999.00)');
     expect(page).not.toContain('1,249.20');
   });
 

@@ -40,6 +40,7 @@ export interface DaySheetDocumentData {
 }
 
 const styles = StyleSheet.create({
+  titleSecondary: { fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.textMuted },
   title: { fontSize: DEFAULT_FONT_SIZE.lg, fontWeight: 'bold', color: DEFAULT_COLORS.text, marginTop: DEFAULT_SPACING.md },
   meta: { fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.textMuted, marginTop: 2, marginBottom: DEFAULT_SPACING.sm },
   summary: { width: '60%', alignSelf: 'flex-end' },
@@ -60,9 +61,10 @@ export const DaySheetPdf: React.FC<DocumentComponentProps<DaySheetDocumentData, 
   branding,
   settings,
 }) => {
-  const lang = resolveLabelLanguages(template.labelLanguages)[0];
+  const [lang, secondLang] = resolveLabelLanguages(template.labelLanguages);
   const label = (key: string) => t('daySheet', key, lang);
   const font = (text: string) => ({ fontFamily: pickFontFamily(text) });
+  const secondTitle = secondLang && t('daySheet', 'title', secondLang);
   const money = (v: number) =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: template.currencyDisplay === 'symbol' });
   const { margins, pageSize, orientation } = template;
@@ -87,6 +89,7 @@ export const DaySheetPdf: React.FC<DocumentComponentProps<DaySheetDocumentData, 
         <ContinuationLine school={schoolNameIn(branding, lang)} parts={[`${label('title')} ${date}`]} margins={margins} lang={lang} />
         <BrandedHeader {...letterheadOf(branding, template)} />
         <Text style={[styles.title, font(label('title'))]}>{label('title')}</Text>
+        {secondTitle && <Text style={[styles.titleSecondary, font(secondTitle)]}>{secondTitle}</Text>}
         <Text style={[styles.meta, font(date)]}>{`${date} · ${label('payments')}: ${counted.length}`}</Text>
         {data.payments.length === 0 ? (
           <Text style={[styles.text, font(label('none'))]}>{label('none')}</Text>
@@ -106,7 +109,7 @@ export const DaySheetPdf: React.FC<DocumentComponentProps<DaySheetDocumentData, 
               receipt: { primary: p.receiptNumber, secondary: p.voided ? label('voided') : undefined },
               student: { primary: p.studentName },
               method: { primary: p.method, secondary: p.takenBy },
-              amount: { primary: p.voided ? `(${money(p.amount)})` : money(p.amount) },
+              amount: { primary: money(p.amount), secondary: p.voided ? label('notCounted') : undefined },
             }))}
           />
         )}

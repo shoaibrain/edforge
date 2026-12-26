@@ -17,5 +17,6 @@
   "difference": "फरक",
   "countedBy": "गन्ने",
   "checkedBy": "जाँच गर्ने",
-  "printed": "छापिएको"
+  "printed": "छापिएको",
+  "notCounted": "गणना नगरिएको"
 }

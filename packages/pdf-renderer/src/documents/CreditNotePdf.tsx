@@ -42,7 +42,8 @@ export interface CreditNoteDocumentData {
 }
 
 const styles = StyleSheet.create({
-  title: { fontSize: DEFAULT_FONT_SIZE.lg, fontWeight: 'bold', color: DEFAULT_COLORS.text, marginTop: DEFAULT_SPACING.md, marginBottom: DEFAULT_SPACING.sm },
+  titleSecondary: { fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.textMuted, marginBottom: DEFAULT_SPACING.sm },
+  title: { fontSize: DEFAULT_FONT_SIZE.lg, fontWeight: 'bold', color: DEFAULT_COLORS.text, marginTop: DEFAULT_SPACING.md, marginBottom: 2 },
   columns: { flexDirection: 'row', justifyContent: 'space-between' },
   column: { width: '48%' },
   amountRow: { flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderBottomWidth: 1, borderColor: DEFAULT_COLORS.borderStrong, paddingVertical: 6, marginVertical: DEFAULT_SPACING.md },
@@ -60,9 +61,10 @@ export const CreditNotePdf: React.FC<DocumentComponentProps<CreditNoteDocumentDa
   branding,
   settings,
 }) => {
-  const lang = resolveLabelLanguages(template.labelLanguages)[0];
+  const [lang, secondLang] = resolveLabelLanguages(template.labelLanguages);
   const label = (key: string) => t('creditNote', key, lang);
   const font = (text: string) => ({ fontFamily: pickFontFamily(text) });
+  const secondTitle = secondLang && t('creditNote', 'title', secondLang);
   const money = (v: number) =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: template.currencyDisplay === 'symbol' });
   const day = (iso: string) => formatDate(iso, template.dateFormat);
@@ -76,6 +78,7 @@ export const CreditNotePdf: React.FC<DocumentComponentProps<CreditNoteDocumentDa
         <ContinuationLine school={schoolNameIn(branding, lang)} parts={[`${label('title')} ${data.reference}`]} margins={margins} lang={lang} />
         <BrandedHeader {...letterheadOf(branding, template)} />
         <Text style={[styles.title, font(label('title'))]}>{label('title')}</Text>
+        {secondTitle && <Text style={[styles.titleSecondary, font(secondTitle)]}>{secondTitle}</Text>}
         <View style={styles.columns}>
           <View style={styles.column}>
             <KeyValueTable
