@@ -41,6 +41,7 @@ staff POST /finance/schools/:schoolId/payments/manual
 staff POST /finance/schools/:schoolId/payments
 staff POST /finance/schools/:schoolId/refunds
 staff POST /finance/schools/:schoolId/refunds/:id/approve
+staff POST /finance/schools/:schoolId/refunds/:id/close
 staff POST /finance/schools/:schoolId/refunds/:id/complete
 staff POST /finance/schools/:schoolId/refunds/:id/process
 staff POST /finance/schools/:schoolId/refunds/:id/reject

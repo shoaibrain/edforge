@@ -70,6 +70,7 @@ describe('family search (DynamoDB Local, ACAD-6.B03)', () => {
     await put([...students, ...families, ...members]);
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', role: 'Staff' }) };
     search = new FamilySearchService(ddb, dataScope, new GuardianDirectoryService(ddb, dataScope));
     familiesService = new FamiliesService(ddb);

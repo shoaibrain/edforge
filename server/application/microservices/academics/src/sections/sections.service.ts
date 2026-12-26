@@ -85,6 +85,7 @@ export class SectionsService {
   async createSection(
     dto: CreateSectionDto,
     context: RequestContext,
+    fixed?: { sectionId: string },
   ): Promise<SectionResponseDto> {
     this.logger.debug(`createSection: entry, schoolId=${dto.schoolId}, courseId=${dto.courseId}, sectionNumber=${dto.sectionNumber}, primaryTeacherId=${dto.primaryTeacherId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -251,7 +252,7 @@ export class SectionsService {
     }, newInputIssues, resolvedStaff.legacyDuplicates, 'sections.create');
 
     const now = new Date().toISOString();
-    const sectionId = uuid();
+    const sectionId = fixed?.sectionId ?? uuid();
     const primaryTeacherName = teacher ? [teacher.firstName, teacher.lastSurname].filter(Boolean).join(' ') : undefined;
 
     const section = createSectionEntity(
@@ -293,7 +294,8 @@ export class SectionsService {
       },
     );
 
-    await this.dynamoDBClient.putItem(client, section);
+    if (fixed) await this.dynamoDBClient.putItem(client, section, 'attribute_not_exists(entityKey)');
+    else await this.dynamoDBClient.putItem(client, section);
     this.logger.debug(`createSection: section persisted, sectionId=${sectionId}, courseId=${dto.courseId}, schoolId=${dto.schoolId}`);
 
     this.logger.log(
@@ -681,27 +683,13 @@ export class SectionsService {
     // queryGSI over a partition full of soft-deleted section tombstones returns
     // a near-empty page + hasMore=true. queryGSIFilled drains until the page is
     // filled (or the partition is exhausted).
-    const result = await this.dynamoDBClient.queryGSIFilled<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'SECTION#',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-      expressionNames,
-      limit,
-      true,
-      exclusiveStartKey,
-    );
-
     // Authoritative total — first page only (client reads pages[0].total).
     // A filtered Query counts after the Limit, so item count understates the
     // match count; a COUNT pass over the same key + filter is cheap and correct.
-    let total: number | undefined;
-    if (!cursor) {
+    const countTotal = async (): Promise<number | undefined> => {
+      if (cursor) return undefined;
       try {
-        total = await this.dynamoDBClient.countGSI(
+        return await this.dynamoDBClient.countGSI(
           client,
           'GSI1',
           GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
@@ -715,8 +703,25 @@ export class SectionsService {
         this.logger.warn(
           `listSections: authoritative total unavailable for schoolId=${schoolId} — ${(err as Error).message}; continuing without total`,
         );
+        return undefined;
       }
-    }
+    };
+    const [result, total] = await Promise.all([
+      this.dynamoDBClient.queryGSIFilled<CourseSection>(
+        client,
+        'GSI1',
+        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+        'SECTION#',
+        'begins_with',
+        filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
+        Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
+        expressionNames,
+        limit,
+        true,
+        exclusiveStartKey,
+      ),
+      countTotal(),
+    ]);
 
     this.logger.debug(`listSections: resultCount=${result.items.length}, hasMore=${result.hasMore}, total=${total ?? 'n/a'}`);
     return {

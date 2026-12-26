@@ -1,4 +1,4 @@
-import { daysBetween } from '../common/utils/school-days';
+import { daysBetween, schoolDayOfStored } from '../common/utils/school-days';
 import type { AccountFacts } from './account-report';
 import type { StudentCollection } from '../collection-notes/promise-state';
 import type { InstalmentPlanView } from '@aibrains/shared-types';
@@ -54,7 +54,7 @@ export function medianOwed(facts: Iterable<AccountFacts>): number {
  * promise to keep) but does not hide the account; a broken promise raises it,
  * and a reminder sent in the last week lowers it so nobody is chased twice.
  */
-export function followUpOf(f: AccountFacts, today: string, median: number, onAgreement: boolean, collection?: StudentCollection, plan?: InstalmentPlanView): FollowUp {
+export function followUpOf(f: AccountFacts, today: string, median: number, onAgreement: boolean, collection?: StudentCollection, plan?: InstalmentPlanView, timeZone?: string | null): FollowUp {
   if (!(f.balance > 0) || !(f.overdue > 0)) return { priority: 'none', score: 0, reasons: [] };
   const reasons: FollowUpReason[] = [];
   const late = f.oldestDaysLate ?? 0;
@@ -74,7 +74,7 @@ export function followUpOf(f: AccountFacts, today: string, median: number, onAgr
   if (promise?.state === 'broken') reasons.push({ code: 'PROMISE_BROKEN', points: 25, value: Math.max(1, daysBetween(promise.promisedDate, today)) });
   else if (promise?.state === 'pending') reasons.push({ code: 'PROMISE_PENDING', points: -15 });
   if (collection?.lastNotice) {
-    const since = daysBetween(collection.lastNotice.sentAt.slice(0, 10), today);
+    const since = daysBetween(schoolDayOfStored(collection.lastNotice.sentAt, timeZone), today);
     if (since >= 0 && since < REMINDER_QUIET_DAYS) reasons.push({ code: 'REMINDED_RECENTLY', points: -10, value: since });
   }
   const score = Math.max(0, reasons.reduce((s, r) => s + r.points, 0));

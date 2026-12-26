@@ -153,7 +153,8 @@ export class LibraryService {
     const copy = await this.copyByBarcode(client, schoolId, this.barcodeOf(rawBarcode), context);
     const title = await this.loadTitle(client, schoolId, copy.titleId, context);
     const loan = copy.loanId ? await this.dynamoDb.getItem<LibraryLoan>(client, context.tenantId, LibraryKeys.loan(schoolId, copy.loanId)) : null;
-    return { title, copy, ...(loan && { loan }) };
+    const shown = loan && (await this.visibleBorrowers(schoolId, context))(loan);
+    return { title, copy, ...(shown && { loan }) };
   }
 
   /** Lost or withdrawn takes a copy off the shelf; available puts it back. A copy on loan is returned first. */
@@ -418,7 +419,9 @@ export class LibraryService {
   }
 
   private async studentInScope(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
-    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const held = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    // The loan desk serves the whole school, and only that school.
+    const scope: DataScope = held.role === 'Librarian' ? { type: 'school', schoolId, role: held.role } : held;
     if (!(await this.dataScope.checkStudentInScope(scope, studentId, context))) {
       throw new ForbiddenException({ code: 'STUDENT_NOT_IN_SCOPE', message: 'This student is not in your scope at the school', meta: { studentId } });
     }
@@ -441,7 +444,7 @@ export class LibraryService {
    */
   private async visibleBorrowers(schoolId: string, context: RequestContext): Promise<(row: { borrowerType: string; borrowerId: string }) => boolean> {
     const scope: DataScope = await this.dataScope.resolveScope(context.userId, schoolId, context);
-    if (scope.type === 'school') return () => true;
+    if (scope.type === 'school' || scope.role === 'Librarian') return () => true;
     const students = new Set(scope.studentIds ?? []);
     return (row) => row.borrowerType === 'student' && students.has(row.borrowerId);
   }

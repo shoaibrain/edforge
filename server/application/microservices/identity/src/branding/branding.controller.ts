@@ -19,6 +19,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   Param,
   Patch,
@@ -31,10 +32,12 @@ import {
 import type { Request, Response } from 'express';
 import { cachedImageHeaders, sendCachedImage } from '../common/utils/cached-image-response';
 import { TenantCredentials, TenantContext } from '@app/auth';
+import { internalApiKeys, matchesInternalApiKey } from '@app/common-utils';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission } from '../common/decorators/require-permission.decorator';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { RequestContext } from '../common/entities/base.entity';
+import { RolesService } from '../roles/roles.service';
 import { BrandingService } from './branding.service';
 import {
   BrandingResponse,
@@ -54,16 +57,36 @@ import {
 @Controller('schools')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class BrandingController {
-  constructor(private readonly brandingService: BrandingService) {}
+  constructor(
+    private readonly brandingService: BrandingService,
+    private readonly rolesService: RolesService,
+  ) {}
 
+  /**
+   * Open to every signed-in user, but the signature, seal and letterhead images
+   * go only to whoever may configure this school's branding, and to our own
+   * services, which print papers on a family's behalf with that family's token.
+   */
   @Get(':schoolId/branding')
   async getBranding(
     @Param('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Headers('x-internal-api-key') internalKey?: string,
   ): Promise<BrandingResponse> {
     const context = this.buildContext(tenant, req);
-    return this.brandingService.getBranding(schoolId, context);
+    const paperAssets = await this.mayReadPaperAssets(schoolId, context, internalKey);
+    return this.brandingService.getBranding(schoolId, context, { paperAssets });
+  }
+
+  private async mayReadPaperAssets(schoolId: string, context: RequestContext, internalKey?: string): Promise<boolean> {
+    if (matchesInternalApiKey(internalKey, internalApiKeys())) return true;
+    if (context.globalRole === 'TenantAdmin') return true;
+    const check = await this.rolesService.checkPermission(
+      { resource: 'branding', action: 'configure' as never, schoolId },
+      context,
+    );
+    return check.allowed;
   }
 
   /**
