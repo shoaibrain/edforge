@@ -1,4 +1,4 @@
-import { buildApiHandler } from './signup-api';
+import { buildApiHandler, verificationSubject } from './signup-api';
 import { buildVerifyHandler } from './signup-verify';
 import { buildWorkerHandler } from './signup-worker';
 import { SignupDeps } from './signup-core';
@@ -28,6 +28,14 @@ describe('public sign-up handler', () => {
     expect(mail).toHaveLength(1);
   });
 
+  it('serves the resend route, and answers 503 when trials are full', async () => {
+    const resend = await buildApiHandler(deps().d)({ routeKey: 'POST /signup/resend', ...body({ email: good.email, captchaToken: 'ok' }) });
+    expect(resend).toMatchObject({ statusCode: 202, body: JSON.stringify({ accepted: true }) });
+    const full = await buildApiHandler(deps({ GetCommand: () => ({ Item: { trialCap: 1, trials: 1 } }) }).d)(body(good));
+    expect(full.statusCode).toBe(503);
+    expect(JSON.parse(full.body).error).toBe('AT_CAPACITY');
+  });
+
   it('maps expected failures to their status and never leaks internals', async () => {
     expect((await buildApiHandler(deps().d)(body({ ...good, captchaToken: 'bad' }))).statusCode).toBe(400);
     expect((await buildApiHandler(deps().d)(body({ ...good, acceptTerms: 'yes' }))).statusCode).toBe(400);
@@ -35,11 +43,19 @@ describe('public sign-up handler', () => {
     expect((await buildApiHandler(deps().d)({ body: '{not json' })).statusCode).toBe(400);
     expect((await buildApiHandler(deps().d)({ body: 'x'.repeat(5000) })).statusCode).toBe(400);
     const limited = deps({ UpdateCommand: () => { throw Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' }); } });
-    expect((await buildApiHandler(limited.d)(body(good))).statusCode).toBe(429);
+    const tooMany = await buildApiHandler(limited.d)(body(good));
+    expect(tooMany.statusCode).toBe(429);
+    expect(JSON.parse(tooMany.body).retryAfterSeconds).toBe(3600);
     const boom = deps({ UpdateCommand: () => { throw new Error('secret table name edforge-platform-basic'); } });
     const res = await buildApiHandler(boom.d)(body(good));
     expect(res.statusCode).toBe(500);
     expect(res.body).not.toMatch(/edforge-platform|secret/);
+  });
+});
+
+describe('verification subject', () => {
+  it('names the school on one line', () => {
+    expect(verificationSubject('Alder Ridge\r\nBcc: x\tSchool')).toBe('Confirm Alder Ridge Bcc: x School');
   });
 });
 

@@ -1,37 +1,44 @@
 /**
- * Public sign-up entry (POST /signup). Internet-facing: it can only create
- * the request, its e-mail lock, its verify token and rate counters. The
+ * Public sign-up entry (POST /signup and /signup/resend). Internet-facing: it
+ * writes only the request, its e-mail lock, its verify tokens and rate
+ * counters, and reads those and the trial cap. The
  * transaction that takes the school lock and a trial slot is the verify
  * function's, which this one holds no right to.
  *
  * The AWS SDK clients load on first use: the Lambda runtime provides them,
  * and a spec of the handler needs none.
  */
-import { createSignup, type SignupDeps, type SignupInput } from './signup-core';
+import { createSignup, resendVerification, type SignupDeps, type SignupInput } from './signup-core';
 import { failure, json, parseBody, type HttpResult } from './signup-http';
 import { baseDeps } from './signup-runtime';
 
 /** Throwaway-address providers; the list is intentionally short and shipped with the function. */
 const DISPOSABLE = new Set(['mailinator.com', 'guerrillamail.com', '10minutemail.com', 'tempmail.com', 'yopmail.com', 'trashmail.com', 'sharklasers.com']);
 
-type ApiEvent = { body?: string | null; isBase64Encoded?: boolean; requestContext?: { http?: { sourceIp?: string } } };
+type ApiEvent = { routeKey?: string; body?: string | null; isBase64Encoded?: boolean; requestContext?: { http?: { sourceIp?: string } } };
 
 export function buildApiHandler(deps: SignupDeps) {
   return async (event: ApiEvent): Promise<HttpResult> => {
     try {
       const b = parseBody(event);
+      const ip = event.requestContext?.http?.sourceIp ?? 'unknown';
+      if (event.routeKey === 'POST /signup/resend') {
+        return json(202, await resendVerification({ email: String(b.email ?? ''), captchaToken: String(b.captchaToken ?? ''), ip }, deps));
+      }
       const input: SignupInput = {
         schoolName: String(b.schoolName ?? ''),
         email: String(b.email ?? ''),
-        country: String(b.country ?? ''),
-        archetype: b.archetype as SignupInput['archetype'],
+        country: b.country === undefined || b.country === null ? undefined : String(b.country),
+        archetype: (b.archetype ?? undefined) as SignupInput['archetype'],
         emisSchoolCode: b.emisSchoolCode === undefined ? undefined : String(b.emisSchoolCode),
         captchaToken: String(b.captchaToken ?? ''),
-        ip: event.requestContext?.http?.sourceIp ?? 'unknown',
+        ip,
         acceptTerms: b.acceptTerms === true,
         termsVersion: b.termsVersion === undefined ? undefined : String(b.termsVersion),
       };
-      await createSignup(input, deps);
+      const { trialsFull } = await createSignup(input, deps);
+      // The request is saved and the mail sent either way; 503 tells the page no trial slot is free right now.
+      if (trialsFull) return json(503, { error: 'AT_CAPACITY', message: 'We are at capacity right now, your place is saved' });
       return json(202, { accepted: true });
     } catch (e) {
       return failure(e);
@@ -68,14 +75,19 @@ async function verifyCaptcha(token: string, ip: string): Promise<boolean> {
   return ((await res.json()) as { success?: boolean }).success === true;
 }
 
-async function sendVerification(email: string, signupId: string, token: string): Promise<void> {
+/** The school name is what the person typed, so it is flattened to one line before it goes into a header. */
+export function verificationSubject(schoolName: string): string {
+  return `Confirm ${schoolName.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()}`;
+}
+
+async function sendVerification(email: string, signupId: string, token: string, schoolName: string): Promise<void> {
   const link = `${process.env.VERIFY_URL_BASE}?id=${encodeURIComponent(signupId)}&token=${encodeURIComponent(token)}`;
   const ses = await import('@aws-sdk/client-sesv2');
   await new ses.SESv2Client({}).send(new ses.SendEmailCommand({
     FromEmailAddress: process.env.SES_FROM,
     Destination: { ToAddresses: [email] },
     Content: { Simple: {
-      Subject: { Data: 'Confirm your EdForge sign-up' },
+      Subject: { Data: verificationSubject(schoolName), Charset: 'UTF-8' },
       Body: { Text: { Data: `Confirm your e-mail to continue setting up your school on EdForge:\n\n${link}\n\nThe link works for 24 hours. If you did not sign up, ignore this message.` } },
     } },
   }));

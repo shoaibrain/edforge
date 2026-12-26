@@ -69,12 +69,18 @@ describe('signup provisioner', () => {
     expect(d.calls.emitRefusal).not.toHaveBeenCalled();
   });
 
-  it('refuses a verified sign-up with no contact email, school name or country', async () => {
-    for (const patch of [{ contactEmail: '' }, { schoolName: ' ' }, { country: undefined }]) {
+  it('refuses a verified sign-up with no contact email or school name', async () => {
+    for (const patch of [{ contactEmail: '' }, { schoolName: ' ' }]) {
       const d = deps({ ...verified, ...patch });
       expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('refused');
       expect(d.calls.createTenant).not.toHaveBeenCalled();
     }
+  });
+
+  it('provisions a sign-up that gave no country, and sends none', async () => {
+    const d = deps({ ...verified, country: undefined, archetype: 'GENERIC' });
+    expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('created');
+    expect(d.calls.createTenant.mock.calls[0][0]).not.toHaveProperty('country');
   });
 
   it('is idempotent: a tenant already carrying this sign-up id is done, and nothing is registered again', async () => {

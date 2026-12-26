@@ -31,6 +31,12 @@ describe('SignupService', () => {
     expect(statements('edforge-signup-api').some((s) => [].concat(s.Action).includes('events:PutEvents'))).toBe(false);
   });
 
+  it('the public function reads only sign-up, e-mail-lock and cap rows', () => {
+    const read = statements('edforge-signup-api').find((s) => s.Sid === 'ReadForResendAndCapacity');
+    expect(read.Action).toEqual('dynamodb:GetItem');
+    expect(read.Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys']).toEqual(['SIGNUP#*', 'LOCK#email#*', 'PLATFORM#CAPS']);
+  });
+
   it('the verify function reaches only sign-up, lock and cap rows and may put exactly SignupApproved', () => {
     const rows = statements('edforge-signup-verify').find((s) => s.Sid === 'VerifySignupRows');
     expect(rows.Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys']).toEqual(['SIGNUP#*', 'LOCK#*', 'PLATFORM#CAPS']);
@@ -57,9 +63,9 @@ describe('SignupService', () => {
     t.hasResourceProperties('AWS::Events::Rule', { ScheduleExpression: 'rate(10 minutes)' });
   });
 
-  it('routes only POST /signup and POST /signup/verify, one allowed origin, throttled', () => {
+  it('routes only sign-up, resend and verify, one allowed origin, throttled', () => {
     const routes = Object.values(t.findResources('AWS::ApiGatewayV2::Route')).map((r: any) => r.Properties.RouteKey).sort();
-    expect(routes).toEqual(['POST /signup', 'POST /signup/verify']);
+    expect(routes).toEqual(['POST /signup', 'POST /signup/resend', 'POST /signup/verify']);
     t.hasResourceProperties('AWS::ApiGatewayV2::Api', { CorsConfiguration: Match.objectLike({ AllowOrigins: ['https://signup.example.com'] }) });
     t.hasResourceProperties('AWS::ApiGatewayV2::Stage', { DefaultRouteSettings: { ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 } });
   });

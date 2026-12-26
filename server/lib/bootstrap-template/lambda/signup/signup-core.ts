@@ -27,8 +27,9 @@ export type SignupStatus = 'pending_verify' | 'pending_approval' | 'approved' | 
 export interface SignupInput {
   schoolName: string;
   email: string;
-  country: string;
-  archetype: Archetype;
+  country?: string;
+  /** Defaults to GENERIC. */
+  archetype?: Archetype;
   emisSchoolCode?: string;
   captchaToken: string;
   ip: string;
@@ -62,7 +63,7 @@ export interface SignupApprovedDetail {
   signupId: string;
   tenantName: string;
   email: string;
-  country: string;
+  country?: string;
   archetype: Archetype;
 }
 
@@ -74,13 +75,13 @@ export interface SignupDeps {
   newToken(): string;
   verifyCaptcha(token: string, ip: string): Promise<boolean>;
   isDisposableDomain(domain: string): boolean;
-  sendVerification(email: string, signupId: string, token: string): Promise<void>;
+  sendVerification(email: string, signupId: string, token: string, schoolName: string): Promise<void>;
   emitApproved(detail: SignupApprovedDetail): Promise<void>;
   log?(message: string): void;
 }
 
 export class SignupError extends Error {
-  constructor(public readonly code: 'INVALID' | 'CAPTCHA' | 'RATE_LIMITED' | 'INVALID_TOKEN' | 'EXPIRED' | 'SCHOOL_TAKEN' | 'AT_CAPACITY' | 'NOT_FOUND', message: string) {
+  constructor(public readonly code: 'INVALID' | 'CAPTCHA' | 'RATE_LIMITED' | 'INVALID_TOKEN' | 'EXPIRED' | 'SCHOOL_TAKEN' | 'AT_CAPACITY' | 'NOT_FOUND', message: string, public readonly retryAfterSeconds?: number) {
     super(message);
   }
 }
@@ -91,26 +92,28 @@ export const normalizeEmail = (e: string) => e.trim().toLowerCase();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMIS = /^[A-Z0-9-]{3,20}$/;
 
-function validate(input: SignupInput, deps: SignupDeps): { email: string; emis?: string; termsVersion: string } {
+function validate(input: SignupInput, deps: SignupDeps): { email: string; country?: string; archetype: Archetype; emis?: string; termsVersion: string } {
   const email = normalizeEmail(input.email ?? '');
   if (!EMAIL.test(email) || email.length > 254) throw new SignupError('INVALID', 'A valid e-mail is required');
   if (deps.isDisposableDomain(email.split('@')[1])) throw new SignupError('INVALID', 'Use your school e-mail address');
   const name = (input.schoolName ?? '').trim();
   if (name.length < 2 || name.length > 120) throw new SignupError('INVALID', 'School name is required');
-  if (!/^[A-Z]{3}$/.test(input.country ?? '')) throw new SignupError('INVALID', 'Country must be an ISO 3166 alpha-3 code');
-  if (input.archetype !== 'PABSON' && input.archetype !== 'GENERIC') throw new SignupError('INVALID', 'Unknown school type');
+  const country = input.country || undefined;
+  if (country && !/^[A-Z]{3}$/.test(country)) throw new SignupError('INVALID', 'Country must be an ISO 3166 alpha-3 code');
+  const archetype = input.archetype || 'GENERIC';
+  if (archetype !== 'PABSON' && archetype !== 'GENERIC') throw new SignupError('INVALID', 'Unknown school type');
   // The lock key is the school's identity: one canonical form, or ab-123 and AB-123 would be two schools.
-  const emis = input.archetype === 'PABSON' ? (input.emisSchoolCode ?? '').trim().toUpperCase() : undefined;
-  if (input.archetype === 'PABSON' && !EMIS.test(emis ?? '')) {
+  const emis = archetype === 'PABSON' ? (input.emisSchoolCode ?? '').trim().toUpperCase() : undefined;
+  if (archetype === 'PABSON' && !EMIS.test(emis ?? '')) {
     throw new SignupError('INVALID', 'The school IEMIS code is required');
   }
   if (input.acceptTerms !== true) throw new SignupError('INVALID', 'Accept the terms to sign up');
   const termsVersion = String(input.termsVersion ?? '');
   if (!ACCEPTED_TERMS_VERSIONS.includes(termsVersion)) throw new SignupError('INVALID', 'These terms are out of date; reload the page');
-  return { email, emis, termsVersion };
+  return { email, country, archetype, emis, termsVersion };
 }
 
-async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): Promise<void> {
+async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number, windowSeconds: number): Promise<void> {
   try {
     await deps.ddb.send(new UpdateCommand({
       TableName: deps.table,
@@ -121,22 +124,41 @@ async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): P
       ExpressionAttributeValues: { ':one': 1, ':limit': limit, ':ttl': ttl },
     }));
   } catch (e) {
-    if ((e as { name?: string }).name === 'ConditionalCheckFailedException') throw new SignupError('RATE_LIMITED', 'Too many sign-up attempts, try again later');
+    if ((e as { name?: string }).name === 'ConditionalCheckFailedException') {
+      const retryAfter = windowSeconds - (epoch(deps.now()) % windowSeconds);
+      throw new SignupError('RATE_LIMITED', 'Too many sign-up attempts, try again later', retryAfter);
+    }
     throw e;
   }
 }
 
+/** Sign-ups and resends share these counters, so a resend cannot get round the limits. */
+async function countAttempt(deps: SignupDeps, ip: string, emailHash: string, now: Date): Promise<void> {
+  const day = now.toISOString().slice(0, 10);
+  const hour = now.toISOString().slice(0, 13);
+  await bump(deps, `RATE#ip#${sha256(ip)}#${hour}`, IP_LIMIT_PER_HOUR, epoch(now) + 2 * HOUR, HOUR);
+  await bump(deps, `RATE#email#${emailHash}#${day}`, EMAIL_LIMIT_PER_DAY, epoch(now) + 48 * HOUR, 24 * HOUR);
+}
+
+/** Whether every live-trial slot is in use. A platform with no cap row, or a failed read, does not count as full. */
+async function trialsFull(deps: SignupDeps): Promise<boolean> {
+  try {
+    const caps = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: { pk: 'PLATFORM#CAPS', sk: 'TRIALS' } }))).Item;
+    return caps?.trialCap !== undefined && (caps.trials ?? 0) >= caps.trialCap;
+  } catch (e) {
+    deps.log?.(`Sign-up: the trial cap could not be read (${(e as Error).name})`);
+    return false;
+  }
+}
+
 /** Always answers the same way for a repeated e-mail, so the form cannot be used to find registered addresses. */
-export async function createSignup(input: SignupInput, deps: SignupDeps): Promise<{ accepted: true }> {
-  const { email, emis, termsVersion } = validate(input, deps);
+export async function createSignup(input: SignupInput, deps: SignupDeps): Promise<{ accepted: true; trialsFull?: true }> {
+  const { email, country, archetype, emis, termsVersion } = validate(input, deps);
   if (!(await deps.verifyCaptcha(input.captchaToken, input.ip))) throw new SignupError('CAPTCHA', 'Could not verify you are human');
 
   const now = deps.now();
-  const day = now.toISOString().slice(0, 10);
-  const hour = now.toISOString().slice(0, 13);
   const emailHash = sha256(email);
-  await bump(deps, `RATE#ip#${sha256(input.ip)}#${hour}`, IP_LIMIT_PER_HOUR, epoch(now) + 2 * HOUR);
-  await bump(deps, `RATE#email#${emailHash}#${day}`, EMAIL_LIMIT_PER_DAY, epoch(now) + 48 * HOUR);
+  await countAttempt(deps, input.ip, emailHash, now);
 
   const signupId = deps.newId();
   const token = deps.newToken();
@@ -151,19 +173,61 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
           Item: { pk: `LOCK#email#${emailHash}`, sk: 'LOCK', signupId, ttl: epoch(now) + VERIFY_TTL_HOURS * HOUR } } },
         { Put: { TableName: deps.table, Item: {
           pk: `SIGNUP#${signupId}`, sk: 'REQUEST', status: 'pending_verify', gsi1pk: 'SIGNUP#pending_verify', gsi1sk: `${createdAt}#${signupId}`,
-          schoolName: input.schoolName.trim(), contactEmail: email, country: input.country, archetype: input.archetype,
+          schoolName: input.schoolName.trim(), contactEmail: email, ...(country ? { country } : {}), archetype,
           ...(emis ? { emisSchoolCode: emis } : {}), createdAt,
-          termsVersion, termsAcceptedAt: createdAt, termsIpPrefix: ipPrefix(input.ip),
+          termsVersion, termsAcceptedAt: createdAt, termsIpPrefix: ipPrefix(input.ip), tokenHash: sha256(token),
           ttl: epoch(now) + 30 * 24 * HOUR,
         } } },
         { Put: { TableName: deps.table, Item: { pk: `SIGNUP#${signupId}`, sk: `VERIFY#${sha256(token)}`, expiresAt, ttl: epoch(now) + VERIFY_TTL_HOURS * HOUR } } },
       ],
     }));
   } catch (e) {
+    if ((e as { name?: string }).name !== 'TransactionCanceledException') throw e;
+    return accepted(deps);
+  }
+  await deps.sendVerification(email, signupId, token, input.schoolName.trim());
+  return accepted(deps);
+}
+
+async function accepted(deps: SignupDeps): Promise<{ accepted: true; trialsFull?: true }> {
+  return (await trialsFull(deps)) ? { accepted: true, trialsFull: true } : { accepted: true };
+}
+
+/**
+ * A new verification link for a sign-up still waiting for one; the earlier link stops working. The answer is the same
+ * whether or not the address is known, and nothing is sent for an unknown, verified or deleted sign-up.
+ */
+export async function resendVerification(input: { email: string; captchaToken: string; ip: string }, deps: SignupDeps): Promise<{ accepted: true }> {
+  const email = normalizeEmail(input.email ?? '');
+  if (!EMAIL.test(email) || email.length > 254) throw new SignupError('INVALID', 'A valid e-mail is required');
+  if (!(await deps.verifyCaptcha(input.captchaToken, input.ip))) throw new SignupError('CAPTCHA', 'Could not verify you are human');
+
+  const now = deps.now();
+  const emailHash = sha256(email);
+  await countAttempt(deps, input.ip, emailHash, now);
+
+  const lockKey = { pk: `LOCK#email#${emailHash}`, sk: 'LOCK' };
+  const signupId: string | undefined = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: lockKey }))).Item?.signupId;
+  if (!signupId) return { accepted: true };
+  const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
+  const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
+  if (req?.status !== 'pending_verify') return { accepted: true };
+
+  const token = deps.newToken();
+  const ttl = epoch(now) + VERIFY_TTL_HOURS * HOUR;
+  try {
+    await deps.ddb.send(new TransactWriteCommand({ TransactItems: [
+      { Put: { TableName: deps.table, Item: { pk: key.pk, sk: `VERIFY#${sha256(token)}`, expiresAt: new Date(ttl * 1000).toISOString(), ttl } } },
+      { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pending', UpdateExpression: 'SET tokenHash = :h',
+        ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pending': 'pending_verify', ':h': sha256(token) } } },
+      { Update: { TableName: deps.table, Key: lockKey, ConditionExpression: 'signupId = :id', UpdateExpression: 'SET #ttl = :ttl',
+        ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':id': signupId, ':ttl': ttl } } },
+    ] }));
+  } catch (e) {
     if ((e as { name?: string }).name === 'TransactionCanceledException') return { accepted: true };
     throw e;
   }
-  await deps.sendVerification(email, signupId, token);
+  await deps.sendVerification(email, signupId, token, req.schoolName);
   return { accepted: true };
 }
 
@@ -185,6 +249,8 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   const row = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: verifyKey }))).Item;
   if (!row) throw new SignupError('INVALID_TOKEN', 'This link is not valid');
   if (req.status !== 'pending_verify') return { status: req.status };
+  const tokenHash = sha256(token);
+  if (req.tokenHash && req.tokenHash !== tokenHash) throw new SignupError('EXPIRED', 'This link was replaced by a newer one');
   const now = deps.now();
   if (new Date(row.expiresAt) < now) throw new SignupError('EXPIRED', 'This link has expired, sign up again');
 
@@ -192,10 +258,10 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   const next: SignupStatus = pabson ? 'approved' : 'pending_approval';
   const at = now.toISOString();
   const items: any[] = [
-    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pending',
+    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pending AND (attribute_not_exists(tokenHash) OR tokenHash = :h)',
       UpdateExpression: 'SET #s = :next, gsi1pk = :g, verifiedAt = :at' + (pabson ? ', approvedAt = :at, gsi1sk = :sk' : '') + ' REMOVE #ttl',
       ExpressionAttributeNames: { '#s': 'status', '#ttl': 'ttl' },
-      ExpressionAttributeValues: { ':pending': 'pending_verify', ':next': next, ':g': `SIGNUP#${next}`, ':at': at, ...(pabson ? { ':sk': `${at}#${signupId}` } : {}) } } },
+      ExpressionAttributeValues: { ':pending': 'pending_verify', ':h': tokenHash, ':next': next, ':g': `SIGNUP#${next}`, ':at': at, ...(pabson ? { ':sk': `${at}#${signupId}` } : {}) } } },
   ];
   if (pabson) {
     items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#emis#${req.emisSchoolCode}`, sk: 'LOCK', signupId } } });
@@ -211,6 +277,7 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
     const failed = reasons.findIndex((r) => r?.Code === 'ConditionalCheckFailed');
     if (failed === 0) {
       const current = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
+      if (current?.status === 'pending_verify') throw new SignupError('EXPIRED', 'This link was replaced by a newer one');
       return { status: current?.status ?? 'pending_approval' };
     }
     if (pabson && failed === 1) throw new SignupError('SCHOOL_TAKEN', 'A school with this IEMIS code is already registered');
@@ -251,7 +318,7 @@ export interface PendingSignup {
   signupId: string;
   schoolName: string;
   contactEmail: string;
-  country: string;
+  country?: string;
   archetype: string;
   createdAt?: string;
   verifiedAt?: string;

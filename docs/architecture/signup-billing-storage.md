@@ -195,7 +195,7 @@ Reviewing GENERIC schools (no public route by design; the script invokes `edforg
 
 Each decision writes `SIGNUP#{id}` / `AUDIT#{at}#{approve|reject}` with `actor` (a short name, never an e-mail address), `action`, `at` and `reason`, in the same transaction as the status change. Audit rows carry no `ttl`.
 
-Routes: `POST /signup` (202, then the mail), `POST /signup/verify` (200 with the status). Answers: 400 invalid input or CAPTCHA, 409 school already registered, 410 expired link, 429 rate limit, 503 at capacity. A repeated e-mail answers 202 like a new one. Throttle: 5 requests per second, burst 10, plus the per-IP and per-e-mail counters in section 3.
+Routes: `POST /signup` (202, then the mail), `POST /signup/resend` `{email, captchaToken}` (always 202 `{accepted:true}`; a sign-up still waiting for its e-mail gets a new link and the earlier one stops working; shares the rate counters), `POST /signup/verify` (200 with the status). Answers: 400 invalid input or CAPTCHA, 409 school already registered, 410 expired link, 429 rate limit (with `retryAfterSeconds`), 503 at capacity (from `POST /signup` the request is still saved and the mail sent). `POST /signup` needs only `schoolName`, `email`, `captchaToken` and the accepted terms: `archetype` defaults to GENERIC and `country` is optional. The verification mail's subject is `Confirm <school name>`. A repeated e-mail answers 202 like a new one. Throttle: 5 requests per second, burst 10, plus the per-IP and per-e-mail counters in section 3.
 
 ## 10. Trial clock and student quota (slice 3c, built)
 

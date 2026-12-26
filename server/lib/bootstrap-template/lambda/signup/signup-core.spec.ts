@@ -1,4 +1,4 @@
-import { applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, ipPrefix, listPendingApproval, rejectSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
+import { resendVerification, applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, ipPrefix, listPendingApproval, rejectSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
 
 const NOW = new Date('2026-12-17T08:00:00.000Z');
 const input = { schoolName: 'Saraswati School', email: 'Head@School.edu.np ', country: 'NPL', archetype: 'PABSON' as const, emisSchoolCode: '12345', captchaToken: 't', ip: '203.0.113.9', acceptTerms: true, termsVersion: '2026-12-v1' };
@@ -33,7 +33,7 @@ describe('createSignup: before the e-mail is verified', () => {
     expect(keys.every((k: string) => /^(RATE#|LOCK#email#|SIGNUP#)/.test(k))).toBe(true);
     expect(keys.some((k: string) => /LOCK#emis|PLATFORM#|^[0-9a-f-]{36}$/.test(k))).toBe(false);
     expect(s.emitted).toEqual([]);
-    expect(s.verifications).toEqual([['head@school.edu.np', 'sid-1', 'tok-1']]);
+    expect(s.verifications).toEqual([['head@school.edu.np', 'sid-1', 'tok-1', 'Saraswati School']]);
     const req = s.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item;
     expect(req.status).toBe('pending_verify');
     expect(req.tenantId).toBeUndefined();
@@ -72,10 +72,26 @@ describe('createSignup: before the e-mail is verified', () => {
     expect(ipPrefix('unknown')).toBe('unknown');
   });
 
+  it('needs only a school name and e-mail: GENERIC, with no country stored', async () => {
+    const s = setup();
+    const { country: _c, archetype: _a, emisSchoolCode: _e, ...minimal } = input;
+    await createSignup(minimal, s.deps);
+    const req = s.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item;
+    expect(req.archetype).toBe('GENERIC');
+    expect('country' in req).toBe(false);
+    expect('emisSchoolCode' in req).toBe(false);
+  });
+
+  it('says when every trial slot is in use, and still saves the request', async () => {
+    const s = setup({ GetCommand: () => ({ Item: { trialCap: 2, trials: 2 } }) });
+    await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true, trialsFull: true });
+    expect(s.verifications).toHaveLength(1);
+  });
+
   it('refuses over the per-IP or per-e-mail limit', async () => {
     const lost = Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
     const s = setup({ UpdateCommand: () => { throw lost; } });
-    await expect(createSignup(input, s.deps)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    await expect(createSignup(input, s.deps)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfterSeconds: 3600 });
     expect(s.transactions()).toEqual([]);
   });
 
@@ -299,5 +315,44 @@ describe('owner review: listPendingApproval and rejectSignup', () => {
     await expect(rejectSignup('sid-1', setup({ GetCommand: () => ({ Item: pendingReq({ status: 'approved' }) }) }).deps, 'owner', 'x')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     const raced = setup({ GetCommand: () => ({ Item: waiting() }), TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed']); } });
     await expect(rejectSignup('sid-1', raced.deps, 'owner', 'x')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+describe('resendVerification', () => {
+  const ask = { email: 'Head@School.edu.np', captchaToken: 't', ip: '203.0.113.9' };
+  const hash = (v: string) => require('crypto').createHash('sha256').update(v).digest('hex');
+  const rows = (req: object | undefined) => ({
+    GetCommand: (c: any) => (c.input.Key.pk.startsWith('LOCK#') ? { Item: req && { signupId: 'sid-1' } } : { Item: req }),
+  });
+
+  it('sends a new link to a waiting sign-up and records it as the only live one', async () => {
+    const s = setup(rows(pendingReq()));
+    s.deps.newToken = () => 'tok-2';
+    await expect(resendVerification(ask, s.deps)).resolves.toEqual({ accepted: true });
+    expect(s.verifications).toEqual([['head@school.edu.np', 'sid-1', 'tok-2', 'Saraswati School']]);
+    const [row, request] = s.transactions() as any[];
+    expect(row.Put.Item.sk).toBe(`VERIFY#${hash('tok-2')}`);
+    expect(request.Update.ExpressionAttributeValues[':h']).toBe(hash('tok-2'));
+  });
+
+  it.each([['an unknown address', undefined], ['a verified sign-up', pendingReq({ status: 'approved' })]])(
+    'answers the same and sends nothing for %s', async (_n, req) => {
+      const s = setup(rows(req));
+      await expect(resendVerification(ask, s.deps)).resolves.toEqual({ accepted: true });
+      expect(s.verifications).toEqual([]);
+      expect(s.transactions()).toEqual([]);
+    });
+
+  it('counts against the sign-up limits and needs the CAPTCHA', async () => {
+    const lost = Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
+    const s = setup({ UpdateCommand: () => { throw lost; } });
+    await expect(resendVerification(ask, s.deps)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    await expect(resendVerification({ ...ask, captchaToken: 'x' }, setup().deps)).rejects.toMatchObject({ code: 'CAPTCHA' });
+  });
+
+  it('ends the earlier link', async () => {
+    const s = setup(verifyResponses(pendingReq({ tokenHash: hash('tok-2') })));
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).rejects.toMatchObject({ code: 'EXPIRED' });
+    expect(s.transactions()).toEqual([]);
   });
 });

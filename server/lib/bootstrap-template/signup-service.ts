@@ -75,6 +75,12 @@ export class SignupService extends Construct {
       conditions: keys('SIGNUP#*', 'LOCK#email#*', 'RATE#*'),
     }));
     this.apiFn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'ReadForResendAndCapacity',
+      actions: ['dynamodb:GetItem'],
+      resources: [props.table.tableArn],
+      conditions: keys('SIGNUP#*', 'LOCK#email#*', 'PLATFORM#CAPS'),
+    }));
+    this.apiFn.addToRolePolicy(new iam.PolicyStatement({
       sid: 'ReadCaptchaSecret',
       actions: ['secretsmanager:GetSecretValue'],
       resources: [props.turnstileSecretArn],
@@ -158,7 +164,9 @@ export class SignupService extends Construct {
         maxAge: cdk.Duration.hours(1),
       },
     });
-    this.api.addRoutes({ path: '/signup', methods: [apigwv2.HttpMethod.POST], integration: new HttpLambdaIntegration('SignupIntegration', this.apiFn) });
+    const signup = new HttpLambdaIntegration('SignupIntegration', this.apiFn);
+    this.api.addRoutes({ path: '/signup', methods: [apigwv2.HttpMethod.POST], integration: signup });
+    this.api.addRoutes({ path: '/signup/resend', methods: [apigwv2.HttpMethod.POST], integration: signup });
     this.api.addRoutes({ path: '/signup/verify', methods: [apigwv2.HttpMethod.POST], integration: new HttpLambdaIntegration('VerifyIntegration', this.verifyFn) });
     const stage = this.api.defaultStage?.node.defaultChild as apigwv2.CfnStage;
     stage.defaultRouteSettings = { throttlingRateLimit: 5, throttlingBurstLimit: 10 };
