@@ -44,7 +44,7 @@ export const schoolCalendarMonthSchema = z.object({
 });
 export type SchoolCalendarMonth = z.infer<typeof schoolCalendarMonthSchema>;
 
-export const SCHOOL_CALENDAR_INCLUDES = ['blocks', 'terms', 'exams', 'fees', 'leave', 'calendarDates', 'approvedLeave', 'gradingPeriods'] as const;
+export const SCHOOL_CALENDAR_INCLUDES = ['blocks', 'terms', 'exams', 'fees', 'leave', 'calendarDates', 'approvedLeave', 'gradingPeriods', 'studentDay'] as const;
 export const schoolCalendarIncludeSchema = z.enum(SCHOOL_CALENDAR_INCLUDES);
 export type SchoolCalendarInclude = z.infer<typeof schoolCalendarIncludeSchema>;
 
@@ -101,6 +101,31 @@ export const schoolCalendarLeaveDaySchema = z.object({
 });
 export type SchoolCalendarLeaveDay = z.infer<typeof schoolCalendarLeaveDaySchema>;
 
+/**
+ * `include=studentDay`: one child's day for their own family. `attendance` is
+ * null until there is something to say: present and late show once marked, an
+ * absence only when the day's attendance is final.
+ */
+export const schoolCalendarStudentDaySchema = z.object({
+  studentId: z.string(),
+  attendance: z.object({
+    status: z.enum(['present', 'late', 'absent', 'excused']),
+    checkInTime: z.string().optional(),
+  }).nullable(),
+  /** Null when the child does not ride that day or the school has no bus tracking. */
+  bus: z.object({
+    routeName: z.string(),
+    busLabel: z.string().optional(),
+    /** The stop's planned clock times. */
+    plannedPickupTime: z.string().optional(),
+    plannedDropTime: z.string().optional(),
+    /** Today only: when the child got on and off, to school and back. */
+    toSchool: z.object({ boardedAt: z.string().optional(), droppedAt: z.string().optional(), lateMinutes: z.number().int().optional() }).nullable(),
+    fromSchool: z.object({ boardedAt: z.string().optional(), droppedAt: z.string().optional() }).nullable(),
+  }).nullable(),
+});
+export type SchoolCalendarStudentDay = z.infer<typeof schoolCalendarStudentDaySchema>;
+
 export const schoolCalendarResponseSchema = z.object({
   schoolId: z.string(),
   academicYearId: z.string(),
@@ -129,6 +154,9 @@ export const schoolCalendarResponseSchema = z.object({
   approvedLeave: schoolLeaveListResponseSchema.shape.items.nullable().optional(),
   /** With `include=gradingPeriods`: the grading periods of the reply's academic year. */
   gradingPeriods: z.array(gradingPeriodResponseSchema).nullable().optional(),
+  /** With `include=studentDay`, for a student or guardian; absent for staff, null when it could not be read. */
+  studentDay: z.array(schoolCalendarStudentDaySchema).nullable().optional(),
+  studentDayDate: z.string().optional(),
 });
 export type SchoolCalendarResponseDto = z.infer<typeof schoolCalendarResponseSchema>;
 
