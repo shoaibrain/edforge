@@ -152,6 +152,7 @@ export const ACADEMIC_FLAGS = {
   acadCalendarEventDetail: 'identity',
   acadStaffNamesRead: 'identity',
   acadCalendarAddEvent: 'identity',
+  acadCalendarStaffAdd: 'identity',
   acadCalendarFamilyVisibility: 'identity',
 } as const;
 

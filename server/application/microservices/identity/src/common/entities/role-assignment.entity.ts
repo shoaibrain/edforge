@@ -302,6 +302,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Teacher: [
     'calendar:view',
+    'calendar-events:create',  // #2682 own class activities and deadlines, limited in the service
     'classwork:view',
     'students:view',
     'grades:view,create,edit',
@@ -350,6 +351,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Nurse: [
     'calendar:view',
+    'calendar-events:create',  // #2682 health events, limited in the service
     'students:view',
     'health-records:*',
     'incidents:view,create,edit',  // #2419 — own reports only, in the service

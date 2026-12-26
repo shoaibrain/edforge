@@ -136,7 +136,7 @@ describe('TenantsService', () => {
       }));
       expect(out.featureSwitches).toEqual({
         acadLibrary: true, acadDining: false,
-        acadSchoolPaper: true, acadYearRollover: true, acadGradeBandOverlap: false, acadFirstYearAdminOnly: false, acadStaffSelfLeave: false, acadStaffCoverRead: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarFamilyVisibility: false,
+        acadSchoolPaper: true, acadYearRollover: true, acadGradeBandOverlap: false, acadFirstYearAdminOnly: false, acadStaffSelfLeave: false, acadStaffCoverRead: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarStaffAdd: false, acadCalendarFamilyVisibility: false,
       });
     });
 
@@ -148,7 +148,7 @@ describe('TenantsService', () => {
       arrange();
       mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
       const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
-      expect(out.featureSwitches).toEqual({ acadFirstYearAdminOnly: false, acadGradeBandOverlap: false, acadYearRollover: false, acadSchoolPaper: false, acadStaffSelfLeave: false, acadStaffCoverRead: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarFamilyVisibility: false });
+      expect(out.featureSwitches).toEqual({ acadFirstYearAdminOnly: false, acadGradeBandOverlap: false, acadYearRollover: false, acadSchoolPaper: false, acadStaffSelfLeave: false, acadStaffCoverRead: false, acadStaffAttendanceLeaveCheck: false, acadCoarseActivity: false, acadStaffNamesRead: false, acadCalendarEventDetail: false, acadCalendarAddEvent: false, acadCalendarStaffAdd: false, acadCalendarFamilyVisibility: false });
     });
 
     it('skips the academics call when no base URL is configured', async () => {
@@ -156,7 +156,7 @@ describe('TenantsService', () => {
       mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
       const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
       expect(fetchSpy).not.toHaveBeenCalled();
-      expect(Object.keys(out.featureSwitches ?? {}).sort()).toEqual(['acadCalendarAddEvent', 'acadCalendarEventDetail', 'acadCalendarFamilyVisibility', 'acadCoarseActivity', 'acadFirstYearAdminOnly', 'acadGradeBandOverlap', 'acadSchoolPaper', 'acadStaffAttendanceLeaveCheck', 'acadStaffCoverRead', 'acadStaffNamesRead', 'acadStaffSelfLeave', 'acadYearRollover']);
+      expect(Object.keys(out.featureSwitches ?? {}).sort()).toEqual(['acadCalendarAddEvent', 'acadCalendarEventDetail', 'acadCalendarFamilyVisibility', 'acadCalendarStaffAdd', 'acadCoarseActivity', 'acadFirstYearAdminOnly', 'acadGradeBandOverlap', 'acadSchoolPaper', 'acadStaffAttendanceLeaveCheck', 'acadStaffCoverRead', 'acadStaffNamesRead', 'acadStaffSelfLeave', 'acadYearRollover']);
     });
   });
 
