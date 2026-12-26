@@ -182,6 +182,8 @@ export function createAccessHarness(opts: AccessHarnessOptions = {}): AccessHarn
           throw error;
         }
       }
+      // The caller's own user row: no linked staff record.
+      if (/\/users\/[^/]+$/.test(url)) return { data: {} };
       if (/\/schools\/[^/]+$/.test(url)) return { data: {} };
       throw new Error(`access harness: unrouted GET ${url}`);
     },
