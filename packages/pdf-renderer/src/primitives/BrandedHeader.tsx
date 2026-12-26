@@ -91,7 +91,6 @@ const styles = StyleSheet.create({
     fontSize: DEFAULT_FONT_SIZE.xs,
     color: DEFAULT_COLORS.textMuted,
     lineHeight: 1.3,
-    textAlign: 'right',
   },
 });
 
