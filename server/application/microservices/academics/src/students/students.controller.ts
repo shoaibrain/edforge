@@ -1073,11 +1073,12 @@ export class StudentsController {
     @Query('schoolId') _schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('expectedVersion') expectedVersion?: string,
   ): Promise<StudentResponseDto> {
     const fields = Object.keys(patch).filter((k) => (patch as any)[k] !== undefined);
     this.logger.log(`PATCH /academics/students/${studentId}/descriptors — schoolId=${_schoolId} fields=${fields.join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.studentsService.updateStudentDescriptors(studentId, patch, context);
+    return this.studentsService.updateStudentDescriptors(studentId, patch, context, readVersion(expectedVersion));
   }
 
   /**
@@ -1110,4 +1111,13 @@ export class StudentsController {
       username: tenant.username,
     };
   }
+}
+
+/** `?expectedVersion=` is the record's version as the page read it; older pages send none. */
+function readVersion(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new BadRequestException({ errorCode: 'EXPECTED_VERSION_INVALID', message: 'expectedVersion must be a whole number' });
+  }
+  return Number(raw);
 }

@@ -177,3 +177,35 @@ describe('StudentsService.updateStudentDescriptors (S3.7)', () => {
     expect(payload.metadata.after.scholarshipCategory).toBe('OBC');
   });
 });
+
+describe('StudentsService.updateStudentDescriptors with the version the page read', () => {
+  const patch = { belowPovertyLine: true };
+
+  it('refuses a version older than the record and writes nothing', async () => {
+    const { svc, dynamoDBClient, iemisAuditLogger } = makeService({ ...existingStudent, version: 3 });
+    await expect(svc.updateStudentDescriptors('s-1', patch, ctx, 2)).rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(iemisAuditLogger.emit).not.toHaveBeenCalled();
+  });
+
+  it('conditions the write on the version, and reads it consistently', async () => {
+    const { svc, dynamoDBClient } = makeService({ ...existingStudent, version: 3 });
+    await svc.updateStudentDescriptors('s-1', patch, ctx, 3);
+    expect(dynamoDBClient.getItem.mock.calls[0][3]).toBe(true);
+    const [, , , , values, condition] = dynamoDBClient.updateItem.mock.calls[0];
+    expect(condition).toBe('#version = :expectedVersion');
+    expect(values[':expectedVersion']).toBe(3);
+  });
+
+  it('answers 409 when the record moves between the read and the write', async () => {
+    const { svc, dynamoDBClient } = makeService({ ...existingStudent, version: 3 });
+    dynamoDBClient.updateItem.mockRejectedValue(Object.assign(new Error('moved'), { name: 'ConditionalCheckFailedException' }));
+    await expect(svc.updateStudentDescriptors('s-1', patch, ctx, 3)).rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+  });
+
+  it('writes as before for a page that sends no version', async () => {
+    const { svc, dynamoDBClient } = makeService({ ...existingStudent, version: 3 });
+    await svc.updateStudentDescriptors('s-1', patch, ctx);
+    expect(dynamoDBClient.updateItem.mock.calls[0][5]).toBeUndefined();
+  });
+});

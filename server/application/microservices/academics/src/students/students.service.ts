@@ -1979,6 +1979,7 @@ export class StudentsService {
     studentId: string,
     patch: StudentDescriptorPatchDto,
     context: RequestContext,
+    expectedVersion?: number,
   ): Promise<StudentResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -1986,9 +1987,13 @@ export class StudentsService {
       client,
       context.tenantId,
       EntityKeyBuilder.student(studentId),
+      expectedVersion !== undefined,
     );
     if (!student) {
       throw new NotFoundException('Student not found');
+    }
+    if (expectedVersion !== undefined && expectedVersion !== (student.version ?? 0)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
 
     const descriptorKeys: Array<keyof StudentDescriptorPatchDto> = [
@@ -2045,6 +2050,8 @@ export class StudentsService {
     values[':updatedBy'] = context.userId;
     values[':inc'] = 1;
     names['#version'] = 'version';
+    const guard = expectedVersion !== undefined ? versionGuard(student) : await versionGuardIfOn('academics', student);
+    Object.assign(values, guard?.values);
 
     const updatedStudent = await this.dynamoDBClient.updateItem<Student>(
       client,
@@ -2052,9 +2059,9 @@ export class StudentsService {
       EntityKeyBuilder.student(studentId),
       `SET ${updates.join(', ')}`,
       values,
-      undefined,
+      withGuard(undefined, guard),
       names,
-    );
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     this.logger.log(`Student descriptors updated: ${studentId} fields=${changedFields.join(',')}`);
 
