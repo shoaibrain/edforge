@@ -11,7 +11,7 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
  * with single-instance deployment.
  */
 
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
 import { bsToGregorian } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -48,12 +48,23 @@ export interface CashTodaySummary {
   firstPaymentAt?: string | null;
 }
 
+export interface TermWindow {
+  termId: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+}
+
 export interface DashboardFilters {
   from?: string;   // ISO date YYYY-MM-DD
   to?: string;     // ISO date YYYY-MM-DD
   academicYear?: string;
   /** #1501 — the year by id; its label scopes invoices and its dates scope payments when `from` and `to` are absent. */
   academicYearId?: string;
+  /** #2674 — one term of `academicYearId`; sets `from` and `to` (flag `finPageReads`). */
+  termId?: string;
+  /** The term `termId` named, once found. */
+  term?: TermWindow;
   /** #1501 — one school month `YYYY-MM` (Bikram Sambat on a BS school); sets `from` and `to`. */
   month?: string;
   /**
@@ -258,6 +269,8 @@ export interface DashboardSummary {
   bySection?: SectionBreakdown[];
   /** The fee type `bySection` and `lateBySection` were narrowed to; absent when they cover every fee. */
   bySectionFeeType?: string;
+  /** #2674 — the term the figures cover; absent when none was asked for. */
+  term?: TermWindow;
   /**
    * Billed and not yet due, per fee; adds up to the `notDue` amount of the
    * first `agingReport` bucket. With flag `finPageReads` on.
@@ -364,7 +377,8 @@ export class DashboardService {
     const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`
       // #2365: bySection is read with the caller's own academics scope, so one caller's copy is never another's.
       + (bySectionOn ? `:bySection:${context.userId}` : '')
-      + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '');
+      + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '')
+      + (filters.term ? `:term:${filters.term.termId}` : '');
     const cached = this.cache.get(cacheKey);
 
     if (cached && cached.expiresAt > Date.now()) {
@@ -896,6 +910,7 @@ export class DashboardService {
       stillOutByMonth: [...stillOut.values()].sort((a, b) => a.month.localeCompare(b.month)),
       discounts: roundMoney(discountsGiven),
       ...(lastYear ? { lastYearSameDate: lastYear } : {}),
+      ...(filters.term ? { term: filters.term } : {}),
       recentPayments,
       recentInvoices,
     };
@@ -914,6 +929,10 @@ export class DashboardService {
    * rest of the summary filters on. An unknown year is a 400; a malformed month too.
    */
   private async resolvePeriod(schoolId: string, context: RequestContext, filters: DashboardFilters): Promise<DashboardFilters> {
+    const termId = filters.termId && (await financeFlagOn('finPageReads', context.tenantId).catch(() => false)) ? filters.termId : undefined;
+    if (termId && (!filters.academicYearId || filters.month || filters.from || filters.to)) {
+      throw new BadRequestException({ code: 'INVALID_TERM', message: 'termId goes with academicYearId, and without month, from or to' });
+    }
     if (!filters.month && !filters.academicYearId) return filters;
     const out: DashboardFilters = { ...filters };
     if (filters.month) {
@@ -939,7 +958,19 @@ export class DashboardService {
         throw new BadRequestException({ code: 'ACADEMIC_YEAR_NOT_FOUND', message: `Academic year ${filters.academicYearId} not found for this school` });
       }
       out.academicYear = year.name;
-      if (!filters.month) {
+      if (termId) {
+        const terms = await this.identityClient!.getTermsForYear(schoolId, year.yearId, context);
+        if (!terms) {
+          throw new ServiceUnavailableException({ code: 'TERMS_UNAVAILABLE', message: 'The school terms cannot be read just now' });
+        }
+        const term = terms.find((t) => t.termId === termId);
+        if (!term) {
+          throw new BadRequestException({ code: 'TERM_NOT_FOUND', message: `Term ${termId} not found in this academic year` });
+        }
+        out.from = term.startDate.slice(0, 10);
+        out.to = term.endDate.slice(0, 10);
+        out.term = { termId, name: term.name, startDate: out.from, endDate: out.to };
+      } else if (!filters.month) {
         out.from = filters.from ?? year.startDate?.slice(0, 10);
         out.to = filters.to ?? year.endDate?.slice(0, 10);
       }

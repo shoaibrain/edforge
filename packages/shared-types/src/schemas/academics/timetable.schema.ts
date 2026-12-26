@@ -26,6 +26,8 @@ export const sectionTimetableQuerySchema = z
     staffId: z.string().uuid().optional(),
     studentId: z.string().uuid().optional(),
     sectionId: z.string().uuid().optional(),
+    /** The whole day of the class this classroom belongs to (same grade, section letter and year), for its teachers and leaders. Behind `acadClassDay`. */
+    classOf: z.string().uuid().optional(),
     academicYearId: z.string().uuid().optional(),
     scope: z.literal('school').optional(),
     /** `scope=school` only: periods per page (default 200). */
@@ -35,8 +37,8 @@ export const sectionTimetableQuerySchema = z
     cover: z.literal('needed').optional(),
   })
   .refine(
-    (q) => [q.teacher, q.staffId, q.studentId, q.sectionId, q.scope].filter((v) => v !== undefined).length === 1,
-    { message: 'Give exactly one of teacher=me, staffId, studentId, sectionId or scope=school', path: ['teacher'] },
+    (q) => [q.teacher, q.staffId, q.studentId, q.sectionId, q.classOf, q.scope].filter((v) => v !== undefined).length === 1,
+    { message: 'Give exactly one of teacher=me, staffId, studentId, sectionId, classOf or scope=school', path: ['teacher'] },
   )
   .refine((q) => q.scope === 'school' || (q.limit === undefined && q.cursor === undefined && q.cover === undefined), {
     message: 'limit, cursor and cover apply to scope=school only',

@@ -63,7 +63,6 @@ export const ACADEMIC_FLAGS = {
   /** A student may write to the school office (needs acadOfficeInbox; each school can turn it off). */
   acadStudentOfficeMessages: 'academics',
   acadInboxStudent: 'academics',
-  acadPushTitleOnly: 'academics',
   acadConversationRecipients: 'academics',
   acadOfficeAssign: 'academics',
   acadMessageAttachments: 'academics',
@@ -136,6 +135,8 @@ export const ACADEMIC_FLAGS = {
   acadWatchList: 'academics',
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
+  acadClassDay: 'academics',
+  acadFamilyHomeroomName: 'academics',
   acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
@@ -143,6 +144,7 @@ export const ACADEMIC_FLAGS = {
   acadFirstYearAdminOnly: 'identity',
   acadAttendanceNudge: 'academics',
   acadStaffSelfLeave: 'identity',
+  acadStaffCoverRead: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
   // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.

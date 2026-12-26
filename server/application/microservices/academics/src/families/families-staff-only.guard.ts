@@ -16,6 +16,8 @@ const SCOPED_FAMILY_ROLES = new Set(['Teacher', 'Counselor', 'Nurse']);
  * Students still see none.
  */
 export const OWN_FAMILY_SIBLINGS_KEY = 'familySiblingsLinkedTo';
+/** The school role the request was allowed under, for what the answer may carry. */
+export const FAMILY_READER_ROLE_KEY = 'familyReaderRole';
 
 /**
  * CORE-1.B03 (SEC-05). Runs after PermissionGuard, so the
@@ -75,7 +77,10 @@ export class FamiliesStaffOnlyGuard implements CanActivate {
     } catch (error) {
       this.logger.warn(`families: could not resolve the caller's role (${(error as Error).message}); refusing`);
     }
-    if (allowed) return true;
+    if (allowed) {
+      req[FAMILY_READER_ROLE_KEY] = role;
+      return true;
+    }
 
     this.logger.warn(`families: refused role=${role ?? 'none'} userId=${user.userId} schoolId=${schoolId}`);
     throw new ForbiddenException({ code: 'FAMILIES_STAFF_ONLY', message: 'Family details are visible to school staff' });

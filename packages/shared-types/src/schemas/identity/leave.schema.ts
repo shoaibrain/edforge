@@ -226,18 +226,22 @@ export type LeaveCoverItemDto = z.infer<typeof leaveCoverItemSchema>;
 const leaveIsoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 export const SCHOOL_LEAVE_MAX_RANGE_DAYS = 400;
 
-/** `view=counts` gives approved leave per day with no names; `involving=me` gives the caller's own leave and the leave they cover. */
+/** `view=counts` gives approved leave per day with no names; `involving=me` gives the caller's own leave and the leave they cover; `view=cover` (`acadStaffCoverRead`) gives staff who covers whom, without reasons. */
 export const schoolLeaveQuerySchema = z
   .object({
     from: leaveIsoDay,
     to: leaveIsoDay,
     status: leaveStatusSchema.optional(),
-    view: z.enum(['counts']).optional(),
+    view: z.enum(['counts', 'cover']).optional(),
     involving: z.enum(['me']).optional(),
   })
   .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['to'] })
   .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= SCHOOL_LEAVE_MAX_RANGE_DAYS, {
     message: `the range can span at most ${SCHOOL_LEAVE_MAX_RANGE_DAYS} days`,
+    path: ['to'],
+  })
+  .refine((q) => q.view !== 'cover' || (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 < 7, {
+    message: 'view=cover spans at most 7 days',
     path: ['to'],
   });
 export type SchoolLeaveQueryDto = z.infer<typeof schoolLeaveQuerySchema>;

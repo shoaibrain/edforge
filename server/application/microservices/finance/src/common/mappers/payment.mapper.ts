@@ -35,6 +35,7 @@ export function paymentEntityToDto(
     receiptNumber: entity.receiptNumber,
     metadata: entity.metadata,
     ...(typeof entity.metadata?.payerName === 'string' ? { payerName: entity.metadata.payerName } : {}),
+    ...(entity.metadata?.paidWith === 'card' || entity.metadata?.paidWith === 'phone_wallet' ? { paidWith: entity.metadata.paidWith } : {}),
     refunds: (entity.refunds ?? []).map(r => ({
       id: r.id,
       paymentId: r.paymentId,
@@ -44,6 +45,7 @@ export function paymentEntityToDto(
       status: r.status,
       refundedAt: r.refundedAt,
       createdAt: r.createdAt,
+      ...(r.returnMethod ? { returnMethod: r.returnMethod } : {}),
     })),
     ...(enrichment?.studentName ? { studentName: enrichment.studentName } : {}),
     ...(enrichment?.invoiceNumber !== undefined ? { invoiceNumber: enrichment.invoiceNumber || null } : {}),

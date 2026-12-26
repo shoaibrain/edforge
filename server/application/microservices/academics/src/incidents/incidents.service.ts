@@ -590,6 +590,7 @@ export class IncidentsService {
         schoolId: row.schoolId, source: SOURCE, dedupeKey: `${row.incidentId}:${studentId}`, category: 'notice',
         recipients,
         title: `A note from school about ${firstName(student)}`.slice(0, 120),
+        pushTitle: 'A note from school',
         body: 'Open the app to read it.',
         link: `/incidents/${row.incidentId}?studentId=${studentId}`,
         channels: ['in_app', 'push'],

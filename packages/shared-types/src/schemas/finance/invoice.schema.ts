@@ -126,6 +126,8 @@ export const invoiceResponseSchema = z.object({
   academicYear: z.string(),
   academicYearId: z.string().optional(),
   billingPeriod: z.string().optional(),
+  /** The dates `billingPeriod` covers, `YYYY-MM-DD..YYYY-MM-DD`, to name it in the reader's calendar. Absent on older bills. */
+  billingPeriodRange: z.string().optional(),
   lineItems: z.array(invoiceLineItemSchema),
   subtotal: z.number(),
   taxTotal: z.number(),
