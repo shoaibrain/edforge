@@ -1,29 +1,23 @@
 /**
  * Payment Sweep Service
  *
- * Periodically checks for abandoned pending gateway payments (older than 30 minutes)
- * and resolves them by checking the gateway first:
- *   - If gateway says completed → mark as completed + log for reconciliation
- *   - If gateway says failed/not_found or check fails → mark as failed
- *
- * Pending gateway payments do NOT pre-debit invoices, so no invoice reversal is needed
- * when expiring them — we simply mark the payment as 'failed'.
- *
- * When the sweep marks a payment as completed (via gateway verification), it sets
- * `metadata.sweepReconciled = true` as a flag. The admin reconciliation endpoint
- * (Sprint 2) handles applying the payment to the invoice and recording the ledger entry.
+ * Every 30 minutes, asks the provider about each gateway payment that has been
+ * pending for over 30 minutes:
+ *   - confirmed → the payment, its bill and the ledger are written together
+ *     (PaymentsService.settleFromSweep, the same write as verify)
+ *   - refused, expired or cancelled by the provider → marked failed
+ *   - anything else (no answer, an error, still pending) → left pending and
+ *     asked again next time
  *
  * Uses the system DynamoDB client (not tenant-scoped TVM) since this is a
  * background job with IAM role permissions, not a user-initiated request.
- *
- * Runs every 30 minutes via setInterval (no @nestjs/schedule dependency needed).
  */
 
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { DynamoDBDocumentClient, ScanCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { GatewayAdapterRegistryService } from '../../payment-gateways/adapters/gateway-adapter-registry.service';
-import { SequenceService } from './sequence.service';
+import { PaymentsService, providerCallbackData } from '../../payments/payments.service';
 import { PaymentEntity } from '../entities/payment.entity';
 import { GatewayConfigEntity } from '../entities/gateway-config.entity';
 import { GatewaySecretsService } from '../../payment-gateways/gateway-secrets.service';
@@ -31,8 +25,7 @@ import { resolveGatewayConfig } from '../../payment-gateways/payment-gateways.se
 
 import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
 import type { GatewayVerifyResult } from '../../payment-gateways/adapters/gateway-adapter.interface';
-import { isLambdaRuntime, localIsoDate } from '@app/common-utils';
-import { isValidTimeZone } from '../utils/local-date.util';
+import { isLambdaRuntime } from '@app/common-utils';
 
 /** Payments pending longer than this are considered abandoned (30 min) */
 const STALE_THRESHOLD_MS = 30 * 60 * 1000;
@@ -61,8 +54,8 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly gatewayRegistry: GatewayAdapterRegistryService,
-    private readonly sequenceService: SequenceService,
     private readonly gatewaySecrets: GatewaySecretsService,
+    private readonly payments: PaymentsService,
   ) {}
 
   onModuleInit() {
@@ -135,11 +128,6 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
             ':pendingPrefix': 'PAYMENT#pending',
             ':cutoff': cutoff,
           },
-          ProjectionExpression: 'tenantId, entityKey, entityType, paymentId, schoolId, invoiceId, gateway, amount, #status, #v, gatewaySessionId, createdAt, gsi1pk, gsi1sk, studentId',
-          ExpressionAttributeNames: {
-            '#status': 'status',
-            '#v': 'version',
-          },
           ExclusiveStartKey: lastKey,
           Limit: 500, // Process in manageable pages
         }));
@@ -147,36 +135,36 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
         const payments = (result.Items || []) as PaymentEntity[];
         processed += payments.length;
 
-        for (const payment of payments) {
+        for (const listed of payments) {
           try {
-            // Check gateway before expiring
+            // The index can lag, and lists neither the split nor the provider's reference.
+            const payment = (await client.send(new GetCommand({
+              TableName: tableName,
+              Key: { tenantId: listed.tenantId, entityKey: listed.entityKey },
+              ConsistentRead: true,
+            }))).Item as PaymentEntity | undefined;
+            if (payment?.status !== 'pending') continue;
+
             const gatewayResult = await this.checkGatewayStatus(client, payment);
 
             if (gatewayResult?.success) {
-              // Gateway says completed — mark as completed
-              await this.completePaymentFromSweep(client, payment, gatewayResult.gatewayTransactionId);
+              await this.payments.settleFromSweep(client, payment, gatewayResult.gatewayTransactionId);
               completed++;
-
-              this.logger.warn({
+              this.logger.log({
                 action: 'payment.sweep_completed_from_gateway',
                 paymentId: payment.paymentId,
                 schoolId: payment.schoolId,
-                invoiceId: payment.invoiceId,
                 gateway: payment.gateway,
                 amount: payment.amount,
                 gatewayTransactionId: gatewayResult.gatewayTransactionId,
-                message: 'Payment completed at gateway but callback was missed. Invoice/ledger reconciliation required.',
               });
-            } else {
-              // Gateway says failed/not_found or check failed — expire
+            } else if (gatewayResult?.status === 'failed' || gatewayResult?.status === 'cancelled') {
               await this.expirePayment(client, payment);
               expired++;
-
               this.logger.log({
                 action: 'payment.sweep_expired',
                 paymentId: payment.paymentId,
                 schoolId: payment.schoolId,
-                invoiceId: payment.invoiceId,
                 gateway: payment.gateway,
                 createdAt: payment.createdAt,
               });
@@ -186,13 +174,14 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
             if (err.name === 'ConditionalCheckFailedException') {
               this.logger.debug({
                 action: 'payment.sweep_skip_version_conflict',
-                paymentId: payment.paymentId,
+                paymentId: listed.paymentId,
               });
               continue;
             }
+            // Still pending: a confirmed payment its bill can no longer take stays here for finance staff.
             this.logger.warn({
               action: 'payment.sweep_resolve_failed',
-              paymentId: payment.paymentId,
+              paymentId: listed.paymentId,
               error: err.message,
             });
           }
@@ -284,7 +273,7 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
       // Race against timeout to prevent sweep from hanging on slow gateways
       const verifyResult = await Promise.race([
         adapter.verifyPayment(
-          { transactionId: sessionId, amount: payment.amount, callbackData: {} },
+          { transactionId: sessionId, amount: payment.amount, callbackData: providerCallbackData(payment, {}) },
           gatewayConfig,
         ),
         new Promise<GatewayVerifyResult>((_, reject) =>
@@ -303,62 +292,9 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
         gateway: payment.gateway,
         error: err.message,
       });
-      // On error, return null — payment will be expired (safe default)
+      // Unknown: the payment stays pending and is asked about again.
       return null;
     }
-  }
-
-  /**
-   * Mark a payment as completed when the gateway confirms it.
-   * Updates payment status + receipt number. Sets sweepReconciled flag
-   * so the admin reconciliation endpoint can apply invoice/ledger updates.
-   */
-  private async completePaymentFromSweep(
-    client: DynamoDBDocumentClient,
-    payment: PaymentEntity,
-    gatewayTransactionId?: string,
-  ): Promise<void> {
-    const now = new Date().toISOString();
-
-    // No user token here: the zone is the one stored in the finance table.
-    const zone = await this.dynamoDBClient
-      .getItem<{ timeZone?: string }>(client, payment.tenantId, EntityKeyBuilder.tenantTimezone())
-      .catch(() => null);
-    const receiptNumber = await this.sequenceService.nextReceiptNumber(
-      client,
-      payment.tenantId,
-      payment.schoolId,
-      undefined,
-      localIsoDate(isValidTimeZone(zone?.timeZone) ? zone!.timeZone! : null),
-    );
-
-    let updateExpr = 'SET #status = :completed, paidAt = :now, receiptNumber = :receipt, gsi1sk = :gsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, updatedAt = :now, #v = #v + :one, metadata.sweepReconciled = :sweepFlag';
-    const exprValues: Record<string, any> = {
-      ':completed': 'completed',
-      ':now': now,
-      ':receipt': receiptNumber,
-      ':gsi3pk': GSIKeyBuilder.invoiceLookup(payment.tenantId, payment.schoolId),
-      ':gsi3sk': GSIKeyBuilder.receiptNumber(receiptNumber),
-      ':gsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `completed#${now}`),
-      ':one': 1,
-      ':currentVersion': payment.version,
-      ':sweepFlag': true,
-    };
-
-    if (gatewayTransactionId) {
-      updateExpr += ', gatewayTransactionId = :gtxId';
-      exprValues[':gtxId'] = gatewayTransactionId;
-    }
-
-    await this.dynamoDBClient.updateItem(
-      client,
-      payment.tenantId,
-      payment.entityKey,
-      updateExpr,
-      exprValues,
-      '#v = :currentVersion',
-      { '#status': 'status', '#v': 'version' },
-    );
   }
 
   /**

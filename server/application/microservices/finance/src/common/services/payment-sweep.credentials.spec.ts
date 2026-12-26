@@ -11,12 +11,14 @@ function run(row: Record<string, unknown>, getForJob: jest.Mock) {
   const updateItem = jest.fn();
   const send = jest.fn(async (cmd: unknown) => {
     if ((cmd as any).type === 'ScanCommand') return { Items: [payment] };
-    if ((cmd as any).type === 'GetCommand') return { Item: row };
+    if ((cmd as any).type === 'GetCommand') {
+      return { Item: (cmd as any).params.Key.entityKey === payment.entityKey ? { ...payment, status: 'pending' } : row };
+    }
     throw new Error('unexpected');
   });
   const ddb = { getSystemClient: () => ({ send }), getTableName: () => 'tbl', updateItem } as never;
-  const registry = { hasAdapter: () => true, getAdapter: () => ({ verifyPayment: jest.fn(async () => ({ success: false })) }) } as never;
-  const svc = new PaymentSweepService(ddb, registry, {} as never, { getForJob } as never);
+  const registry = { hasAdapter: () => true, getAdapter: () => ({ verifyPayment: jest.fn(async () => ({ success: false, status: 'failed' })) }) } as never;
+  const svc = new PaymentSweepService(ddb, registry, { getForJob } as never, {} as never);
   return { result: svc.sweep(), updateItem };
 }
 
@@ -44,24 +46,5 @@ describe('PaymentSweepService and gateway credentials (#1943)', () => {
     const { result, updateItem } = run({ isEnabled: true, gateway: 'esewa', credentialsRef: ref }, jest.fn(async () => ({ secretKey: 'sk' })));
     expect(await result).toMatchObject({ expired: 1 });
     expect(updateItem).toHaveBeenCalled();
-  });
-});
-
-describe('PaymentSweepService receipt month', () => {
-  it('numbers a swept receipt by the stored school zone', async () => {
-    jest.useFakeTimers({ now: new Date('2026-12-31T18:45:00Z'), advanceTimers: true });
-    const send = jest.fn(async (cmd: unknown) =>
-      (cmd as any).type === 'ScanCommand' ? { Items: [payment] } : { Item: { isEnabled: true, gateway: 'esewa', credentialsRef: '/ref' } });
-    const ddb = {
-      getSystemClient: () => ({ send }), getTableName: () => 'tbl', updateItem: jest.fn(),
-      getItem: jest.fn().mockResolvedValue({ timeZone: 'Asia/Kathmandu' }),
-    } as never;
-    const registry = { hasAdapter: () => true, getAdapter: () => ({ verifyPayment: jest.fn(async () => ({ success: true })) }) } as never;
-    const sequence = { nextReceiptNumber: jest.fn().mockResolvedValue('RCP-1') };
-
-    await new PaymentSweepService(ddb, registry, sequence as never, { getForJob: jest.fn(async () => ({ secretKey: 'sk' })) } as never).sweep();
-    jest.useRealTimers();
-
-    expect(sequence.nextReceiptNumber).toHaveBeenCalledWith(expect.anything(), 't1', 's1', undefined, '2027-01-01');
   });
 });

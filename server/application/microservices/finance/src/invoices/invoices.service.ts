@@ -1,3 +1,4 @@
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { bsToGregorian, csvCell } from '@aibrains/shared-types';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -4601,8 +4602,9 @@ export class InvoicesService {
     schoolId: string,
     invoiceId: string,
     context: RequestContext,
+    jobClient?: DynamoDBDocumentClient,
   ): Promise<InvoiceEntity> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const client = jobClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.invoice(schoolId, invoiceId);
 
     const entity = await this.dynamoDBClient.getItem<InvoiceEntity>(

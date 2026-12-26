@@ -39,6 +39,15 @@ const KHALTI_URLS = {
   },
 };
 
+/** Khalti's answers that mean something; any other is still unknown. */
+const KHALTI_STATUS: Record<string, GatewayVerifyResult['status']> = {
+  pending: 'pending',
+  initiated: 'pending',
+  expired: 'failed',
+  'user canceled': 'cancelled',
+  refunded: 'failed',
+};
+
 @Injectable()
 export class KhaltiAdapter implements GatewayAdapter {
   readonly gatewayName = 'khalti';
@@ -115,8 +124,8 @@ export class KhaltiAdapter implements GatewayAdapter {
     if (!pidx) {
       return {
         success: false,
-        status: 'failed',
-        failureReason: 'Missing pidx in callback data',
+        status: 'pending',
+        failureReason: 'No pidx, so Khalti was not asked',
       };
     }
 
@@ -149,9 +158,10 @@ export class KhaltiAdapter implements GatewayAdapter {
             `Khalti amount mismatch for ${input.transactionId}: ` +
             `expected ${expectedPaisa}, got ${data.total_amount}`,
           );
+          // Money moved, but not the amount asked for: a person has to look.
           return {
             success: false,
-            status: 'failed',
+            status: 'pending',
             failureReason: `Amount mismatch: expected ${expectedPaisa} paisa, got ${data.total_amount} paisa`,
             rawResponse: data as unknown as Record<string, unknown>,
           };
@@ -168,26 +178,20 @@ export class KhaltiAdapter implements GatewayAdapter {
         };
       }
 
-      const statusMap: Record<string, GatewayVerifyResult['status']> = {
-        pending: 'pending',
-        initiated: 'pending',
-        expired: 'failed',
-        'user canceled': 'cancelled',
-        refunded: 'failed',
-      };
-
       this.logger.warn(`Khalti payment not complete: txn=${input.transactionId}, status=${data.status}`);
       return {
         success: false,
-        status: statusMap[khaltiStatus] || 'failed',
+        status: KHALTI_STATUS[khaltiStatus] ?? 'pending',
         failureReason: `Khalti status: ${data.status}`,
         rawResponse: data as unknown as Record<string, unknown>,
       };
     } catch (error: any) {
       this.logger.error(`Khalti verification failed for ${input.transactionId}: ${error.message}`);
+      // Khalti answers Expired and User canceled with an error code.
+      const answered = String(error.response?.data?.status ?? '').toLowerCase();
       return {
         success: false,
-        status: 'failed',
+        status: KHALTI_STATUS[answered] ?? 'pending',
         failureReason: `Khalti API error: ${error.message}`,
       };
     }

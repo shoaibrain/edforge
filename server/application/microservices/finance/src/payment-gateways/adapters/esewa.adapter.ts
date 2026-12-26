@@ -115,9 +115,10 @@ export class EsewaAdapter implements GatewayAdapter {
 
           if (expectedSig !== decoded.signature) {
             this.logger.warn(`eSewa signature mismatch for ${input.transactionId}`);
+            // A forged or garbled return address says nothing about the money.
             return {
               success: false,
-              status: 'failed',
+              status: 'pending',
               failureReason: 'Signature verification failed',
               rawResponse: decoded,
             };
@@ -152,9 +153,10 @@ export class EsewaAdapter implements GatewayAdapter {
             `eSewa amount mismatch for ${input.transactionId}: ` +
             `expected ${input.amount}, got ${data.total_amount}`,
           );
+          // Money moved, but not the amount asked for: a person has to look.
           return {
             success: false,
-            status: 'failed',
+            status: 'pending',
             failureReason: `Amount mismatch: expected ${input.amount}, got ${data.total_amount}`,
             rawResponse: data as unknown as Record<string, unknown>,
           };
@@ -183,7 +185,7 @@ export class EsewaAdapter implements GatewayAdapter {
       this.logger.warn(`eSewa payment not complete: txn=${input.transactionId}, status=${esewaStatus}`);
       return {
         success: false,
-        status: statusMap[esewaStatus] || 'failed',
+        status: statusMap[esewaStatus] ?? 'pending',
         failureReason: `eSewa status: ${esewaStatus}`,
         rawResponse: data as unknown as Record<string, unknown>,
       };
@@ -191,7 +193,7 @@ export class EsewaAdapter implements GatewayAdapter {
       this.logger.error(`eSewa verification failed for ${input.transactionId}: ${error.message}`);
       return {
         success: false,
-        status: 'failed',
+        status: 'pending',
         failureReason: `eSewa API error: ${error.message}`,
       };
     }
