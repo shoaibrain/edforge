@@ -246,6 +246,7 @@ export class ScoreSheetsService {
     const unassigned = scope.type === 'school'
       ? await this.unassignedStudents(client, context, schoolId, exam, papers, sectionsByCourse)
       : new Map<string, Set<string>>();
+    await this.keepExamGrades(client, context, schoolId, exam, sectionsByCourse, sheets);
 
     const items: ScoreSheetResponseDto[] = [];
     for (const ec of papers) {
@@ -952,6 +953,34 @@ export class ScoreSheetsService {
       out.set(s.courseId!, list);
     });
     return out;
+  }
+
+  /**
+   * A course can span more grades than the exam. Takes the students of other
+   * grades off each classroom, and drops a classroom left with none, unless it
+   * already has a sheet.
+   */
+  private async keepExamGrades(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    exam: Exam,
+    sectionsByCourse: Map<string, PaperSection[]>,
+    sheets: Map<string, ScoreSheetEntity>,
+  ): Promise<void> {
+    const examGrades = new Set(exam.gradeLevels ?? []);
+    if (examGrades.size === 0) return;
+    const others = new Set((await this.gsi<Enrollment>(client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${exam.academicYearId}#`))
+      .filter((e) => ACTIVE_ENROLLMENT.has(e.status) && !examGrades.has(e.gradeLevel))
+      .map((e) => e.studentId));
+    const withSheet = new Set([...sheets.values()].map((s) => s.sectionId));
+    for (const [courseId, sections] of sectionsByCourse) {
+      sectionsByCourse.set(courseId, sections.flatMap((section) => {
+        const studentIds = new Set([...section.studentIds].filter((id) => !others.has(id)));
+        const otherGradesOnly = studentIds.size === 0 && section.studentIds.size > 0;
+        return otherGradesOnly && !withSheet.has(section.sectionId) ? [] : [{ ...section, studentIds }];
+      }));
+    }
   }
 
   /**
