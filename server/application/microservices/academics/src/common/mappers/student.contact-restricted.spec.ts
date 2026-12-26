@@ -60,7 +60,7 @@ describe('co-guardian contact restriction (CORE-11.B07)', () => {
       const svc = Object.create(StudentsService.prototype) as StudentsService;
       Object.assign(svc, {
         logger: { debug: jest.fn() },
-        dynamoDBClient: { getClient: jest.fn().mockResolvedValue({}), getItem: jest.fn().mockResolvedValue(student) },
+        dynamoDBClient: { getSystemClient: () => ({}), query: async () => ({ items: [] }), getClient: jest.fn().mockResolvedValue({}), getItem: jest.fn().mockResolvedValue(student) },
         dataScopeService: { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: student.primarySchoolId }), isStudentInScope: jest.fn().mockReturnValue(true) },
       });
       return (await svc.getStudent(student.studentId, { tenantId: 't1', userId: 'mother-user', jwtToken: 'j', role: 'User' } as never)) as StudentResponseDto;

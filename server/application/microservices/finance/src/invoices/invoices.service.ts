@@ -52,7 +52,7 @@ import {
   decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST, walkSubjects,
 } from '../common/search/finance-search';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
+import { assertStudentConfirmedInSchool, isStudentAtSchool } from '../common/utils/student-school';
 import { schoolToday } from '../common/utils/school-today';
 import { billingPeriodKeyOf, billsPeriod, claimPeriodKeyOf, normaliseBillingPeriod, type PeriodRangeOf } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
@@ -110,7 +110,7 @@ import { nameByCurrentYear } from '../common/utils/year-names';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
 import { draftRunDuplicates, type DraftDuplicatesSummary } from './draft-duplicates';
-import { addDays } from '../common/utils/school-days';
+import { addDays, schoolDayOfStored } from '../common/utils/school-days';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import { FeeAssignmentResolver, NO_ASSIGNED_FEES, type FeeAssignmentMemo } from '../fee-assignments/fee-assignment.resolver';
@@ -1262,6 +1262,16 @@ const forecastRow = (i: Invoice) => ({
   dueDate: (i.dueDate ?? '').slice(0, 10),
 });
 
+/**
+ * The school index is sorted by status, so these are the only runs that can
+ * hold the asked statuses. Overdue also covers past-due part-paid bills.
+ */
+function statusSortPrefixes(status: string | string[]): string[] {
+  const asked = new Set([status].flat());
+  if (asked.has('overdue')) asked.add('partially_paid');
+  return [...asked].map((s) => GSIKeyBuilder.entitySort('INVOICE', `${s}#`));
+}
+
 @Injectable()
 export class InvoicesService {
   private readonly logger = new Logger(InvoicesService.name);
@@ -1621,9 +1631,11 @@ export class InvoicesService {
     limit: number,
     cursor: string | undefined,
     skPrefix = 'INVOICE',
+    skPrefixes?: string[],
   ) {
     return queryGSIMatches<InvoiceEntity>(this.dynamoDBClient, client, indexName, pkValue, {
       skPrefix,
+      skPrefixes,
       filterExpression: filter.expression,
       expressionAttributeValues: filter.values,
       expressionAttributeNames: filter.names,
@@ -3724,7 +3736,10 @@ export class InvoicesService {
     }
 
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const result = await this.queryInvoicesPage(client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor);
+    const result = await this.queryInvoicesPage(
+      client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor,
+      'INVOICE', options.status ? statusSortPrefixes(options.status) : undefined,
+    );
     return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })) };
   }
 
@@ -3882,7 +3897,7 @@ export class InvoicesService {
       );
       for (const pay of result.items) {
         if (pay.status !== 'completed' && pay.status !== 'partially_refunded') continue;
-        const day = localIsoDate(tz, new Date(pay.paidAt || pay.createdAt));
+        const day = schoolDayOfStored(pay.paidAt || pay.createdAt, tz);
         const legs = (pay.applications ?? []).length
           ? pay.applications!.flatMap((a) => (a.targetType === 'invoice' ? [{ invoiceId: a.invoiceId, amount: a.amount }] : []))
           : pay.invoiceId ? [{ invoiceId: pay.invoiceId, amount: pay.amount }] : [];
@@ -6578,7 +6593,7 @@ export class InvoicesService {
             rows[i] = skipped({ status: 'unavailable', error: 'Could not look this student up; try again.' });
             return;
           }
-          if (!info || (info.schoolId && info.schoolId !== schoolId)) {
+          if (!isStudentAtSchool(info, schoolId)) {
             rows[i] = skipped({ status: 'unavailable', error: 'This student is not a student of this school; a bulk run skips them.' });
             return;
           }

@@ -28,6 +28,9 @@ const FALLBACK_SCHOOL_WEEK = [1, 2, 3, 4, 5];
 const CALENDAR_READ_DAYS = 370;
 const CALENDAR_READ_LIMIT = 400;
 const MAX_RANGE_DAYS = 732;
+/** `calendarDates` and `approvedLeave` carry at most three months: whole months around one view. */
+const MAX_PARTS_DAYS = 93;
+const CALENDAR_DATES_PART_LIMIT = 400;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const LAYER_MAX_PAGES = 20;
 const LEADER_ROLES = new Set(['Principal', 'VicePrincipal']);
@@ -44,6 +47,12 @@ export interface SchoolCalendarQuery {
   includeExams?: boolean;
   includeFees?: boolean;
   includeLeave?: boolean;
+  includeCalendarDates?: boolean;
+  includeApprovedLeave?: boolean;
+  includeGradingPeriods?: boolean;
+  /** The dates of `calendarDates` and `approvedLeave`, apart from the window of `days`. */
+  partsFrom?: string;
+  partsTo?: string;
 }
 
 type Layer<T> = T[] | null | undefined;
@@ -103,6 +112,7 @@ export class SchoolCalendarService {
    * explicit from/to, or (by default) the whole academic year.
    */
   async range(schoolId: string, query: SchoolCalendarQuery, context: RequestContext): Promise<SchoolCalendarResponseDto> {
+    const parts = query.includeCalendarDates || query.includeApprovedLeave ? this.partsWindow(query) : undefined;
     const [year, system, schoolWeek] = await Promise.all([
       this.academicYear(schoolId, query.academicYearId, context),
       this.calendarSystem(context.tenantId),
@@ -110,13 +120,16 @@ export class SchoolCalendarService {
     ]);
     const yearBounds = { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) };
     const { startDate, endDate } = this.window(query, system, yearBounds);
-    const [days, blocks, terms, exams, fees, leave] = await Promise.all([
+    const [days, blocks, terms, exams, fees, leave, calendarDates, approvedLeave, gradingPeriods] = await Promise.all([
       this.days(schoolId, year.yearId, startDate, endDate, { system, schoolWeek, year: yearBounds }, context),
       query.includeBlocks ? this.blocks(schoolId, year.yearId, startDate, endDate, context) : undefined,
       query.includeTerms ? this.terms(schoolId, year.yearId, startDate, endDate, context) : undefined,
       query.includeExams ? this.exams(schoolId, startDate, endDate, context) : undefined,
       query.includeFees ? this.fees(schoolId, year.yearId, startDate, endDate, context) : undefined,
       query.includeLeave ? this.leave(schoolId, startDate, endDate, context) : undefined,
+      query.includeCalendarDates ? this.calendarDates(schoolId, parts!, context) : undefined,
+      query.includeApprovedLeave ? this.approvedLeave(schoolId, parts!, context) : undefined,
+      query.includeGradingPeriods ? this.gradingPeriods(schoolId, year.yearId, context) : undefined,
     ]);
     return {
       schoolId,
@@ -134,6 +147,9 @@ export class SchoolCalendarService {
       ...(exams !== undefined && { exams }),
       ...(fees !== undefined && { fees }),
       ...(leave !== undefined && { leave }),
+      ...(calendarDates !== undefined && { calendarDates }),
+      ...(approvedLeave !== undefined && { approvedLeave }),
+      ...(gradingPeriods !== undefined && { gradingPeriods }),
     };
   }
 
@@ -267,21 +283,14 @@ export class SchoolCalendarService {
    * parent or student. Identity enforces the same split on its read.
    */
   private async leave(schoolId: string, startDate: string, endDate: string, context: RequestContext): Promise<Layer<SchoolCalendarLeaveDay>> {
-    let view: 'names' | 'counts';
+    let view: 'names' | 'counts' | undefined;
     try {
-      if (context.role === 'TenantAdmin') {
-        view = 'names';
-      } else {
-        const role = await this.identityClient.getUserRole(context.userId, schoolId, this.identityCtx(context), context.email, context.emailVerified);
-        const roles = role ? (role.roles ?? [role.role]) : [];
-        if (roles.some((r) => LEADER_ROLES.has(r))) view = 'names';
-        else if (roles.some((r) => !NON_STAFF_ROLES.has(r))) view = 'counts';
-        else return undefined;
-      }
+      view = await this.leaveView(schoolId, context);
     } catch (err) {
       this.logger.warn(`calendar leave unavailable for ${schoolId}: role read failed: ${(err as Error).message}`);
       return null;
     }
+    if (!view) return undefined;
     try {
       const read = await this.identityClient.listSchoolLeave(schoolId, { from: startDate, to: endDate, view }, this.identityCtx(context));
       if (read.truncated) return null;
@@ -289,6 +298,59 @@ export class SchoolCalendarService {
       return leaveDays(read.rows ?? [], startDate, endDate, true);
     } catch (err) {
       this.logger.warn(`calendar leave unavailable for ${schoolId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** What of the school's leave the caller reads: leaders names, other staff counts, anyone else nothing. */
+  private async leaveView(schoolId: string, context: RequestContext): Promise<'names' | 'counts' | undefined> {
+    if (context.role === 'TenantAdmin') return 'names';
+    const role = await this.identityClient.getUserRole(context.userId, schoolId, this.identityCtx(context), context.email, context.emailVerified);
+    const roles = role ? (role.roles ?? [role.role]) : [];
+    if (roles.some((r) => LEADER_ROLES.has(r))) return 'names';
+    return roles.some((r) => !NON_STAFF_ROLES.has(r)) ? 'counts' : undefined;
+  }
+
+  private partsWindow({ partsFrom, partsTo }: SchoolCalendarQuery): { from: string; to: string } {
+    const valid = (d: string | undefined): d is string => !!d && ISO_DATE.test(d) && !Number.isNaN(Date.parse(d));
+    if (!valid(partsFrom) || !valid(partsTo) || partsFrom > partsTo || partsTo >= addDaysUTC(partsFrom, MAX_PARTS_DAYS)) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        message: `include=calendarDates and approvedLeave need partsFrom and partsTo (YYYY-MM-DD), at most ${MAX_PARTS_DAYS} days.`,
+        meta: { partsFrom, partsTo },
+      });
+    }
+    return { from: partsFrom, to: partsTo };
+  }
+
+  private async calendarDates(schoolId: string, parts: { from: string; to: string }, context: RequestContext) {
+    try {
+      const page = await this.identityClient.readCalendarDates(schoolId, { ...parts, limit: CALENDAR_DATES_PART_LIMIT }, this.identityCtx(context));
+      return page.hasMore ? null : page.items;
+    } catch (err) {
+      this.logger.warn(`calendar dates part unavailable for ${schoolId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** The leaders' read only, as `GET /schools/:schoolId/leave` allows it; absent for everyone else. */
+  private async approvedLeave(schoolId: string, parts: { from: string; to: string }, context: RequestContext) {
+    try {
+      if ((await this.leaveView(schoolId, context)) !== 'names') return undefined;
+      const read = await this.identityClient.readApprovedSchoolLeave(schoolId, parts, this.identityCtx(context));
+      return read.truncated ? null : read.items;
+    } catch (err) {
+      this.logger.warn(`calendar approved leave unavailable for ${schoolId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  private async gradingPeriods(schoolId: string, academicYearId: string, context: RequestContext) {
+    try {
+      const page = await this.identityClient.readGradingPeriods(schoolId, academicYearId, this.identityCtx(context));
+      return page.hasMore ? null : page.items;
+    } catch (err) {
+      this.logger.warn(`calendar grading periods unavailable for ${schoolId}: ${(err as Error).message}`);
       return null;
     }
   }

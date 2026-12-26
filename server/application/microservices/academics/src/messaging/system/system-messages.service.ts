@@ -8,6 +8,9 @@ import {
   MAX_FANOUT_RECIPIENTS, MessagingQueue, fanoutItem, fanoutTransactPut, isPartyKey,
   type ChannelAdapter, type ChannelOutcome, type DeliveryChannel, type DeliveryTarget,
 } from '../delivery/message-delivery';
+import type { Student } from '../../common/entities/student.entity';
+import { userRecordBlocked } from '../../common/record-access';
+import { loadContactBlock } from '../contact-block';
 
 /**
  * #1798 slice 3 — system messages: one-way notes from the platform or a
@@ -48,7 +51,7 @@ const expiresAt = (iso: string, days = SYSTEM_MESSAGE_RETENTION_DAYS) => Math.fl
  * so these are fixed words written here: never a name, a figure, or anything a
  * person typed. A send that names none gets the first one.
  */
-export const PUSH_TITLES = ['Message from school', 'New message', 'New notice from school', 'A note from school', 'A form is waiting', 'Cover cancelled', 'School bus', 'Bus near your stop'] as const;
+export const PUSH_TITLES = ['Message from school', 'New message', 'New notice from school', 'A note from school', 'A form is waiting', 'Cover cancelled', 'Cover request', 'Cover assigned', 'School bus', 'Bus near your stop'] as const;
 export type PushTitle = (typeof PUSH_TITLES)[number];
 
 export interface SystemMessageInput {
@@ -60,6 +63,8 @@ export interface SystemMessageInput {
   category: SystemMessageCategory;
   /** Party keys: `guardian:{userId}`, `student:{studentId}`, `staff:{staffId}`. */
   recipients: string[];
+  /** Parties the caller already left out as "no contact"; recorded on the message with any this service drops. */
+  withheld?: string[];
   title: string;
   body: string;
   /** What the lock screen says; `title` and `body` are read only after sign-in. */
@@ -70,6 +75,8 @@ export interface SystemMessageInput {
   /** Hold delivery until then (quiet hours); the outbox sweep sends it. */
   notBefore?: Date;
   /** The push is never held over quiet hours. Defaults to true for the TIME_CRITICAL_CATEGORIES. */
+  /** A child is unaccounted for: the push ignores quiet hours and a muted category. */
+  safetyAlert?: true;
   timeCritical?: boolean;
   /** A push not sent by then is dropped, not sent late (the inbox row still arrives). */
   staleAfter?: Date;
@@ -100,6 +107,8 @@ export interface SystemMessageEntity {
   studentFirstName?: string;
   channels: SystemMessageChannel[];
   recipientCount: number;
+  /** Parties not sent to because they are marked "no contact". */
+  withheldNoContact?: string[];
   createdAt: string;
   notBefore?: string;
   /** Set on push sends: the push is never held over quiet hours. */
@@ -108,6 +117,7 @@ export interface SystemMessageEntity {
   staleAfter?: string;
   /** Set on push sends while `acadPushQuietHold` is on: a push in quiet hours is held, not dropped. */
   quietHold?: true;
+  safetyAlert?: true;
   ttl: number;
 }
 
@@ -134,6 +144,23 @@ export interface SystemInboxItem {
   studentFirstName?: string;
   deliveredAt: string;
   readAt?: string;
+}
+
+/** Messages stored before every sender named its child still carry it in the link. */
+const LINKED_CHILD_RE = /[?&]studentId=([A-Za-z0-9-]{1,64})|^\/transport\/students\/([A-Za-z0-9-]{1,64})\//;
+export function messageChild(message: { studentId?: string; link?: string }): string | undefined {
+  if (message.studentId) return message.studentId;
+  const linked = LINKED_CHILD_RE.exec(message.link ?? '');
+  return linked?.[1] ?? linked?.[2];
+}
+
+/** The child's record; a merged-away id answers from the record that survived. */
+export async function survivingStudent(
+  ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getItem'>, tenantId: string, studentId: string,
+): Promise<Student | null | undefined> {
+  const read = (id: string) => ddb.getItem<Student>(ddb.getSystemClient(), tenantId, EntityKeyBuilder.student(id), true);
+  const student = await read(studentId);
+  return student?.mergedIntoStudentId ? read(student.mergedIntoStudentId) : student;
 }
 
 /** The verified caller: a request context or a job item. */
@@ -206,11 +233,14 @@ export class SystemMessagesService {
     const tenantId = context?.tenantId;
     if (!tenantId) throw new SystemMessageError('SYSTEM_MESSAGE_TENANT_REQUIRED', 'tenantId is required');
     validateSystemMessage(input);
-    const recipients = [...new Set(input.recipients)];
+    let recipients = [...new Set(input.recipients)];
     const sendId = systemSendId(tenantId, input.schoolId, input.source, input.dedupeKey);
     if (!(await academicFlagOn('acadSystemMessages', context.tenantId))) {
       return { status: 'disabled', sendId, recipients: 0 };
     }
+    const open = await this.withoutBlocked(tenantId, recipients);
+    const withheld = [...new Set([...(input.withheld ?? []), ...recipients.filter((r) => !open.includes(r))])];
+    recipients = open;
     const channels: SystemMessageChannel[] = [...new Set<SystemMessageChannel>(input.channels ?? ['in_app'])];
     const notBefore = input.notBefore && input.notBefore > now ? input.notBefore : undefined;
     const pushFields = channels.includes('push') ? await this.pushFields(context, input, notBefore ?? now) : {};
@@ -230,6 +260,7 @@ export class SystemMessagesService {
       ...(input.studentId && input.studentFirstName && clean(input.studentFirstName) ? { studentFirstName: clean(input.studentFirstName) } : {}),
       channels,
       recipientCount: recipients.length,
+      ...(withheld.length ? { withheldNoContact: withheld } : {}),
       createdAt: now.toISOString(),
       ...(notBefore ? { notBefore: notBefore.toISOString() } : {}),
       ...pushFields,
@@ -240,24 +271,31 @@ export class SystemMessagesService {
     try {
       await this.ddb.transactWrite(this.ddb.getSystemClient(), [
         { Put: { TableName: table, Item: message, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-        fanoutTransactPut(table, item),
+        ...(recipients.length ? [fanoutTransactPut(table, item)] : []),
       ]);
     } catch (err) {
       if (cancelledByCondition(err)) return { status: 'duplicate', sendId, recipients: recipients.length };
       throw err;
     }
-    await this.queue.dispatch(item, now);
-    this.logger.log({ action: 'system_message.queued', source: input.source, category: input.category, sendId, recipients: recipients.length, channels, deferred: !!notBefore });
+    if (recipients.length) await this.queue.dispatch(item, now);
+    this.logger.log({ action: 'system_message.queued', source: input.source, category: input.category, sendId, recipients: recipients.length, withheldNoContact: withheld.length, channels, deferred: !!notBefore });
     return { status: 'queued', sendId, recipients: recipients.length };
   }
 
+  /** Drops a guardian stopped on any child's record. A failed read throws, so nothing is sent. */
+  private async withoutBlocked(tenantId: string, recipients: string[]): Promise<string[]> {
+    if (!recipients.some((r) => r.startsWith('guardian:'))) return recipients;
+    const block = await loadContactBlock(this.ddb, tenantId);
+    return recipients.filter((r) => !(r.startsWith('guardian:') && block.login(r.slice('guardian:'.length))));
+  }
+
   /** How the push of this send treats quiet hours, decided once at send time with the verified tenant. */
-  private async pushFields(context: SystemMessageContext, input: SystemMessageInput, from: Date): Promise<Pick<SystemMessageEntity, 'timeCritical' | 'staleAfter' | 'quietHold'>> {
+  private async pushFields(context: SystemMessageContext, input: SystemMessageInput, from: Date): Promise<Pick<SystemMessageEntity, 'timeCritical' | 'staleAfter' | 'quietHold' | 'safetyAlert'>> {
     const timeCritical = input.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(input.category);
     const staleAfter = input.staleAfter
       ?? (timeCritical ? new Date(from.getTime() + (TIME_CRITICAL_STALE_MINUTES[input.category] ?? DEFAULT_STALE_MINUTES) * 60_000) : undefined);
     const quietHold = await academicFlagOn('acadPushQuietHold', context.tenantId);
-    return { timeCritical, ...(staleAfter ? { staleAfter: staleAfter.toISOString() } : {}), ...(quietHold ? { quietHold: true as const } : {}) };
+    return { timeCritical, ...(input.safetyAlert && { safetyAlert: true as const }), ...(staleAfter ? { staleAfter: staleAfter.toISOString() } : {}), ...(quietHold ? { quietHold: true as const } : {}) };
   }
 
   /**
@@ -274,14 +312,31 @@ export class SystemMessagesService {
     const page = await this.ddb.query<SystemInboxEntity>(client, tenantId, prefix, undefined, undefined, undefined, SYSTEM_INBOX_PAGE, start);
     const keys = [...new Set(page.items.map((i) => i.sendId))].map((sendId) => ({ tenantId, entityKey: EntityKeyBuilder.systemMessage(schoolId, sendId) }));
     const messages = new Map((await this.ddb.batchGetItems<SystemMessageEntity>(client, keys)).map((m) => [m.sendId, m]));
+    const closed = await this.closedChildren(tenantId, party, [...messages.values()]);
     const items: SystemInboxItem[] = [];
     for (const row of page.items) {
       const m = messages.get(row.sendId);
-      if (!m) continue;
+      const about = m && messageChild(m);
+      if (!m || (about && closed.has(about))) continue;
       const student = m.studentId && linkedStudents?.has(m.studentId) ? { studentId: m.studentId, ...(m.studentFirstName ? { studentFirstName: m.studentFirstName } : {}) } : {};
       items.push({ sendId: m.sendId, category: m.category, title: m.title, body: m.body, ...(m.link ? { link: m.link } : {}), ...student, deliveredAt: row.deliveredAt, ...(row.readAt ? { readAt: row.readAt } : {}) });
     }
     return { items, ...(page.hasMore && page.lastEvaluatedKey ? { cursor: page.lastEvaluatedKey } : {}) };
+  }
+
+  /** The children among these messages whose record is closed to this adult: what was sent about them before stays unread too. */
+  private async closedChildren(tenantId: string, party: string, messages: SystemMessageEntity[]): Promise<Set<string>> {
+    if (!party.startsWith('guardian:')) return new Set();
+    const userId = party.slice('guardian:'.length);
+    const ids = [...new Set(messages.flatMap((m) => messageChild(m) ?? []))];
+    const read = async (studentIds: string[]) => new Map((await this.ddb.batchGetItems<Student>(this.ddb.getSystemClient(), studentIds.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })))).map((s) => [s.studentId, s]));
+    const students = await read(ids);
+    const survivors = [...new Set([...students.values()].flatMap((s) => s.mergedIntoStudentId ?? []))];
+    const merged = survivors.length ? await read(survivors) : new Map<string, Student>();
+    return new Set(ids.filter((id) => {
+      const student = students.get(id);
+      return userRecordBlocked(merged.get(student?.mergedIntoStudentId ?? '') ?? student, userId);
+    }));
   }
 
   /** Marks one inbox row read; false when the person has no such row. Idempotent. */

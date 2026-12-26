@@ -286,3 +286,86 @@ def test_a_non_emulator_base_url_is_ignored(monkeypatch):
         monkeypatch.setenv('COGNITO_ISSUER_BASE_URL', value)
         assert issuer_for('pool-1').startswith('https://cognito-idp.')
         assert issuer_for('pool-1').endswith('.amazonaws.com/pool-1')
+
+
+def key_fetcher(sets):
+    """`sets` is what the pool publishes now; the returned list counts the fetches."""
+    fetched = []
+
+    def fetch(pool):
+        fetched.append(pool)
+        if isinstance(sets[0], Exception):
+            raise sets[0]
+        return list(sets[0])
+
+    return fetch, fetched
+
+
+def cached(sets, ssm=None):
+    clock = Clock()
+    fetch, fetched = key_fetcher(sets)
+    return CognitoAuthorizer(ssm_client=ssm or FakeSsm(), fetch_keys=fetch, now=clock), clock, fetched
+
+
+def later(clock, seconds):
+    clock.t += seconds
+
+
+def now_token(clock, **kwargs):
+    return token(exp_in=int(clock.t - time.time()) + 3600, **kwargs)
+
+
+def test_signing_keys_are_fetched_once_for_a_trusted_pool():
+    a, clock, fetched = cached([[JWK]])
+    for _ in range(3):
+        assert a.validateJWT(event(now_token(clock)))
+    assert fetched == [POOL]
+
+
+def test_a_new_signing_key_is_picked_up_at_once():
+    sets = [[JWK]]
+    a, clock, fetched = cached(sets)
+    assert a.validateJWT(event(now_token(clock)))
+    sets[0] = [JWK, OTHER_JWK]
+    assert a.validateJWT(event(now_token(clock, pem=OTHER_PEM, kid='k2')))
+    assert len(fetched) == 2
+
+
+def test_an_unknown_key_id_is_still_refused():
+    a, clock, fetched = cached([[JWK]])
+    assert a.validateJWT(event(now_token(clock)))
+    assert a.validateJWT(event(now_token(clock, pem=OTHER_PEM, kid='k2'))) is False
+    assert len(fetched) == 2
+
+
+def test_a_withdrawn_key_is_refused_once_the_copy_is_old():
+    sets = [[JWK]]
+    a, clock, _ = cached(sets)
+    assert a.validateJWT(event(now_token(clock)))
+    sets[0] = [OTHER_JWK]
+    later(clock, 301)
+    assert a.validateJWT(event(now_token(clock))) is False
+
+
+def test_an_old_copy_is_not_used_when_the_fetch_fails():
+    sets = [[JWK]]
+    a, clock, _ = cached(sets)
+    assert a.validateJWT(event(now_token(clock)))
+    sets[0] = OSError('unreachable')
+    later(clock, 301)
+    assert a.validateJWT(event(now_token(clock))) is False
+
+
+def test_an_expired_or_forged_token_is_refused_with_keys_held():
+    a, clock, _ = cached([[JWK]])
+    assert a.validateJWT(event(now_token(clock)))
+    assert a.validateJWT(event(token(exp_in=int(clock.t - time.time()) - 10))) is False
+    assert a.validateJWT(event(now_token(clock, pem=OTHER_PEM, kid='k1'))) is False
+    assert a.validateJWT(event(now_token(clock, aud='some-other-client'))) is False
+
+
+def test_no_keys_are_kept_for_an_unchecked_issuer():
+    a, clock, fetched = cached([[OTHER_JWK]])
+    for _ in range(2):
+        assert a.validateJWT(event(now_token(clock, pool=OTHER_POOL, pem=OTHER_PEM, kid='k2'), mode='warn'))
+    assert fetched == [OTHER_POOL, OTHER_POOL]

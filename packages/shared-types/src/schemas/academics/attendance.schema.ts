@@ -185,6 +185,8 @@ export const attendanceResponseSchema = z.object({
   updatedAt: isoDateSchema,
   createdBy: z.string().optional(),
   updatedBy: z.string().optional(),
+  /** Who last set a mark other than present; staff reads of one student's attendance only. */
+  markedByName: z.string().optional(),
 });
 
 export type AttendanceResponseDto = z.infer<typeof attendanceResponseSchema>;

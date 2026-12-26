@@ -1,4 +1,4 @@
-import { localIsoDate } from '@app/common-utils';
+import { schoolDayOfStored } from '../common/utils/school-days';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { PaymentsSummary } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -37,8 +37,7 @@ function shiftDay(date: string, days: number): string {
 export function schoolDayOf(timeZone: string, paidAt?: string | null, createdAt?: string | null): string | null {
   for (const value of [paidAt, createdAt]) {
     if (!value) continue;
-    const at = new Date(value);
-    if (!Number.isNaN(at.getTime())) return localIsoDate(timeZone, at);
+    if (!Number.isNaN(Date.parse(value))) return schoolDayOfStored(value, timeZone);
   }
   return null;
 }

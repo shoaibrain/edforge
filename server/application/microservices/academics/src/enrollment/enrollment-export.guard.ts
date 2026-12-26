@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { asked } from '@app/common-utils';
 
 /**
  * CORE-1.B04 (XM-03). The roster export keeps `enrollment:view` on its
@@ -19,12 +20,12 @@ export class EnrollmentExportGuard implements CanActivate {
     if (user?.globalRole === 'TenantAdmin') return true;
 
     const schoolId: string = req.params?.schoolId;
-    const result = await this.identityClient.checkPermission(user.userId, 'enrollment', 'export', schoolId, {
+    const result = asked(await this.identityClient.checkPermission(user.userId, 'enrollment', 'export', schoolId, {
       tenantId: user.tenantId,
       userId: user.userId,
       jwtToken: req.headers?.authorization?.replace('Bearer ', '') || '',
       userRole: user.globalRole,
-    });
+    }));
     if (result.allowed) return true;
 
     this.logger.warn(`enrollment export: refused userId=${user.userId} schoolId=${schoolId}`);

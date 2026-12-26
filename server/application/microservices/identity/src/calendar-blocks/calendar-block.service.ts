@@ -240,8 +240,8 @@ export class CalendarBlockService {
       CalendarDateKeyBuilder.academicYearLookup(dto.academicYearId),
       'CALDATE#',
       'begins_with',
-      'entityType = :entityType AND schoolId = :schoolId',
-      { ':entityType': 'CALENDARDATE', ':schoolId': dto.schoolId },
+      'tenantId = :tenantId AND entityType = :entityType AND schoolId = :schoolId',
+      { ':tenantId': context.tenantId, ':entityType': 'CALENDARDATE', ':schoolId': dto.schoolId },
       undefined,
       400,
     );
@@ -730,7 +730,7 @@ export class CalendarBlockService {
     const [rows, own] = await Promise.all([
       this.dynamoDBClient.queryGSI<CalendarDate>(
         client, 'GSI1', CalendarDateKeyBuilder.academicYearLookup(existing.academicYearId), 'CALDATE#', 'begins_with',
-        'entityType = :entityType AND schoolId = :schoolId', { ':entityType': 'CALENDARDATE', ':schoolId': schoolId },
+        'tenantId = :tenantId AND entityType = :entityType AND schoolId = :schoolId', { ':tenantId': context.tenantId, ':entityType': 'CALENDARDATE', ':schoolId': schoolId },
         undefined, 400,
       ),
       this.dynamoDBClient.queryGSI<CalendarDate>(
