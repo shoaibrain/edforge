@@ -378,6 +378,7 @@ export class TenantTemplateStack extends cdk.Stack {
             }
             // CORE-13.B08 — identity's UserEmailChanged updates the guardian copies.
             jobDeadLetterQueues["academics-events"] = TenantTemplateStack.routeUserEmailChanged(this, props.eventBusName, worker.fn, props.tier).deadLetterQueue;
+            TenantTemplateStack.routeStaffLeaveDecided(this, props.eventBusName, worker.fn, props.tier, jobDeadLetterQueues["academics-events"]);
             TenantTemplateStack.grantIdentityJobsInvoke(this, worker, props.tier);
             jobs.queue.grantSendMessages(svc.role);
             svc.fn.addEnvironment("ACADEMICS_JOBS_QUEUE_URL", jobs.queue.queueUrl);
@@ -1265,6 +1266,17 @@ export class TenantTemplateStack extends cdk.Stack {
       targets: [new eventsTargets.LambdaFunction(academicsWorkerFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
     });
     return { rule, deadLetterQueue };
+  }
+
+  /** identity's `StaffLeaveDecided` to the academics worker, which tells the staff member. */
+  static routeStaffLeaveDecided(scope: Construct, eventBusName: string, academicsWorkerFn: lambda.IFunction, tier: string, deadLetterQueue: sqs.IQueue): events.Rule {
+    return new events.Rule(scope, "StaffLeaveDecidedRule", {
+      ruleName: `edforge-staff-leave-decided-${tier.toLowerCase()}`,
+      description: "Routes identity StaffLeaveDecided events to the academics worker",
+      eventBus: events.EventBus.fromEventBusName(scope, "SbtEventBusForStaffLeaveDecided", eventBusName),
+      eventPattern: { source: ["edforge.identity-service"], detailType: ["StaffLeaveDecided"] },
+      targets: [new eventsTargets.LambdaFunction(academicsWorkerFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
+    });
   }
 
   static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string, service: "academics" | "identity" = "academics"): events.Rule {

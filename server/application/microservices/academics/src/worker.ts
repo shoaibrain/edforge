@@ -23,6 +23,7 @@ import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './clas
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
 import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler } from './record-documents/paper-expiry-warning';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
+import { isStaffLeaveDecidedEvent, StaffLeaveNotice, type StaffLeaveDecidedEnvelope } from './messaging/staff-leave-notice';
 import { PUSH_HELD, PushAdapter, PushHeldHandler } from './messaging/push/push-adapter';
 import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
@@ -160,13 +161,19 @@ export function createWorkerHandler(deps: WorkerDeps) {
     return 'ran';
   }
 
-  return async (event: SQSEvent | OutboxSweepEvent | UserEmailChangedEnvelope): Promise<SQSBatchResponse> => {
+  return async (event: SQSEvent | OutboxSweepEvent | UserEmailChangedEnvelope | StaffLeaveDecidedEnvelope): Promise<SQSBatchResponse> => {
     // CORE-13.B08 — identity's UserEmailChanged, delivered by its EventBridge
     // rule. A thrown error is retried by EventBridge, then dead-lettered.
     if (isUserEmailChangedEvent(event)) {
       const app = await deps.getApp();
       const outcome = await new GuardianEmailSync(app.get(DynamoDBClientService, { strict: false })).handle(event);
       logger.log({ action: 'worker.user_email_changed', outcome });
+      return { batchItemFailures: [] };
+    }
+    if (isStaffLeaveDecidedEvent(event)) {
+      const app = await deps.getApp();
+      const outcome = await new StaffLeaveNotice(app.get(SystemMessagesService, { strict: false })).handle(event);
+      logger.log({ action: 'worker.staff_leave_decided', outcome });
       return { batchItemFailures: [] };
     }
     if ('outboxSweep' in event && event.outboxSweep === true) {

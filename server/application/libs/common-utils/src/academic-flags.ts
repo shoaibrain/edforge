@@ -126,6 +126,8 @@ export const ACADEMIC_FLAGS = {
   acadCoverOffers: 'academics',
   // Cover: assign at once, ask again, and tell the teacher asked (with acadCoverOffers)
   acadCoverAssign: 'academics',
+  // Staff are told when their leave is approved or declined
+  acadLeaveNotice: 'academics',
   // Lane 4 (exams and classroom data)
   acadResultsSchedule: 'academics',
   acadClassroomStream: 'academics',
