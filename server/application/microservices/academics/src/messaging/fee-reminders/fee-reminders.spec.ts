@@ -160,7 +160,10 @@ describe('FeeReminderDeliveryService.deliver', () => {
     expect(inbox.body).toContain('INV-0001');
     expect(push).toMatchObject({ channels: ['push'], recipients: [`guardian:${G1}`, `guardian:${G2}`], body: FEE_REMINDER_PUSH_BODY, dedupeKey: `${NOTE}:push` });
     expect(`${push.title} ${push.body}`).not.toMatch(/\d|Maya|INV/);
-    for (const call of send.mock.calls) expect(call[1].channels).not.toContain('sms');
+    for (const call of send.mock.calls) {
+      expect(call[1].channels).not.toContain('sms');
+      expect(call[1].studentId).toBe(STU);
+    }
   });
 
   it('puts a family with no guardian login on the WhatsApp tap queue', async () => {
@@ -168,7 +171,7 @@ describe('FeeReminderDeliveryService.deliver', () => {
     const r = await svc.deliver(dto(), ctx);
     expect(r).toEqual({ status: 'queued', reach: { inApp: 0, push: 0, whatsapp: 1 } });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0][1]).toMatchObject({ recipients: [`family:${STU}`], channels: ['whatsapp'], dedupeKey: `${NOTE}:whatsapp` });
+    expect(send.mock.calls[0][1]).toMatchObject({ studentId: STU, recipients: [`family:${STU}`], channels: ['whatsapp'], dedupeKey: `${NOTE}:whatsapp` });
   });
 
   it.each([

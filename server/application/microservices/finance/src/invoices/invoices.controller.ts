@@ -1,4 +1,4 @@
-import { searchTerm } from '@app/common-utils';
+import { searchTerm, asked } from '@app/common-utils';
 import { numberSearch } from '../common/search/finance-search';
 import {
   Controller,
@@ -300,13 +300,13 @@ export class InvoicesController {
     context: ReturnType<typeof buildRequestContext>,
   ): Promise<void> {
     if (dto.overrideAgreement !== true || tenant.globalRole === 'TenantAdmin') return;
-    const check = await this.identityClient.checkPermission(
+    const check = asked(await this.identityClient.checkPermission(
       tenant.userId,
       'billing',
       'manage',
       schoolId,
       context,
-    );
+    ));
     if (!check.allowed) {
       throw new ForbiddenException(
         'Permission denied: billing:manage is required for overrideAgreement',

@@ -22,6 +22,7 @@ import {
   StudentStatus,
 } from './base.entity';
 import type { GuardianRelationship } from '@aibrains/shared-types';
+import { type RecordAccessBlock } from '../record-access';
 
 /**
  * Student entity stored in DynamoDB
@@ -69,6 +70,8 @@ export interface Student extends BaseEntity {
   useMailingAddress?: boolean;
 
   // Guardian/Parent info
+  /** Adults who may not see this child's record; see `common/record-access`. */
+  recordAccessBlocks?: RecordAccessBlock[];
   guardians: Guardian[];
 
   // Emergency contacts

@@ -153,7 +153,8 @@ export class LibraryService {
     const copy = await this.copyByBarcode(client, schoolId, this.barcodeOf(rawBarcode), context);
     const title = await this.loadTitle(client, schoolId, copy.titleId, context);
     const loan = copy.loanId ? await this.dynamoDb.getItem<LibraryLoan>(client, context.tenantId, LibraryKeys.loan(schoolId, copy.loanId)) : null;
-    return { title, copy, ...(loan && { loan }) };
+    const shown = loan && (await this.visibleBorrowers(schoolId, context))(loan);
+    return { title, copy, ...(shown && { loan }) };
   }
 
   /** Lost or withdrawn takes a copy off the shelf; available puts it back. A copy on loan is returned first. */

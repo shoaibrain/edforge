@@ -71,3 +71,34 @@ describe('SectionAttendanceService.getStudentSectionAttendance — scope (CORE-2
     expect(dataScope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), 'student-1', ctx);
   });
 });
+
+describe('markedByName on a student\'s attendance (acadAttendanceMarkerName)', () => {
+  const rows = [
+    { schoolAttendanceId: 'a', date: '2026-01-05', status: 'absent', createdBy: 'teacher-1', updatedBy: 'office-1' },
+    { schoolAttendanceId: 'b', date: '2026-01-06', status: 'present', createdBy: 'teacher-1' },
+  ];
+  const saved = process.env.CORE_FLAGS_JSON;
+  afterEach(() => { process.env.CORE_FLAGS_JSON = saved; });
+
+  async function read(scopeType: 'school' | 'student', flag: 'on' | 'off') {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAttendanceMarkerName: flag } });
+    const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: rows }) };
+    const dataScope = {
+      resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: 'school-1' }),
+      checkStudentInScope: jest.fn().mockResolvedValue(true),
+    };
+    const identity = { getUserDisplayName: jest.fn(async (id: string) => `Name of ${id}`) };
+    const svc = new AttendanceService(ddb as never, {} as never, {} as never, dataScope as never);
+    Object.assign(svc, { identityClient: identity });
+    const out = await svc.getStudentAttendance('student-1', '2026-01-01', '2026-01-31', ctx, 'school-1');
+    return { names: out.map((r) => r.markedByName), lookups: identity.getUserDisplayName.mock.calls.map((c) => c[0]) };
+  }
+
+  it('names staff the last marker of a mark other than present', async () => {
+    await expect(read('school', 'on')).resolves.toEqual({ names: ['Name of office-1', undefined], lookups: ['office-1'] });
+  });
+
+  it.each([['student', 'on'], ['school', 'off']] as const)('looks no one up for a %s scope with the switch %s', async (scope, flag) => {
+    await expect(read(scope, flag)).resolves.toEqual({ names: [undefined, undefined], lookups: [] });
+  });
+});

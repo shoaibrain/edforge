@@ -41,6 +41,9 @@ interface World {
   wardenOf?: string[];
   stays?: Record<string, unknown>[];
   standIns?: Record<string, unknown>[];
+  noStaffLink?: { failed: boolean };
+  enrollments?: Record<string, unknown>[];
+  yearEnd?: () => Promise<string | undefined>;
 }
 
 function setup(world: World = {}) {
@@ -60,11 +63,11 @@ function setup(world: World = {}) {
       }
       return { items: world.stays ?? [] };
     }),
-    queryGSI: jest.fn().mockResolvedValue({ items: students }),
+    queryGSI: jest.fn(async (_c, _i, _pk, sk: string) => ({ items: sk === 'ENROLLMENT#' ? (world.enrollments ?? []) : students.filter((s) => s.primarySchoolId === SCHOOL) })),
   };
   const identity = {
-    getUserRole: jest.fn().mockResolvedValue(roles.length ? { role: roles[0], roles, staffId: 'staff-me', readOnly: world.readOnly } : null),
-    getOwnStaffId: jest.fn().mockResolvedValue({ staffId: 'staff-me' }),
+    getUserRole: jest.fn().mockResolvedValue(roles.length ? { role: roles[0], roles, staffId: world.noStaffLink ? undefined : 'staff-me', readOnly: world.readOnly } : null),
+    getOwnStaffId: jest.fn().mockResolvedValue(world.noStaffLink ?? { staffId: 'staff-me', failed: false }),
     getStaffIfExists: jest.fn().mockResolvedValue({ firstName: 'Nora', lastSurname: 'Nurse' }),
     getTenantTimezone: jest.fn().mockResolvedValue('UTC'),
   };
@@ -74,7 +77,7 @@ function setup(world: World = {}) {
     resolveLinkedScope: jest.fn().mockResolvedValue({ type: 'student', studentIds: world.linked ?? [] }),
   };
   const wardens = { wardenOf: jest.fn().mockResolvedValue(new Set(world.wardenOf ?? [])) };
-  const service = new HealthAlertService(dynamo as never, identity as never, dataScope as never, wardens as never, { commit } as never);
+  const service = new HealthAlertService(dynamo as never, identity as never, dataScope as never, wardens as never, { commit } as never, { getAcademicYearEndDate: jest.fn(world.yearEnd ?? (async () => '2099-03-31')) } as never);
   const context = { tenantId: 't1', userId: 'u-me', jwtToken: 'jwt', role: world.globalRole ?? 'TenantUser' } as never;
   return { service, context, commit, dynamo };
 }
@@ -97,6 +100,21 @@ describe('health alerts: who reads them', () => {
     const world = { roles: ['Teacher'], sectionStudents: ['s-written'] };
     expect(await ids(world)).toEqual(['s-written']);
     expect(await ids(world, 's-record')).toEqual([]);
+  });
+
+  it.each([
+    [false, 409, 'STAFF_LINK_MISSING'],
+    [true, 503, 'STAFF_LINK_UNAVAILABLE'],
+  ])('a teacher whose own students cannot be told gets no empty answer (lookup failed: %s)', async (failed, status, code) => {
+    const world = { roles: ['Teacher'], noStaffLink: { failed } };
+    await expect(ids(world)).rejects.toMatchObject({ status, response: { code } });
+    await expect(ids(world, 's-written')).rejects.toMatchObject({ status, response: { code } });
+  });
+
+  it('a teacher with no staff link is not given their own child alone as the whole list, but reads that child by id', async () => {
+    const world = { roles: ['Teacher', 'Parent'], linked: ['s-record'], noStaffLink: { failed: false } };
+    await expect(ids(world)).rejects.toMatchObject({ response: { code: 'STAFF_LINK_MISSING' } });
+    expect(await ids(world, 's-record')).toEqual(['s-record']);
   });
 
   it('a counselor who also teaches reads the students they teach', async () => {
@@ -151,6 +169,44 @@ describe('health alerts: who reads them', () => {
   it('a view-only grant and a user with no role here read none', async () => {
     expect(await ids({ roles: ['Principal'], readOnly: true })).toEqual([]);
     expect(await ids({})).toEqual([]);
+  });
+});
+
+describe('health alerts: a student enrolled here from another main school', () => {
+  const enrolled = (extra: Record<string, unknown> = {}) => ({ studentId: 's-other-school', academicYearId: 'y1', status: 'active', entryDate: '2026-01-01', primarySchool: false, ...extra });
+  const nurse = { roles: ['Nurse'] };
+  const teacher = { roles: ['Teacher'], sectionStudents: ['s-other-school'] };
+
+  it('the school-wide readers and the teacher who teaches them see the alert', async () => {
+    expect(await ids({ ...nurse, enrollments: [enrolled()] })).toEqual(['s-other-school', 's-record', 's-written']);
+    expect(await ids({ ...teacher, enrollments: [enrolled()] })).toEqual(['s-other-school']);
+    expect(await ids({ ...nurse, enrollments: [enrolled()] }, 's-other-school')).toEqual(['s-other-school']);
+  });
+
+  it('a teacher who does not teach them does not', async () => {
+    expect(await ids({ roles: ['Teacher'], sectionStudents: ['s-written'], enrollments: [enrolled()] })).toEqual(['s-written']);
+  });
+
+  it('of two enrolled from another school, a teacher sees only the one they teach', async () => {
+    students.push(student('s-other-untaught', { primarySchoolId: 'school-2', healthAlert: nurseWritten }));
+    const enrollments = [enrolled(), enrolled({ studentId: 's-other-untaught' })];
+    expect(await ids({ ...teacher, enrollments })).toEqual(['s-other-school']);
+    expect(await ids({ ...teacher, enrollments }, 's-other-untaught')).toEqual([]);
+    expect(await ids({ ...nurse, enrollments })).toContain('s-other-untaught');
+    students.pop();
+  });
+
+  it.each([
+    ['withdrawn', { status: 'withdrawn' }],
+    ['not started', { entryDate: '2099-01-01' }],
+    ['left', { exitWithdrawDate: '2026-02-01' }],
+  ])('not once the enrolment here is %s', async (_c, extra) => {
+    expect(await ids({ ...teacher, enrollments: [enrolled(extra)] })).toEqual([]);
+  });
+
+  it('not after its school year ended; still when the year cannot be read', async () => {
+    expect(await ids({ ...teacher, enrollments: [enrolled()], yearEnd: async () => '2026-03-31' })).toEqual([]);
+    expect(await ids({ ...teacher, enrollments: [enrolled()], yearEnd: async () => { throw new Error('denied'); } })).toEqual(['s-other-school']);
   });
 });
 

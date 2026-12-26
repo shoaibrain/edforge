@@ -100,6 +100,8 @@ export type AssignRoleDto = z.infer<typeof assignRoleSchema>;
 // ============================================
 
 export const updateRoleSchema = z.object({
+  /** The version the page read; a later one refuses the write with VERSION_CONFLICT. */
+  expectedVersion: z.number().int().min(0).optional(),
   role: abacSchoolRoleSchema.optional(),
   departmentId: z.string().optional(),
   permissionOverrides: z.array(permissionOverrideSchema).optional(),
@@ -115,6 +117,7 @@ export type UpdateRoleDto = z.infer<typeof updateRoleSchema>;
 // ============================================
 
 export const roleAssignmentResponseSchema = z.object({
+  version: z.number().int().optional(),
   userId: z.string(),
   schoolId: z.string(),
   schoolName: z.string().optional(),

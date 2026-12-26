@@ -1,11 +1,15 @@
+import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
+import { BusTrackingController } from './bus-tracking.controller';
 /**
  * #1935 (C4.8) — live bus location: consent, trips, location ingest and who reads it.
  */
+import { lapsedPapers } from './vehicle-papers';
 import { TransportKeys } from './transport-rules';
 import { TripEventKeys } from './trip-events-rules';
 import { BusKeys, RIDE_RETENTION_DAYS, TRIP_MAX_HOURS, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
 import { BUS_LOCATION_CONSENT_VERSION, boardingScansSchema, grantBusConsentSchema, tripLocationsSchema } from '@aibrains/shared-types';
 import { BusTrackingService } from './bus-tracking.service';
+import { gradeMayWalkHome, transportRulesKey } from './transport-school-rules';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const ROUTE = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -35,7 +39,7 @@ const consent = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.cons
 const live = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE), schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, direction: 'to_school', driverStaffId: DRIVER, driverUserId: 'driver-user', startedAt: secondsAgo(1800), ttl: 0, ...over });
 const fix = (over: object = {}) => ({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(5), ...over });
 
-function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string, unknown[]>; staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean; staffNames?: Record<string, string>; timeZone?: string; calendar?: (query: { from: string; to: string }) => Promise<unknown> } = {}) {
+function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string, unknown[]>; staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean; staffNames?: Record<string, string>; timeZone?: string; calendar?: (query: { from: string; to: string }) => Promise<unknown>; collectors?: any } = {}) {
   const send = jest.fn(async () => { if (opts.sendError) throw opts.sendError; return {}; });
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({ send }),
@@ -58,8 +62,8 @@ function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string,
     staffNamesAtSchool: jest.fn(async (_school: string, ids: string[]) => new Map(ids.flatMap((id) => (opts.staffNames?.[id] ? [[id, opts.staffNames[id]] as const] : [])))),
   };
   const calendar: any = { range: jest.fn(async (_school: string, query: { from: string; to: string }) => (opts.calendar ? opts.calendar(query) : Promise.reject(new Error('no calendar')))) };
-  const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
-  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, calendar, {} as any), ddb, audit, send, identity, scope, alerts };
+  const alerts: any = { rideRecorded: jest.fn(async () => undefined), rideUndone: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts, calendar, opts.collectors ?? ({} as any)), ddb, audit, send, identity, scope, alerts };
 }
 
 describe('rules and bodies', () => {
@@ -150,6 +154,23 @@ describe('BusTrackingService', () => {
       [BusKeys.consent(SCHOOL, DRIVER)]: consent(),
     };
     expect(await code(build(rows).service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'from_school' }, ctx))).toBe('ok');
+  });
+
+  it('refuses a bus with a lapsed paper only under the switch', async () => {
+    on();
+    const rows = {
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE },
+      [BusKeys.consent(SCHOOL, DRIVER)]: consent(),
+    };
+    const lapsed = { schoolId: SCHOOL, documentType: 'vehicle_insurance', expiresOn: '2020-01-01', status: 'ready', isActive: true };
+    const queryByPrefix = { [`RECORD_DOCUMENT#vehicle#${VEHICLE}#`]: [lapsed] };
+    const body = { schoolId: SCHOOL, direction: 'to_school' as const };
+    expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('ok');
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadVehiclePaperGate: 'on' });
+    expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('ok');
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadVehiclePaperGate: 'on', acadPaperExpiryWarnings: 'on' });
+    expect(await code(build(rows, { queryByPrefix }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_VEHICLE_PAPER_LAPSED');
   });
 
   it('start refusals: not the driver, no consent, withdrawn or old consent, a trip running, a retired route', async () => {
@@ -566,5 +587,387 @@ describe('bus aides (#2403)', () => {
     expect(await build({}, { timeZone: 'UTC' }).service.myTrips(SCHOOL, ctx)).toEqual({ items: [] });
     const noClock = build({}, { calendar: async () => ({ days: [] }) });
     expect(await noClock.service.myTrips(SCHOOL, ctx)).toEqual({ items: [] });
+  });
+});
+
+describe('handovers and the empty-bus check (acadTransportHandovers)', () => {
+  const OTHER = '22222222-2222-4222-8222-222222222222';
+  const M = '33333333-3333-4333-8333-333333333333';
+  const GRAN = 'collector-gran';
+  const on2 = () => flags({ acadTransport: 'on', acadBusTracking: 'on', acadBusAides: 'on', acadCollectors: 'on', acadTransportHandovers: 'on' });
+  const home = (over: object = {}) => live({ direction: 'from_school', ...over });
+  const rider = (studentId: string, over: object = {}) => ({ studentId, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk', ...over });
+  const collectors = { listCollectorsForRiders: jest.fn(async (_s: string, ids: string[]) => Object.fromEntries(ids.map((id) => [id, { items: id === STUDENT ? [{ collectorId: GRAN, name: 'Ann Greene', relationship: 'grandparent' }] : [], neverHandTo: [] }]))) };
+  const rows = (over: Record<string, any> = {}) => ({
+    [BusKeys.live(SCHOOL, ROUTE)]: home(),
+    [TransportKeys.rider(SCHOOL, ROUTE, STUDENT)]: rider(STUDENT),
+    [TransportKeys.rider(SCHOOL, ROUTE, OTHER)]: rider(OTHER, { mayWalkHome: true }),
+    ...over,
+  });
+  const drop = (over: object = {}) => ({ studentId: STUDENT, event: 'dropped' as const, at: secondsAgo(60), mutationId: M, ...over });
+  const send = async (scans: any[], extra: Record<string, any> = {}) => {
+    const built = build(rows(extra), { collectors });
+    return { ...built, results: (await built.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans }, ctx)).results };
+  };
+
+  it('a drop on the way home names someone allowed, per child, and refuses everyone else', async () => {
+    on2();
+    const { results, audit } = await send([
+      drop(),
+      drop({ handedToCollectorId: 'stranger' }),
+      drop({ handedTo: 'alone' }),
+      drop({ handedTo: 'school' }),
+      drop({ studentId: OTHER, handedToCollectorId: GRAN }),
+      drop({ handedToCollectorId: GRAN }),
+      drop({ studentId: OTHER, handedTo: 'alone' }),
+    ]);
+    expect(results.map((r) => r.code ?? r.result)).toEqual([
+      'TRANSPORT_HANDOVER_NEEDED', 'TRANSPORT_COLLECTOR_NOT_LISTED', 'TRANSPORT_WALK_HOME_NOT_ALLOWED', 'TRANSPORT_HANDOVER_NEEDED',
+      'TRANSPORT_COLLECTOR_NOT_LISTED', 'recorded', 'recorded',
+    ]);
+    expect(audit.commit.mock.calls[0][2][0].Update.ExpressionAttributeValues).toMatchObject({ ':handedTo': 'collector', ':handedToName': 'Ann Greene', ':handedStopId': 'chowk' });
+  });
+
+  it('a child back at school after staying on the bus is handed to the school', async () => {
+    on2();
+    const { results } = await send([drop({ handedTo: 'school' })], { [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { staysOnBusAt: secondsAgo(600) } });
+    expect(results[0].result).toBe('recorded');
+  });
+
+  it('an undo removes only a tap made before it, and a late resend of that tap stays undone', async () => {
+    on2();
+    const boardedAt = secondsAgo(120);
+    const { audit, alerts } = await send([drop({ event: 'undo', undoes: 'boarded' })], { [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { boardedAt } });
+    const update = audit.commit.mock.calls[0][2][0].Update;
+    expect(update.UpdateExpression).toContain('REMOVE #f');
+    expect(update.ConditionExpression).toContain('#f <= :at');
+    expect(alerts.rideUndone).toHaveBeenCalled();
+    const again = await send([drop()], {});
+    expect(again.results[0].code).toBe('TRANSPORT_HANDOVER_NEEDED');
+    const boarded = await send([drop({ event: 'boarded' })]);
+    expect(boarded.audit.commit.mock.calls[0][2][0].Update.ConditionExpression).toContain('#u < :at');
+  });
+
+  it('the new events are refused with the switch off, and notAtStop needs the two-minute wait', async () => {
+    on2();
+    expect(boardingScansSchema.safeParse({ schoolId: SCHOOL, scans: [drop({ event: 'notAtStop', waitedSeconds: 60 })] }).success).toBe(false);
+    expect(boardingScansSchema.safeParse({ schoolId: SCHOOL, scans: [drop({ event: 'notAtStop', waitedSeconds: 120 })] }).success).toBe(true);
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadBusAides: 'on' });
+    const { results } = await send([drop({ event: 'staysOnBus' })]);
+    expect(results[0].code).toBe('TRANSPORT_HANDOVERS_DISABLED');
+  });
+
+  const rides = (list: object[]) => ({ queryByPrefix: { [BusKeys.ridePrefix(SCHOOL, TRIP)]: list }, collectors });
+  const check = { schoolId: SCHOOL, checkedAt: secondsAgo(10), mutationId: M };
+
+  it('the bus cannot be checked empty, or the trip ended by its driver, with a child still on it', async () => {
+    on2();
+    const { service, audit } = build(rows(), rides([{ studentId: STUDENT, routeId: ROUTE, boardedAt: secondsAgo(900) }]));
+    expect(await code(service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_RIDERS_UNACCOUNTED');
+    expect(await code(service.endTrip(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_EMPTY_CHECK_NEEDED');
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('an unchecked bus cannot be ended by its driver even with no scans; the office can, and checking allows it', async () => {
+    on2();
+    expect(await code(build(rows(), rides([])).service.endTrip(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_EMPTY_CHECK_NEEDED');
+    const checked = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ emptyCheckedAt: secondsAgo(10) }) }), rides([]));
+    expect(await code(checked.service.endTrip(SCHOOL, ROUTE, TRIP, ctx))).toBe('ok');
+    const office = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }) }), { ...rides([]), manager: true });
+    expect(await code(office.service.endTrip(SCHOOL, ROUTE, TRIP, ctx))).toBe('ok');
+  });
+
+  const log = (over: object = {}) => ({ entityKey: BusKeys.log(SCHOOL, '2027-01-05', TRIP), schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, direction: 'from_school', startedAt: secondsAgo(1800), driverUserId: 'driver-user', ...over });
+  const principal = { type: 'school', schoolId: SCHOOL, role: 'Principal' };
+
+  it('taps and the check queued without signal still land after the trip has closed, but not ones timed after it', async () => {
+    on2();
+    const closed = { [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300) }) };
+    const late = build(rows(closed), { collectors, timeZone: 'UTC' });
+    const { results } = await late.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ handedToCollectorId: GRAN, at: secondsAgo(600) }), drop({ handedToCollectorId: GRAN, at: secondsAgo(60) })] }, ctx);
+    expect(results.map((r) => r.code ?? r.result)).toEqual(['recorded', 'TRANSPORT_SCAN_TIME_OUTSIDE_TRIP']);
+    expect(await code(late.service.emptyCheck(ROUTE, TRIP, { ...check, checkedAt: secondsAgo(400) }, ctx))).toBe('ok');
+  });
+
+  it('a trip that ended without the check shows as missed, with who was left on it', async () => {
+    on2();
+    const { service } = build({}, { scope: principal, timeZone: 'UTC', queryByPrefix: {
+      [BusKeys.logPrefix(SCHOOL, '2027-01-05')]: [log({ endedAt: secondsAgo(60), endedBy: 'office' })],
+      [BusKeys.ridePrefix(SCHOOL, TRIP)]: [{ studentId: STUDENT, boardedAt: secondsAgo(900) }],
+    } });
+    expect((await service.tripChecks(SCHOOL, undefined, ctx)).items).toEqual([expect.objectContaining({ status: 'missed', endedBy: 'office', leftOnBoard: [STUDENT] })]);
+    expect(await code(build({}, { scope: { type: 'school', schoolId: SCHOOL, role: 'Teacher' } }).service.tripChecks(SCHOOL, undefined, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
+  });
+
+  it('the family still sees their own child got off after the trip ended, and nothing of another child', async () => {
+    on2();
+    const assignment = { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk' };
+    const { service, ddb } = build({
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: assignment,
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { droppedAt: secondsAgo(600), handedTo: 'collector', handedToName: 'Ann Greene', handedStopId: 'chowk' },
+    }, { collectors, timeZone: 'UTC', queryByPrefix: { [BusKeys.logPrefix(SCHOOL, '2027-01-05')]: [log({ endedAt: secondsAgo(300) })] } });
+    const view = await service.forStudent(SCHOOL, STUDENT, ctx);
+    expect(view!.trip).toBeNull();
+    expect(view!.today).toEqual([expect.objectContaining({ droppedAt: secondsAgo(600), handover: expect.objectContaining({ to: 'collector', name: 'Ann Greene' }) })]);
+    expect(ddb.getItem.mock.calls.map((c: unknown[]) => c[2]).filter((k: string) => k.includes(OTHER))).toEqual([]);
+  });
+
+  it('a check timed after the trip closed is refused, so a missed bus stays missed', async () => {
+    on2();
+    const closed = { [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300), endedBy: 'office' }) };
+    const { service, audit } = build(rows(closed), { ...rides([]), timeZone: 'UTC' });
+    expect(await code(service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_SCAN_TIME_OUTSIDE_TRIP');
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('a child marked as staying on the bus counts as on board without a boarding scan', async () => {
+    on2();
+    const { service } = build(rows(), rides([{ studentId: STUDENT, routeId: ROUTE, staysOnBusAt: secondsAgo(300) }]));
+    expect(await code(service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_RIDERS_UNACCOUNTED');
+    expect(await code(service.endTrip(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_EMPTY_CHECK_NEEDED');
+  });
+
+  it('a classroom-scope reader gets no rides of the day', async () => {
+    on2();
+    const { service } = build({
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk' },
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { droppedAt: secondsAgo(600) },
+    }, { collectors, timeZone: 'UTC', scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' }, queryByPrefix: { [BusKeys.logPrefix(SCHOOL, '2027-01-05')]: [log()] } });
+    expect(await service.forStudent(SCHOOL, STUDENT, ctx)).not.toHaveProperty('today');
+  });
+
+  it('the office can board a child at the gate with its switch on, and nothing else', async () => {
+    const atGate = async (gate: boolean, manager: boolean, scans: any[]) => {
+      flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', ...(gate && { acadTransportGateBoarding: 'on' }) });
+      const { service } = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }) }), { collectors, manager, staffId: null });
+      return service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans }, ctx).then((r) => r.results.map((x) => x.code ?? x.result), (e) => e.response.code);
+    };
+    const scans = [drop({ event: 'boarded' }), drop({ handedToCollectorId: GRAN }), drop({ event: 'undo', undoes: 'dropped' })];
+    expect(await atGate(true, true, scans)).toEqual(['recorded', 'TRANSPORT_GATE_BOARDING_ONLY', 'TRANSPORT_GATE_BOARDING_ONLY']);
+    expect(await atGate(false, true, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    expect(await atGate(true, false, scans)).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
+
+  it('after a trip is over the office records the missed drop and the check, in its own name', async () => {
+    on2();
+    const closed = rows({ [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300), driverUserId: 'someone' }) });
+    const office = build(closed, { collectors, timeZone: 'UTC', manager: true, staffId: null });
+    const { results } = await office.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ event: 'boarded' }), drop({ handedTo: 'school' })] }, ctx);
+    expect(results.map((r) => r.code ?? r.result)).toEqual(['TRANSPORT_OFFICE_CORRECTION_ONLY', 'recorded']);
+    expect(await code(office.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('ok');
+    expect(office.audit.commit.mock.calls.at(-1)![3][0].after.by).toBe('office');
+    expect(office.audit.commit.mock.calls.at(-1)![2][0].Update.UpdateExpression).toContain('recordedLateAt');
+    const items = office.audit.commit.mock.calls.at(-1)![2];
+    expect(items.some((i: any) => i.Put?.Item.entityType === 'TRANSPORT_LAST_CHECK')).toBe(false);
+    expect(office.alerts.rideRecorded).not.toHaveBeenCalled();
+    const lateCrew = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300) }) }), { collectors, timeZone: 'UTC' });
+    expect(await code(lateCrew.service.emptyCheck(ROUTE, TRIP, { ...check, checkedAt: secondsAgo(600) }, ctx))).toBe('ok');
+    expect(lateCrew.audit.commit.mock.calls[0][2][0].Update.UpdateExpression).toContain('recordedLateAt');
+    const nobody = build(closed, { collectors, timeZone: 'UTC', staffId: null });
+    expect(await code(nobody.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    const stillRunning = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }) }), { collectors, manager: true, staffId: null });
+    expect(await code(stillRunning.service.emptyCheck(ROUTE, TRIP, check, ctx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
+
+  it('the office takes back only its own boarding, and a crew tap makes it the crew\'s', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadTransportGateBoarding: 'on' });
+    const ride = BusKeys.ride(SCHOOL, TRIP, STUDENT);
+    const atGate = (row: object, scans: any[]) => {
+      const built = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home({ driverUserId: 'someone' }), [ride]: row }), { collectors, manager: true, staffId: null });
+      return built.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans }, ctx).then((r) => ({ results: r.results.map((x) => x.code ?? x.result), audit: built.audit }));
+    };
+    const undo = [drop({ event: 'undo', undoes: 'boarded' })];
+    const crews = await atGate({ boardedAt: secondsAgo(600) }, undo);
+    expect(crews.results).toEqual(['TRANSPORT_GATE_OWN_ONLY']);
+    expect(crews.audit.commit).not.toHaveBeenCalled();
+    const own = await atGate({ boardedAt: secondsAgo(600), officeBoarded: true }, undo);
+    expect(own.results).toEqual(['recorded']);
+    expect(own.audit.commit.mock.calls[0][2][0].Update.ConditionExpression).toContain('attribute_exists(officeBoarded)');
+    const record = await atGate({}, [drop({ event: 'boarded' })]);
+    const written = record.audit.commit.mock.calls[0][2][0].Update;
+    expect(written.UpdateExpression).toContain('officeBoarded = :yes');
+    expect(written.ConditionExpression).toMatch(/^\(attribute_not_exists\(#f\)\) AND /);
+
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadBusAides: 'on' });
+    const crew = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: home(), [ride]: { boardedAt: secondsAgo(600), officeBoarded: true } }), { collectors });
+    crew.audit.commit.mockRejectedValueOnce(cancelled(0));
+    const said = await crew.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ event: 'boarded' })] }, ctx);
+    expect(said.results).toEqual([expect.objectContaining({ result: 'kept' })]);
+    expect(crew.audit.commit.mock.calls[0][2][0].Update.UpdateExpression).toContain('REMOVE officeBoarded');
+    expect(crew.audit.commit.mock.calls[1][2][0].Update).toMatchObject({ UpdateExpression: 'REMOVE officeBoarded' });
+  });
+
+  it('the office needs its own mark only to take back a boarding, not a drop', async () => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on' });
+    const closed = rows({ [BusKeys.live(SCHOOL, ROUTE)]: null, [BusKeys.log(SCHOOL, '2027-01-05', TRIP)]: log({ endedAt: secondsAgo(300), driverUserId: 'someone' }), [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { boardedAt: secondsAgo(900), droppedAt: secondsAgo(600) } });
+    for (const [undoes, marked] of [['dropped', false], ['boarded', true]] as const) {
+      const office = build(closed, { collectors, timeZone: 'UTC', manager: true, staffId: null });
+      await office.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [drop({ event: 'undo', undoes })] }, ctx);
+      const condition: string = office.audit.commit.mock.calls[0][2][0].Update.ConditionExpression;
+      expect(condition.includes('attribute_exists(officeBoarded)')).toBe(marked);
+    }
+  });
+});
+
+describe("the school's safety rules (acadTransportRules)", () => {
+  const M = '33333333-3333-4333-8333-333333333333';
+  const withRules = (rules: object, over: Record<string, any> = {}) => ({
+    [transportRulesKey(SCHOOL)]: { schoolId: SCHOOL, rules },
+    [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+    [BusKeys.consent(SCHOOL, DRIVER)]: consent(),
+    ...over,
+  });
+  const rulesOn = (over: Record<string, string> = {}) => flags({ acadTransport: 'on', acadBusTracking: 'on', acadTransportHandovers: 'on', acadTransportRules: 'on', ...over });
+  const alone = (grade: string | undefined, rules: object) => build(withRules(rules, {
+    [BusKeys.live(SCHOOL, ROUTE)]: live({ direction: 'from_school' }),
+    [TransportKeys.rider(SCHOOL, ROUTE, STUDENT)]: { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk', mayWalkHome: true },
+    [`STUDENT#${STUDENT}`]: { studentId: STUDENT, currentGradeLevel: grade },
+  })).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [{ studentId: STUDENT, event: 'dropped', handedTo: 'alone', at: secondsAgo(60), mutationId: M }] }, ctx)
+    .then((out) => out.results[0].code ?? out.results[0].result);
+
+  it('a child below the walk-home grade, or with no grade, is not let off alone', async () => {
+    rulesOn({ acadBusAides: 'on' });
+    const rules = { walkHomeFromGrade: '6' };
+    expect(await alone('5', rules)).toBe('TRANSPORT_WALK_HOME_GRADE');
+    expect(await alone(undefined, rules)).toBe('TRANSPORT_WALK_HOME_GRADE');
+    expect(await alone('6', rules)).toBe('recorded');
+    rulesOn({ acadBusAides: 'on', acadTransportRules: 'off' });
+    expect(await alone('5', rules)).toBe('recorded');
+  });
+
+  it('places grades in order, and only the named code inside a shared early band', () => {
+    expect(gradeMayWalkHome('Grade 7', '6')).toBe(true);
+    expect(gradeMayWalkHome('UKG', '1')).toBe(false);
+    expect(gradeMayWalkHome('LKG', 'UKG')).toBe(false);
+    expect(gradeMayWalkHome('UKG', 'UKG')).toBe(true);
+    expect(gradeMayWalkHome('7', 'not a grade')).toBe(false);
+  });
+
+  it('no trip starts without a bus aide where the school requires one', async () => {
+    rulesOn();
+    const body = { schoolId: SCHOOL, direction: 'from_school' as const };
+    const none = build(withRules({ busAideRequired: true }));
+    expect(await code(none.service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_AIDE_REQUIRED');
+    expect(none.audit.commit).not.toHaveBeenCalled();
+    const aided = build(withRules({ busAideRequired: true }, { [TransportKeys.route(SCHOOL, ROUTE)]: route({ aideStaffId: OTHER }) }));
+    expect(await code(aided.service.startTrip(ROUTE, body, ctx))).toBe('ok');
+  });
+
+  const crewList = async (rules: object, routeOver: object = {}, vehicle: object = {}, grade = '5') => {
+    rulesOn({ acadBusAides: 'on', acadCollectors: 'on' });
+    const { service } = build(withRules(rules, { [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Ada', lastName: 'Greene', currentGradeLevel: grade } }), {
+      collectors: { listCollectorsForRiders: jest.fn(async () => ({})) },
+      queryByPrefix: {
+        [TransportKeys.routePrefix(SCHOOL)]: [route(routeOver)],
+        [TransportKeys.vehiclePrefix(SCHOOL)]: [{ vehicleId: VEHICLE, label: 'Bus 2', registrationNumber: 'SBX 4417', ...vehicle }],
+        [TransportKeys.riderPrefix(SCHOOL, ROUTE)]: [{ studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'chowk', mayWalkHome: true }],
+      },
+    });
+    return (await service.myTrips(SCHOOL, ctx)).items[0];
+  };
+
+  it("the crew's list carries the rules and takes walk home away below the grade", async () => {
+    const below = await crewList({ walkHomeFromGrade: '6', noCollectPlace: 'Library' });
+    expect(below.riders[0].mayWalkHome).toBe(false);
+    expect(below.rules).toEqual({ walkHomeFromGrade: '6', noCollectPlace: 'Library' });
+    expect((await crewList({ walkHomeFromGrade: '6' }, {}, {}, '6')).riders[0].mayWalkHome).toBe(true);
+  });
+
+  it('says an aide is missing only when neither the route nor its bus has one', async () => {
+    const rules = { busAideRequired: true };
+    expect((await crewList(rules)).aideMissing).toBe(true);
+    expect((await crewList(rules, {}, { aideStaffId: OTHER })).aideMissing).toBeUndefined();
+    expect((await crewList(rules, { aideStaffId: OTHER })).aideMissing).toBeUndefined();
+  });
+
+  it('a grade that cannot be placed may not walk home, and an aide assigned on the bus counts', async () => {
+    expect(gradeMayWalkHome('not a grade', '6')).toBe(false);
+    expect(gradeMayWalkHome(undefined, '6')).toBe(false);
+    rulesOn();
+    const t = build(withRules({ busAideRequired: true }, { [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE, aideStaffId: OTHER } }));
+    expect(await code(t.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'from_school' }, ctx))).toBe('ok');
+  });
+});
+
+describe('a bus with a lapsed paper', () => {
+  const doc = (documentType: string, expiresOn: string, extra: object = {}) => ({ schoolId: SCHOOL, documentType, expiresOn, status: 'ready', isActive: true, ...extra }) as never;
+
+  it('counts the newest dated paper of each kind, and only what is on file', () => {
+    expect(lapsedPapers(SCHOOL, [], [], '2027-02-10')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [], '2027-02-10')).toEqual([{ kind: 'vehicle_insurance', expiredOn: '2027-02-09' }]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09'), doc('vehicle_insurance', '2028-02-09')], [], '2027-02-10')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-10'), doc('vehicle_other', '2020-01-01')], [], '2027-02-10')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_permit', '2027-01-01'), doc('vehicle_permit', '2028-01-01', { status: 'quarantined' })], [], '2027-02-10')).toHaveLength(1);
+  });
+
+  it('lets an override run until its date', () => {
+    const override = { kind: 'vehicle_insurance', until: '2027-02-12' } as never;
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [override], '2027-02-12')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [override], '2027-02-13')).toHaveLength(1);
+  });
+
+  it('lets one trip go: that route and direction, that day', () => {
+    const one = { kind: 'vehicle_insurance', until: '2027-02-12', trip: { routeId: 'r1', direction: 'from_school' } } as never;
+    const lapsed = (today: string, routeId: string, direction: string) =>
+      lapsedPapers(SCHOOL, [doc('vehicle_insurance', '2027-02-09')], [one], today, { routeId, direction }).length;
+    expect([lapsed('2027-02-12', 'r1', 'from_school'), lapsed('2027-02-12', 'r1', 'to_school'), lapsed('2027-02-12', 'r2', 'from_school'), lapsed('2027-02-13', 'r1', 'from_school')]).toEqual([0, 1, 1, 1]);
+  });
+});
+
+describe('who may let a lapsed bus go', () => {
+  const OTHER_STAFF = 'dddddddd-0000-4000-8000-0000000000ff';
+  const today = () => new Date().toISOString().slice(0, 10);
+  const body = (extra: object = {}) => ({ schoolId: SCHOOL, kind: 'vehicle_insurance' as const, until: today(), reason: 'Renewed, not uploaded', ...extra });
+  const rows = (vehicle: object = {}, routeRow: object = {}) => ({
+    [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE, ...vehicle },
+    [TransportKeys.route(SCHOOL, ROUTE)]: route(routeRow),
+  });
+  const rig = (r: Record<string, unknown>, opts: { manage?: boolean; edit?: boolean; staffRole?: string; staffId?: string; routes?: unknown[] } = {}) => {
+    flags({ acadTransport: 'on', acadBusTracking: 'on', acadVehiclePaperGate: 'on', acadPaperExpiryWarnings: 'on' });
+    const t = build(r, { staffId: opts.staffId ?? OTHER_STAFF, queryItems: opts.routes ?? [r[TransportKeys.route(SCHOOL, ROUTE)]].filter(Boolean) });
+    t.identity.checkPermission = jest.fn(async (_u: string, _r: string, action: string) => ({ allowed: action === 'manage' ? !!opts.manage : opts.edit ?? true }));
+    t.identity.getStaffIfExists = jest.fn(async () => ({ role: opts.staffRole ?? 'admin_staff' }));
+    return t;
+  };
+  const tried = (t: ReturnType<typeof build>, b = body()) => code(t.service.overridePaper(VEHICLE, b, ctx));
+
+  it('a leader or office staff, and nobody else who can edit assignments', async () => {
+    expect(await tried(rig(rows()))).toBe('ok');
+    expect(await tried(rig(rows(), { manage: true, staffRole: 'librarian' }))).toBe('ok');
+    for (const staffRole of ['support_staff', 'librarian', 'contractor']) {
+      expect(await tried(rig(rows(), { staffRole }))).toBe('TRANSPORT_PAPER_OVERRIDE_NOT_ALLOWED');
+    }
+    expect(await tried(rig(rows(), { edit: false }))).toBe('TRANSPORT_PAPER_OVERRIDE_NOT_ALLOWED');
+  });
+
+  it('never the driver or aide of the bus, of its route or of today\'s stand-in', async () => {
+    const own = [
+      rows({ driverStaffId: OTHER_STAFF }), rows({ aideStaffId: OTHER_STAFF }),
+      rows({}, { driverStaffId: OTHER_STAFF, vehicleId: VEHICLE }), rows({}, { aideStaffId: OTHER_STAFF, vehicleId: VEHICLE }),
+      { ...rows({}, { vehicleId: 'another' }), [TripEventKeys.standIn(SCHOOL, ROUTE, today(), 'from_school')]: { vehicleId: VEHICLE, driverStaffId: OTHER_STAFF } },
+    ];
+    for (const r of own) expect(await tried(rig(r, { manage: true }))).toBe('TRANSPORT_PAPER_OVERRIDE_NOT_ALLOWED');
+  });
+
+  it('not another school\'s bus, not past 30 days, and one trip only today', async () => {
+    expect(await tried(rig({}, { manage: true, routes: [] }))).toBe('TRANSPORT_VEHICLE_NOT_FOUND');
+    const later = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
+    expect(await tried(rig(rows(), { manage: true }), body({ until: later }))).toBe('TRANSPORT_PAPER_OVERRIDE_RANGE');
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    expect(await tried(rig(rows(), { manage: true }), body({ until: tomorrow, trip: { routeId: ROUTE, direction: 'to_school' } }))).toBe('TRANSPORT_PAPER_OVERRIDE_RANGE');
+  });
+
+  it('asks edit of the route, which view alone does not pass', () => {
+    expect(Reflect.getMetadata(PERMISSION_KEY, BusTrackingController.prototype.overridePaper)).toMatchObject({ resource: 'transport', action: 'edit' });
+  });
+});
+
+describe('papers that do not count', () => {
+  it('another school\'s paper and a removed one', () => {
+    const paper = { schoolId: SCHOOL, documentType: 'vehicle_insurance', expiresOn: '2027-01-01', status: 'ready', isActive: true };
+    expect(lapsedPapers(SCHOOL, [{ ...paper, schoolId: 'another' } as never], [], '2027-02-10')).toEqual([]);
+    expect(lapsedPapers(SCHOOL, [{ ...paper, isActive: false } as never], [], '2027-02-10')).toEqual([]);
   });
 });

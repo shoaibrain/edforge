@@ -25,6 +25,8 @@ import {
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
+import { versionGuard, withGuard } from '@app/common-utils';
+import { onRecordAsRead } from '../common/services/record-as-read';
 import { v4 as uuid } from 'uuid';
 import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -181,6 +183,14 @@ export class BrandingService {
     patch: UpdateBrandingRequest,
     context: RequestContext,
   ): Promise<BrandingResponse> {
+    return onRecordAsRead(() => this.updateBrandingOnce(schoolId, patch, context));
+  }
+
+  private async updateBrandingOnce(
+    schoolId: string,
+    patch: UpdateBrandingRequest,
+    context: RequestContext,
+  ): Promise<BrandingResponse> {
     if (SCHOOL_PAPER_FIELDS.some((field) => patch[field] !== undefined)) {
       await this.assertSchoolPaperOn(context.tenantId);
     }
@@ -207,6 +217,7 @@ export class BrandingService {
       context.tenantId,
       context.jwtToken,
     );
+    const guard = versionGuard(school);
     await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
@@ -218,8 +229,9 @@ export class BrandingService {
         ':updatedBy': context.userId,
         ':zero': 0,
         ':one': 1,
+        ...guard.values,
       },
-      'attribute_exists(entityKey)',
+      withGuard('attribute_exists(entityKey)', guard),
       {
         '#branding': 'branding',
         '#updatedAt': 'updatedAt',

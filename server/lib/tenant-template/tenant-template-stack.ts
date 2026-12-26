@@ -300,6 +300,7 @@ export class TenantTemplateStack extends cdk.Stack {
               tableArn: storage.table.tableArn,
               userPoolArn: identityProvider.tenantUserPool.userPoolArn,
               identityTableArn: `arn:aws:dynamodb:${this.region}:${this.account}:table/edforge-identity-${props.tier.toLowerCase()}`,
+              academicsTableArn: `arn:aws:dynamodb:${this.region}:${this.account}:table/edforge-academics-${props.tier.toLowerCase()}`,
               additionalPolicyJson: TenantTemplateStack.renderAdditionalPolicy(info, identityProvider),
               additionalPolicyId: `${info.name}JobsAdditionalPolicy`,
             });

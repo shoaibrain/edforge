@@ -36,6 +36,7 @@ import type { Student } from '../entities/student.entity';
 import type { GuardianLink } from '../entities/guardian-link.entity';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 import { ROLE_CONTEXTS, requestedRoleContext, type RoleContext } from '../role-context';
+import { readingGuardians } from '../record-access';
 
 /**
  * Data scope describing what rows a user can access
@@ -189,6 +190,9 @@ export class DataScopeService {
         scope = { type: 'school', schoolId, role };
       } else if (role === 'Teacher') {
         // Teacher: section-scoped (see only their students)
+        if (!staffId && roleResponse.staffLinkUnread) {
+          throw this.scopeUnavailable('Caller', `${userId} at ${schoolId}`, new Error('own staff link unread'));
+        }
         if (!staffId) {
           // Fail-closed: Teacher without staffId gets empty scope, not school-wide
           this.logger.warn(`Teacher ${userId} has no staffId — restricting to empty scope`);
@@ -227,10 +231,9 @@ export class DataScopeService {
         throw error;
       }
 
-      // Configurable fail mode: fail-closed (default) throws 403, fail-open returns school scope
+      // Configurable fail mode: fail-closed (default) answers 503 "try again", fail-open returns school scope
       if (FAIL_CLOSED) {
-        this.logger.error(`Scope resolution failed for ${userId} at ${schoolId} (fail-closed): ${error.message}`);
-        throw new ForbiddenException('Unable to resolve data scope — access denied');
+        throw this.scopeUnavailable('Caller', `${userId} at ${schoolId}`, error);
       }
       // Fail-open (opt-in only): if scope resolution fails, default to school scope
       this.logger.error(`Scope resolution failed for ${userId} at ${schoolId} (fail-open): ${error.message}`);
@@ -296,7 +299,7 @@ export class DataScopeService {
           startKey,
         );
         for (const student of page.items) {
-          const isGuardian = student.guardians?.some(g => g.userId === userId) ?? false;
+          const isGuardian = readingGuardians(student).some(g => g.userId === userId);
           const isSelf = !!student.portalUserId && student.portalUserId === userId;
           if (isGuardian || isSelf) studentIds.add(student.studentId);
         }
@@ -506,7 +509,7 @@ export class DataScopeService {
       .filter((student): student is Student =>
         !!student
         && student.primarySchoolId === schoolId
-        && (student.guardians?.some(g => g.userId === userId) ?? false))
+        && readingGuardians(student).some(g => g.userId === userId))
       .map(student => student.studentId);
   }
 

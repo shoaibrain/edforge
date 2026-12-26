@@ -17,6 +17,7 @@ import type { MessagePrefsEntity } from '../prefs/message-prefs.service';
 import type { SystemMessageEntity } from '../system/system-messages.service';
 import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from '../absence-access';
 import { loadContactBlock, type ContactBlock } from '../contact-block';
+import { readingGuardians, userRecordBlocked } from '../../common/record-access';
 
 /**
  * #1798 slice 5 — the WhatsApp "next family" tap queue. EdForge never sends a
@@ -110,9 +111,9 @@ export function whatsappDigits(phone: string | undefined): { digits?: string; re
 }
 
 /** The guardian a `family:` entry on the list stands for. */
-export function familyGuardian(student: Student): Guardian | undefined {
-  const all = student.guardians ?? [];
-  const open = all.filter((g) => !g.contactRestricted);
+export function familyGuardian(student: Student, block?: Pick<ContactBlock, 'person'>): Guardian | undefined {
+  const all = readingGuardians(student);
+  const open = all.filter((g) => !g.contactRestricted && !block?.person(g));
   return open.find((g) => g.isPrimary) ?? open[0] ?? all.find((g) => g.isPrimary) ?? all[0];
 }
 
@@ -125,7 +126,7 @@ export async function whatsappReach(
   guardian: Guardian,
   block: ContactBlock,
 ): Promise<{ digits?: string; blocked?: NonNullable<WhatsappQueueItemDto['blockedReason']> }> {
-  if (guardian.contactRestricted || block.login(guardian.userId) || block.number(guardian.phone)) return { blocked: 'contact_restricted' };
+  if (block.person(guardian)) return { blocked: 'contact_restricted' };
   const { digits, reason } = whatsappDigits(guardian.phone);
   if (!digits) return { blocked: reason };
   const consent = await ddb.getItem<MessageConsentEntity>(client, tenantId, EntityKeyBuilder.messageConsent(studentId, guardian.guardianId, 'whatsapp'));
@@ -184,10 +185,10 @@ export class WhatsappQueueService {
         const done = await this.ddb.getItem<WhatsappDoneEntity>(client, context.tenantId, EntityKeyBuilder.waDone(schoolId, row.sendId, row.party));
         if (done) continue;
         const message = await this.ddb.getItem<SystemMessageEntity>(client, context.tenantId, EntityKeyBuilder.systemMessage(schoolId, row.sendId));
-        if (!message) continue;
-        const found = await this.family(client, context.tenantId, row.schoolId, row.party);
-        if (own && !(found && own.has(found.student.studentId))) continue;
+        if (!message || await this.closedToParty(client, context.tenantId, message.studentId, row.party)) continue;
         block ??= await loadContactBlock(this.ddb, context.tenantId);
+        const found = await this.family(client, context.tenantId, row.schoolId, row.party, block);
+        if (own && !(found && own.has(found.student.studentId))) continue;
         const item = await this.itemFor(client, row, message, context.tenantId, block, found);
         if (!access.send) delete item.link;
         items.push(item);
@@ -207,7 +208,9 @@ export class WhatsappQueueService {
     known?: { student: Student; guardian: Guardian } | null,
   ): Promise<WhatsappQueueItemDto> {
     const base = { sendId: row.sendId, party: row.party, queuedAt: row.queuedAt, title: message.title };
-    const found = known !== undefined ? known : await this.family(client, tenantId, row.schoolId, row.party);
+    const found = await this.closedToParty(client, tenantId, message.studentId, row.party)
+      ? null
+      : known !== undefined ? known : await this.family(client, tenantId, row.schoolId, row.party, block);
     if (!found) return { ...base, blockedReason: 'guardian_not_found' };
     const { student, guardian } = found;
     const named = { ...base, guardianName: `${guardian.firstName} ${guardian.lastName}`.trim(), studentName: `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim() };
@@ -216,19 +219,26 @@ export class WhatsappQueueService {
     return { ...named, link: `https://wa.me/${digits}?text=${encodeURIComponent(`${message.title}\n${message.body}`)}` };
   }
 
+  /** A guardian is never messaged about a child whose record is closed to them, whichever child they are listed under. */
+  private async closedToParty(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, tenantId: string, studentId: string | undefined, party: string): Promise<boolean> {
+    if (!studentId || !party.startsWith('guardian:')) return false;
+    const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId));
+    return userRecordBlocked(student, party.slice('guardian:'.length));
+  }
+
   /** The student and guardian a queue party stands for, at this school. */
-  private async family(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, tenantId: string, schoolId: string, party: string): Promise<{ student: Student; guardian: Guardian } | null> {
+  private async family(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, tenantId: string, schoolId: string, party: string, block: ContactBlock): Promise<{ student: Student; guardian: Guardian } | null> {
     if (FAMILY_RE.test(party)) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(party.slice('family:'.length)));
       if (!student || student.primarySchoolId !== schoolId) return null;
-      const guardian = familyGuardian(student);
+      const guardian = familyGuardian(student, block);
       return guardian ? { student, guardian } : null;
     }
     const userId = party.slice('guardian:'.length);
     const links = await this.ddb.query<{ studentId: string }>(client, tenantId, EntityKeyBuilder.guardianLinkPrefix(userId), undefined, undefined, undefined, 50);
     for (const link of links.items) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(link.studentId));
-      const guardian = student?.primarySchoolId === schoolId ? student.guardians?.find((g) => g.userId === userId) : undefined;
+      const guardian = student?.primarySchoolId === schoolId ? readingGuardians(student).find((g) => g.userId === userId) : undefined;
       if (student && guardian) return { student, guardian };
     }
     return null;

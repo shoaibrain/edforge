@@ -148,6 +148,8 @@ describe('absence send with the wallet', () => {
     flags();
     const students = [1, 2].map((n) => ({ studentId: sid(n), firstName: `Ram${n}`, guardians: [guardian] }));
     const ddb: any = {
+      getSystemClient: () => ({}),
+      query: async () => ({ items: [] }),
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: () => 'table',
       batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => {

@@ -1,6 +1,7 @@
 import type { Student } from '../common/entities/student.entity';
 import type { DataScope } from '../common/services/data-scope.service';
 import { requestedRoleContext } from '../common/role-context';
+import { readingGuardians } from '../common/record-access';
 
 /**
  * The record fields that leave the default student record, and who gets each back
@@ -22,7 +23,7 @@ const FAMILY_FIELDS: readonly RecordField[] = ['medicalInfo', 'disabilities', 'a
 /** `scope` is the caller's scope at the student's school. */
 export function readableRecordFields(student: Student, userId: string, globalRole: string | undefined, scope: DataScope | undefined): ReadonlySet<RecordField> {
   if (globalRole === 'TenantAdmin') return new Set(RECORD_FIELDS);
-  const family = !!userId && (student.portalUserId === userId || !!student.guardians?.some((g) => g.userId === userId));
+  const family = !!userId && (student.portalUserId === userId || readingGuardians(student).some((g) => g.userId === userId));
   const acting = requestedRoleContext();
   // A view-only review grant holds leader roles but never reads care records.
   const closed = !scope || scope.readOnlyGrant || acting === 'Parent' || acting === 'Student';

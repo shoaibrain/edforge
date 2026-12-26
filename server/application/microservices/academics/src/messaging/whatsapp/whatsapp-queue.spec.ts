@@ -1,7 +1,8 @@
+import { contactBlockOf } from '@app/common-utils';
 import { createHash } from 'crypto';
 import { ForbiddenException } from '@nestjs/common';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
-import { WhatsappQueueAdapter, WhatsappQueueService, whatsappDigits } from './whatsapp-queue.service';
+import { familyGuardian, WhatsappQueueAdapter, WhatsappQueueService, whatsappDigits } from './whatsapp-queue.service';
 
 const TENANT = 'tenant-a';
 const SCHOOL = '33333333-0000-4000-8000-000000000001';
@@ -101,6 +102,17 @@ describe('WhatsappQueueService.list', () => {
     expect(items[0]).toMatchObject({ guardianName: 'Sita Rai', studentName: 'Anil Rai', title: 'Fee reminder' });
     expect(items[0].link).toBe(`https://wa.me/9779800000000?text=${encodeURIComponent('Fee reminder\nTerm fee is due Friday.')}`);
     expect(items[0].blockedReason).toBeUndefined();
+  });
+
+  it('a queued message about a child closed to this adult is not listed under a sibling, and cannot be opened', async () => {
+    const rows: Record<string, any> = base(guardian(), { [consentKey]: consent() });
+    const messageKey = EntityKeyBuilder.systemMessage(SCHOOL, SEND);
+    rows[messageKey] = { ...rows[messageKey], studentId: 'closed-child' };
+    rows[EntityKeyBuilder.student('closed-child')] = { studentId: 'closed-child', primarySchoolId: SCHOOL, guardians: [guardian()], recordAccessBlocks: [{ guardianId: 'g-1', userId: USER }] };
+    const { svc, audit } = service(rows);
+    expect((await svc.list(SCHOOL, undefined, ctx)).items).toEqual([]);
+    await expect(svc.mark({ schoolId: SCHOOL, sendId: SEND, party: `guardian:${USER}`, queuedAt: NOW.toISOString(), status: 'opened' } as never, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_NOT_LINKABLE' } });
+    expect(audit.commit).not.toHaveBeenCalled();
   });
 
   it('reaches a family with no login through the student\'s primary guardian', async () => {
@@ -296,5 +308,46 @@ describe('WhatsappQueueService with acadAbsenceQueueRoles on (#2373)', () => {
     await expect(failing.svc.list(SCHOOL, undefined, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
     const elsewherePrimary = staffRecord('teacher', { primarySchoolId: 'other-school', schoolAssignments: [{ schoolId: SCHOOL, isPrimary: false, role: 'admin_staff' }] });
     expect((await scoped('Staff', undefined, elsewherePrimary).svc.list(SCHOOL, undefined, ctx)).items).toHaveLength(2);
+  });
+});
+
+describe('a guardian marked no contact on a sibling', () => {
+  const mother = guardian({ userId: undefined });
+  const sibling = { studentId: 'sibling', primarySchoolId: SCHOOL, firstName: 'Mira', lastName: 'Rai', guardians: [{ ...mother, guardianId: 'g-9', contactRestricted: true }] };
+
+  it('is passed over on a family row for the other guardian', () => {
+    const father = guardian({ guardianId: 'g-2', userId: undefined, firstName: 'Hari', phone: '+977 9811111111', isPrimary: false });
+    const block = contactBlockOf(sibling.guardians);
+    expect(familyGuardian({ guardians: [mother, father] } as any, block)?.guardianId).toBe('g-2');
+    expect(familyGuardian({ guardians: [mother] } as any, block)?.guardianId).toBe('g-1');
+  });
+
+  it('gets no number on the queue', async () => {
+    const q = queued(`family:${STUDENT}`);
+    const { svc } = service({
+      [q.entityKey]: q,
+      [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: message,
+      [EntityKeyBuilder.student(STUDENT)]: student(mother),
+      [EntityKeyBuilder.student('sibling')]: sibling,
+    });
+    const { items: [item] } = await svc.list(SCHOOL, undefined, { tenantId: TENANT, userId: 'u', jwtToken: 'j', role: 'User' } as any);
+    expect(item.blockedReason).toBe('contact_restricted');
+    expect(item.link).toBeUndefined();
+  });
+});
+
+describe('a mark held on a sibling\'s contact record', () => {
+  it('blocks the only guardian even with another number and no login', async () => {
+    const q = queued(`family:${STUDENT}`);
+    const { svc } = service({
+      [q.entityKey]: q,
+      [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: message,
+      [EntityKeyBuilder.student(STUDENT)]: student(guardian({ userId: undefined, contactId: 'c-1' })),
+      [EntityKeyBuilder.student('sibling')]: { studentId: 'sibling', guardians: [guardian({ guardianId: 'g-9', userId: undefined, contactId: 'c-1', phone: '+977 9822222222', contactRestricted: true })] },
+      [EntityKeyBuilder.messageConsent(STUDENT, 'g-1', 'whatsapp')]: consent(),
+    });
+    const { items: [item] } = await svc.list(SCHOOL, undefined, { tenantId: TENANT, userId: 'u', jwtToken: 'j', role: 'User' } as any);
+    expect(item.blockedReason).toBe('contact_restricted');
+    expect(item.link).toBeUndefined();
   });
 });
