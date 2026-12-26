@@ -427,4 +427,14 @@ describe('reading dates after the week has changed twice', () => {
     expect(t.date('2027-01-03')).toMatchObject({ isInstructionalDay: false });
     expect(t.config()).toMatchObject({ schoolDays: MON_FRI });
   });
+
+  it('with no stored week, the days gone are kept under the week the school was read with', async () => {
+    const t = school([], { schoolDays: undefined });
+    t.rows.get(`SCHOOL#${S}#YEAR#${YEAR}`).status = 'completed';
+
+    await t.service.updateConfiguration(S, { schoolDays: SUN_FRI } as never, admin);
+
+    expect(t.date('2026-12-27')).toMatchObject({ isInstructionalDay: false }); // Sunday, closed as it was read
+    expect(t.date('2027-01-03')).toMatchObject({ isInstructionalDay: true });
+  });
 });

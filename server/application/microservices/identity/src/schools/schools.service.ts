@@ -2005,6 +2005,18 @@ export class SchoolsService {
     }
   }
 
+  /** The stored week, else the one every reader falls back to. */
+  private async weekInForce(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    config: SchoolConfiguration,
+    context: RequestContext,
+  ): Promise<readonly number[]> {
+    return config.schoolDays?.length
+      ? config.schoolDays
+      : (await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId)).map((d) => DAY_NAMES.indexOf(d));
+  }
+
   private async keepPastDays(
     client: DynamoDBDocumentClient,
     schoolId: string,
@@ -2012,8 +2024,8 @@ export class SchoolsService {
     next: readonly number[],
     context: RequestContext,
   ): Promise<void> {
-    const current = config.schoolDays;
-    if (!current?.length || sameWeek(current, next)) return;
+    const current = await this.weekInForce(client, schoolId, config, context);
+    if (sameWeek(current, next)) return;
     const from = addDays(localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)), 1);
     await applyWeekChange(this.dynamoDBClient, client, { schoolId, from, previous: [current], next }, context);
   }
@@ -2033,9 +2045,7 @@ export class SchoolsService {
     from: string,
     context: RequestContext,
   ): Promise<ClaimedWeekChange | undefined> {
-    const current = config.schoolDays?.length
-      ? config.schoolDays
-      : (await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId)).map((d) => DAY_NAMES.indexOf(d));
+    const current = await this.weekInForce(client, schoolId, config, context);
     const pending = config.weekChange;
     const today = localIsoDate(await tenantTimeZone(this.dynamoDBClient, context));
     const ahead = config.schoolDaysChange && config.schoolDaysChange.from > today ? config.schoolDaysChange : undefined;
