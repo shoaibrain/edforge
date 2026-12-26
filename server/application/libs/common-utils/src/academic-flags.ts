@@ -88,6 +88,8 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  /** The student's own room and passes, and a family asking for a pass. */
+  acadResidentialFamily: 'academics',
   acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',

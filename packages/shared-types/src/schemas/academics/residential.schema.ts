@@ -269,6 +269,37 @@ export const createResidentialLeaveSchema = z
   .refine((v) => Date.parse(v.expectedReturn) > Date.parse(v.expectedOut), { message: 'The return must be after the exit', path: ['expectedReturn'] });
 export type CreateResidentialLeaveDto = z.infer<typeof createResidentialLeaveSchema>;
 
+/** A student or a guardian asking for a pass. Who collects stays with the school. */
+export const familyResidentialLeaveSchema = z
+  .object({
+    expectedOut: instant,
+    expectedReturn: instant,
+    reason: z.string().trim().min(1).max(500),
+    destination: z.string().trim().max(200).optional(),
+  })
+  .strict()
+  .refine((v) => Date.parse(v.expectedReturn) > Date.parse(v.expectedOut), { message: 'The return must be after the exit', path: ['expectedReturn'] });
+export type FamilyResidentialLeaveDto = z.infer<typeof familyResidentialLeaveSchema>;
+
+export const familyLeaveAgreementSchema = z.object({ decision: z.enum(['agree', 'decline']) }).strict();
+export type FamilyLeaveAgreementDto = z.infer<typeof familyLeaveAgreementSchema>;
+
+/** What a student or guardian reads of a pass: no staff ids or staff notes. */
+export interface FamilyResidentialPass {
+  leaveId: string;
+  status: (typeof RESIDENTIAL_LEAVE_STATUSES)[number];
+  familyAgreement?: 'waiting' | 'agreed' | 'declined';
+  reason: string;
+  destination?: string;
+  expectedOut: string;
+  expectedReturn: string;
+}
+
+export interface StudentRoomResponse {
+  room: { residenceName: string; roomName: string; bed: string; roommates: Array<{ firstName: string; bed: string }> } | null;
+  passes: FamilyResidentialPass[];
+}
+
 export const decideResidentialLeaveSchema = z.object({
   decision: z.enum(['approve', 'reject']),
   note: note.optional(),
@@ -319,6 +350,8 @@ export const residentialLeaveResponseSchema = z.object({
   decidedBy: z.string().optional(),
   decidedAt: z.string().optional(),
   decisionNote: z.string().optional(),
+  /** Set on a pass the family asked for; `waiting` until a guardian agrees. */
+  familyAgreement: z.enum(['waiting', 'agreed', 'declined']).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
