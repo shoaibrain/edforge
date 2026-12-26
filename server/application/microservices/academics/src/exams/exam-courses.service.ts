@@ -19,6 +19,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { getArchetypeDefaults } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
@@ -28,6 +29,7 @@ import {
   ExamCourse,
   createExamCourseEntity,
 } from '../common/entities/exam-course.entity';
+import type { ExamScore } from '../common/entities/exam-score.entity';
 import { Course } from '../common/entities/course.entity';
 import { Exam } from '../common/entities/exam.entity';
 import {
@@ -340,6 +342,17 @@ export class ExamCoursesService {
     return !!decision?.allowed;
   }
 
+  private async hasMarks(client: any, context: RequestContext, paper: ExamCourse): Promise<boolean> {
+    const rows = await queryEveryPage<ExamScore>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ExamScore>(
+        client, 'GSI1', `tenant#${context.tenantId}#school#${paper.schoolId}`, `exam-score#${paper.examId}#${paper.examCourseId}#`,
+        'begins_with', undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    return rows.some((row) => row.isActive !== false);
+  }
+
   // ============================================================================
   // UPDATE
   // ============================================================================
@@ -512,6 +525,13 @@ export class ExamCoursesService {
         errorCode: 'EXAM_LOCKED',
         message: `Cannot remove exam courses while exam.status=${exam.status}`,
         currentStatus: exam.status,
+      });
+    }
+
+    if (await this.hasMarks(client, context, existing)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_COURSE_HAS_MARKS',
+        message: 'This subject already has marks, so it cannot be removed from the exam.',
       });
     }
 
