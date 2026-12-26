@@ -21,7 +21,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-import sharp = require('sharp');
+const sharp = require('sharp') as typeof import('sharp').default;
 import {
   PdfLogoOptimizerService,
   LOGO_MAX_FETCH_BYTES,
@@ -202,6 +202,32 @@ describe('PdfLogoOptimizerService runtime — real Sharp against real fixtures',
     const meta = await sharp(dataUriToBuffer(dataUri!)).metadata();
     expect(meta.width).toBe(512);
     expect(meta.height).toBe(128); // 4:1 aspect preserved
+  });
+
+  it('a real JPEG logo is re-encoded', async () => {
+    const jpeg = await sharp({ create: { width: 40, height: 40, channels: 3, background: { r: 1, g: 2, b: 3 } } }).jpeg().toBuffer();
+    g.fetch = fetchReturns(jpeg);
+    expect(await svc.optimize('https://s3/example/logo.jpg')).toMatch(/^data:image\/jpeg;base64,/);
+  });
+
+  it('a WebP stored under a .png name still prints, converted', async () => {
+    const webp = await sharp({ create: { width: 40, height: 40, channels: 3, background: { r: 1, g: 2, b: 3 } } }).webp().toBuffer();
+    g.fetch = fetchReturns(webp);
+    expect(await svc.optimize('https://s3/example/logo.png')).toMatch(/^data:image\/jpeg;base64,/);
+  });
+
+  const square = () => sharp({ create: { width: 8, height: 8, channels: 3, background: { r: 9, g: 9, b: 9 } } });
+  it.each([
+    ['an SVG', async () => Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>')],
+    ['a RIFF file that is not WebP', async () => Buffer.from('RIFF\x10\x00\x00\x00WAVEfmt ')],
+    ['a GIF', () => square().gif().toBuffer()],
+    ['a TIFF', () => square().tiff().toBuffer()],
+    ['a PDF', async () => Buffer.from('%PDF-1.7\n')],
+    ['half a PNG signature', async () => Buffer.from([0x89, 0x50, 0x4e, 0x47])],
+    ['an empty file', async () => Buffer.alloc(0)],
+  ])('%s under a .png name is refused: no logo, not even the original address', async (_label, make) => {
+    g.fetch = fetchReturns(await make());
+    expect(await svc.optimize('https://s3/example/logo.png')).toBeUndefined();
   });
 
   /**
