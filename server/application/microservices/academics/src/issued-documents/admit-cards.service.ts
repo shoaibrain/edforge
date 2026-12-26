@@ -7,7 +7,7 @@
  */
 import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderAdmitCardPdf, type AdmitCardData, type AdmitCardPaper } from '@aibrains/pdf-renderer';
+import type { AdmitCardData, AdmitCardPaper } from '@aibrains/pdf-renderer';
 import type { AdmitCardsQueryDto, AdmitCardPrintStatusDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
