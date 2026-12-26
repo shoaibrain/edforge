@@ -11,11 +11,11 @@ import {
   Body,
   Query,
   UseGuards,
-  UseInterceptors,
   Req,
   Logger,
   BadRequestException,
   GoneException,
+  Header,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { decodeOffset } from '@app/common-utils';
@@ -24,8 +24,6 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
-import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
-import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
   resolveSchoolDaySchema,
   AttendanceResponseDto,
@@ -340,8 +338,7 @@ export class AttendanceController {
   @Get('summary')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'view' })
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(120)
+  @Header('Cache-Control', 'private, no-store')
   async getDailyAttendanceSummary(
     @Query('schoolId') schoolId: string,
     @Query('date') date: string,
@@ -452,8 +449,7 @@ export class AttendanceController {
   @Get('trend')
   @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'attendance', action: 'view' })
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(300)
+  @Header('Cache-Control', 'private, no-store')
   async getAttendanceTrend(
     @Query('schoolId') schoolId: string,
     @Query('startDate') startDate: string,
