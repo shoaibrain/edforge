@@ -30,7 +30,7 @@ import { TOTALS_FOOTER_HEIGHT_PT } from '../components/ledger-layout';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency } from '../core/format';
+import { academicYearLabel, formatDate, formatCurrency } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { keepWordsWhole, toPrintable } from '../core/text';
@@ -330,16 +330,6 @@ function totalDueFiguresHeightPt(labels: TotalDueLabels): number {
 function closingHeightPt(balanceNote: boolean, notes: string | undefined, signature: boolean): number {
   const noteLines = notes ? Math.ceil(Math.min(notes.length, 500) / 80) + notes.split('\n').length : 0;
   return (balanceNote ? 70 : 0) + (noteLines ? noteLines * 14 + 50 : 0) + (signature ? 80 : 0);
-}
-
-/**
- * A Nepali school year starts in Baisakh, so one named `2026-2027` is B.S. 2083.
- * Any other name (a B.S. year, a single year) prints as the school wrote it.
- */
-function academicYearLabel(name: string | undefined, bikramSambat: boolean): string | undefined {
-  const match = bikramSambat ? /^(20[0-4]\d)-(20\d\d)$/.exec(name ?? '') : null;
-  if (!match || Number(match[2]) !== Number(match[1]) + 1) return name;
-  return `${Number(match[1]) + 57} (${name})`;
 }
 
 /** A label whose first line is the primary language; the rest sit beneath it, smaller. */

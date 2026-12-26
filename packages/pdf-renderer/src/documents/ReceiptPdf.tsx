@@ -35,7 +35,7 @@ import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency } from '../core/format';
+import { academicYearLabel, formatDate, formatCurrency } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -304,7 +304,10 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
     { label: buildPrimary('studentNumber', langs), value: data.studentNumber },
     { label: buildPrimary('emisStudentId', langs), value: data.emisStudentId },
     { label: buildPrimary('gradeLevel', langs), value: data.gradeLevel },
-    { label: buildPrimary('academicYear', langs), value: data.academicYear },
+    {
+      label: buildPrimary('academicYear', langs),
+      value: academicYearLabel(data.academicYear, template.dateFormat !== 'gregorian'),
+    },
     { label: buildPrimary('billingPeriod', langs), value: data.billingPeriod },
   ];
 
@@ -415,7 +418,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
           )}
           <View style={twoColumns ? styles.metaColumns : undefined}>
             <View style={twoColumns ? styles.receiptFacts : undefined}>
-              <KeyValueTable entries={receiptEntries} columnRatios={twoColumns ? [1, 2.1] : undefined} />
+              <KeyValueTable entries={receiptEntries} columnRatios={twoColumns ? [1.2, 2] : undefined} />
             </View>
             <View style={twoColumns ? styles.studentFacts : undefined}>
               <KeyValueTable entries={studentEntries} columnRatios={twoColumns ? [1, 1.4] : undefined} />
