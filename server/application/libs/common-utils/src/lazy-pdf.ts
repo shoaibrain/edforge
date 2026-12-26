@@ -1,6 +1,6 @@
 /**
- * The PDF libraries, loaded on first use. They are about a quarter of a
- * service's start-up load and most requests make no PDF.
+ * The PDF libraries, loaded on first use. Loading them is about a seventh of
+ * a service's start-up load, and most requests make no PDF.
  *
  * Not re-exported from the index, so a bundle that makes no PDF never carries
  * them. Elsewhere import only types from these two packages
