@@ -32,6 +32,7 @@ import { getEnv } from '../lib/utilities/helper-functions';
 import { isProdAccount } from '../lib/utilities/account-guards';
 import { parseTokenValidityMinutes } from '../lib/utilities/token-validity';
 import { parseMfaRequiredFrom } from '../lib/utilities/mfa-required-from';
+import { parseOperatorMfa } from '../lib/bootstrap-template/operator-pool';
 import { parseAuthClaimCheck } from '../lib/utilities/auth-claim-check';
 import { API_B_URL_EXPORT } from '../lib/utilities/function-names';
 import { ControlPlaneStack } from '../lib/bootstrap-template/control-plane-stack';
@@ -151,6 +152,8 @@ const tokenValidityMinutes = parseTokenValidityMinutes(process.env.CDK_PARAM_TOK
 // CORE-9.B05 (POL-09) — from this date a TenantAdmin must sign in with TOTP.
 // Unset means no requirement.
 const tenantAdminMfaRequiredFrom = parseMfaRequiredFrom(process.env.CDK_PARAM_TENANT_ADMIN_MFA_REQUIRED_FROM);
+// Sign-in mode of the operator (system-admin) pool: optional or required.
+const operatorMfa = parseOperatorMfa(process.env.CDK_PARAM_OPERATOR_MFA);
 // CORE-10.B07 (SEC-12) — the services' tenant-group claim check: off, warn or
 // enforce. Unset leaves them at off.
 const authClaimCheck = parseAuthClaimCheck(process.env.CDK_PARAM_AUTH_CLAIM_CHECK);
@@ -180,6 +183,7 @@ const sharedInfraStack = new SharedInfraStack(app, 'shared-infra-stack', {
 
 const controlPlaneStack = new ControlPlaneStack(app, 'controlplane-stack', {
   systemAdminEmail: systemAdminEmail,
+  operatorMfa,
   // The named export is live in every environment; referencing the construct
   // would mint a second, auto-named export that only a shared-infra deploy creates.
   tenantApiUrl: cdk.Fn.importValue(API_B_URL_EXPORT),

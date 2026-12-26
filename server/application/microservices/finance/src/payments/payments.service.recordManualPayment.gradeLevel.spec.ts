@@ -181,6 +181,19 @@ describe('PaymentsService.recordManualPayment — gradeLevel snapshot (Sprint A.
     return paymentPut.Put.Item as PaymentEntity;
   }
 
+  it('numbers the receipt by the school\'s month: 00:30 on the 1st in Kathmandu is still last month in UTC', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-31T18:45:00Z'), advanceTimers: true });
+    invoicesService.getEntity.mockResolvedValue(makeInvoice());
+    dynamoDBClient.getItem.mockResolvedValue(makeAccount());
+
+    await service.recordManualPayment(SCHOOL_ID, { invoiceId: INVOICE_ID, amount: 1000, gateway: 'cash' } as any, ctx);
+    jest.useRealTimers();
+
+    expect((service as any).sequenceService.nextReceiptNumber).toHaveBeenCalledWith(
+      expect.anything(), TENANT_ID, SCHOOL_ID, undefined, '2027-01-01',
+    );
+  });
+
   it('parent invoice gradeLevel="4" resolved → payment carries gradeLevel="4" resolved (snapshot copy)', async () => {
     invoicesService.getEntity.mockResolvedValue(
       makeInvoice({ gradeLevel: '4', gradeLevelResolutionStatus: 'resolved' }),

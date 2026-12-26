@@ -14,9 +14,16 @@ export const HEALTH_VISIT_REASONS = ['headache', 'stomach_ache', 'injury', 'feve
 export const HEALTH_VISIT_ACTIONS = ['rested', 'water', 'ice_pack', 'cleaned_bandaged', 'took_temperature', 'medicine_from_home'] as const;
 export const HEALTH_VISIT_NEXT = ['back_to_class', 'stays_to_rest', 'going_home'] as const;
 
+export const HEALTH_PLACE_KINDS = ['bed', 'chair'] as const;
+const placeSchema = z.object({ kind: z.enum(HEALTH_PLACE_KINDS), number: z.number().int().min(1).max(50) }).strict();
+
 const written = {
+  /** A bed or chair of the room; null takes the student out of one. */
+  place: placeSchema.nullable().optional(),
   why: z.enum(HEALTH_VISIT_REASONS).optional(),
   whyNote: text(300).optional(),
+  /** The reading in degrees Celsius; seen only by those who see the reason. */
+  temperatureC: z.number().min(30).max(45).optional(),
   done: z.array(z.enum(HEALTH_VISIT_ACTIONS)).max(HEALTH_VISIT_ACTIONS.length).optional(),
   then: z.enum(HEALTH_VISIT_NEXT).optional(),
   expectedPickupAt: isoDateTime.optional(),
@@ -38,8 +45,17 @@ export const updateHealthVisitSchema = z.object({
   schoolId: uuid,
   ...written,
   leftAt: isoDateTime.optional(),
+  /** Drops a mistyped reading, named by its time. It is kept, and leaves the chart. */
+  removeReadingAt: isoDateTime.optional(),
 }).strict().refine((v) => Object.keys(v).length > 1, { message: 'Change at least one field' });
 
+export const setHealthRoomSchema = z.object({
+  schoolId: uuid,
+  beds: z.number().int().min(0).max(50),
+  chairs: z.number().int().min(0).max(20),
+  /** The line under the title, such as where the room is. */
+  location: text(80).optional(),
+}).strict();
 export const voidHealthVisitSchema = z.object({ schoolId: uuid, reason: text(300) }).strict();
 export const acknowledgeHealthVisitSchema = z.object({ studentId: uuid }).strict();
 
@@ -51,12 +67,14 @@ const familyQuerySchema = z.object({ studentId: uuid });
 
 export type CreateHealthVisitInput = z.infer<typeof createHealthVisitSchema>;
 export type UpdateHealthVisitInput = z.infer<typeof updateHealthVisitSchema>;
+export type SetHealthRoomInput = z.infer<typeof setHealthRoomSchema>;
 export type VoidHealthVisitInput = z.infer<typeof voidHealthVisitSchema>;
 export type HealthDayQuery = z.infer<typeof dayQuerySchema>;
 export type HealthPresenceQuery = z.infer<typeof presenceQuerySchema>;
 
 export class CreateHealthVisitDto extends createZodDto(createHealthVisitSchema) {}
-export class UpdateHealthVisitDto extends createZodDto(z.object({ schoolId: uuid, ...written, leftAt: isoDateTime.optional() })) {}
+export class UpdateHealthVisitDto extends createZodDto(z.object({ schoolId: uuid, ...written, leftAt: isoDateTime.optional(), removeReadingAt: isoDateTime.optional() })) {}
+export class SetHealthRoomDto extends createZodDto(setHealthRoomSchema) {}
 export class VoidHealthVisitDto extends createZodDto(voidHealthVisitSchema) {}
 export class AcknowledgeHealthVisitDto extends createZodDto(acknowledgeHealthVisitSchema) {}
 export class HealthDayQueryDto extends createZodDto(dayQuerySchema) {}
@@ -67,6 +85,10 @@ export class HealthFamilyQueryDto extends createZodDto(familyQuerySchema) {}
 export type HealthVisitStatus = 'not_written' | 'resting' | 'waiting_pickup' | 'back_in_class' | 'gone_home';
 export interface HealthActor { userId: string; staffId: string | null; name: string }
 
+export interface HealthPlace { kind: (typeof HEALTH_PLACE_KINDS)[number]; number: number }
+export interface HealthRoomSetup { beds: number; chairs: number; location: string | null }
+export interface HealthReading { at: string; temperatureC: number }
+
 /** Who is or was there: all a leader sees. */
 export interface HealthVisitSummary {
   visitId: string;
@@ -76,12 +98,17 @@ export interface HealthVisitSummary {
   arrivedAt: string;
   leftAt: string | null;
   status: HealthVisitStatus;
+  /** Only when the student is in a bed or chair. */
+  place?: HealthPlace;
 }
 
 /** The nurse's and the tenant admin's view. */
 export interface HealthVisit extends HealthVisitSummary {
   why: (typeof HEALTH_VISIT_REASONS)[number] | null;
   whyNote: string | null;
+  temperatureC: number | null;
+  /** Every reading of the stay, oldest first. */
+  readings: HealthReading[];
   done: Array<(typeof HEALTH_VISIT_ACTIONS)[number]>;
   then: (typeof HEALTH_VISIT_NEXT)[number] | null;
   expectedPickupAt: string | null;
@@ -92,8 +119,8 @@ export interface HealthVisit extends HealthVisitSummary {
 }
 
 export type HealthDay =
-  | { date: string; view: 'full'; open: HealthVisit[]; earlier: HealthVisit[]; totalToday: number }
-  | { date: string; view: 'limited'; open: HealthVisitSummary[]; earlier: HealthVisitSummary[]; totalToday: number };
+  | { date: string; view: 'full'; room: HealthRoomSetup | null; open: HealthVisit[]; earlier: HealthVisit[]; totalToday: number }
+  | { date: string; view: 'limited'; room: HealthRoomSetup | null; open: HealthVisitSummary[]; earlier: HealthVisitSummary[]; totalToday: number };
 
 export interface HealthPresence { here: Array<{ studentId: string; since: string }>; back: Array<{ studentId: string; at: string }> }
 

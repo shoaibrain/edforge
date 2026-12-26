@@ -76,3 +76,27 @@ describe('versionCheck on student updates (CORE-13.B02)', () => {
     expect((ddb.updateItem.mock.calls[0] as unknown[])[5]).toBeUndefined();
   });
 });
+
+describe('a student update that names the version the page read', () => {
+  const guardian = { guardianId: 'g1', firstName: 'G', lastName: 'One', relationship: 'mother', isPrimary: true, canPickup: true, hasPortalAccess: false };
+
+  it.each([
+    ['a name', { firstName: 'Asha' }],
+    ['the guardians', { guardians: [] }],
+  ])('refuses %s saved from an old version, with versionCheck off, and writes nothing', async (_name, change) => {
+    const { svc, ddb } = build({ guardians: [guardian] });
+    const err = await svc.updateStudent('student-1', { ...change, expectedVersion: 4 } as never, ctx).catch((e: unknown) => e);
+    expect((err as ConflictException).getResponse()).toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('writes on the version read, conditioned on it, and never stores the field', async () => {
+    const { svc, ddb } = build();
+    await svc.updateStudent('student-1', { firstName: 'Asha', expectedVersion: 5 } as never, ctx);
+    const call = ddb.updateItem.mock.calls[0] as unknown[];
+    expect(call[3]).not.toContain('expectedVersion =');
+    expect(call[5]).toBe('#version = :expectedVersion');
+    expect(call[4]).toMatchObject({ ':expectedVersion': 5 });
+  });
+});

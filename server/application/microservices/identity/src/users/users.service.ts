@@ -2,6 +2,8 @@
  * Users Service - User management with Cognito + DynamoDB
  */
 
+import { queryEveryPage } from '../common/services/query-pages';
+import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
   Injectable,
   Logger,
@@ -39,7 +41,8 @@ import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
-import { TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
@@ -255,7 +258,7 @@ export class UsersService {
               primarySchoolId: createUserDto.schoolId,
               role: createUserDto.staffRole,
               employmentType: 'full_time',
-              hireDate: now.split('T')[0],  // YYYY-MM-DD
+              hireDate: localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
               email,
               departmentId: createUserDto.departmentId,
             },
@@ -1001,6 +1004,37 @@ export class UsersService {
     );
 
     return updatedPrefs;
+  }
+
+  /**
+   * Adds the staff jobs recorded at each school (Ed-Fi
+   * StaffEducationOrganizationAssignmentAssociation), so the app can tell a
+   * librarian from other Staff. For the signed-in person's own answer only; no
+   * permission check reads it.
+   */
+  async withStaffKinds(
+    assignments: SchoolAssignmentDto[],
+    staffId: string,
+    context: RequestContext,
+  ): Promise<SchoolAssignmentDto[]> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const rows = await queryEveryPage<StaffAssignment>(
+        this.dynamoDBClient,
+        client,
+        context.tenantId,
+        `STAFF#${staffId}#ASSIGN#`,
+        'assignmentStatus = :active',
+        { ':active': 'active' },
+      );
+      return assignments.map((assignment) => {
+        const kinds = [...new Set(rows.filter((row) => row.schoolId === assignment.schoolId).map((row) => row.role))].sort();
+        return kinds.length > 0 ? { ...assignment, staffKinds: kinds } : assignment;
+      });
+    } catch (error) {
+      this.logger.warn(`Staff jobs not read for ${staffId}: ${(error as Error).message}`);
+      return assignments;
+    }
   }
 
   /**

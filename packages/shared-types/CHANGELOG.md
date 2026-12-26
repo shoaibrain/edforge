@@ -9,6 +9,15 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ### Added
 - Academics transport: the office records a missed drop or bus check after a trip; `recordedLateAt` on a trip check.
 - Academics transport handovers: `notAtStop` and `staysOnBus` scan events, `handedToCollectorId`, `waitedSeconds`, the empty-bus check, and the matching ride and trip fields.
+## [0.131.0] — prepared 2026-12-25 (publish is an owner action)
+
+### Added
+- Residence leave: `collectorCheck` on a leave, and `collectedBy` on its exit (`residentialLeaveExitSchema`).
+- Health room: `setHealthRoomSchema`, `place` on a visit, `readings` and `removeReadingAt`, `room` on the day view.
+- Academics: the dashboard overview response (`dashboardOverviewSchema`, `DashboardOverviewDto` and its parts).
+- Health room: `temperatureC` on a visit.
+- `sectionTimetableQuerySchema`: `classOf`. `schoolLeaveQuerySchema`: `view=cover`.
+- Academics transport: `landmark` on a route stop.
 
 ## [0.130.0] — prepared 2026-12-25 (publish is an owner action)
 
@@ -30,6 +39,7 @@ Contracts for backend release 4. No export is removed. Every new feature is behi
 - Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
 - Identity: optional `familiesSee` on a calendar event (`calendarEventSchema`). `false` hides the event from parents and students; absent reads as before.
 - Academics transport: `crew.busLabel` on the student bus view; `driverFirstName` and `aideFirstName` per trip and `today` on the my-trips response.
+- Academics: optional `studentId` on the day attendance list query (`attendanceListQuerySchema`).
 
 ## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
 

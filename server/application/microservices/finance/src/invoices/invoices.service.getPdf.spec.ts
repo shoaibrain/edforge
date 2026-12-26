@@ -396,3 +396,24 @@ describe('InvoicesService.getPdf (Sprint C.1.5)', () => {
     });
   });
 });
+
+describe('the paper of a bill from a renamed year', () => {
+  it("prints the year's current name", async () => {
+    const dynamoDBClient = { getClient: jest.fn().mockResolvedValue({}), getItem: jest.fn().mockResolvedValue({ ...fixtureInvoice(), academicYear: 'Old name', academicYearId: 'ay-1' }) };
+    const identityClient = {
+      getBranding: jest.fn().mockResolvedValue({ branding: null }),
+      getCurrentTemplate: jest.fn().mockResolvedValue({ docType: 'INVOICE', templateConfig: pabsonTemplateConfig(), source: 'default' }),
+      getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-1', name: 'Year now' }]),
+    };
+    const service = new InvoicesService(
+      dynamoDBClient as any, {} as any, identityClient as any, {} as any, {} as any, {} as any, {} as any,
+      { optimize: jest.fn(async (u) => u) } as any,
+    );
+    renderInvoiceToPdfBuffer.mockReset();
+    renderInvoiceToPdfBuffer.mockResolvedValue(Buffer.from('%PDF-mock-bytes'));
+
+    await service.getPdf(SCHOOL_ID, INVOICE_ID, ctx);
+
+    expect(renderInvoiceToPdfBuffer.mock.calls[0][0].invoice.academicYear).toBe('Year now');
+  });
+});

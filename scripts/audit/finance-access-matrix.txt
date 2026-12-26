@@ -68,8 +68,8 @@ staff POST /finance/schools/:schoolId/money-requests/:id/decline
 staff POST /finance/schools/:schoolId/money-requests/:id/withdraw
 staff POST /finance/schools/:schoolId/refunds/:id/withdraw
 family POST /finance/schools/:schoolId/payments/initiate
-# initiate-multi: FamilyPayerGuard refuses every finance staff role but TenantAdmin.
-family POST /finance/schools/:schoolId/payments/initiate-multi
+# initiate-multi: any guardian, for their own children only (FamilyPayerGuard + handler).
+authn POST /finance/schools/:schoolId/payments/initiate-multi
 permission POST /finance/schools/:schoolId/instalment-plans/:planId/agree
 
 # School-wide reads

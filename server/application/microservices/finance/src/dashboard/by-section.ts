@@ -51,3 +51,36 @@ export function sectionRows(map: Map<string, SectionTally>): SectionBreakdown[] 
       outstanding: fromPaisa(r.outstandingPaisa),
     }));
 }
+
+/** Who in a section owes money past its due date; most owed first. */
+export interface LateInSection {
+  gradeLevel: string;
+  section: string | null;
+  students: Array<{ studentId: string; studentName: string; amountDue: number }>;
+}
+
+export type LateTally = Map<string, { gradeLevel: string; section: string | null; students: Map<string, { studentName: string; paisa: number }> }>;
+
+export function addLate(
+  map: LateTally,
+  gradeLevel: string,
+  section: string | null,
+  late: { studentId: string; studentName: string; paisa: number },
+): void {
+  const key = `${gradeLevel}\u0000${section ?? ''}`;
+  const row = map.get(key) ?? { gradeLevel, section, students: new Map() };
+  const student = row.students.get(late.studentId) ?? { studentName: late.studentName, paisa: 0 };
+  student.paisa += late.paisa;
+  row.students.set(late.studentId, student);
+  map.set(key, row);
+}
+
+export function lateRows(map: LateTally): LateInSection[] {
+  return [...map.values()].map(({ gradeLevel, section, students }) => ({
+    gradeLevel,
+    section,
+    students: [...students]
+      .sort(([, a], [, b]) => b.paisa - a.paisa || a.studentName.localeCompare(b.studentName))
+      .map(([studentId, s]) => ({ studentId, studentName: s.studentName, amountDue: fromPaisa(s.paisa) })),
+  }));
+}

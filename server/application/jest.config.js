@@ -6,6 +6,9 @@
 module.exports = {
   moduleFileExtensions: ['js', 'json', 'ts'],
   rootDir: '.',
+  // A worker keeps memory from every file it has run. Restart it between files
+  // before it reaches the 4 GB heap CI gives it.
+  workerIdleMemoryLimit: '2GB',
   testRegex: '.*\\.spec\\.ts$',
   testPathIgnorePatterns: [
     '/node_modules/',

@@ -13,7 +13,7 @@ import { allOnApplies, runtimeFlags } from '@app/common-utils';
  * #2394) reads every switch on unless its own tenant key says otherwise, but
  * only where a tag reader confirms the tenant is `internal-*` (see allOnApplies).
  */
-export const FINANCE_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons', 'finCreditNoteHistory', 'finBilledTwiceDecisions', 'finDraftDuplicates', 'finRemindSend', 'finOwedBySection', 'finCounterMethods', 'finMultiBillPay', 'finDeliveryStatus'] as const;
+export const FINANCE_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch', 'finMoneyApprovals', 'finCreditNoteReasons', 'finCreditNoteHistory', 'finBilledTwiceDecisions', 'finDraftDuplicates', 'finRemindSend', 'finOwedBySection', 'finCounterMethods', 'finMultiBillPay', 'finDeliveryStatus', 'finPageReads', 'finCounterCard'] as const;
 
 export type FinanceFlag = (typeof FINANCE_FLAGS)[number];
 

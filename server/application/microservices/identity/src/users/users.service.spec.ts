@@ -473,3 +473,28 @@ describe('UsersService', () => {
     });
   });
 });
+
+describe('UsersService.withStaffKinds', () => {
+  const context = { tenantId: 't', userId: 'u', jwtToken: 'j' } as never;
+  const held = [
+    { schoolId: 's1', schoolName: 'One', role: 'Staff' },
+    { schoolId: 's2', schoolName: 'Two', role: 'Teacher' },
+  ];
+  const service = (query: jest.Mock) =>
+    Object.assign(Object.create(UsersService.prototype), {
+      dynamoDBClient: { getClient: jest.fn().mockResolvedValue({}), query },
+      logger: { warn: jest.fn() },
+    }) as UsersService;
+
+  it('names the active jobs at each school and leaves the rest as they were', async () => {
+    const query = jest.fn().mockResolvedValue({ items: [{ schoolId: 's1', role: 'librarian' }] });
+    const result = await service(query).withStaffKinds(held, 'staff-1', context);
+    expect(result).toEqual([{ ...held[0], staffKinds: ['librarian'] }, held[1]]);
+    expect(query.mock.calls[0]).toEqual(expect.arrayContaining(['STAFF#staff-1#ASSIGN#']));
+  });
+
+  it('answers without them when the read fails', async () => {
+    const result = await service(jest.fn().mockRejectedValue(new Error('down'))).withStaffKinds(held, 'staff-1', context);
+    expect(result).toEqual(held);
+  });
+});
