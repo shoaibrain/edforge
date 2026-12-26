@@ -15,7 +15,7 @@
  * routes only — never grades, the lesson log or the diary.
  */
 import { Injectable, Logger } from '@nestjs/common';
-import { flaggedRefusal, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, academicFlagOn, localIsoDate, permissionCheckUnavailable } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { IdentityClientService } from './identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../entities/base.entity';
@@ -64,7 +64,9 @@ export class SectionStaffAuthorityService {
     const httpContext = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
     const held = await this.identityClient.getUserRole(context.userId, request.schoolId, httpContext, context.email, context.emailVerified);
     if (!held || !(held.roles ?? [held.role]).some((r) => STAFF_ROLES.has(r))) return false;
-    const staffId = held.staffId ?? (await this.identityClient.getOwnStaffId(context.userId, context)).staffId;
+    const own = held.staffId ? { staffId: held.staffId, failed: false } : await this.identityClient.getOwnStaffId(context.userId, context);
+    const staffId = own.staffId;
+    if (own.failed) throw permissionCheckUnavailable();
     if (!staffId) return false;
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, queryEveryPage, asked } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -209,7 +209,7 @@ export class DevicesService {
       }
       return;
     }
-    if (!(await this.identityClient.checkPermission(context.userId, 'staff', 'edit', schoolId, context)).allowed) {
+    if (!(asked(await this.identityClient.checkPermission(context.userId, 'staff', 'edit', schoolId, context))).allowed) {
       throw new ForbiddenException({ code: 'DEVICE_STAFF_NOT_ALLOWED', message: 'Mapping a staff card needs permission to edit staff', meta: {} });
     }
     const staff = await this.identityClient.getStaffIfExists(personId, context);
@@ -228,7 +228,7 @@ export class DevicesService {
     const client = await this.open(context);
     let keep: (row: PunchRow) => boolean = () => true;
     if (personType === 'staff') {
-      if (!(await this.identityClient.checkPermission(context.userId, 'staff', 'edit', schoolId, context)).allowed) {
+      if (!(asked(await this.identityClient.checkPermission(context.userId, 'staff', 'edit', schoolId, context))).allowed) {
         throw new ForbiddenException({ code: 'DEVICE_STAFF_NOT_ALLOWED', message: 'Reading staff device logs needs permission to edit staff', meta: {} });
       }
     } else {

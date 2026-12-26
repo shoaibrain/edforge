@@ -11,6 +11,7 @@ import { CreditNoteEntity, createCreditNoteEntity } from '../common/entities/cre
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { ledgerAuditEntityToDto } from '../common/mappers/ledger-audit.mapper';
 import { ledgerAuditKeyPrefix } from '../common/entities/finance-ledger-audit.builder';
@@ -173,7 +174,7 @@ export class CreditNotesService {
       limit?: number;
       cursor?: string;
     } = {},
-  ): Promise<{ items: CreditNote[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: CreditNote[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
@@ -190,30 +191,28 @@ export class CreditNotesService {
       filterValues[':type'] = options.type;
     }
 
-    const result = await this.dynamoDBClient.queryGSI<CreditNoteEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'CREDIT_NOTE',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      // Expression attribute names to avoid reserved-word collisions
-      filterParts.length > 0
+    const result = await queryGSIMatches<CreditNoteEntity>(this.dynamoDBClient, client, 'GSI1', gsi1pk, {
+      skPrefix: 'CREDIT_NOTE',
+      ...(filterParts.length > 0
         ? {
-            ...(options.status ? { '#st': 'status' } : {}),
-            ...(options.type ? { '#tp': 'type' } : {}),
+            filterExpression: filterParts.join(' AND '),
+            expressionAttributeValues: filterValues,
+            // Expression attribute names to avoid reserved-word collisions
+            expressionAttributeNames: {
+              ...(options.status ? { '#st': 'status' } : {}),
+              ...(options.type ? { '#tp': 'type' } : {}),
+            },
           }
-        : undefined,
-      options.limit || 50,
-      true,
-      decodeCursor(options.cursor),
-    );
+        : {}),
+      limit: options.limit || 50,
+      cursor: options.cursor,
+    });
 
     return {
       items: result.items.map(creditNoteEntityToDto),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 
