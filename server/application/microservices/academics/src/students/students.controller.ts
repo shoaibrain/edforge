@@ -19,10 +19,13 @@ import {
   HttpStatus,
   Logger,
   BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
+import { SchoolFromRecord } from '../common/decorators/school-from-record.decorator';
+import { CheckedSchool } from '../common/decorators/checked-school.decorator';
 import { StudentsService, StudentProfileDto } from './students.service';
 import type { StudentPresenceDto } from './student-presence';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
@@ -155,7 +158,7 @@ export class StudentsController {
   ): Promise<StudentResponseDto> {
     this.logger.log(`POST /academics/students — body keys=${Object.keys(createStudentDto).join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.studentsService.createStudent(createStudentDto, context);
+    return this.studentsService.createStudentOnce(createStudentDto, context);
   }
 
   /**
@@ -733,10 +736,14 @@ export class StudentsController {
   ): Promise<IemisImportJob> {
     this.logger.log(`GET /academics/students/import/iemis/jobs/${jobId}`);
     const context = this.buildContext(tenant, req);
-    return this.iemisImportJobsService.get(jobId, {
+    const job = await this.iemisImportJobsService.get(jobId, {
       tenantId: context.tenantId,
       jwtToken: context.jwtToken,
     });
+    // The permission was checked for this school only; another school's job reads as absent.
+    const checked = (req as Request & { checkedSchoolId?: string }).checkedSchoolId;
+    if (checked && job.schoolId !== checked) throw new NotFoundException(`IEMIS import job ${jobId} not found`);
+    return job;
   }
 
   // ============================================
@@ -903,22 +910,24 @@ export class StudentsController {
   @Get(':id')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'view' })
+  @SchoolFromRecord('student')
   async getStudent(
     @Param('id') studentId: string,
     @Query('schoolId') schoolId: string,
     @Query('view') view: string | undefined,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @CheckedSchool() checkedSchoolId?: string,
   ): Promise<StudentResponseDto | HistoricalStudentDto | StudentPresenceDto> {
     this.logger.log(`GET /academics/students/${studentId} — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     if (view === 'presence') {
-      return this.studentsService.getStudentPresence(studentId, context, schoolId);
+      return this.studentsService.getStudentPresence(studentId, context, schoolId || checkedSchoolId);
     }
     if (view !== undefined) {
       throw new BadRequestException({ code: 'UNSUPPORTED_VIEW', message: 'Use ?view=presence' });
     }
-    return this.studentsService.getStudent(studentId, context, schoolId);
+    return this.studentsService.getStudent(studentId, context, schoolId || checkedSchoolId);
   }
 
   /**
@@ -991,6 +1000,7 @@ export class StudentsController {
   @Patch(':id')
   @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @SchoolFromRecord('student')
   async updateStudent(
     @Param('id') studentId: string,
     @Body() updateStudentDto: UpdateStudentDtoZ,
@@ -1056,6 +1066,7 @@ export class StudentsController {
   @Patch(':id/descriptors')
   @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @SchoolFromRecord('student')
   async updateStudentDescriptors(
     @Param('id') studentId: string,
     @Body() patch: StudentDescriptorPatchDtoZ,

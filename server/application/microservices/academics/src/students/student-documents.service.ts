@@ -131,6 +131,8 @@ export class StudentDocumentsService {
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     }))
       .filter((d) => d.isActive !== false && d.status !== 'pending' && d.schoolId === schoolId)
+      // A view-only review grant holds leader roles but never reads care records.
+      .filter((d) => !(scope.readOnlyGrant && CARE_DOCUMENT_TYPES.has(d.documentType)))
       .filter((d) => actor !== undefined && canReadDocument(studentDocumentCatalogId(d.documentType), [actor.role], actor.relation))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const settled: StudentDocumentEntity[] = [];
@@ -478,6 +480,8 @@ export class StudentDocumentsService {
 }
 
 interface Actor { role: DocumentActorRole; relation: DocumentRelation }
+
+const CARE_DOCUMENT_TYPES = new Set<string>(['medical', 'counselor_note']);
 
 const ACTOR_ROLES = new Set<string>(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff', 'Student', 'Parent']);
 

@@ -34,7 +34,7 @@ describe('closed classroom write lock (DynamoDB Local, ACAD-3.B10)', () => {
   } as never);
   const closed = section('closed');
   const racing = section();
-  const noop = new Proxy({}, { get: () => async () => undefined });
+  const noop = new Proxy({}, { get: (_t, k) => k === 'getAcademicYear' ? async () => ({ startDate: '2026-01-01', endDate: '2027-12-31' }) : async () => undefined });
   const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isStudentInScope: () => true, isSectionInScope: () => true, checkSectionWrite: async () => undefined };
   let ddb: DynamoDBClientService;
 
@@ -72,6 +72,7 @@ describe('closed classroom write lock (DynamoDB Local, ACAD-3.B10)', () => {
 
   it('flag off: attendance on a closed classroom is written as today', async () => {
     process.env.CORE_FLAGS_JSON = '{}';
+    await client.send(new BatchWriteCommand({ RequestItems: { [table]: [{ PutRequest: { Item: { tenantId, entityKey: `SEC_ENROLL#${schoolId}#${closed.sectionId}#${student}`, sectionId: closed.sectionId, schoolId, studentId: student, isActive: true, gsi1pk: require('../../microservices/academics/src/common/entities/base.entity').GSIKeyBuilder.schoolScope(tenantId, schoolId), gsi1sk: `SEC_ENROLL#${closed.sectionId}#${student}` } } }] } }));
     await bulk();
     expect(await attendanceRows()).not.toHaveLength(0);
   });

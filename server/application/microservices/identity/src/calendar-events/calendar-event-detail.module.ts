@@ -8,12 +8,14 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { RolesService } from '../roles/roles.service';
 import { IdempotencyService } from '../common/services/idempotency.service';
 import { CalendarModule } from '../schools/calendar.module';
+import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
 
 @Module({
   imports: [forwardRef(() => CalendarModule)],
   controllers: [CalendarEventRangeController, CalendarEventDetailController],
   providers: [
     CalendarEventDetailService,
+    AcademicsSectionUsageReaderService,
     DynamoDBClientService,
     IdentityEventsService,
     AuditedWriteService,

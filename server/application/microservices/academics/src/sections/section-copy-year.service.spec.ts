@@ -21,9 +21,11 @@ function setup(rows: Row[], opts: { failCreateFor?: string; clockStep?: number; 
       items: rows.filter((r) => r.academicYearId === f.academicYearId && r.isActive !== false),
       hasMore: false,
     })),
-    createSection: jest.fn(async (dto: Row) => {
+    createSection: jest.fn(async (dto: Row, _ctx?: unknown, fixed?: { sectionId: string }) => {
       if (dto.sectionNumber === opts.failCreateFor) throw new NotFoundException({ code: 'TEACHER_NOT_FOUND', message: 'gone' });
-      const row = { ...dto, sectionId: id(n++), version: 1, currentEnrollment: 0, isActive: true };
+      const sectionId = fixed?.sectionId ?? id(n++);
+      if (rows.some((r) => r.sectionId === sectionId)) throw Object.assign(new Error('taken'), { name: 'ConditionalCheckFailedException' });
+      const row = { ...dto, sectionId, version: 1, currentEnrollment: 0, isActive: true };
       rows.push(row);
       created.push(dto);
       return row;
@@ -103,6 +105,32 @@ describe('SectionCopyYearService', () => {
     expect(second.created).toHaveLength(0);
     expect(second.existing).toEqual([{ sourceSectionId: id(1), sectionId: first.created[0].sectionId }]);
     expect(sections.createSection).toHaveBeenCalledTimes(1);
+  });
+
+  it('two copies at once make each classroom once and both succeed', async () => {
+    const rows = [src(1), src(2)];
+    const { svc } = setup(rows);
+    const body = copyYearSchema.parse({
+      schoolId: SCHOOL, fromYearId: OLD, toYearId: NEW, dryRun: false,
+      sections: [{ sourceSectionId: id(1) }, { sourceSectionId: id(2) }],
+    });
+    const [a, b] = await Promise.all([svc.copyYear(body, context), svc.copyYear(body, context)]);
+    expect(rows.filter((r) => r.academicYearId === NEW)).toHaveLength(2);
+    expect([...a.failed, ...b.failed]).toEqual([]);
+    expect([...a.created, ...b.created]).toHaveLength(2);
+    expect([...a.existing, ...b.existing].map((e) => e.sectionId).sort())
+      .toEqual([...a.created, ...b.created].map((c) => c.sectionId).sort());
+  });
+
+  it('a copy that was undone is made again under a new id, and the retired one is left as it was', async () => {
+    const rows = [src(1)];
+    const { svc } = setup(rows);
+    const body = copyYearSchema.parse({ schoolId: SCHOOL, fromYearId: OLD, toYearId: NEW, dryRun: false, sections: [{ sourceSectionId: id(1) }] });
+    const first = (await svc.copyYear(body, context)).created[0].sectionId;
+    await svc.undo(copyYearUndoSchema.parse({ schoolId: SCHOOL, toYearId: NEW, sectionIds: [first] }), context);
+    const again = await svc.copyYear(body, context);
+    expect(again.created[0].sectionId).not.toBe(first);
+    expect(rows.find((r) => r.sectionId === first)).toMatchObject({ isActive: false });
   });
 
   it('reports a classroom of another year and a failed create without stopping the rest', async () => {

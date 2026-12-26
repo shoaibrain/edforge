@@ -6,8 +6,9 @@
  * audit row records the print. Staff come through identity's own list on
  * the caller's token, so no new access is granted.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderInvigilationRosterPdf, type InvigilationDuty } from '@aibrains/pdf-renderer';
+import type { InvigilationDuty } from '@aibrains/pdf-renderer';
 import type { InvigilationRosterQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -186,7 +187,7 @@ export class InvigilationRosterService {
     }]);
 
     const look = await this.documents.look(schoolId, context, 'INVIGILATION_ROSTER');
-    const buffer = await renderInvigilationRosterPdf({
+    const buffer = await pdfRenderer().renderInvigilationRosterPdf({
       data: { examName: exam.examName, duties, load: people.map((p) => ({ name: p.name, duties: load.get(p.staffId) ?? 0 })) },
       template: look.template,
       branding: look.branding,

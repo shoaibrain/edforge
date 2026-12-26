@@ -17,6 +17,7 @@
 
 export const TripEventKeys = {
   standIn: (schoolId: string, routeId: string, date: string, direction: string) => `TRANSPORT_STANDIN#${schoolId}#${routeId}#${date}#${direction}`,
+  standInPrefix: (schoolId: string) => `TRANSPORT_STANDIN#${schoolId}#`,
   settings: (schoolId: string) => `TRANSPORT_SETTINGS#${schoolId}`,
 };
 

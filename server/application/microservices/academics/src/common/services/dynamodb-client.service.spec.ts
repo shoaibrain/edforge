@@ -163,3 +163,28 @@ describe('DynamoDBClientService.atomicIncrement', () => {
     expect((client.send as jest.Mock).mock.calls.length).toBe(2); // one original + one retry
   });
 });
+
+describe('DynamoDBClientService.queryGSI attributes', () => {
+  const sent = async (attributes?: readonly string[]) => {
+    const send = jest.fn(async (_command: any) => ({ Items: [] }));
+    await new DynamoDBClientService().queryGSI(
+      { send } as unknown as DynamoDBDocumentClient, 'GSI3', 'pk', 'SCH_ATTEND#', 'begins_with',
+      undefined, undefined, undefined, undefined, true, undefined, attributes,
+    );
+    const command = send.mock.calls[0][0];
+    return command.input ?? command.params ?? command;
+  };
+
+  it('asks for the named attributes only, by placeholder so reserved words are allowed', async () => {
+    expect(await sent(['studentId', 'date', 'status'])).toMatchObject({
+      ProjectionExpression: '#p0, #p1, #p2',
+      ExpressionAttributeNames: { '#p0': 'studentId', '#p1': 'date', '#p2': 'status' },
+    });
+  });
+
+  it('reads whole items when none are named', async () => {
+    const input = await sent();
+    expect(input.ProjectionExpression).toBeUndefined();
+    expect(input.ExpressionAttributeNames).toBeUndefined();
+  });
+});
