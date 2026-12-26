@@ -12,11 +12,14 @@
  *   ends, by the tenant admin or the leader who offered it. The link stops
  *   counting, the substitute is told in the app, and the period needs cover
  *   again. The audit trail keeps who had it and who cancelled.
+ * - With `acadCoverAssign` on too, a leader can give the period to one free
+ *   teacher at once (also over an open offer) and ask again; a teacher who is
+ *   asked or assigned is told.
  * - The cover link is valid for that date only. It shows on the timetable read
  *   as the period's cover and puts the classroom in the substitute's scope for
  *   that day (attendance, classwork). The classroom's staff is not changed.
  *
- * No other message is sent. Off (404 COVER_OFFERS_DISABLED) until `acadCoverOffers` is on.
+ * Messages: the release, and those `acadCoverAssign` adds. Off (404 COVER_OFFERS_DISABLED) until `acadCoverOffers` is on.
  */
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
@@ -44,7 +47,10 @@ import { CoverKeys, decodeOfferId, encodeOfferId, toCoverOfferDto, type CoverLin
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 /** School roles whose staff can be offered a class to cover. */
+/** One "ask again" per offer in this long. */
+const REMIND_EVERY_MS = 10 * 60_000;
 const COVER_STAFF_ROLES = new Set(['teacher', 'substitute']);
+const SIGNED_IN = new Set(['present', 'late', 'half_day']);
 const STAFF_PAGE = 100;
 const STAFF_PAGES = 20;
 
@@ -53,9 +59,13 @@ interface FreeDay {
   period: TimetablePeriodDto;
   free: ReturnType<typeof freeForCover>;
   signIn: CoverSignIn;
+  periods: TimetablePeriodDto[];
+  teachers: Map<string, string | null>;
 }
 
 const disabled = () => new NotFoundException({ code: 'COVER_OFFERS_DISABLED', message: 'Cover offers are not turned on for this school', meta: { flag: 'acadCoverOffers' } });
+const assignDisabled = () => new NotFoundException({ code: 'COVER_ASSIGN_DISABLED', message: 'Assigning cover is not turned on for this school', meta: { flag: 'acadCoverAssign' } });
+const busy = () => new ConflictException({ code: 'COVER_STAFF_BUSY', message: 'This teacher already covers another class in this period' });
 const leadersOnly = () => new ForbiddenException({ code: 'COVER_LEADERS_ONLY', message: 'Only the principal, vice principal or an admin can do this.' });
 const notFound = () => new NotFoundException({ code: 'COVER_OFFER_NOT_FOUND', message: 'Cover offer not found' });
 
@@ -88,12 +98,13 @@ export class CoverOffersService {
     if (query.view === 'free') {
       if (!leader) throw leadersOnly();
       const day = await this.freeDay(query.schoolId, date, query.sectionId!, query.classPeriodId!, context);
+      const extras = await academicFlagOn('acadCoverAssign', context.tenantId);
       return {
         schoolId: query.schoolId,
         date,
-        period: periodOf(day.period),
+        period: { ...periodOf(day.period), ...(extras && periodExtras(day)) },
         signIn: day.signIn.source,
-        free: day.free,
+        free: extras ? day.free.map((f) => ({ ...f, freeUntil: freeUntil(day, f.staffId) })) : day.free,
       };
     }
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
@@ -118,6 +129,8 @@ export class CoverOffersService {
   async create(dto: CreateCoverOfferDto, context: RequestContext): Promise<CoverOfferResponseDto> {
     await this.assertOn(context);
     if (!(await this.isLeader(dto.schoolId, context))) throw leadersOnly();
+    const tells = await academicFlagOn('acadCoverAssign', context.tenantId);
+    if (dto.assign && !tells) throw assignDisabled();
     const today = await this.today(context);
     if (dto.date !== undefined && dto.date !== today) {
       throw new BadRequestException({ code: 'COVER_DATE_NOT_TODAY', message: 'A class can be offered for cover today only', meta: { fields: ['date'] } });
@@ -136,11 +149,14 @@ export class CoverOffersService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const key = CoverKeys.offer(dto.schoolId, today, dto.sectionId, dto.classPeriodId);
     const existing = await this.dynamoDb.getItem<CoverOfferEntity>(client, context.tenantId, key, true);
-    if (existing && existing.status !== 'withdrawn') {
+    if (existing && existing.status !== 'withdrawn' && !(dto.assign && existing.status === 'open')) {
       throw new ConflictException({ code: 'COVER_OFFER_EXISTS', message: 'This period is already offered', offer: toCoverOfferDto(existing) });
     }
     const now = new Date().toISOString();
     const absent = day.period.staff.find((m) => m.role === 'primary')?.staffId ?? null;
+    const asked = staffIds.map((staffId) => ({ staffId, name: free.get(staffId)?.name ?? null }));
+    // Teachers already asked stay on an offer that is then assigned, so they see it was taken.
+    const earlier = existing?.status === 'open' ? existing.offeredTo.filter((o) => !staffIds.includes(o.staffId)) : [];
     const row: CoverOfferEntity = {
       tenantId: context.tenantId,
       entityKey: key,
@@ -154,11 +170,12 @@ export class CoverOffersService {
       startTime: day.period.startTime,
       endTime: day.period.endTime,
       absentStaffId: absent,
-      offeredToIds: staffIds,
-      offeredTo: staffIds.map((staffId) => ({ staffId, name: free.get(staffId)?.name ?? null })),
-      status: 'open',
+      offeredToIds: [...earlier.map((o) => o.staffId), ...staffIds],
+      offeredTo: [...earlier, ...asked],
+      status: dto.assign ? 'taken' : 'open',
+      ...(dto.assign && { substituteStaffId: staffIds[0], substituteName: asked[0].name, acceptedAt: now }),
       offeredBy: context.userId,
-      offeredAt: now,
+      offeredAt: existing?.status === 'open' ? existing.offeredAt : now,
       createdAt: existing?.createdAt ?? now,
       createdBy: existing?.createdBy ?? context.userId,
       updatedAt: now,
@@ -170,28 +187,58 @@ export class CoverOffersService {
         TableName: this.dynamoDb.getTableName(),
         Item: row,
         ...(existing
-          ? { ConditionExpression: '#status = :withdrawn AND #version = :v', ExpressionAttributeNames: { '#status': 'status', '#version': 'version' }, ExpressionAttributeValues: { ':withdrawn': 'withdrawn', ':v': existing.version } }
+          ? { ConditionExpression: '#status = :was AND #version = :v', ExpressionAttributeNames: { '#status': 'status', '#version': 'version' }, ExpressionAttributeValues: { ':was': existing.status, ':v': existing.version } }
           : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
       },
     };
+    const offerId = encodeOfferId(today, dto.sectionId, dto.classPeriodId);
+    const items = dto.assign ? [put, this.linkPut(row, offerId, staffIds[0], asked[0].name, context, now)] : [put];
     try {
-      await this.audit.commit(client, context, [put], [{
+      await this.audit.commit(client, context, items, [{
         schoolId: dto.schoolId,
-        action: 'COVER_OFFERED',
-        target: { type: 'cover_offer', id: encodeOfferId(today, dto.sectionId, dto.classPeriodId) },
-        after: { date: today, sectionId: dto.sectionId, classPeriodId: dto.classPeriodId, offeredTo: staffIds },
+        action: dto.assign ? 'COVER_ASSIGNED' : 'COVER_OFFERED',
+        target: { type: 'cover_offer', id: offerId },
+        after: { date: today, sectionId: dto.sectionId, classPeriodId: dto.classPeriodId, offeredTo: staffIds, ...(dto.assign && { substituteStaffId: staffIds[0] }) },
       }]);
     } catch (error) {
+      if (cancelledAt(error, 1)) throw busy();
       if (!cancelledAt(error, 0)) throw error;
       const now2 = await this.dynamoDb.getItem<CoverOfferEntity>(client, context.tenantId, key, true);
       throw new ConflictException({ code: 'COVER_OFFER_EXISTS', message: 'This period was offered by someone else just now', ...(now2 && { offer: toCoverOfferDto(now2) }) });
     }
-    this.logger.log(`cover offer: offered school=${dto.schoolId} date=${today} staff=${staffIds.length}`);
-    return toCoverOfferDto(row);
+    this.logger.log(`cover offer: ${dto.assign ? 'assigned' : 'offered'} school=${dto.schoolId} date=${today} staff=${staffIds.length}`);
+    if (!tells) return toCoverOfferDto(row);
+    if (dto.assign) {
+      return { ...toCoverOfferDto(row), substituteNotified: await this.tell(row, 'cover.assigned', `${offerId.slice(-150)}:${row.version}`, staffIds, context) };
+    }
+    return { ...toCoverOfferDto(row), teachersNotified: await this.tell(row, 'cover.asked', `${offerId.slice(-150)}:${row.version}`, staffIds, context) };
+  }
+
+  /** The substitute's dated link. One class per teacher per period: a second one in the same period fails its condition. */
+  private linkPut(offer: CoverOfferEntity, offerId: string, staffId: string, staffName: string | null, context: RequestContext, now: string): TransactItem {
+    const link: CoverLinkEntity = {
+      tenantId: context.tenantId,
+      entityKey: CoverKeys.link(offer.schoolId, offer.date, staffId, offer.classPeriodId),
+      entityType: 'COVER_LINK',
+      schoolId: offer.schoolId,
+      date: offer.date,
+      staffId,
+      staffName,
+      sectionId: offer.sectionId,
+      classPeriodId: offer.classPeriodId,
+      offerId,
+      absentStaffId: offer.absentStaffId,
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    };
+    return { Put: { TableName: this.dynamoDb.getTableName(), Item: link, ConditionExpression: 'attribute_not_exists(entityKey) OR attribute_exists(releasedAt)' } };
   }
 
   /** `PATCH /academics/cover-offers/:offerId` — accept (an offered teacher), withdraw (a leader) or release. */
-  async act(schoolId: string, offerId: string, action: CoverOfferActionDto['action'], context: RequestContext, version?: number): Promise<CoverOfferResponseDto> {
+  async act(schoolId: string, offerId: string, action: CoverOfferActionDto['action'], context: RequestContext, version?: number, staffId?: string): Promise<CoverOfferResponseDto> {
     await this.assertOn(context);
     const { date, sectionId, classPeriodId } = decodeOfferId(offerId);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
@@ -199,6 +246,8 @@ export class CoverOffersService {
     const offer = await this.dynamoDb.getItem<CoverOfferEntity>(client, context.tenantId, key, true);
     if (!offer || offer.entityType !== 'COVER_OFFER') throw notFound();
     if (action === 'release') return this.release(client, offer, offerId, context, version);
+    if (action === 'remind') return this.remind(client, offer, offerId, context);
+    if (action === 'assign') return this.assignOpen(offer, staffId!, context, version);
     return action === 'accept' ? this.accept(client, offer, offerId, context) : this.withdraw(client, offer, offerId, context);
   }
 
@@ -217,24 +266,6 @@ export class CoverOffersService {
     }
     const now = new Date().toISOString();
     const name = offer.offeredTo.find((o) => o.staffId === me)?.name ?? null;
-    const link: CoverLinkEntity = {
-      tenantId: context.tenantId,
-      entityKey: CoverKeys.link(offer.schoolId, offer.date, me, offer.classPeriodId),
-      entityType: 'COVER_LINK',
-      schoolId: offer.schoolId,
-      date: offer.date,
-      staffId: me,
-      staffName: name,
-      sectionId: offer.sectionId,
-      classPeriodId: offer.classPeriodId,
-      offerId,
-      absentStaffId: offer.absentStaffId,
-      createdAt: now,
-      createdBy: context.userId,
-      updatedAt: now,
-      updatedBy: context.userId,
-      version: 1,
-    };
     const table = this.dynamoDb.getTableName();
     const items: TransactItem[] = [
       {
@@ -248,8 +279,7 @@ export class CoverOffersService {
           ExpressionAttributeValues: { ':taken': 'taken', ':open': 'open', ':me': me, ':name': name, ':now': now, ':user': context.userId, ':one': 1 },
         },
       },
-      // One class per teacher per period: a second accept in the same period fails here.
-      { Put: { TableName: table, Item: link, ConditionExpression: 'attribute_not_exists(entityKey) OR attribute_exists(releasedAt)' } },
+      this.linkPut(offer, offerId, me, name, context, now),
     ];
     try {
       await this.audit.commit(client, context, items, [{
@@ -321,6 +351,62 @@ export class CoverOffersService {
     return toCoverOfferDto({ ...offer, status: 'withdrawn', withdrawnAt: now, withdrawnBy: context.userId, updatedAt: now, updatedBy: context.userId, version: offer.version + 1 });
   }
 
+  /** Give an open offer to one teacher: the same checks and write as `assign` on the ask. */
+  private async assignOpen(offer: CoverOfferEntity, staffId: string, context: RequestContext, version?: number): Promise<CoverOfferResponseDto> {
+    if (!(await academicFlagOn('acadCoverAssign', context.tenantId))) throw assignDisabled();
+    if (!(await this.isLeader(offer.schoolId, context))) throw leadersOnly();
+    this.assertOpen(offer);
+    if (version !== undefined && version !== offer.version) {
+      throw new ConflictException({ code: 'COVER_OFFER_CHANGED', message: 'This cover changed since you opened it', offer: toCoverOfferDto(offer) });
+    }
+    return this.create({ schoolId: offer.schoolId, date: offer.date, sectionId: offer.sectionId, classPeriodId: offer.classPeriodId, staffIds: [staffId], assign: staffId }, context);
+  }
+
+  private async remind(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    offer: CoverOfferEntity,
+    offerId: string,
+    context: RequestContext,
+  ): Promise<CoverOfferResponseDto> {
+    if (!(await academicFlagOn('acadCoverAssign', context.tenantId))) throw assignDisabled();
+    if (!(await this.isLeader(offer.schoolId, context))) throw leadersOnly();
+    this.assertOpen(offer);
+    if (offer.date < (await this.today(context))) {
+      throw new ConflictException({ code: 'COVER_OFFER_EXPIRED', message: 'This offer was for an earlier day', offer: toCoverOfferDto(offer) });
+    }
+    const now = new Date();
+    if (offer.remindedAt && now.getTime() - Date.parse(offer.remindedAt) < REMIND_EVERY_MS) {
+      throw new ConflictException({ code: 'COVER_REMIND_TOO_SOON', message: 'They were asked again a few minutes ago', offer: toCoverOfferDto(offer) });
+    }
+    // Two taps at once share the key, so one message goes out.
+    const sent = await this.tell(offer, 'cover.reminded', `${offerId.slice(-150)}:${offer.version}:${offer.remindedAt ?? 'first'}`, offer.offeredToIds, context);
+    if (!sent) return { ...toCoverOfferDto(offer), teachersNotified: false };
+    const at = now.toISOString();
+    try {
+      await this.audit.commit(client, context, [{
+        Update: {
+          TableName: this.dynamoDb.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: offer.entityKey },
+          UpdateExpression: 'SET remindedAt = :now, updatedAt = :now, updatedBy = :user',
+          ConditionExpression: '#status = :open',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: { ':open': 'open', ':now': at, ':user': context.userId },
+        },
+      }], [{
+        schoolId: offer.schoolId,
+        action: 'COVER_REMINDED',
+        target: { type: 'cover_offer', id: offerId },
+        after: { offeredTo: offer.offeredToIds },
+      }]);
+    } catch (error) {
+      if (!conditionFailed(error)) throw error;
+      const latest = await this.dynamoDb.getItem<CoverOfferEntity>(client, context.tenantId, offer.entityKey, true);
+      if (latest) this.assertOpen(latest);
+      throw new ConflictException({ code: 'COVER_OFFER_CHANGED', message: 'This cover changed since you opened it' });
+    }
+    return { ...toCoverOfferDto({ ...offer, remindedAt: at }), teachersNotified: true };
+  }
+
   private async release(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     offer: CoverOfferEntity,
@@ -379,7 +465,7 @@ export class CoverOffersService {
     }
     if (offer.acceptedBy) this.dataScope.invalidateScope(offer.acceptedBy, offer.schoolId);
     this.logger.log(`cover offer: released school=${offer.schoolId} date=${offer.date}`);
-    const substituteNotified = await this.tellReleased(offer, offerId, substitute, context);
+    const substituteNotified = await this.tell(offer, 'cover.released', `${offerId.slice(-150)}:${offer.version}`, [substitute], context);
     return {
       ...toCoverOfferDto({ ...offer, status: 'withdrawn', withdrawnAt: now, withdrawnBy: context.userId, releasedAt: now, releasedBy: context.userId, updatedAt: now, updatedBy: context.userId, version: offer.version + 1 }),
       substituteNotified,
@@ -396,23 +482,37 @@ export class CoverOffersService {
     return time >= offer.endTime.slice(0, 5);
   }
 
-  /** The release is done either way: a message that cannot be queued is reported, not thrown. */
-  private async tellReleased(offer: CoverOfferEntity, offerId: string, staffId: string, context: RequestContext): Promise<boolean> {
+  /** The change is made either way: a message that cannot be queued is reported, not thrown. */
+  private async tell(
+    offer: CoverOfferEntity,
+    source: 'cover.asked' | 'cover.reminded' | 'cover.assigned' | 'cover.released',
+    dedupeKey: string,
+    staffIds: string[],
+    context: RequestContext,
+  ): Promise<boolean> {
+    const what = `${offer.sectionName}${offer.periodName ? `, ${offer.periodName}` : ''}${offer.startTime ? ` at ${offer.startTime}` : ''} today`;
+    const words = {
+      'cover.asked': { title: 'Can you cover', pushTitle: 'Cover request', body: `Can you cover ${what}? Open Today to accept.` },
+      'cover.reminded': { title: 'Still need cover', pushTitle: 'Cover request', body: `Can you still cover ${what}? Open Today to accept.` },
+      'cover.assigned': { title: 'You are covering', pushTitle: 'Cover assigned', body: `You are covering ${what}.` },
+      'cover.released': { title: 'Cover cancelled', pushTitle: 'Cover cancelled', body: `You are no longer covering ${what}.` },
+    } as const;
+    const { title, pushTitle, body } = words[source];
     try {
       const sent = await this.messages.send(context, {
         schoolId: offer.schoolId,
-        source: 'cover.released',
-        dedupeKey: `${offerId.slice(-150)}:${offer.version}`,
+        source,
+        dedupeKey,
         category: 'notice',
-        recipients: [`staff:${staffId}`],
-        title: `Cover cancelled: ${offer.sectionName}`.slice(0, 120),
-        pushTitle: 'Cover cancelled',
-        body: `You are no longer covering ${offer.sectionName}${offer.periodName ? `, ${offer.periodName}` : ''}${offer.startTime ? ` at ${offer.startTime}` : ''} today.`.slice(0, 1000),
+        recipients: staffIds.map((id) => `staff:${id}`),
+        title: `${title}: ${offer.sectionName}`.slice(0, 120),
+        pushTitle,
+        body: body.slice(0, 1000),
         channels: ['in_app', 'push'],
       });
       return sent.status === 'queued' || sent.status === 'duplicate';
     } catch (error) {
-      this.logger.warn(`cover offer: substitute not told school=${offer.schoolId}: ${(error as Error)?.message}`);
+      this.logger.warn(`cover offer: teacher not told (${source}) school=${offer.schoolId}: ${(error as Error)?.message}`);
       return false;
     }
   }
@@ -452,7 +552,7 @@ export class CoverOffersService {
     if (!period) {
       throw new NotFoundException({ code: 'COVER_PERIOD_NOT_FOUND', message: 'This classroom does not meet in that period on that day' });
     }
-    return { date, period, signIn, free: freeForCover({ date, target: period, periods, leave: leave as LeaveCoverRow[], signIn, teachers }) };
+    return { date, period, periods, teachers, signIn, free: freeForCover({ date, target: period, periods, leave: leave as LeaveCoverRow[], signIn, teachers }) };
   }
 
   /** Every period of the school's day, as the timetable read gives it. */
@@ -506,6 +606,28 @@ export class CoverOffersService {
   private async assertOn(context: RequestContext): Promise<void> {
     if (!(await academicFlagOn('acadCoverOffers', context.tenantId))) throw disabled();
   }
+}
+
+/** The class's teacher that day, whether they signed in (null when not checked), and the period attendance was last taken in. */
+function periodExtras({ period, periods, signIn, teachers }: FreeDay) {
+  const staffId = period.staff.find((m) => m.role === 'primary')?.staffId;
+  const taken = periods
+    .filter((p) => p.sectionId === period.sectionId && p.attendanceTaken)
+    .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''));
+  return {
+    teacher: staffId ? { staffId, name: teachers.get(staffId) ?? null } : null,
+    teacherSignedIn: staffId && signIn.source === 'read' ? SIGNED_IN.has(signIn.status.get(staffId) ?? '') : null,
+    attendanceTakenIn: taken.at(-1)?.periodName ?? null,
+  };
+}
+
+/** When the person's free run ends: the start of their next class or cover, else the end of the day's last period. */
+function freeUntil({ period, periods }: FreeDay, staffId: string): string | null {
+  const from = period.endTime ?? period.startTime;
+  if (!from) return null;
+  const theirs = periods.filter((p) => p.cover ? p.cover.substituteStaffId === staffId : p.staff.some((m) => m.staffId === staffId));
+  const next = theirs.map((p) => p.startTime).filter((t): t is string => !!t && t >= from).sort()[0];
+  return next ?? periods.map((p) => p.endTime).filter((t): t is string => !!t).sort().at(-1) ?? null;
 }
 
 function periodOf(p: TimetablePeriodDto) {

@@ -6,12 +6,14 @@
  *
  * - `GET  /academics/cover-offers?schoolId=&view=free&sectionId=&classPeriodId=` who is free (leaders)
  * - `GET  /academics/cover-offers?schoolId=[&date=]` the day's offers (leaders: all; others: made to them)
- * - `POST /academics/cover-offers` offer a period (leaders)
+ * - `POST /academics/cover-offers` offer a period (leaders); with `assign: true`, give it to one teacher at once
  * - `PATCH /academics/cover-offers/:offerId?schoolId=` `{ action: 'accept' }` (an offered teacher),
  *   `{ action: 'withdraw' }` (leaders, while open) or `{ action: 'release' }` (cancel an accepted cover until
- *   the period ends: the tenant admin, or the leader who offered it)
+ *   the period ends: the tenant admin, or the leader who offered it), `{ action: 'assign', staffId }` (leaders, while open), `{ action: 'remind' }` (leaders, while open:
+ *   ask again, once in ten minutes)
  *
- * Behind `acadCoverOffers` (off by default). Only `release` sends a message: it tells the substitute.
+ * Behind `acadCoverOffers` (off by default). `release` tells the substitute. `assign`, `remind` and telling a
+ * teacher they were asked also need `acadCoverAssign` (off by default).
  */
 import { z } from 'zod';
 import { dateSchema, timeSchema } from '../common';
@@ -46,14 +48,18 @@ export const createCoverOfferSchema = z.object({
   sectionId: z.string().uuid(),
   classPeriodId: classPeriodIdSchema,
   staffIds: z.array(z.string().uuid()).min(1).max(COVER_OFFER_STAFF_MAX),
-}).strict();
+  /** The one teacher in `staffIds`, who takes the period now without accepting. Also over an open offer for it. */
+  assign: z.string().uuid().optional(),
+}).strict().refine((b) => !b.assign || (b.staffIds.length === 1 && b.staffIds[0] === b.assign), { message: 'assign names the one teacher in staffIds', path: ['assign'] });
 export type CreateCoverOfferDto = z.infer<typeof createCoverOfferSchema>;
 
 export const coverOfferActionSchema = z.object({
-  action: z.enum(['accept', 'withdraw', 'release']),
-  /** `release`: the offer's version as last read; a different one is 409 COVER_OFFER_CHANGED. */
+  action: z.enum(['accept', 'withdraw', 'release', 'remind', 'assign']),
+  /** `release` and `assign`: the offer's version as last read; a different one is 409 COVER_OFFER_CHANGED. */
   version: z.number().int().min(1).optional(),
-}).strict();
+  /** `assign`: the teacher who takes the period, asked or not. */
+  staffId: z.string().uuid().optional(),
+}).strict().refine((b) => (b.action === 'assign') === (b.staffId !== undefined), { message: 'staffId goes with assign', path: ['staffId'] });
 export type CoverOfferActionDto = z.infer<typeof coverOfferActionSchema>;
 
 /** Where "signed in" came from: the day's staff attendance, or why it could not be used. */
@@ -76,6 +82,8 @@ export const coverFreeStaffSchema = z.object({
   attendance: z.enum(['present', 'late', 'half_day']).nullable(),
   /** Periods the person teaches or covers that day, before this one is added. */
   periodsToday: z.number().int().min(0),
+  /** With `acadCoverAssign`: the end of the person's free run that day. */
+  freeUntil: timeSchema.nullable().optional(),
 });
 export type CoverFreeStaffDto = z.infer<typeof coverFreeStaffSchema>;
 
@@ -92,7 +100,12 @@ export type CoverPeriodDto = z.infer<typeof coverPeriodSchema>;
 export const coverFreeResponseSchema = z.object({
   schoolId: z.string(),
   date: dateSchema,
-  period: coverPeriodSchema,
+  period: coverPeriodSchema.extend({
+    /** With `acadCoverAssign`: the class's teacher that day, whether they signed in, and where attendance was last taken. */
+    teacher: z.object({ staffId: z.string(), name: z.string().nullable() }).nullable().optional(),
+    teacherSignedIn: z.boolean().nullable().optional(),
+    attendanceTakenIn: z.string().nullable().optional(),
+  }),
   signIn: coverSignInSourceSchema,
   /** Teachers signed in (when checked), not teaching or covering in an overlapping period, and not on approved leave. By name. */
   free: z.array(coverFreeStaffSchema),
@@ -116,8 +129,12 @@ export const coverOfferResponseSchema = coverPeriodSchema.extend({
   withdrawnAt: z.string().nullable(),
   /** The accepted cover that was cancelled: who had it. Null otherwise. The offer then reads `withdrawn`. */
   released: z.object({ staffId: z.string(), name: z.string().nullable(), acceptedAt: z.string(), releasedAt: z.string() }).nullable().optional(),
-  /** `release` only: whether the message to the substitute was queued. */
+  /** `release` and `assign`: whether the message to the substitute was queued. */
   substituteNotified: z.boolean().optional(),
+  /** Ask and `remind`, while `acadCoverAssign` is on: whether the message to the asked teachers was queued. */
+  teachersNotified: z.boolean().optional(),
+  /** When the asked teachers were last asked again. */
+  remindedAt: z.string().nullable().optional(),
   version: z.number().int().min(1),
 });
 export type CoverOfferResponseDto = z.infer<typeof coverOfferResponseSchema>;
