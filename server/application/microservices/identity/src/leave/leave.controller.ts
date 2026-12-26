@@ -10,6 +10,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Body,
   Param,
   Query,
@@ -17,6 +18,7 @@ import {
   Req,
   HttpCode,
   HttpStatus,
+  NotFoundException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { LeaveService } from './leave.service';
@@ -28,7 +30,8 @@ import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard
 import { RequestContext } from '../common/entities/base.entity';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { createZodDto } from 'nestjs-zod';
-import { leaveStatusSchema, createLeaveRequestWithValidationSchema, schoolLeaveQuerySchema } from '@aibrains/shared-types';
+import { academicFlagOn } from '@app/common-utils';
+import { leaveStatusSchema, createLeaveRequestWithValidationSchema, schoolLeaveQuerySchema, reopenLeaveSchema, setLeaveClassCoverSchema } from '@aibrains/shared-types';
 import type {
   LeaveRequestResponseDto,
   LeaveFilterDto,
@@ -45,6 +48,8 @@ import {
 } from '../common/dto/zod-dtos';
 
 export class CreateLeaveRequestDtoZ extends createZodDto(createLeaveRequestWithValidationSchema) {}
+export class ReopenLeaveDtoZ extends createZodDto(reopenLeaveSchema) {}
+export class SetLeaveClassCoverDtoZ extends createZodDto(setLeaveClassCoverSchema) {}
 
 @Controller('staff/:staffId/leave')
 @UseGuards(JwtAuthGuard)
@@ -156,6 +161,32 @@ export class LeaveController {
     return this.leaveService.cancelLeaveRequest(staffId, leaveId, cancelDto.cancellationReason, context, { onlyPending: selfWithdraw });
   }
 
+  @Patch(':leaveId/reopen')
+  @UseGuards(StaffWriteScopeGuard)
+  @StaffWriteNoSelf()
+  async reopenLeaveRequest(
+    @Param('staffId') staffId: string,
+    @Param('leaveId') leaveId: string,
+    @Body() reopenDto: ReopenLeaveDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<LeaveRequestResponseDto> {
+    return this.leaveService.reopenLeaveRequest(staffId, leaveId, reopenDto, this.buildContext(tenant, req));
+  }
+
+  @Put(':leaveId/cover')
+  @UseGuards(StaffWriteScopeGuard)
+  @StaffWriteNoSelf()
+  async setClassCover(
+    @Param('staffId') staffId: string,
+    @Param('leaveId') leaveId: string,
+    @Body() coverDto: SetLeaveClassCoverDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<LeaveRequestResponseDto> {
+    return this.leaveService.setClassCover(staffId, leaveId, coverDto, this.buildContext(tenant, req));
+  }
+
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
     return {
       userId: tenant.userId,
@@ -189,7 +220,7 @@ export class SchoolLeaveController {
     @Query() query: SchoolLeaveQueryDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<SchoolLeaveResponse> {
+  ): Promise<SchoolLeaveResponse | Awaited<ReturnType<LeaveService['schoolCover']>>> {
     const context: RequestContext = {
       userId: tenant.userId,
       tenantId: tenant.tenantId,
@@ -205,6 +236,16 @@ export class SchoolLeaveController {
         throw new ForbiddenException('Only the school\'s staff can read its leave counts');
       }
       return this.leaveService.schoolLeaveCounts(schoolId, { from: query.from as string, to: query.to as string }, context);
+    }
+    // Who covers whom, for a class's day: names and dates only, no reason or type.
+    if (query.view === 'cover') {
+      if (!(await academicFlagOn('acadStaffCoverRead', context.tenantId))) {
+        throw new NotFoundException({ code: 'STAFF_COVER_READ_DISABLED', message: 'The cover list is not turned on for this school', meta: { flag: 'acadStaffCoverRead' } });
+      }
+      if (context.globalRole !== 'TenantAdmin' && !(await this.scope.staffSchools(context)).has(schoolId)) {
+        throw new ForbiddenException("Only the school's staff can read who covers");
+      }
+      return this.leaveService.schoolCover(schoolId, { from: query.from as string, to: query.to as string }, context);
     }
     // R4B-11 — a teacher's own leave and the leave they cover (the timetable's cover).
     if (query.involving === 'me') {

@@ -3,7 +3,7 @@
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import { NotFoundException, ConflictException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SchoolsService } from './schools.service';
 import { BellScheduleService } from './bell-schedule.service';
 import { RolesService } from '../roles/roles.service';
@@ -100,6 +100,11 @@ describe('SchoolsService', () => {
       batchWrite: jest.fn().mockResolvedValue(undefined),
     };
     mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
+    // Each Put of a transaction is recorded on putItem, in order.
+    mockDynamoDBClient.getTableName = jest.fn().mockReturnValue('identity');
+    mockDynamoDBClient.transactWrite = jest.fn(async (client: unknown, items: any[]) => {
+      for (const i of items) await mockDynamoDBClient.putItem(client, i.Put.Item);
+    });
 
     mockRolesService = {
       getUserRoles: jest.fn().mockResolvedValue({ userId: 'user-1', globalRole: 'TenantUser', schoolRoles: [] }),
@@ -188,6 +193,11 @@ describe('SchoolsService', () => {
       academicCalendarType: 'semester',
       calendarSystem: 'gregorian',
     };
+
+    beforeEach(() => {
+      // A provisioned tenant always has its METADATA row.
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) => (key === 'METADATA' ? {} : null));
+    });
 
     it('should create a new school successfully', async () => {
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [] }); // No existing school with code
@@ -982,8 +992,8 @@ describe('SchoolsService', () => {
       // to the config row regardless of Zod field defaults on the DTO.
       expect(configEntity.gradingScale.type).toBe('percentage');
       expect(configEntity.gradingScale.passingGrade).toBe(32);
-      // schoolDays: Sun-Fri (Saturday off) — Nepal week
-      expect(configEntity.schoolDays).toEqual([0, 1, 2, 3, 4, 5]);
+      // schoolDays: Mon-Fri (Saturday and Sunday off) — Nepal week
+      expect(configEntity.schoolDays).toEqual([1, 2, 3, 4, 5]);
       // Period duration from NPL override
       expect(configEntity.periodDuration).toBe(45);
     });
@@ -1444,6 +1454,33 @@ describe('SchoolsService', () => {
 
         expect(result.items).toHaveLength(1);
         expect(result.items[0].name).toBe('Mathematics');
+      });
+    });
+
+    describe('school check', () => {
+      const principal = { ...mockContext, userId: 'user-1', globalRole: 'TenantUser' as GlobalRole };
+      const reads = {
+        list: () => service.listDepartments('school-123', principal, 50),
+        one: () => service.getDepartment('school-123', 'dept-1', principal),
+      };
+
+      beforeEach(() => {
+        mockDynamoDBClient.query.mockResolvedValue({ items: [mockDepartment], hasMore: false });
+        mockDynamoDBClient.getItem.mockResolvedValue(mockDepartment);
+      });
+
+      it.each(Object.keys(reads))('%s: caller assigned elsewhere', async (read) => {
+        mockRolesService.getUserRoles.mockResolvedValue({ schoolRoles: [{ schoolId: 'school-456' }] });
+
+        await expect(reads[read as keyof typeof reads]()).rejects.toThrow(ForbiddenException);
+        expect(mockDynamoDBClient.query).not.toHaveBeenCalled();
+        expect(mockDynamoDBClient.getItem).not.toHaveBeenCalled();
+      });
+
+      it.each(Object.keys(reads))('%s: caller assigned here', async (read) => {
+        mockRolesService.getUserRoles.mockResolvedValue({ schoolRoles: [{ schoolId: 'school-123' }] });
+
+        await expect(reads[read as keyof typeof reads]()).resolves.toBeDefined();
       });
     });
   });
@@ -2069,6 +2106,17 @@ describe('SchoolsService', () => {
         expect.objectContaining({ type: 'academic', isDefault: true }),
         mockContext,
       );
+    });
+
+    it('the default bell starts on the school\'s day, not the UTC one', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-15T19:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+      try {
+        setupCreate('PABSON');
+        await service.createSchool({ ...validCreate, emisSchoolCode: '123456780' }, mockContext);
+        expect((service as any).bellScheduleService.applyPreset.mock.calls[0][1].effectiveDate).toBe('2026-12-16');
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('GENERIC: applyPreset still called (fallback preset)', async () => {

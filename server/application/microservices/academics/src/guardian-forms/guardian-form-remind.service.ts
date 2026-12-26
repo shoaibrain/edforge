@@ -43,7 +43,7 @@ export class GuardianFormRemindService {
     }
     const r = await remindNotRecently({ dynamoDb: this.dynamoDb, systemMessages: this.systemMessages }, {
       tenantId: context.tenantId, userId: context.userId, kind: 'form', refId: formId, schoolId, date: today,
-      source: 'forms.reminder', category: 'reminder', title: form.title, body: REMIND_BODY, link: `/forms/${formId}`,
+      source: 'forms.reminder', category: 'reminder', title: form.title, pushTitle: 'A form is waiting', body: REMIND_BODY, link: `/forms/${formId}`,
       groups: [{ tag: 'g', parties: [...guardians], channels: ['in_app', 'push'] }],
     }, now);
     const result: GuardianFormRemindResultDto = {

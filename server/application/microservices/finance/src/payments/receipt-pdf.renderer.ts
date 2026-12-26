@@ -28,16 +28,11 @@
  * C.1.5 — keeps finance webpack pipeline untouched.
  */
 
+import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import * as React from 'react';
-import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
-import {
-  schoolPaperFields,
-  ReceiptPdf,
-  type ReceiptTemplateConfig,
-  type ReceiptDocumentData,
-  type PdfBranding,
-  type PdfLocaleSettings,
-} from '@aibrains/pdf-renderer';
+import type { DocumentProps } from '@react-pdf/renderer';
+import type { ReceiptTemplateConfig, ReceiptDocumentData, PdfBranding, PdfLocaleSettings } from '@aibrains/pdf-renderer';
+import { localIsoDate } from '@app/common-utils';
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type {
@@ -48,6 +43,7 @@ import type {
 import { previousBalanceLabel, receiptInvoiceLabel } from './receipt-sources';
 import { gatewayDisplayName } from './gateway-display';
 import { receiptStateNote, type ReceiptState } from './receipt-state';
+import { creditedAtReceipt } from './receipt-credits';
 
 export interface RenderReceiptInput {
   /** Source-of-truth payment: one that completed, possibly voided or refunded since (`state`). */
@@ -76,6 +72,8 @@ export interface RenderReceiptInput {
   templateConfig: ReceiptTemplateConfig;
   /** BCP-47 locale for `formatCurrency`. */
   locale: string;
+  /** The school's IANA zone, for the days printed on the receipt; absent = UTC. */
+  timeZone?: string | null;
   /**
    * Operator-facing school roll number (primary student identifier on the
    * receipt). Sourced from academics via IdentityClient.getStudentInfo —
@@ -110,8 +108,8 @@ export interface RenderReceiptInput {
  *   - `payment.receiptNumber || synthesized fallback` → ReceiptDocumentData.receiptNumber
  *   - `payment.gateway → gatewayDisplayName(...)` → paymentMethod
  *   - `payment.gatewayTransactionId ?? payment.paymentId` → transactionId
- *   - `payment.paidBy ?? invoice.studentName` → paidBy (fallback to student
- *     name for cash payments where paidBy was not captured at recording)
+ *   - `payment.paidBy` → paidBy, the recorder's name; never the student's
+ *   - `payment.metadata.payerName` → a "Paid by" note, when recorded
  *   - `invoice.lineItems` → ReceiptDocumentData.lineItems (project the
  *     subset of fields ReceiptDocumentData needs)
  *   - `invoice` totals → same totals on ReceiptDocumentData
@@ -263,26 +261,30 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
   // collapse to the allocated sum (a payment receipt reports money
   // received — per-invoice tax/discount detail stays on each invoice).
   const multiAllocated = allocationRows.reduce((s, b) => s + b.amount, 0);
-  const stateNote = input.state ? receiptStateNote(input.state, formatAmount) : undefined;
+  // A date entered by hand is already a day; a recorded instant is read on the school's clock.
+  const schoolDay = (at: string) => (at.includes('T') ? localIsoDate(input.timeZone, new Date(at)) : at);
+  // Void and refund days read as the payment date does, in the school's calendar.
+  const stateNote = input.state
+    ? receiptStateNote(input.state, formatAmount, (at) => pdfRenderer().formatDate(schoolDay(at), input.templateConfig.dateFormat, locale))
+    : undefined;
   // #1484 — fee-line discounts given with this payment; not money received.
   const discountsNote = payment.discounts && payment.discounts.length > 0
     ? ['Discounts given with this payment (not money received):',
       ...payment.discounts.map(d => `${d.description}: -${formatAmount(d.reduction)} (${d.reason})`)].join('\n')
     : undefined;
-  const notes = [stateNote, applicationsNote, discountsNote].filter(Boolean).join('\n') || undefined;
+  const payerName = typeof payment.metadata?.payerName === 'string' ? payment.metadata.payerName.trim() : '';
+  const payerNote = payerName ? `Paid by: ${payerName}` : undefined;
+  const notes = [stateNote, payerNote, applicationsNote, discountsNote].filter(Boolean).join('\n') || undefined;
   const multiStudentNames = [...new Set(allocationRows.map(b => b.studentName))].filter(Boolean).join(', ');
 
   const data: ReceiptDocumentData = {
     receiptNumber: payment.receiptNumber ?? `RCP-${payment.paymentId.substring(0, 8)}`,
-    paidDate: payment.paidAt ?? payment.createdAt,
+    paidDate: schoolDay(payment.paidAt ?? payment.createdAt),
     invoiceNumber: !isMultiTarget ? invoice.invoiceNumber : receiptInvoiceLabel(multiTargetBreakdown, locale),
     transactionId: payment.gatewayTransactionId ?? payment.paymentId,
     paymentMethod: gatewayDisplayName(payment.gateway),
-    // `paidBy` on a cash payment is often the operator who recorded the
-    // payment; on a gateway payment it's the cardholder. When absent (older
-    // records), fall back to the student name so the receipt still shows
-    // *someone* on the "Paid By" line.
-    paidBy: payment.paidBy ?? (isMultiTarget ? multiStudentNames : invoice.studentName),
+    // Printed as "Recorded By": the caller passes the recorder's name. Empty leaves the line out.
+    paidBy: payment.paidBy || '',
     studentName: isMultiTarget ? multiStudentNames : invoice.studentName,
     studentNumber,
     emisStudentId,
@@ -314,6 +316,7 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     taxTotal: isMultiTarget ? 0 : invoice.taxTotal,
     discountTotal: isMultiTarget ? 0 : invoice.discountTotal,
     grandTotal: isMultiTarget ? payment.amount : invoice.grandTotal,
+    amountCredited: isMultiTarget ? undefined : creditedAtReceipt(invoice, payment) || undefined,
     // paidAmount is the actual transferred amount — equals grandTotal for
     // full-pay (the typical case) but distinct for partial-pay where a
     // future PR would render a separate `outstandingBalance` line.
@@ -348,7 +351,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
     accentColor: branding?.colorPalette?.accent,
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
-    ...schoolPaperFields({ branding, urls }),
+    ...pdfRenderer().schoolPaperFields({ branding, urls }),
     // **V1 letterhead-deferred** (Path E decision 2026-05-27 PM) — mirrors
     // the invoice-pdf.renderer.ts comment. Custom letterhead PNGs are not
     // forwarded to the renderer in V1; <BrandedHeader> + <BrandedFooter>
@@ -363,7 +366,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
       templateConfig.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat',
   };
 
-  const element = React.createElement(ReceiptPdf, {
+  const element = React.createElement(pdfRenderer().ReceiptPdf, {
     data,
     template: templateConfig,
     branding: pdfBranding,
@@ -372,5 +375,5 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
 
   // Same cast-at-boundary rationale as invoice-pdf.renderer.ts — strict
   // `ReactElement<DocumentProps>` vs the FC-wrapped element type.
-  return renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
+  return reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
 }
