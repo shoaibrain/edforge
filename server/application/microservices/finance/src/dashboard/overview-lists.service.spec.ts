@@ -84,7 +84,7 @@ describe('dashboard summary include=overview', () => {
   const call = (c: DashboardController, include?: string) =>
     c.getSummary(S, '', '', '', '', '', '', '', '', { tenantId: 'tenant-a', userId: 'u' }, { headers: {} } as never, include);
 
-  it('adds the lists only when asked, without changing the cached summary', async () => {
+  it('adds the lists only when asked, without changing the summary it was handed', async () => {
     const on = controller({ unread: [] });
     expect(await call(on.c)).toBe(figures);
     expect(on.read).not.toHaveBeenCalled();
