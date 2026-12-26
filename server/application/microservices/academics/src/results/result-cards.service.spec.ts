@@ -513,4 +513,27 @@ describe('ResultCardsService', () => {
       ).rejects.toThrow(NotFoundException);
     });
   });
+
+  describe('the exam name on a card (acadCardExamName)', () => {
+    afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+    it('is absent, and no exam is read, while the switch is off', async () => {
+      mockDynamo.getItem.mockResolvedValueOnce(buildCard());
+      const card = await service.getResultCard('card-1', 'enroll-1', ctx, 'school-1');
+      expect(card).not.toHaveProperty('examName');
+      expect(mockDynamo.batchGetItems.mock.calls.flatMap((c) => c[1]).some((k: { entityKey: string }) => k.entityKey.startsWith('EXAM#'))).toBe(false);
+    });
+
+    it('is named on the single read and the list when on', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadCardExamName: 'on' } });
+      mockDynamo.batchGetItems.mockImplementation(async (_c: unknown, keys: Array<{ entityKey: string }>) =>
+        keys.filter((k) => k.entityKey === 'EXAM#school-1#exam-1').map(() => ({ examId: 'exam-1', examName: 'First Terminal Examination' })));
+      mockDynamo.getItem.mockResolvedValueOnce(buildCard());
+      await expect(service.getResultCard('card-1', 'enroll-1', ctx, 'school-1')).resolves.toMatchObject({ examName: 'First Terminal Examination' });
+      mockDynamo.queryGSI.mockResolvedValueOnce({ items: [buildCard()] });
+      const list = await service.listResultCards({ schoolId: 'school-1' } as never, ctx);
+      expect(list.items[0]).toMatchObject({ examName: 'First Terminal Examination' });
+      mockDynamo.batchGetItems.mockResolvedValue([]);
+    });
+  });
 });

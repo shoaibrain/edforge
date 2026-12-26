@@ -222,6 +222,8 @@ export const resultCardResponseSchema = z.object({
 
   // Context
   examId: z.string().uuid(),
+  /** The exam's name, on the card read and list. Behind `acadCardExamName`. */
+  examName: z.string().optional(),
   termId: z.string().uuid(),
   academicYearId: z.string().uuid(),
 

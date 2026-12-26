@@ -13,6 +13,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 - Health room: `setHealthRoomSchema`, `place` on a visit, `readings` and `removeReadingAt`, `room` on the day view.
 - Academics: the dashboard overview response (`dashboardOverviewSchema`, `DashboardOverviewDto` and its parts).
 - Health room: `temperatureC` on a visit.
+- `resultCardResponseSchema`: `examName`.
 - `sectionTimetableQuerySchema`: `classOf`. `schoolLeaveQuerySchema`: `view=cover`.
 - Academics transport: `landmark` on a route stop.
 
