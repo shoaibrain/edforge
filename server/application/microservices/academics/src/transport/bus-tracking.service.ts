@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomUUID } from 'crypto';
 import { QueryCommand, UpdateCommand, type DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { parseStudentCardCode } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage, asked } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -594,7 +594,7 @@ export class BusTrackingService {
    */
   private async mayOverridePaper(client: DynamoDBDocumentClient, schoolId: string, vehicleId: string, context: RequestContext): Promise<void> {
     const refused = new ForbiddenException({ code: 'TRANSPORT_PAPER_OVERRIDE_NOT_ALLOWED', message: "Only a school leader or the transport office can let this bus go, and never its own crew", meta: { vehicleId } });
-    const can = (action: string) => this.identityClient.checkPermission(context.userId, 'transport', action, schoolId, context).then((r) => r.allowed);
+    const can = (action: string) => this.identityClient.checkPermission(context.userId, 'transport', action, schoolId, context).then((r) => asked(r).allowed);
     const httpContext = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
     const held = await this.identityClient.getUserRole(context.userId, schoolId, httpContext as never, context.email, context.emailVerified);
     const staffId = held?.staffId ?? (await this.identityClient.getOwnStaffId(context.userId, context)).staffId;
@@ -701,7 +701,7 @@ export class BusTrackingService {
     const aidesOn = await academicFlagOn('acadBusAides', context.tenantId);
     const crewRole = await this.crewOfTrip(client, trip, aidesOn, context);
     // At the school gate the transport office may say a child got on, and take that back. Hand-overs stay with the crew.
-    const office = !crewRole && (await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context)).allowed;
+    const office = !crewRole && (asked(await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context))).allowed;
     // Once a trip is over the office can record a drop the crew missed, or take a wrong tap back.
     const after = office && handovers && !running;
     const gate = office && !after && await academicFlagOn('acadTransportGateBoarding', context.tenantId);
@@ -932,7 +932,7 @@ export class BusTrackingService {
     ]);
     // Where a child is goes to the leaders, the transport office and that trip's crew, no other school-wide role.
     const leader = scope.type === 'school' && !!scope.role && LEADER_ROLES.has(scope.role);
-    if (!leader && !(await this.identityClient.checkPermission(context.userId, 'transport', 'manage', schoolId, context)).allowed) {
+    if (!leader && !(asked(await this.identityClient.checkPermission(context.userId, 'transport', 'manage', schoolId, context))).allowed) {
       // Once the trip has ended, its driver is the one its ride rows name.
       const trip = live?.tripId === tripId ? live : { schoolId, routeId, driverUserId: rides.find((r) => r.routeId === routeId && r.driverUserId)?.driverUserId ?? '' };
       if (!(await this.crewOfTrip(client, trip, await academicFlagOn('acadBusAides', context.tenantId), context))) {
@@ -956,7 +956,7 @@ export class BusTrackingService {
     const { trip, log, running, endsAt } = await this.tripFor(client, schoolId, routeId, tripId, true, now, context);
     const crewRole = await this.crewOfTrip(client, trip, await academicFlagOn('acadBusAides', context.tenantId), context);
     // The office records a check the crew never did, once the trip is over, and is named as having done so.
-    const after = !crewRole && !running && (await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context)).allowed;
+    const after = !crewRole && !running && (asked(await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context))).allowed;
     const crew = crewRole ?? (after ? 'office' as const : null);
     if (!crew) {
       throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the bus aide, can check the bus', meta: { tripId } });
@@ -996,7 +996,7 @@ export class BusTrackingService {
     await this.assertHandovers(context);
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const leader = scope.type === 'school' && !!scope.role && LEADER_ROLES.has(scope.role);
-    if (!leader && !(await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context)).allowed) {
+    if (!leader && !(asked(await this.identityClient.checkPermission(context.userId, 'transport', 'edit', schoolId, context))).allowed) {
       throw new ForbiddenException({ code: 'TRANSPORT_LIVE_SCHOOL_ONLY', message: 'Only school leaders and the transport office see bus checks', meta: {} });
     }
     const day = date ?? await this.schoolToday(context);
@@ -1024,7 +1024,7 @@ export class BusTrackingService {
     const client = await this.open(context);
     const trip = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true);
     if (!trip || trip.tripId !== tripId) throw tripEnded(routeId, tripId);
-    if (trip.driverUserId !== context.userId && !(await this.identityClient.checkPermission(context.userId, 'transport', 'manage', schoolId, context)).allowed) {
+    if (trip.driverUserId !== context.userId && !(asked(await this.identityClient.checkPermission(context.userId, 'transport', 'manage', schoolId, context))).allowed) {
       throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the transport office, can end it', meta: { tripId } });
     }
     const endedBy: TripEndedBy = trip.driverUserId === context.userId ? 'driver' : 'office';

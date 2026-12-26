@@ -20,7 +20,7 @@
  */
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { v5 as uuidv5 } from 'uuid';
-import { academicFlag } from '@app/common-utils';
+import { academicFlag, asked } from '@app/common-utils';
 import type { CopyYearDto, CopyYearProposalItem, CopyYearResult, CopyYearUndoDto, CopyYearUndoResult, SectionResponseDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { CourseSection, EntityKeyBuilder, RequestContext } from '../common/entities';
@@ -207,7 +207,7 @@ export class SectionCopyYearService {
   /** The route is guarded by scheduling:create; retiring a classroom is a delete, so it needs what DELETE /sections/:id needs. */
   private async assertMayDelete(schoolId: string, context: RequestContext): Promise<void> {
     if (context.role === 'TenantAdmin') return;
-    const result = await this.identityClient.checkPermission(context.userId, 'scheduling', 'delete', schoolId, context);
+    const result = asked(await this.identityClient.checkPermission(context.userId, 'scheduling', 'delete', schoolId, context));
     if (!result.allowed) throw new ForbiddenException('Permission denied: scheduling:delete');
   }
 

@@ -36,7 +36,7 @@ import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, DuplicateCandid
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
+import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn, localIsoDate, asked } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -1246,7 +1246,7 @@ export class StudentsService {
       checks.map(async ({ resource, action }) => ({
         resource,
         action,
-        decision: await this.identityClient.checkPermission(context.userId, resource, action, schoolId, httpContext),
+        decision: asked(await this.identityClient.checkPermission(context.userId, resource, action, schoolId, httpContext)),
       })),
     );
     const denied = results.find((r) => !r.decision?.allowed);

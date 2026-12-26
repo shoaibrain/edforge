@@ -19,7 +19,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { getArchetypeDefaults } from '@aibrains/shared-types';
-import { decodeKey, queryEveryPage } from '@app/common-utils';
+import { decodeKey, queryEveryPage, asked } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
@@ -342,7 +342,7 @@ export class ExamCoursesService {
   private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
     if (typeof this.identityClient?.checkPermission !== 'function') return false;
-    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    const decision = asked(await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context));
     return !!decision?.allowed;
   }
 

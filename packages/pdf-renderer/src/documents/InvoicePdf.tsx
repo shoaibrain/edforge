@@ -137,6 +137,19 @@ const styles = StyleSheet.create({
     marginTop: DEFAULT_SPACING.md,
     marginBottom: DEFAULT_SPACING.md,
   },
+  // Two columns, so the facts above the table take half the height.
+  metaColumns: {
+    flexDirection: 'row',
+  },
+  invoiceFacts: {
+    flexGrow: 1.15,
+    flexBasis: 0,
+    paddingRight: DEFAULT_SPACING.md,
+  },
+  studentFacts: {
+    flexGrow: 1,
+    flexBasis: 0,
+  },
   sectionTitle: {
     fontSize: DEFAULT_FONT_SIZE.md,
     fontWeight: 700,
@@ -296,6 +309,12 @@ function totalDueFiguresHeightPt(labels: TotalDueLabels): number {
   return lines * 16 + 30;
 }
 
+/** A generous height for what closes the invoice: the balance note, the notes and the signature. */
+function closingHeightPt(balanceNote: boolean, notes: string | undefined, signature: boolean): number {
+  const noteLines = notes ? Math.ceil(Math.min(notes.length, 500) / 80) + notes.split('\n').length : 0;
+  return (balanceNote ? 70 : 0) + (noteLines ? noteLines * 14 + 50 : 0) + (signature ? 80 : 0);
+}
+
 /** A label whose first line is the primary language; the rest sit beneath it, smaller. */
 const StackedLabel: React.FC<{ lines: string[]; strong?: boolean }> = ({ lines, strong }) => (
   <View style={styles.totalDueLabelCell}>
@@ -348,10 +367,12 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   // so V1 uses primary-language labels in the metadata table and emits
   // a small bilingual title above it. Acceptable trade-off; the table
   // itself stays in C.0's existing API.
-  const metadataEntries: KeyValueEntry[] = [
+  const invoiceEntries: KeyValueEntry[] = [
     { label: buildPrimary('invoiceNumber', langs), value: data.invoiceNumber },
     { label: buildPrimary('issuedDate', langs), value: formatDate(data.issuedDate, template.dateFormat) },
     { label: buildPrimary('dueDate', langs), value: formatDate(data.dueDate, template.dateFormat) },
+  ];
+  const studentEntries: KeyValueEntry[] = [
     { label: buildPrimary('studentName', langs), value: data.studentName },
     { label: buildPrimary('gradeLevel', langs), value: data.gradeLevel },
     { label: buildPrimary('academicYear', langs), value: data.academicYear },
@@ -382,6 +403,11 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
         totalDue.asOf ? formatDate(totalDue.asOf, template.dateFormat) : undefined,
       )
     : null;
+
+  // With nothing paid or credited, "Paid 0.00", "Due" and "This invoice" all repeat
+  // the grand total, and "Due" reads as a second answer beside "Total due".
+  const restatesGrandTotal =
+    !!totalDue && !(data.amountPaid > 0) && !(data.amountCredited && data.amountCredited > 0);
 
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
   const margins = hasLetterhead
@@ -423,7 +449,14 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
               {buildSecondary('title', langs)}
             </Text>
           )}
-          <KeyValueTable entries={metadataEntries} />
+          <View style={styles.metaColumns}>
+            <View style={styles.invoiceFacts}>
+              <KeyValueTable entries={invoiceEntries} columnRatios={[1, 2.1]} />
+            </View>
+            <View style={styles.studentFacts}>
+              <KeyValueTable entries={studentEntries} columnRatios={[1, 1.4]} />
+            </View>
+          </View>
         </View>
 
         {/* Line items — table headers use primary-language labels. Devanagari
@@ -459,8 +492,8 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
                   showSubtotal: template.totalsSection.showSubtotal,
                   showTaxTotal: template.totalsSection.showTaxTotal,
                   showDiscountTotal: template.totalsSection.showDiscountTotal,
-                  showAmountPaid: template.totalsSection.showAmountPaid,
-                  showAmountDue: template.totalsSection.showAmountDue,
+                  showAmountPaid: template.totalsSection.showAmountPaid && !restatesGrandTotal,
+                  showAmountDue: template.totalsSection.showAmountDue && !restatesGrandTotal,
                 }}
                 labels={{
                   subtotal: buildPrimary('subtotal', langs),
@@ -475,10 +508,12 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
               />
               {totalDue && totalDueLabels && (
                 <View style={styles.totalDueBlock} wrap={false}>
-                  <View style={styles.totalDueRow}>
-                    <StackedLabel lines={totalDueLabels.thisInvoice} />
-                    <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
-                  </View>
+                  {!restatesGrandTotal && (
+                    <View style={styles.totalDueRow}>
+                      <StackedLabel lines={totalDueLabels.thisInvoice} />
+                      <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
+                    </View>
+                  )}
                   <View style={styles.totalDueRow}>
                     <StackedLabel lines={totalDueLabels.balanceBroughtForward} />
                     <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.balanceBroughtForward)}</Text>
@@ -489,51 +524,52 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
                   </View>
                 </View>
               )}
+              {/* In the table's footer, so a page break never parts the signature from the totals. */}
+              <View wrap={false}>
+                {totalDue && totalDueLabels && (
+                  <View style={styles.totalDueNoteBlock} wrap={false}>
+                    {totalDueLabels.note.map((line) => (
+                      <Text
+                        key={line}
+                        hyphenationCallback={keepWordsWhole}
+                        style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}
+                      >
+                        {line}
+                      </Text>
+                    ))}
+                  </View>
+                )}
+
+                {data.notes && (
+                  <View style={styles.notesBlock} wrap={false}>
+                    <DualLabel
+                      primary={buildPrimary('notes', langs)}
+                      secondary={buildSecondary('notes', langs)}
+                    />
+                    <Text
+                      style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}
+                    >
+                      {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
+                    </Text>
+                  </View>
+                )}
+
+                {template.footer.showSignatureLine && (
+                  <SignatureLine
+                    caption={schoolNameIn(branding, langs[0])}
+                    signatureSrc={principalSignatureOf(branding)}
+                    align="right"
+                  />
+                )}
+              </View>
             </>
           }
           footerHeight={
-            totalDueLabels ? TOTALS_FOOTER_HEIGHT_PT + totalDueFiguresHeightPt(totalDueLabels) : undefined
+            TOTALS_FOOTER_HEIGHT_PT +
+            (totalDueLabels ? totalDueFiguresHeightPt(totalDueLabels) : 0) +
+            closingHeightPt(!!totalDue, data.notes, template.footer.showSignatureLine)
           }
         />
-
-        {/* Kept together, so the signature never lands on a page by itself. */}
-        <View wrap={false}>
-          {totalDue && totalDueLabels && (
-            <View style={styles.totalDueNoteBlock} wrap={false}>
-              {totalDueLabels.note.map((line) => (
-                <Text
-                  key={line}
-                  hyphenationCallback={keepWordsWhole}
-                  style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}
-                >
-                  {line}
-                </Text>
-              ))}
-            </View>
-          )}
-
-          {data.notes && (
-            <View style={styles.notesBlock} wrap={false}>
-              <DualLabel
-                primary={buildPrimary('notes', langs)}
-                secondary={buildSecondary('notes', langs)}
-              />
-              <Text
-                style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}
-              >
-                {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
-              </Text>
-            </View>
-          )}
-
-          {template.footer.showSignatureLine && (
-            <SignatureLine
-              caption={schoolNameIn(branding, langs[0])}
-              signatureSrc={principalSignatureOf(branding)}
-              align="right"
-            />
-          )}
-        </View>
 
         {!hasLetterhead && (
           <BrandedFooter

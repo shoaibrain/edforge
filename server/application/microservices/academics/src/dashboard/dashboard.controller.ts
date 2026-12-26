@@ -11,9 +11,9 @@ import {
   Get,
   Query,
   UseGuards,
-  UseInterceptors,
   Req,
   Logger,
+  Header,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -21,8 +21,6 @@ import { TenantCredentials, TenantContext } from '@app/auth';
 import { DashboardService } from './dashboard.service';
 import { DASHBOARD_INCLUDES, DashboardInclude, DashboardOverviewDto } from './dashboard.dto';
 import { RequestContext } from '../common/entities';
-import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
-import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 
 @Controller('academics/dashboard')
@@ -42,8 +40,7 @@ export class DashboardController {
    */
   @Get('overview')
   @UseGuards(AcademicAggregatesStaffOnlyGuard)
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(60)
+  @Header('Cache-Control', 'private, no-store')
   async getOverview(
     @Query('schoolId') schoolId: string,
     @Query('academicYearId') academicYearId: string,

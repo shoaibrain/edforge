@@ -27,3 +27,4 @@ export * from './doc-verify';
 export * from './proxy-event';
 export * from './school-search-switch';
 export * from './contact-block';
+export * from './permission-lookup';

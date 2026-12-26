@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'node:crypto';
-import { academicFlagOn, localIsoDate } from '@app/common-utils';
+import { academicFlagOn, localIsoDate, asked } from '@app/common-utils';
 import type { CloseMissingDto, MissingCaseResponseDto, RaiseMissingDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -132,7 +132,7 @@ export class MissingService {
 
   /** `transport:manage`, or `transport:edit` held by the school's office staff. */
   private async isOffice(schoolId: string, context: RequestContext): Promise<boolean> {
-    const can = async (action: string) => (await this.identityClient.checkPermission(context.userId, 'transport', action, schoolId, context)).allowed;
+    const can = async (action: string) => (asked(await this.identityClient.checkPermission(context.userId, 'transport', action, schoolId, context))).allowed;
     if (await can('manage')) return true;
     const own = await this.identityClient.getOwnStaffId(context.userId, context);
     if (!own.staffId) return false;
