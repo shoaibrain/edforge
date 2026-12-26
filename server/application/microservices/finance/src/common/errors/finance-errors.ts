@@ -145,6 +145,7 @@ export const FinanceErrors = {
   COUNTER_METHOD_DISABLED: 'COUNTER_METHOD_DISABLED',
   // #2358 — a school payment setting only TenantAdmin, Principal or Accountant changes.
   FINANCE_SETTINGS_EDITOR_REQUIRED: 'FINANCE_SETTINGS_EDITOR_REQUIRED',
+  MONTH_NOT_BILLED: 'MONTH_NOT_BILLED',
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
