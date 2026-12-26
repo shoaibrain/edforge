@@ -94,21 +94,19 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     expect(mockDynamoDBClient.putItem.mock.calls[0][1].reason).toBe('family_emergency');
   });
 
-  it('1.4 fallback: ConditionalCheckFailedException updates with the normalized reason + descriptors', async () => {
+  it('1.4 lost create: a different mark saved first is refused, not written over', async () => {
     mockDynamoDBClient.batchGetItems.mockResolvedValue([]); // create path
     mockDynamoDBClient.putItem.mockImplementation(async () => {
       const err: any = new Error('conditional failed');
       err.name = 'ConditionalCheckFailedException';
       throw err;
     });
+    mockDynamoDBClient.getItem.mockResolvedValue({ studentId: STUDENT_ID, status: 'present', version: 1 });
 
-    await service.recordBulkSectionAttendance(baseDto as any, context);
+    const res = await service.recordBulkSectionAttendance(baseDto as any, context);
 
-    expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
-    const values = mockDynamoDBClient.updateItem.mock.calls[0][4] as Record<string, any>;
-    expect(values[':reason']).toBe('medical');
-    expect(values[':aec']).toBe('Unexcused Absence');
-    expect(values[':aer']).toBe('medical');
+    expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(res.errors).toEqual([{ studentId: STUDENT_ID, error: 'ATTENDANCE_VERSION_CONFLICT' }]);
   });
 
   it('treats a blank excuseReason as absent and falls back to excuseType', async () => {
@@ -419,10 +417,11 @@ describe('SectionAttendanceService — a roll call saved over a newer mark, day 
   it.each([
     ['the page sends no version', true, undefined],
     ['versionCheck is off', false, 1],
-  ])('saves as before when %s', async (_name, checked, expectedVersion) => {
+  ])('is conditioned on the version the server read when %s', async (_name, checked, expectedVersion) => {
     if (checked) on();
     await save(expectedVersion as number | undefined);
-    expect(db.updateItem.mock.calls[0][5]).toBeUndefined();
+    expect(db.updateItem.mock.calls[0][5]).toBe('#version = :expectedVersion');
+    expect(db.updateItem.mock.calls[0][4]).toMatchObject({ ':expectedVersion': 2 });
   });
 });
 

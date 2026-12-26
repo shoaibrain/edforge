@@ -1,6 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { isPublicRoute, SessionRevocationGate, sessionIdForOrigin, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
+import { isPublicRoute, SessionRevocationGate, sessionIdForOrigin, signedInBeforeAccessEnded, userRowKey, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
 import { tenantDocumentClient } from '../services/dynamodb-client.service';
 
 /**
@@ -10,7 +10,7 @@ import { tenantDocumentClient } from '../services/dynamodb-client.service';
  * caller's tenant-tagged session, which already holds `dynamodb:Query` on
  * the identity table limited by `dynamodb:LeadingKeys` to that tenant
  * (`applyFinanceDirectReadGrant`); a Query on the exact key is the read.
- * A token without origin_jti has no row to read and passes.
+ * It also reads the person's `accessEndedAt`, which needs no registered session.
  */
 export class IdentitySessionReader implements SessionRevocationStore {
   constructor(
@@ -19,16 +19,22 @@ export class IdentitySessionReader implements SessionRevocationStore {
   ) {}
 
   async isRevoked(c: RevocationClaims): Promise<boolean> {
-    if (!c.originJti) return false;
     const client = await this.clientFor(c.tenantId, c.bearer);
-    const out = await client.send(new QueryCommand({
-      TableName: this.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
-      KeyConditionExpression: 'tenantId = :t AND entityKey = :k',
-      ExpressionAttributeValues: { ':t': c.tenantId, ':k': `SESSION#${sessionIdForOrigin(c.userId, c.originJti)}` },
-      ProjectionExpression: '#status',
-      ExpressionAttributeNames: { '#status': 'status' },
-    }));
-    return out.Items?.[0]?.status === 'revoked';
+    const row = async (entityKey: string, projection: string, names?: Record<string, string>) => {
+      const out = await client.send(new QueryCommand({
+        TableName: this.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
+        KeyConditionExpression: 'tenantId = :t AND entityKey = :k',
+        ExpressionAttributeValues: { ':t': c.tenantId, ':k': entityKey },
+        ProjectionExpression: projection,
+        ExpressionAttributeNames: names,
+      }));
+      return out.Items?.[0];
+    };
+    if (c.originJti) {
+      const session = await row(`SESSION#${sessionIdForOrigin(c.userId, c.originJti)}`, '#status', { '#status': 'status' });
+      if (session?.status === 'revoked') return true;
+    }
+    return signedInBeforeAccessEnded(c, await row(userRowKey(c.userId), 'accessEndedAt'));
   }
 }
 

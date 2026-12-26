@@ -29,6 +29,50 @@ export const PUBLIC_INQUIRY_SEND_THROTTLE = { rateLimit: 2, burstLimit: 5 };
  */
 export const STAGE_DEFAULT_THROTTLE = { rateLimit: 100, burstLimit: 200 };
 
+/** How long a browser may reuse a preflight answer (Chrome's ceiling; Safari caps it at 10 minutes). */
+export const PREFLIGHT_MAX_AGE_SECONDS = 7200;
+
+/**
+ * Lets the web app call this API from its own origins without the web host in between. Each
+ * preflight answers the caller's origin when it is one of `origins`, the first otherwise, and
+ * allows every header any route takes. The gateway's own refusals (401, 403, 429, 5xx) cannot
+ * choose per caller, so they name the first origin only.
+ */
+function allowDirectCalls(spec: any, origins: string[]): void {
+  const primary = origins[0];
+  const listed = origins.filter((o) => /^https?:\/\/[A-Za-z0-9.:-]+$/.test(o));
+  const preflights: any[] = Object.values<any>(spec.paths).flatMap((path) => (path.options ? [path.options] : []));
+  const parameter = (name: string) => `method.response.header.Access-Control-${name}`;
+  const allowedHeaders = [
+    ...new Set<string>(
+      preflights.flatMap((o) =>
+        o['x-amazon-apigateway-integration'].responses.default.responseParameters[parameter('Allow-Headers')].slice(1, -1).split(','),
+      ),
+    ),
+  ].join(',');
+  const echoListedOrigin = [
+    '#set($origin = $input.params("origin"))##',
+    '#if($origin == "")#set($origin = $input.params("Origin"))#end##',
+    `#if(${listed.map((o) => `$origin == "${o}"`).join(' || ')})##`,
+    '#set($context.responseOverride.header.Access-Control-Allow-Origin = $origin)##',
+    '#end##',
+  ].join('\n');
+
+  for (const options of preflights) {
+    Object.assign(options.responses['204'].headers, { 'Access-Control-Max-Age': { type: 'string' }, Vary: { type: 'string' } });
+    const answer = options['x-amazon-apigateway-integration'].responses.default;
+    Object.assign(answer.responseParameters, {
+      [parameter('Allow-Headers')]: `'${allowedHeaders}'`,
+      [parameter('Max-Age')]: `'${PREFLIGHT_MAX_AGE_SECONDS}'`,
+      'method.response.header.Vary': "'Origin'",
+    });
+    if (listed.length) answer.responseTemplates = { 'application/json': echoListedOrigin };
+  }
+
+  const refusal = { responseParameters: { 'gatewayresponse.header.Access-Control-Allow-Origin': `'${primary}'` } };
+  spec['x-amazon-apigateway-gateway-responses'] = { DEFAULT_4XX: refusal, DEFAULT_5XX: refusal };
+}
+
 export interface ApiGatewayLambdaProps {
   stageName: string;
   corsAllowedOrigins: string;
@@ -69,7 +113,8 @@ export class ApiGatewayLambda extends Construct {
     }
 
     const specPath = path.join(__dirname, '../tenant-api-lambda.json');
-    const primaryCorsOrigin = props.corsAllowedOrigins.split(',')[0].trim();
+    const corsOrigins = props.corsAllowedOrigins.split(',').map((o) => o.trim()).filter(Boolean);
+    const primaryCorsOrigin = corsOrigins[0];
     const replacements: Record<string, string> = {
       '{{version}}': '1.0.0',
       '{{API_TITLE}}': 'TenantAPILambda',
@@ -83,6 +128,10 @@ export class ApiGatewayLambda extends Construct {
     for (const [placeholder, value] of Object.entries(replacements)) body = body.split(placeholder).join(value);
     const leftover = body.match(/\{\{[A-Za-z_]+\}\}/);
     if (leftover) throw new Error(`API-B spec still carries the placeholder ${leftover[0]} after substitution`);
+
+    const spec = JSON.parse(body);
+    allowDirectCalls(spec, corsOrigins);
+    body = JSON.stringify(spec, null, 2);
 
     const cdkOutDir = cdk.App.of(this)?.outdir ?? path.join(process.cwd(), 'cdk.out');
     fs.mkdirSync(cdkOutDir, { recursive: true });

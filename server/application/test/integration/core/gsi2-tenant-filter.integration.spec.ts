@@ -57,7 +57,7 @@ describe('GSI2 tenant filter (CORE-1.B07, DynamoDB Local)', () => {
   const ctx = (tenantId: string) => ({ tenantId, userId: 'u', email: '', role: 'TenantAdmin', jwtToken: 'j' });
 
   it('timeline returns only the caller tenant\'s enrollment', async () => {
-    const svc = new StudentTimelineService(ddb, { getAcademicYears: async () => [] } as never);
+    const svc = new StudentTimelineService(ddb, { getAcademicYears: async () => [] } as never, { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, checkStudentInScope: async () => true } as never);
     const got = await svc.getTimeline({ studentId: SHARED_STUDENT }, ctx(T1));
     expect(got.enrollments.map((r) => r.enrollment.enrollmentId)).toEqual([`enr-${T1}`]);
   });

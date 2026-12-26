@@ -36,10 +36,12 @@ const SEND_ID = systemSendId(T, SCHOOL, 'finance.fee_reminder', `${NOTE}:whatsap
 const listed = { [EntityKeyBuilder.systemMessage(SCHOOL, SEND_ID)]: { sendId: SEND_ID } };
 const done = (status: 'opened' | 'skipped') => ({ [EntityKeyBuilder.waDone(SCHOOL, SEND_ID, `family:${STU}`)]: { status, at: '2083-03-14T08:00:00.000Z' } });
 
-function build(opts: { role?: string; student?: unknown; sendStatus?: 'queued' | 'duplicate' | 'disabled'; reminder?: FinanceFeeReminder | null; rows?: Record<string, unknown> } = {}) {
+function build(opts: { others?: unknown[]; role?: string; student?: unknown; sendStatus?: 'queued' | 'duplicate' | 'disabled'; reminder?: FinanceFeeReminder | null; rows?: Record<string, unknown> } = {}) {
   const who = opts.student === undefined ? student([{ userId: G1 }, { userId: G2 }]) : opts.student;
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
+    getSystemClient: () => ({}),
+    query: jest.fn(async () => ({ items: [who, ...(opts.others ?? [])].filter(Boolean), hasMore: false })),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === EntityKeyBuilder.student(STU) ? who : opts.rows?.[key] ?? null)),
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: opts.role ?? 'Accountant' }) };
@@ -99,6 +101,14 @@ describe('FinanceFeeReminderReader', () => {
   });
 });
 
+describe('a guardian marked "no contact" on a sibling only', () => {
+  it('gets neither the in-app message nor the push; the other guardian does', async () => {
+    const { svc, send } = build({ others: [{ studentId: 'sib', guardians: [{ userId: G1, contactRestricted: true }] }] });
+    await svc.deliver(dto(), ctx);
+    expect(send.mock.calls.map((c) => c[1].recipients)).toEqual([[`guardian:${G2}`], [`guardian:${G2}`]]);
+  });
+});
+
 describe('feeReminderText', () => {
   it('names the child, each bill with its amount and due date, and the total', () => {
     expect(feeReminderText('Maya Ortiz', recorded())).toBe('Fee reminder for Maya Ortiz.\nOpen bills: INV-0001: $750.00, due 2083-02-01; INV-0002: $500.00.\nTotal due: $1,250.00.');
@@ -150,7 +160,10 @@ describe('FeeReminderDeliveryService.deliver', () => {
     expect(inbox.body).toContain('INV-0001');
     expect(push).toMatchObject({ channels: ['push'], recipients: [`guardian:${G1}`, `guardian:${G2}`], body: FEE_REMINDER_PUSH_BODY, dedupeKey: `${NOTE}:push` });
     expect(`${push.title} ${push.body}`).not.toMatch(/\d|Maya|INV/);
-    for (const call of send.mock.calls) expect(call[1].channels).not.toContain('sms');
+    for (const call of send.mock.calls) {
+      expect(call[1].channels).not.toContain('sms');
+      expect(call[1].studentId).toBe(STU);
+    }
   });
 
   it('puts a family with no guardian login on the WhatsApp tap queue', async () => {
@@ -158,7 +171,7 @@ describe('FeeReminderDeliveryService.deliver', () => {
     const r = await svc.deliver(dto(), ctx);
     expect(r).toEqual({ status: 'queued', reach: { inApp: 0, push: 0, whatsapp: 1 } });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0][1]).toMatchObject({ recipients: [`family:${STU}`], channels: ['whatsapp'], dedupeKey: `${NOTE}:whatsapp` });
+    expect(send.mock.calls[0][1]).toMatchObject({ studentId: STU, recipients: [`family:${STU}`], channels: ['whatsapp'], dedupeKey: `${NOTE}:whatsapp` });
   });
 
   it.each([
