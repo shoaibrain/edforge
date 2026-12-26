@@ -197,6 +197,12 @@ describe('school week change from a date', () => {
       .rejects.toMatchObject({ response: { code: 'CONFIG_FIELD_ADMIN_ONLY' } });
   });
 
+  it('a stale page changes nothing', async () => {
+    const t = school();
+    await expect(t.change(MON_FRI, FROM, { expectedVersion: 2 })).rejects.toBeInstanceOf(ConflictException);
+    expect(t.db.putItem).not.toHaveBeenCalled();
+  });
+
   it('the same change sent twice writes the days once', async () => {
     const t = school([day('2027-01-03', true)]);
     await t.change();

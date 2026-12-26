@@ -37,6 +37,7 @@ import type {
 } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { namesAsGuardian } from '../common/record-access';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
@@ -407,11 +408,13 @@ export class ResidentialService {
   }
 
   async start(schoolId: string, dto: StartResidencyDto, context: RequestContext): Promise<ResidencyResponseDto> {
-    const client = await this.gate(schoolId, context);
+    const access = await this.headAccess(schoolId, context);
+    const client = this.keeps(access, dto.residenceId);
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(dto.studentId));
     if (!student || student.gsi1pk !== GSIKeyBuilder.schoolScope(context.tenantId, schoolId) || student.mergedIntoStudentId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: `Student ${dto.studentId} not found at the school` });
     }
+    if (access.wardenOf) this.refuseOwnChild(student, context);
     const { bed, unchanged, residence, warnings } = await this.checkBed(client, schoolId, dto, student, context);
     const now = new Date().toISOString();
     const row = this.newStay(schoolId, dto.studentId, { ...dto, bed }, dto.startDate, now, context, { reason: dto.reason });
@@ -566,6 +569,28 @@ export class ResidentialService {
       throw new ForbiddenException({ code: 'SCHOOL_SCOPE_REQUIRED', message: 'Residential life needs whole-school access' });
     }
     return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  /** A residence head never acts on their own child: that stays with the administration. */
+  refuseOwnChild(student: Pick<Student, 'guardians'> | null, context: RequestContext): void {
+    if (namesAsGuardian(student, context.userId)) {
+      throw new ForbiddenException({ code: 'RESIDENTIAL_OWN_CHILD', message: 'Someone else must do this for your own child' });
+    }
+  }
+
+  /**
+   * `access` for what a residence head does with acadWardenDecides on: decide a
+   * pass and give a bed. These write, so an archived school is refused here; the
+   * warden grant skips the permission check that would have said so.
+   */
+  async headAccess(schoolId: string, context: RequestContext): Promise<{ client: Client; wardenOf: Set<string> | null }> {
+    const access = await this.access(schoolId, context);
+    if (!access.wardenOf) return access;
+    if (!(await academicFlagOn('acadWardenDecides', context.tenantId))) {
+      throw new ForbiddenException({ code: 'RESIDENTIAL_FORBIDDEN', message: 'Only the school administration manages residential life' });
+    }
+    await this.wardens.refuseArchived(context, schoolId);
+    return access;
   }
 
   /**

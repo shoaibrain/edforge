@@ -29,7 +29,8 @@ import {
   type StudentContactEntity,
 } from '../../common/entities/contact.entity';
 import { guardianLinkFields } from '../../common/mappers/student.mapper';
-import { GuardianDirectoryService, guardianKey, maskPhone, seesFullContact } from '../guardian-directory';
+import { loadContactBlock, type ContactBlock } from '../../messaging/contact-block';
+import { GuardianDirectoryService, guardianKey, maskPhone, keepsNoContactDetails, seesFullContact } from '../guardian-directory';
 import { normaliseEmail, normalisePhone } from './contact-match';
 import {
   MAX_CONTACT_TRANSACT_ITEMS,
@@ -232,7 +233,7 @@ export class ContactsService {
 
   /** `GET /academics/schools/:schoolId/contacts` — the school's contacts, with their children and families. */
   async list(schoolId: string, query: ContactListQueryDto, context: RequestContext): Promise<ContactListPageDto> {
-    const { fullContact } = await this.gate(schoolId, context);
+    const { fullContact, keeps } = await this.gate(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     let students = (await this.directory.roster(client, context.tenantId, schoolId)).filter((s) => !s.mergedIntoStudentId && !GONE.has(s.status));
     const families = await this.memberFamilies(client, context.tenantId, new Set(students.map((s) => s.studentId)));
@@ -252,21 +253,22 @@ export class ContactsService {
         .map((c) => [c.contactId, c]),
     );
 
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
     let all = [...groups.entries()].map(([key, rows]) => {
       const contactId = rows.find((r) => r.guardian.contactId)?.guardian.contactId;
       const contact = contactId ? contacts.get(contactId) : undefined;
       const familyIds = [...new Set(rows.map((r) => families.get(r.student.studentId)).filter((f): f is string => !!f))];
-      return { raw: rawPerson(contact, rows), dto: toContactDto(key, contact, rows, familyIds, fullContact) };
+      return { raw: rawPerson(contact, rows), dto: toContactDto(key, contact, rows, familyIds, fullContact, block, keeps) };
     });
     all = all
       .filter(({ raw }) => query.missingPhone === undefined || query.missingPhone === !raw.phones.length)
       .filter(({ dto }) => !query.portalLink || (query.portalLink === 'linked') === dto.studentAssociations.some((a) => a.portalAccess === 'linked'))
-      .filter(({ raw, dto }) => matches(raw, dto, query.search, fullContact));
+      .filter(({ raw, dto }) => matches(raw, dto, query.search, fullContact && (keeps || !isMarked(dto))));
     all.sort((a, b) => a.dto.lastSurname.localeCompare(b.dto.lastSurname) || a.dto.firstName.localeCompare(b.dto.firstName) || a.dto.key.localeCompare(b.dto.key));
 
     let candidateMatches: ContactCandidateMatchDto[] | undefined;
     if (query.mode === 'candidateMatches') {
-      candidateMatches = fullContact ? candidates(all.map((e) => ({ key: e.dto.key, ...e.raw }))) : [];
+      candidateMatches = fullContact ? candidates(all.filter((e) => keeps || !isMarked(e.dto)).map((e) => ({ key: e.dto.key, ...e.raw }))) : [];
       const inGroup = new Set(candidateMatches.flatMap((m) => m.keys));
       all = all.filter((e) => inGroup.has(e.dto.key));
     }
@@ -286,7 +288,7 @@ export class ContactsService {
 
   /** `GET /academics/schools/:schoolId/contacts/:contactUniqueId` — one contact, if a child at this school is linked to it. */
   async get(schoolId: string, contactUniqueId: string, context: RequestContext): Promise<ContactResponseDto> {
-    const { fullContact } = await this.gate(schoolId, context);
+    const { fullContact, keeps } = await this.gate(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const contact = await this.loadContact(client, context.tenantId, contactUniqueId);
     const rows = contact
@@ -295,7 +297,8 @@ export class ContactsService {
     if (!rows.length) throw new NotFoundException({ code: 'CONTACT_NOT_FOUND', message: 'No contact with this id at the school', meta: { contactUniqueId } });
     const families = await this.memberFamilies(client, context.tenantId, new Set(rows.map((r) => r.student.studentId)));
     const familyIds = [...new Set(rows.map((r) => families.get(r.student.studentId)).filter((f): f is string => !!f))];
-    return toContactDto(guardianKey(context.tenantId, rows[0].guardian, rows[0].student.studentId), contact, rows, familyIds, fullContact);
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
+    return toContactDto(guardianKey(context.tenantId, rows[0].guardian, rows[0].student.studentId), contact, rows, familyIds, fullContact, block, keeps);
   }
 
   // ==========================================================================
@@ -425,6 +428,9 @@ export class ContactsService {
     const full = seesFullContact(scope.role, context.role);
     const students = await this.dynamoDBClient.batchGetItems<Student>(client, studentIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
     const byKey = new Map<string, FamilyGuardianSummaryDto>();
+    // This shape has no "no contact" field, so a marked person is listed by name only.
+    const block = await loadContactBlock(this.dynamoDBClient, context.tenantId);
+    const marked = new Set(students.flatMap((s) => (s.guardians ?? []).filter(block.person).map((g) => guardianKey(context.tenantId, g, s.studentId))));
     for (const student of students) {
       if (student.mergedIntoStudentId) continue;
       for (const g of student.guardians ?? []) {
@@ -434,8 +440,8 @@ export class ContactsService {
           ...(g.contactId && { contactId: g.contactId }),
           firstName: g.firstName,
           lastName: g.lastName,
-          ...(g.phone && { phone: full ? g.phone : maskPhone(g.phone) }),
-          ...(g.email && { email: full ? g.email : maskEmail(g.email) }),
+          ...(!marked.has(key) && g.phone && { phone: full ? g.phone : maskPhone(g.phone) }),
+          ...(!marked.has(key) && g.email && { email: full ? g.email : maskEmail(g.email) }),
           contactMasked: !full,
           relationships: [],
           studentIds: [],
@@ -467,7 +473,7 @@ export class ContactsService {
   }
 
   /** The contacts routes are on unless switched off, and are school-wide (ACAD-6.B02 rule). */
-  async gate(schoolId: string, context: RequestContext): Promise<{ fullContact: boolean }> {
+  async gate(schoolId: string, context: RequestContext): Promise<{ fullContact: boolean; keeps: boolean }> {
     if (!(await this.enabled(context.tenantId))) {
       throw new ConflictException({ code: 'SHARED_CONTACTS_DISABLED', message: 'Shared guardians are not turned on for this tenant', meta: { flag: 'acadSharedContacts' } });
     }
@@ -475,7 +481,7 @@ export class ContactsService {
     if (scope.type !== 'school') {
       throw new ForbiddenException({ code: 'SHARED_CONTACT_SCHOOL_ONLY', message: 'Shared guardians are managed school-wide', meta: { schoolId } });
     }
-    return { fullContact: seesFullContact(scope.role, context.role) };
+    return { fullContact: seesFullContact(scope.role, context.role), keeps: keepsNoContactDetails(scope.role, context.role) };
   }
 
   /** The family each of these students is a member of (live or not; the family read filters). */
@@ -518,8 +524,13 @@ function linkStatusOf(g: Guardian): GuardianLinkStatus {
   return guardianLinkFields(g).linkStatus ?? 'missing';
 }
 
-export function toContactDto(key: string, contact: ContactEntity | undefined, rows: Row[], familyIds: string[], fullContact: boolean): ContactResponseDto {
-  const p: Partial<ContactPerson> & { firstName: string; lastName: string } = contact ?? rows[0].guardian;
+export function toContactDto(key: string, contact: ContactEntity | undefined, rows: Row[], familyIds: string[], fullContact: boolean, block?: Pick<ContactBlock, 'person'>, keeps = false): ContactResponseDto {
+  const stored: Partial<ContactPerson> & { firstName: string; lastName: string } = contact ?? rows[0].guardian;
+  const marked = (r: Row) => !!r.guardian.contactRestricted || !!block?.person(r.guardian);
+  const hidden = !keeps && rows.some(marked);
+  const p: typeof stored = hidden
+    ? { ...stored, phone: undefined, alternatePhone: undefined, email: undefined, address: undefined, employer: undefined, occupation: undefined }
+    : stored;
   const phones = [
     p.phone && { telephoneNumber: fullContact ? p.phone : maskPhone(p.phone)!, ...(p.phoneType && { telephoneNumberType: p.phoneType }), orderOfPriority: 1 },
     p.alternatePhone && { telephoneNumber: fullContact ? p.alternatePhone : maskPhone(p.alternatePhone)!, orderOfPriority: 2 },
@@ -538,7 +549,7 @@ export function toContactDto(key: string, contact: ContactEntity | undefined, ro
     ...(fullContact && p.address && { address: p.address }),
     ...(p.occupation && { occupation: p.occupation }),
     ...(p.employer && { employer: p.employer }),
-    ...(fullContact && loginUserId && { loginUserId }),
+    ...(fullContact && !hidden && loginUserId && { loginUserId }),
     contactMasked: !fullContact,
     studentAssociations: rows.map((r) => ({
       studentId: r.student.studentId,
@@ -549,13 +560,15 @@ export function toContactDto(key: string, contact: ContactEntity | undefined, ro
       isPrimary: !!r.guardian.isPrimary,
       legalGuardian: !!r.guardian.isLegalGuardian,
       canPickup: r.guardian.canPickup !== false,
-      contactRestricted: !!r.guardian.contactRestricted,
+      contactRestricted: marked(r),
       portalAccess: linkStatusOf(r.guardian),
     })),
     familyIds,
     version: contact?.version ?? 0,
   };
 }
+
+const isMarked = (dto: ContactResponseDto) => dto.studentAssociations.some((a) => a.contactRestricted);
 
 function matches(raw: RawPerson, dto: ContactResponseDto, search: string | undefined, fullContact: boolean): boolean {
   if (!search) return true;

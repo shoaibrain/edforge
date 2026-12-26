@@ -421,6 +421,15 @@ describe('families and students', () => {
     expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id)).toEqual([G1]);
   });
 
+  it('a teacher cannot post to a guardian once a sibling\'s record marks them', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    const r = await startFamily(h.svc, { kind: 'guardian', id: G2 }, STUDENT, 1);
+    const sibling = h.rows.get(`${TENANT}|${EntityKeyBuilder.student(OTHER_CHILD)}`) as unknown as { guardians: Array<Record<string, unknown>> };
+    sibling.guardians = sibling.guardians.map((g) => (g.userId === G2 ? { ...g, contactRestricted: true } : g));
+    await expect(h.svc.send(r.conversation.conversationId, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(2) }, context(), T0))
+      .rejects.toMatchObject({ response: { code: 'CONVERSATION_GUARDIAN_RESTRICTED' } });
+  });
+
   it('a teacher cannot start a conversation about a child who has left the school', async () => {
     const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
     (h.rows.get(`${TENANT}|${EntityKeyBuilder.student(STUDENT)}`) as unknown as { status: string }).status = 'withdrawn';

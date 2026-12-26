@@ -69,6 +69,20 @@ describe('PushAdapter skips, never sends, when', () => {
   });
 });
 
+describe('PushAdapter safety alerts', () => {
+  const night = { push: true, mutedCategories: ['transport'], quietHours: { start: '21:00', end: '06:30' }, timeZone: 'Asia/Kathmandu' };
+
+  it('go out at once in quiet hours with the category muted, whatever the hold switch says', async () => {
+    const { adapter } = build({ prefs: night, subs: [sub(fcm(1))], message: { safetyAlert: true }, now: new Date('2026-12-17T16:00:00Z') });
+    expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+  });
+
+  it('still respect push turned off', async () => {
+    const { adapter } = build({ prefs: { push: false }, subs: [sub(fcm(1))], message: { safetyAlert: true } });
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
+  });
+});
+
 describe('PushAdapter contact settings', () => {
   it.each([
     [true, { status: 'skipped', reason: 'contact_restricted' }],
@@ -78,6 +92,28 @@ describe('PushAdapter contact settings', () => {
     const read = ddb.getItem.getMockImplementation()!;
     ddb.getItem.mockImplementation(async (c, t, key) => (key.startsWith('STUDENT#') ? { guardians: [{ userId: PARTY.slice('guardian:'.length), contactRestricted }] } as never : read(c, t, key)));
     expect(await adapter.deliver(target)).toEqual(outcome);
+  });
+});
+
+describe('PushAdapter and a closed child record', () => {
+  const userId = PARTY.slice('guardian:'.length);
+  it.each([
+    ['the note names the child', { studentId: 's-1' }],
+    ['an older note carries the child only in its link', { link: '/incidents/i-1?studentId=s-1' }],
+  ])('sends nothing to the closed adult when %s', async (_name, message) => {
+    const { adapter, ddb, fetchFn } = build({ subs: [sub(fcm(1))], message });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key.startsWith('STUDENT#') ? { guardians: [{ userId }], recordAccessBlocks: [{ guardianId: 'g-1', userId }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+  it('sends nothing when an old note holds a merged-away id and the surviving record is closed', async () => {
+    const { adapter, ddb, fetchFn } = build({ subs: [sub(fcm(1))], message: { studentId: 's-gone' } });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key === 'STUDENT#s-gone' ? { guardians: [{ userId }], mergedIntoStudentId: 's-kept' } as never
+      : key === 'STUDENT#s-kept' ? { guardians: [{ userId }], recordAccessBlocks: [{ guardianId: 'g-1', userId }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 
@@ -213,6 +249,19 @@ describe('quiet hours hold the push instead of dropping it (#2370, acadPushQuiet
   it('still honours the push switch and muted kinds before holding', async () => {
     expect(await held({ prefs: { ...quiet, push: false } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
     expect(await held({ prefs: { ...quiet, mutedCategories: ['notice'] } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'category_muted' });
+  });
+
+  it('the held job sends nothing when a sibling record marked this person while it was held', async () => {
+    const h = held({ now: new Date('2026-12-18T00:45:00Z') });
+    const login = PARTY.slice('guardian:'.length);
+    const query = h.ddb.query.getMockImplementation() as unknown as (...a: unknown[]) => Promise<{ items: unknown[] }>;
+    h.ddb.query.mockImplementation((async (...a: unknown[]) => (a[2] === 'STUDENT#'
+      ? { items: [{ guardians: [{ userId: login, contactRestricted: false }] }, { guardians: [{ userId: login, contactRestricted: true }] }] }
+      : query(...a))) as never);
+    const job = new PushHeldHandler(h.ddb as never, h.adapter, () => new Date('2026-12-18T00:45:00Z'));
+    const item = pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, new Date('2026-12-18T00:45:00Z'), LATE);
+    expect(await job.handle(item)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(h.fetchFn).not.toHaveBeenCalled();
   });
 
   it('the held job sends it when the window has ended and records the outcome on the delivery record', async () => {

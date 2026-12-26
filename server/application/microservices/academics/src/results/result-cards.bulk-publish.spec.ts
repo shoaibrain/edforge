@@ -21,7 +21,7 @@ describe('ResultCardsService.publishExamCards', () => {
     const { svc, publish } = service([card('a', 'draft'), card('b', 'draft'), card('c', 'published'), card('d', 'draft', { isActive: false })]);
     publish.mockResolvedValue({} as any);
     await expect(svc.publishExamCards(dto, ctx)).resolves.toEqual({ examId: dto.examId, published: 2, alreadyPublished: 1, failed: [] });
-    expect(publish).toHaveBeenCalledWith('a', 'e-a', { notes: undefined }, ctx);
+    expect(publish).toHaveBeenCalledWith('a', 'e-a', { notes: undefined }, ctx, undefined, dto.schoolId);
   });
 
   it('reports a failing card and treats a racing publish as already published', async () => {
