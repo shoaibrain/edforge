@@ -121,7 +121,8 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 
 /** The classroom is one of the caller's current ones, or one they cover. */
 const teachesClass = (scope: DataScope, sectionId: string): boolean =>
-  scope.type === 'section' && !!scope.staffId && !!scope.sectionIds?.includes(sectionId);
+  scope.type === 'section' && !!scope.staffId && !!scope.sectionIds?.includes(sectionId)
+  && !scope.pastRosters?.some((r) => r.sectionId === sectionId);
 
 const taughtOn = (scope: DataScope, section: CourseSection, date: string): boolean =>
   scope.coverDate === date || teachesOnDate(section, scope.staffId!, date);
