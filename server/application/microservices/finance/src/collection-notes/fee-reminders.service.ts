@@ -7,7 +7,7 @@ import type { BillingAccountEntity } from '../common/entities/billing-account.en
 import {
   COLLECTION_NOTE_PREFIX, createCollectionNoteEntity, isLiveNote, type CollectionNoteEntity, type FeeReminderBill, type FeeReminderRecord,
 } from '../common/entities/collection-note.entity';
-import { addDays, daysBetween } from '../common/utils/school-days';
+import { addDays, daysBetween, schoolDayOfStored } from '../common/utils/school-days';
 import { REMINDER_QUIET_DAYS } from '../student-accounts/follow-up';
 import { FeeReminderMessagingClient, type FeeReminderReach } from './fee-reminder-messaging';
 import { FEE_REMINDER_MAX_BILLS, billsOf, nextAllowedOn, reminderNoteId, type ReminderInvoiceRow } from './fee-reminders';
@@ -116,10 +116,11 @@ export class FeeRemindersService {
       throw new ForbiddenException({ code: 'FEE_REMINDER_NOT_ALLOWED', message: 'Only the principal, an accountant or an admin can send a fee reminder' });
     }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null), now);
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    const today = localIsoDate(timeZone, now);
     const results: FeeReminderResult[] = [];
     for (const studentId of [...new Set(studentIds)]) {
-      results.push(await this.sendOne(client, schoolId, studentId, idempotencyKey, today, context, now));
+      results.push(await this.sendOne(client, schoolId, studentId, idempotencyKey, today, timeZone, context, now));
     }
     return { quietDays: REMINDER_QUIET_DAYS, results };
   }
@@ -150,13 +151,13 @@ export class FeeRemindersService {
     };
   }
 
-  private async sendOne(client: Client, schoolId: string, studentId: string, idempotencyKey: string, today: string, context: RequestContext, now: Date): Promise<FeeReminderResult> {
+  private async sendOne(client: Client, schoolId: string, studentId: string, idempotencyKey: string, today: string, timeZone: string | null, context: RequestContext, now: Date): Promise<FeeReminderResult> {
     const { tenantId } = context;
     const noteId = reminderNoteId(tenantId, schoolId, studentId, idempotencyKey);
     const noteKey = `${COLLECTION_NOTE_PREFIX}${schoolId}#${noteId}`;
     const existing = await this.dynamoDBClient.getItem<CollectionNoteEntity>(client, tenantId, noteKey, { consistentRead: true });
     if (existing?.reminder?.delivery === 'waiting') {
-      const standing = await this.standing(client, existing, today, context);
+      const standing = await this.standing(client, existing, today, timeZone, context);
       if (standing.state === 'waiting') return recorded(existing, 'waiting');
       if (standing.state === 'reached') return recorded(standing.note, 'already_sent');
       if (standing.state === 'unknown') return { studentId, status: 'not_delivered', reason: standing.reason };
@@ -175,12 +176,12 @@ export class FeeRemindersService {
     let last = notices.find(isLiveNote);
     const listed = notices.find((n) => n.reminder?.delivery === 'waiting');
     if (listed) {
-      const standing = await this.standing(client, listed, today, context);
+      const standing = await this.standing(client, listed, today, timeZone, context);
       if (standing.state === 'waiting') return recorded(listed, 'waiting');
       if (standing.state === 'unknown') return { studentId, status: 'not_delivered', reason: standing.reason };
       if (standing.state === 'reached' && (!last || standing.note.createdAt > last.createdAt)) last = standing.note;
     }
-    const waitUntil = nextAllowedOn(last?.createdAt.slice(0, 10), today, REMINDER_QUIET_DAYS);
+    const waitUntil = nextAllowedOn(last && schoolDayOfStored(last.createdAt, timeZone), today, REMINDER_QUIET_DAYS);
     if (last && waitUntil) return { studentId, status: 'too_soon', lastSentAt: last.createdAt, nextAllowedOn: waitUntil };
 
     const sentAt = now.toISOString();
@@ -248,10 +249,10 @@ export class FeeRemindersService {
   }
 
   /** Where a reminder on the WhatsApp list stands now, recorded on its note. */
-  private async standing(client: Client, note: CollectionNoteEntity, today: string, context: RequestContext): Promise<Standing> {
+  private async standing(client: Client, note: CollectionNoteEntity, today: string, timeZone: string | null, context: RequestContext): Promise<Standing> {
     const { tenantId } = context;
     const { schoolId, studentId, noteId, entityKey } = note;
-    if (daysBetween(note.createdAt.slice(0, 10), today) > WAITING_LAPSES_DAYS) {
+    if (daysBetween(schoolDayOfStored(note.createdAt, timeZone), today) > WAITING_LAPSES_DAYS) {
       await this.markNotDelivered(client, tenantId, entityKey, 'waiting', 'skipped');
       return { state: 'gone' };
     }

@@ -46,7 +46,7 @@ describe('grade record names a real classroom (DynamoDB Local, #1532)', () => {
   });
   const noop = new Proxy({}, { get: () => async () => undefined });
   const policies = { getDefaultPolicyEntity: async () => null };
-  const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isStudentInScope: () => true, isSectionInScope: () => true };
+  const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isStudentInScope: () => true, checkStudentInScope: async () => true, isSectionInScope: () => true };
   let ddb: DynamoDBClientService;
   let grades: GradesService;
 

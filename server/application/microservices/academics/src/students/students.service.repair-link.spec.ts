@@ -22,6 +22,8 @@ function build(guardian: Record<string, unknown> = {}, lookup: { userId: string;
     putItem: jest.fn().mockResolvedValue(undefined),
     updateItem: jest.fn().mockResolvedValue(undefined),
     transactWrite: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ items: [] }),
+    getSystemClient: () => ({}),
     getTableName: () => 'edforge-academics-basic',
   };
   const identityClient = {
@@ -38,6 +40,15 @@ function build(guardian: Record<string, unknown> = {}, lookup: { userId: string;
 const tx = (db: { transactWrite: jest.Mock }) => db.transactWrite.mock.calls[0][1];
 
 describe('repairGuardianLink (CORE-5.B11)', () => {
+  it('gives no login to a guardian marked "no contact" on another child, and records why', async () => {
+    const { svc, dynamoDBClient, identityClient } = build();
+    dynamoDBClient.query.mockResolvedValue({ items: [{ guardians: [{ email: 'pat@example.test', contactRestricted: true }] }] });
+    await expect(svc.repairGuardianLink('s1', G1, { tenantId: T, userId: 'u', jwtToken: 'j', role: 'TenantAdmin' }))
+      .resolves.toMatchObject({ linkStatus: 'failed', linkFailureCode: 'CONTACT_RESTRICTED' });
+    expect(identityClient.lookupSchoolUser).not.toHaveBeenCalled();
+    expect(identityClient.createParentAccount).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => { for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
   afterEach(() => { jest.restoreAllMocks(); delete process.env.CORE_FLAGS_JSON; delete process.env.JOB_CONTEXT_KEY; });
 

@@ -58,6 +58,8 @@
  *   - Total: ~160-180 MB realistic peak, with headroom
  */
 
+import { recorderName } from '../../payments/recorder-name';
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { Injectable, Logger, Inject } from '@nestjs/common';
 import { createHash } from 'crypto';
 // archiver@7 is a CJS module exporting `module.exports = archiver` (a callable
@@ -94,7 +96,7 @@ import { renderReceiptToPdfBuffer } from '../../payments/receipt-pdf.renderer';
 import { receiptState } from '../../payments/receipt-state';
 import { PassThrough } from 'stream';
 import type { ReceiptTemplateConfig } from '@aibrains/pdf-renderer';
-import { mergePdfBuffers } from '@aibrains/pdf-renderer';
+
 import type { RequestContext } from '../../common/entities/base.entity';
 import type { PaymentEntity } from '../../common/entities/payment.entity';
 import type { BillingAccountEntity } from '../../common/entities/billing-account.entity';
@@ -290,6 +292,7 @@ export class BulkReceiptPdfExportWorker {
       // Locale resolved from template's labelLanguages (mirror of
       // invoices.service.ts:654). 'ne' first → ne-NP; else en-US.
       const locale = resolvePrimaryLocale(templateConfig.labelLanguages);
+      const timeZone = await Promise.resolve(this.identityClient.getTenantTimezone?.(context)).catch(() => null);
 
       // FB-0.2 — current school name resolved ONCE per job; every rendered
       // receipt prefers it over the invoice's stored at-issuance snapshot.
@@ -473,7 +476,7 @@ export class BulkReceiptPdfExportWorker {
                   && ((await this.invoicesService.inCurrentYearNames?.(input.schoolId, [sources.invoice], context))?.[0] ?? sources.invoice);
                 // 4) Render.
                 const pdfBuffer = await renderReceiptToPdfBuffer({
-                  payment,
+                  payment: { ...payment, paidBy: await recorderName(this.identityClient, payment.paidBy, context) },
                   state: receiptState(payment),
                   invoice: invoice && currentSchoolName
                     ? { ...invoice, schoolName: currentSchoolName }
@@ -483,6 +486,7 @@ export class BulkReceiptPdfExportWorker {
                   urls: brandingWithOptimizedLogo.urls,
                   templateConfig,
                   locale,
+                  timeZone,
                   ...(sources.kind === 'allocation'
                     ? {
                         multiTargetBreakdown: sources.invoiceRows,
@@ -685,7 +689,7 @@ export class BulkReceiptPdfExportWorker {
           'MergePdfLatencyMs',
           { schoolId: input.schoolId, jobId },
           () =>
-            mergePdfBuffers(orderedBuffers, {
+            pdfRenderer().mergePdfBuffers(orderedBuffers, {
               title: `EdForge Receipts — ${succeeded} document(s)`,
             }),
         );

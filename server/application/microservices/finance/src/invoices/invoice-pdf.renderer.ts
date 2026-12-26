@@ -25,21 +25,10 @@
  * props shape either way.
  */
 
+import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import * as React from 'react';
-import {
-  Document,
-  Page,
-  renderToBuffer,
-  type DocumentProps,
-} from '@react-pdf/renderer';
-import {
-  schoolPaperFields,
-  InvoicePdf,
-  type InvoiceTemplateConfig,
-  type InvoiceDocumentData,
-  type PdfBranding,
-  type PdfLocaleSettings,
-} from '@aibrains/pdf-renderer';
+import type { DocumentProps } from '@react-pdf/renderer';
+import type { InvoiceTemplateConfig, InvoiceDocumentData, PdfBranding, PdfLocaleSettings } from '@aibrains/pdf-renderer';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type {
   SchoolBrandingResponse,
@@ -99,11 +88,11 @@ export function prewarmInvoiceRenderer(): Promise<void> {
     // drive @react-pdf/layout's loadYoga path to completion so its
     // module-level `instance` variable is populated.
     const element = React.createElement(
-      Document,
+      reactPdf().Document,
       null,
-      React.createElement(Page, null),
+      React.createElement(reactPdf().Page, null),
     );
-    await renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
+    await reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
   })();
   // If pre-warm itself throws, clear the memo so the next call retries.
   // (A persistent failure is the operator's problem; we don't want a
@@ -229,7 +218,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
     // fetched-at-render-time). Raw S3 keys never reach the renderer.
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
-    ...schoolPaperFields({ branding, urls }),
+    ...pdfRenderer().schoolPaperFields({ branding, urls }),
     // **V1 letterhead-deferred** (Path E decision 2026-05-27 PM):
     // operator-uploaded letterhead PNGs do not get forwarded to the
     // renderer. Real-world letterheads designed by operators rarely
@@ -268,7 +257,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
 
   // React.createElement vs JSX: see file header. Both produce the same
   // ReactElement that `renderToBuffer` consumes.
-  const element = React.createElement(InvoicePdf, {
+  const element = React.createElement(pdfRenderer().InvoicePdf, {
     data,
     template: templateConfig,
     branding: pdfBranding,
@@ -282,5 +271,5 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
   // InvoicePdf returns `<Document>...</Document>` at runtime. The cast is
   // safe — confirmed by every InvoicePdf render canary in
   // packages/pdf-renderer/src/__tests__/invoice-pdf.spec.tsx.
-  return renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
+  return reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
 }

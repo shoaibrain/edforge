@@ -34,3 +34,8 @@ export function assertStudentConfirmedInSchool<T extends { schoolId?: string }>(
   }
   assertStudentInSchool(info, studentId, schoolId);
 }
+
+/** The same test as `assertStudentConfirmedInSchool`, for callers that collect or skip instead of refusing at once. */
+export function isStudentAtSchool(info: { schoolId?: string } | null | undefined, schoolId: string): boolean {
+  return !!info && (!info.schoolId || info.schoolId === schoolId);
+}

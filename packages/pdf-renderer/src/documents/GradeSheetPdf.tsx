@@ -102,7 +102,7 @@ const styles = StyleSheet.create({
   info: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: DEFAULT_SPACING.sm },
   infoCell: { width: '50%', flexDirection: 'row', paddingVertical: 2 },
   infoLabel: { width: 110, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.textMuted },
-  infoValue: { flex: 1, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.text },
+  infoValue: { flex: 1, paddingRight: 10, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.text },
   termHeading: { fontSize: DEFAULT_FONT_SIZE.md, fontWeight: 'bold', marginTop: DEFAULT_SPACING.md, marginBottom: 4, color: DEFAULT_COLORS.text },
   table: { borderTopWidth: 0.75, borderLeftWidth: 0.75, borderColor: DEFAULT_COLORS.borderStrong },
   tr: { flexDirection: 'row' },
