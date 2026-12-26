@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- Messaging: `lastSender` on a conversation summary (`you`, `office` or a member's name).
 - Academics transport: the office records a missed drop or bus check after a trip; `recordedLateAt` on a trip check.
 - Academics transport handovers: `notAtStop` and `staysOnBus` scan events, `handedToCollectorId`, `waitedSeconds`, the empty-bus check, and the matching ride and trip fields.
 - Academics transport: the school's transport rules (`updateTransportRulesSchema`, `TransportRules`, `TransportRulesView`).

@@ -111,6 +111,8 @@ interface ConversationEntity {
   lastSeq: number;
   lastMessageAt: string;
   lastMessagePreview: string;
+  /** Who sent message `seq`; read only while that is still the last one. `by` is who wrote a message sent as the office. */
+  lastSender?: { seq: number; party: string; by?: string };
   ttl: number;
   /** #2371 — the office's handling of a family conversation. Absent on rows never assigned or closed: open, version 0. */
   officeState?: 'open' | 'closed';
@@ -667,7 +669,7 @@ export class ConversationsService {
     const conv: ConversationEntity = {
       tenantId, entityKey: EntityKeyBuilder.conversation(dto.schoolId, conversationId), entityType: 'CONV',
       schoolId: dto.schoolId, conversationId, kind: dto.kind, ...(dto.title ? { title: dto.title } : {}), ...(plan.studentId ? { studentId: plan.studentId, supervised: true } : {}), members,
-      createdBy: caller, createdAt: at, lastSeq: 1, lastMessageAt: at, lastMessagePreview: preview(dto.text), ttl: expiresAt(at),
+      createdBy: caller, createdAt: at, lastSeq: 1, lastMessageAt: at, lastMessagePreview: preview(dto.text), lastSender: { seq: 1, party: caller }, ttl: expiresAt(at),
     };
     const items: TransactItem[] = [
       { Put: { TableName: this.ddb.getTableName(), Item: conv, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -856,17 +858,18 @@ export class ConversationsService {
       const officeVersion = conv.officeVersion ?? 0;
       const reopen = familyToOffice && conv.officeState === 'closed';
       const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined, [...(attached ?? []), ...(drafts ?? [])]);
+      const lastSender = { seq, party: row.sender, ...(row.sentBy ? { by: row.sentBy } : {}) };
       try {
         await this.ddb.transactWrite(client, [
           {
             Update: {
               TableName: this.ddb.getTableName(),
               Key: { tenantId, entityKey: conv.entityKey },
-              UpdateExpression: `SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, #ttl = :ttl${reopen ? ', officeState = :open, officeVersion = :ovNext' : ''}`,
+              UpdateExpression: `SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, lastSender = :ls, #ttl = :ttl${reopen ? ', officeState = :open, officeVersion = :ovNext' : ''}`,
               ConditionExpression: familyToOffice ? `lastSeq = :cur AND ${versionCondition(officeVersion)}` : 'lastSeq = :cur',
               ExpressionAttributeNames: { '#ttl': 'ttl' },
               ExpressionAttributeValues: {
-                ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(dto.text), ':ttl': expiresAt(at),
+                ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(dto.text), ':ls': lastSender, ':ttl': expiresAt(at),
                 ...(familyToOffice ? { ':ov': officeVersion } : {}), ...(reopen ? { ':open': 'open', ':ovNext': officeVersion + 1 } : {}),
               },
             },
@@ -910,7 +913,7 @@ export class ConversationsService {
       }
       const sender = conv.members.find((m) => m.party === own.party);
       await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague', caller, officeGuardian(conv) ? undefined : conv.studentId);
-      const sent: ConversationEntity = { ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text), ...(reopen ? { officeState: 'open' as const, officeVersion: officeVersion + 1 } : {}) };
+      const sent: ConversationEntity = { ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text), lastSender, ...(reopen ? { officeState: 'open' as const, officeVersion: officeVersion + 1 } : {}) };
       return { conversation: summary(sent, 0, caller, viaOffice && (await this.officeView(who, context))), message: toMessage(row, who.kind === 'staff') };
     }
     throw new ConflictException({ code: 'CONVERSATION_BUSY', message: 'The conversation is busy. Try again.' });
@@ -1031,7 +1034,7 @@ export class ConversationsService {
     await this.assertSupervisor(query.schoolId, context);
     const list = await this.listFor({ party: leadParty(query.schoolId), kind: 'staff', studentIds: [], office: false }, query, context, now);
     // The preview is a slice of a child's message and this list read leaves no audit row, so it carries none.
-    return { ...list, items: list.items.map((c) => ({ ...c, unread: 0, lastMessagePreview: '' })) };
+    return { ...list, items: list.items.map(({ lastSender: _, ...c }) => ({ ...c, unread: 0, lastMessagePreview: '' })) };
   }
 
   /** A leader reads a family or student conversation. Every page read is audited, and a failed audit write refuses the read. */
@@ -1348,8 +1351,19 @@ function summary(c: ConversationEntity, unread: number, viewer: string, officeVi
     conversationId: c.conversationId, schoolId: c.schoolId, kind: c.kind, ...(c.title ? { title: c.title } : {}), ...(c.studentId ? { studentId: c.studentId } : {}), ...(readOnly ? { readOnly } : {}),
     members: c.members.map((m) => ({ party: partyOf(m.party), ...(m.label ? { label: m.label } : {}), ...(m.readOnly ? { readOnly: true } : {}) })),
     lastSeq: c.lastSeq, lastMessageAt: c.lastMessageAt, lastMessagePreview: c.lastMessagePreview, unread, createdAt: c.createdAt,
+    ...lastSenderDto(c, viewer),
     ...(officeView && isOfficeConversation(c) ? { office: officeDto(c) } : {}),
   };
+}
+
+/** Never a party or an id: a member's name is the one the viewer already sees in `members`. */
+function lastSenderDto(c: ConversationEntity, viewer: string): Pick<ConversationSummaryDto, 'lastSender'> {
+  const last = c.lastSender;
+  if (!last || last.seq !== c.lastSeq) return {};
+  if (last.party === viewer || last.by === viewer) return { lastSender: { kind: 'you' } };
+  if (last.party === officeParty(c.schoolId)) return { lastSender: { kind: 'office' } };
+  const name = c.members.find((m) => m.party === last.party)?.label;
+  return { lastSender: { kind: 'member', ...(name ? { name } : {}) } };
 }
 
 /** A group of school staff only: no child, no family, no school office. */
