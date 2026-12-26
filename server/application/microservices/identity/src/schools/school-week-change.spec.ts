@@ -187,6 +187,10 @@ describe('school week change from a date', () => {
     await expect(t.service.updateConfiguration(S, { schoolDays: MON_FRI } as never, admin)).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('tells the app it can take a start date, and how far ahead', async () => {
+    await expect(school().service.getConfiguration(S, admin)).resolves.toMatchObject({ schoolDaysFromMaxDaysAhead: 366 });
+  });
+
   it('is admin only', async () => {
     const t = school();
     await expect(t.service.updateConfiguration(S, { schoolDaysFrom: FROM, attendanceBacklogDays: 5 } as never, { ...admin, globalRole: 'TenantUser' }))

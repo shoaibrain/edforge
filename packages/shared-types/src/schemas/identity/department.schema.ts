@@ -171,6 +171,8 @@ export const schoolConfigResponseSchema = z.object({
   schoolDays: z.array(z.number().int()),
   /** A week still to come: `schoolDays` above is the one in force today. */
   schoolDaysChange: z.object({ from: z.string(), schoolDays: z.array(z.number().int()) }).optional(),
+  /** How many days ahead a week change may start; absent on a server that can't take a start date. */
+  schoolDaysFromMaxDaysAhead: z.number().int().optional(),
   startTime: z.string(),
   endTime: z.string(),
   periodDuration: z.number().int(),

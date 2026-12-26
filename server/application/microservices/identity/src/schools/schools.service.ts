@@ -2157,6 +2157,7 @@ export class SchoolsService {
       attendancePolicy: coerceAttendancePolicy(config.attendancePolicy),
       schoolDays: ahead ? ahead.previousSchoolDays : config.schoolDays,
       ...(ahead && { schoolDaysChange: { from: ahead.from, schoolDays: config.schoolDays } }),
+      schoolDaysFromMaxDaysAhead: WEEK_CHANGE_MAX_DAYS_AHEAD,
       startTime: config.startTime,
       endTime: config.endTime,
       periodDuration: config.periodDuration,
