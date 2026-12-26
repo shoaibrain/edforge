@@ -75,10 +75,10 @@ function setup() {
   const systemMessages = { send: jest.fn().mockResolvedValue({ recipients: 1 }) };
   const service = new HealthRoomService(dynamoDb as never, dataScope as never, identity as never, audit as never, systemMessages as never);
   const actions = () => audit.commit.mock.calls.flatMap((c) => c[3].map((e: { action: string }) => e.action));
-  return { service, store, audit, actions, systemMessages };
+  return { service, store, dynamoDb, audit, actions, systemMessages };
 }
 
-const log = { why: 'injury' as const, whyNote: NOTE, done: ['cleaned_bandaged' as const], then: 'back_to_class' as const };
+const log = { why: 'injury' as const, whyNote: NOTE, temperatureC: 38.4, done: ['cleaned_bandaged' as const], then: 'back_to_class' as const };
 const arrive = { schoolId: SCHOOL, studentId: ASHA };
 const code = (c: string) => ({ response: { code: c } });
 
@@ -122,7 +122,7 @@ describe('HealthRoomService (#2384)', () => {
   it.each(['Nurse'])('%s writes a visit and reads all of it', async (role) => {
     const { service, actions } = setup();
     const made = await service.create({ ...arrive, ...log }, ctx(role));
-    expect(made).toMatchObject({ studentName: 'Asha Rivera', status: 'back_in_class', why: 'injury', whyNote: NOTE, done: ['cleaned_bandaged'], recordedBy: { name: 'Grace Holloway' } });
+    expect(made).toMatchObject({ studentName: 'Asha Rivera', status: 'back_in_class', why: 'injury', whyNote: NOTE, temperatureC: 38.4, done: ['cleaned_bandaged'], recordedBy: { name: 'Grace Holloway' } });
     const day = await service.day({ schoolId: SCHOOL }, ctx(role));
     expect(day).toMatchObject({ view: 'full', totalToday: 1, open: [] });
     expect(day.earlier[0]).toMatchObject({ visitId: made.visitId, why: 'injury', whyNote: NOTE });
@@ -310,5 +310,105 @@ describe('HealthRoomService (#2384)', () => {
     await service.voidVisit(made.visitId, { schoolId: SCHOOL, reason: VOID_REASON }, nurse);
     const written = JSON.stringify(audit.commit.mock.calls.map((c) => c[3])) + logged.join('');
     for (const text of FREE_TEXT) expect(written).not.toContain(text);
+  });
+
+  describe('the room, its places and the readings (#2677)', () => {
+    const room = { schoolId: SCHOOL, beds: 2, chairs: 1, location: 'By the girls’ residence' };
+    const bed = { kind: 'bed' as const, number: 1 };
+
+    it('gives the day view the room and who is where, a leader included', async () => {
+      const { service, actions } = setup();
+      await service.setRoom(room, ctx('Nurse'));
+      await service.create({ ...arrive, place: bed }, ctx('Nurse'));
+      const day = await service.day({ schoolId: SCHOOL }, ctx('Principal'));
+      expect(day.room).toEqual({ beds: 2, chairs: 1, location: room.location });
+      expect(day.open[0].place).toEqual(bed);
+      expect(day.open[0]).not.toHaveProperty('readings');
+      expect(actions()).toContain('HEALTH_ROOM_SET');
+    });
+
+    it('holds one student to a place, frees it when they leave, and keeps an occupied place in the room', async () => {
+      const { service } = setup();
+      const nurse = ctx('Nurse');
+      await expect(service.create({ ...arrive, place: bed }, nurse)).rejects.toMatchObject(code('HEALTH_PLACE_UNKNOWN'));
+      await service.setRoom(room, nurse);
+      const first = await service.create({ ...arrive, place: bed }, nurse);
+      await expect(service.create({ schoolId: SCHOOL, studentId: BLAKE, place: bed }, nurse)).rejects.toMatchObject(code('HEALTH_PLACE_TAKEN'));
+      await expect(service.create({ schoolId: SCHOOL, studentId: BLAKE, place: { kind: 'chair', number: 2 } }, nurse)).rejects.toMatchObject(code('HEALTH_PLACE_UNKNOWN'));
+      await expect(service.setRoom({ ...room, beds: 0 }, nurse)).rejects.toMatchObject(code('HEALTH_PLACE_TAKEN'));
+      await service.update(first.visitId, { schoolId: SCHOOL, why: 'injury', then: 'back_to_class' }, nurse);
+      await expect(service.create({ schoolId: SCHOOL, studentId: BLAKE, place: bed }, nurse)).resolves.toMatchObject({ place: bed });
+      await expect(service.update(first.visitId, { schoolId: SCHOOL, then: 'stays_to_rest' }, nurse)).rejects.toMatchObject(code('HEALTH_PLACE_TAKEN'));
+    });
+
+    it('checks the room again when a student comes back to a place', async () => {
+      const { service } = setup();
+      const nurse = ctx('Nurse');
+      await service.setRoom(room, nurse);
+      const made = await service.create({ ...arrive, place: { kind: 'bed', number: 2 } }, nurse);
+      const left = await service.update(made.visitId, { schoolId: SCHOOL, why: 'injury', then: 'back_to_class' }, nurse);
+      expect(left).not.toHaveProperty('place');
+      await service.setRoom({ ...room, beds: 1 }, nurse);
+      await expect(service.update(made.visitId, { schoolId: SCHOOL, then: 'stays_to_rest' }, nurse)).rejects.toMatchObject(code('HEALTH_PLACE_UNKNOWN'));
+    });
+
+    it('lets only one of two writers take a place, and a voided visit frees it', async () => {
+      const { service, store, dynamoDb } = setup();
+      const nurse = ctx('Nurse');
+      await service.setRoom(room, nurse);
+      const first = await service.create({ ...arrive, place: bed }, nurse);
+      const key = `HEALTH_PLACE#${SCHOOL}#bed#1`;
+      const held = store.get(key);
+      const blake = { schoolId: SCHOOL, studentId: BLAKE, place: bed };
+      // The second writer read before the first wrote: only the write condition is left to stop it.
+      const read = dynamoDb.getItem.getMockImplementation() as (...a: unknown[]) => Promise<unknown>;
+      dynamoDb.getItem.mockImplementation(async (c: unknown, t: string, k: string) => (k === key ? null : read(c, t, k)));
+      await expect(service.create(blake, nurse)).rejects.toMatchObject(code('HEALTH_VISIT_CHANGED'));
+      dynamoDb.getItem.mockImplementation(read);
+      expect(store.get(key).visitId).toBe(held.visitId);
+      await service.voidVisit(first.visitId, { schoolId: SCHOOL, reason: VOID_REASON }, nurse);
+      expect(store.has(key)).toBe(false);
+    });
+
+    it('takes the same temperature five minutes later as a new reading', async () => {
+      jest.useFakeTimers({ now: new Date('2027-01-05T18:00:00.000Z') });
+      const { service } = setup();
+      const nurse = ctx('Nurse');
+      const made = await service.create({ ...arrive, temperatureC: 38.4 }, nurse);
+      jest.advanceTimersByTime(5 * 60_000);
+      const again = await service.update(made.visitId, { schoolId: SCHOOL, temperatureC: 38.4 }, nurse);
+      expect(again.readings).toHaveLength(2);
+      jest.useRealTimers();
+    });
+
+    it('charts each reading with its time and drops a mistyped one', async () => {
+      jest.useFakeTimers({ now: new Date('2027-01-05T18:00:00.000Z') });
+      const { service } = setup();
+      const nurse = ctx('Nurse');
+      const made = await service.create({ ...arrive, temperatureC: 38.4 }, nurse);
+      await service.update(made.visitId, { schoolId: SCHOOL, temperatureC: 38.4 }, nurse);
+      jest.advanceTimersByTime(2 * 3_600_000);
+      await service.update(made.visitId, { schoolId: SCHOOL, temperatureC: 37.9 }, nurse);
+      jest.advanceTimersByTime(60_000);
+      const wrong = await service.update(made.visitId, { schoolId: SCHOOL, temperatureC: 44 }, nurse);
+      expect(wrong.readings.map((r) => r.temperatureC)).toEqual([38.4, 37.9, 44]);
+      const right = await service.update(made.visitId, { schoolId: SCHOOL, removeReadingAt: wrong.readings[2].at }, nurse);
+      expect(right.temperatureC).toBe(37.9);
+      expect(right.readings).toEqual([{ at: '2027-01-05T18:00:00.000Z', temperatureC: 38.4 }, { at: '2027-01-05T20:00:00.000Z', temperatureC: 37.9 }]);
+      await expect(service.update(made.visitId, { schoolId: SCHOOL, removeReadingAt: wrong.readings[2].at }, nurse)).rejects.toMatchObject(code('HEALTH_READING_NOT_FOUND'));
+      jest.useRealTimers();
+    });
+
+    it.each(['Principal', 'VicePrincipal', 'Teacher', 'Counselor', 'Staff', 'Accountant', 'Parent', 'Student'])('%s cannot set the room, take a place or write a reading', async (role) => {
+      const { service, audit } = setup();
+      const made = await service.create(arrive, ctx('Nurse'));
+      const before = audit.commit.mock.calls.length;
+      const refused = code('HEALTH_ROOM_NOT_ALLOWED');
+      await expect(service.setRoom(room, ctx(role))).rejects.toMatchObject(refused);
+      await expect(service.create({ ...arrive, place: bed, temperatureC: 38 }, ctx(role))).rejects.toMatchObject(refused);
+      await expect(service.update(made.visitId, { schoolId: SCHOOL, temperatureC: 38 }, ctx(role))).rejects.toMatchObject(refused);
+      await expect(service.get(SCHOOL, made.visitId, ctx(role))).rejects.toMatchObject(refused);
+      expect(audit.commit).toHaveBeenCalledTimes(before);
+    });
   });
 });

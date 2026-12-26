@@ -1,3 +1,4 @@
+import { invoiceEntityToDto } from '../common/mappers/invoice.mapper';
 /**
  * InvoicesService — the server decides what each student is billed.
  *
@@ -1563,3 +1564,158 @@ describe('the invoice reads behind billing count only the billing school (review
 const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
 beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
 afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });
+
+describe('a bill takes the year id, and the name the year has now', () => {
+  const YEAR = { yearId: 'ay-2083', name: '2083-academic-year', shortName: 'Y83' };
+  const asked = async (academicYear: string) => {
+    const h = harness();
+    h.identityClient.getAcademicYears.mockResolvedValue([YEAR]);
+    return h.service.inBillingYear(SCHOOL_ID, dto({ academicYear }), ctx);
+  };
+
+  it.each([
+    ['its name', YEAR.name],
+    ['its id', YEAR.yearId],
+    ['its short name', 'y83'],
+  ])('resolves the year from %s', async (_how, label) => {
+    expect(await asked(label)).toMatchObject({ academicYear: YEAR.name, academicYearId: YEAR.yearId });
+  });
+
+  it('resolves the name the fees still carry from before a rename', async () => {
+    const h = harness({ catalog: [{ ...ALL_FEES['fs-tuition'], academicYearId: YEAR.yearId }] });
+    h.identityClient.getAcademicYears.mockResolvedValue([YEAR]);
+
+    expect(await h.service.inBillingYear(SCHOOL_ID, dto({ academicYear: '2083' }), ctx))
+      .toMatchObject({ academicYear: YEAR.name, academicYearId: YEAR.yearId });
+  });
+
+  it('refuses a year the school does not have', async () => {
+    await expect(asked('1999')).rejects.toMatchObject({ response: { code: 'ACADEMIC_YEAR_NOT_FOUND' } });
+  });
+
+  it('leaves the request as sent when the years cannot be read', async () => {
+    const h = harness();
+    h.identityClient.getAcademicYears.mockResolvedValue(null);
+    const body = dto({ academicYear: '1999' });
+
+    expect(await h.service.inBillingYear(SCHOOL_ID, body, ctx)).toBe(body);
+  });
+
+  it('writes both on the invoice', async () => {
+    const h = harness();
+    const body = await h.service.inBillingYear(SCHOOL_ID, dto({ academicYear: 'ay-2083' }), ctx);
+
+    await h.service.generate(SCHOOL_ID, body, ctx);
+
+    expect(h.written()[0]).toMatchObject({ academicYear: '2083', academicYearId: 'ay-2083' });
+  });
+});
+
+describe('older bills show under the name their year has now', () => {
+  const YEAR = { yearId: 'ay-2083', name: '2083-academic-year', shortName: 'Y83' };
+  const setup = () => {
+    const h = harness({ catalog: [{ ...ALL_FEES['fs-kit'], academicYearId: YEAR.yearId }] });
+    h.identityClient.getAcademicYears.mockResolvedValue([YEAR, { yearId: 'ay-2082', name: '2082' }]);
+    return h;
+  };
+  const bill = (academicYear: string, feeStructureId = 'fs-kit') => ({ academicYear, lineItems: [{ feeStructureId }] });
+  const shown = async (stored: { academicYear: string; lineItems: Array<{ feeStructureId: string }> }) =>
+    (await setup().service.inCurrentYearNames(SCHOOL_ID, [stored], ctx))[0].academicYear;
+
+  it.each([
+    ['the year id', 'ay-2083'],
+    ['the short name', 'Y83'],
+    ['the name from before the rename, traced through its fee', '2083'],
+  ])('a bill holding %s', async (_what, stored) => {
+    expect(await shown(bill(stored))).toBe(YEAR.name);
+  });
+
+  it("keeps another year's name, and a label nothing traces", async () => {
+    expect(await shown(bill('2082'))).toBe('2082');
+    expect(await shown(bill('1999', 'no-such-fee'))).toBe('1999');
+  });
+
+  it('filters by every label the year is stored under, not another year', async () => {
+    const h = setup();
+    (h.feeStructuresService as any).yearLabels = jest.fn().mockResolvedValue(['2083', '2082']);
+
+    expect(await h.service.yearLabels(SCHOOL_ID, YEAR.name, ctx)).toEqual([YEAR.name, YEAR.yearId, 'Y83', '2083']);
+  });
+
+  it('the list reads all of those labels', async () => {
+    const h = setup();
+
+    await h.service.list(SCHOOL_ID, ctx, { academicYear: YEAR.name, academicYearLabels: [YEAR.name, '2083'] });
+
+    const call = h.dynamoDBClient.queryGSI.mock.calls.find((c: any[]) => String(c[5]).includes('academicYear'))!;
+    expect(call[5]).toContain(
+      '(academicYearId IN (:academicYear0, :academicYear1) OR (attribute_not_exists(academicYearId) AND academicYear IN (:academicYear0, :academicYear1)))',
+    );
+    expect(call[6]).toMatchObject({ ':academicYear0': YEAR.name, ':academicYear1': '2083' });
+  });
+
+  it("names a bill by its own year id, even when another year has taken its stored name", async () => {
+    const h = setup();
+    h.identityClient.getAcademicYears.mockResolvedValue([YEAR, { yearId: 'ay-2084', name: '2083' }]);
+
+    const [shownBill] = await h.service.inCurrentYearNames(SCHOOL_ID, [{ academicYear: '2083', academicYearId: YEAR.yearId }], ctx);
+
+    expect(shownBill.academicYear).toBe(YEAR.name);
+  });
+
+  it('the list answer carries the year id the name is read from', () => {
+    const entity = { invoiceId: 'i', academicYear: '2083', academicYearId: YEAR.yearId, lineItems: [], status: 'draft' };
+
+    expect(invoiceEntityToDto(entity as any).academicYearId).toBe(YEAR.yearId);
+  });
+});
+
+describe('a sync bulk run keeps the year id', () => {
+  it('writes it on the bill', async () => {
+    const h = harness();
+
+    await h.service.generateBulk(
+      SCHOOL_ID,
+      { selectionMode: 'students', studentIds: [S2], feeStructureIds: ['fs-tuition'], academicYear: '2083', academicYearId: 'ay-2083', billingPeriod: 'First Term', dueDate: '2026-12-01' } as any,
+      ctx,
+    );
+
+    expect(h.written()[0]).toMatchObject({ academicYearId: 'ay-2083' });
+  });
+});
+
+describe('a bulk job bill keeps the year id', () => {
+  it('writes it on the bill', async () => {
+    const h = harness();
+
+    await h.service.generateForBulkWorker(
+      SCHOOL_ID,
+      dto({ studentId: S2, academicYearId: 'ay-2083', preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'School', cachedCurrency: 'NPR' }),
+      ctx,
+    );
+
+    expect(h.written()[0]).toMatchObject({ academicYearId: 'ay-2083' });
+  });
+});
+
+describe('issue date is the school\'s day, not the UTC day', () => {
+  // 00:15 on 16 Dec in Kathmandu, 18:30 on 15 Dec in UTC.
+  beforeEach(() => jest.useFakeTimers({ now: new Date('2026-12-15T18:30:00Z'), advanceTimers: true }));
+  afterEach(() => jest.useRealTimers());
+
+  it('one student', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto(), ctx);
+    expect(h.written()[0].issuedDate).toBe('2026-12-16');
+  });
+
+  it('bulk job', async () => {
+    const h = harness();
+    await h.service.generateForBulkWorker(
+      SCHOOL_ID,
+      dto({ preAllocatedInvoiceNumber: 'INV-NEW', cachedSchoolName: 'Saraswati School', cachedCurrency: 'NPR' }),
+      ctx,
+    );
+    expect(h.written()[0].issuedDate).toBe('2026-12-16');
+  });
+});

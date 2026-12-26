@@ -40,7 +40,7 @@ function build(opts: { sections?: any[]; settings?: any; existing?: any; scope?:
     isSectionInScope: (s: any, id: string) => s.type === 'school' || (s.sectionIds ?? []).includes(id),
   };
   const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
-  const identity: any = {
+  const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(null),
     getUserRole: jest.fn().mockResolvedValue(opts.staffId ? { role: 'Teacher', staffId: opts.staffId } : { role: 'Teacher' }),
     getOwnStaffId: jest.fn().mockResolvedValue({ staffId: undefined, failed: false }),
   };
@@ -171,6 +171,34 @@ describe('StaffMessagesService.inbox and settings', () => {
   });
 });
 
+describe('the school choice on students writing to the office', () => {
+  const on = (mode: string, staffMessages = 'on') => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStaffMessages: staffMessages, acadStudentOfficeMessages: mode } }); };
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const stored = { staffEmailEnabled: false, version: 1, createdAt: 'a', createdBy: 'x' };
+
+  it('refuses the choice while its switch is off', async () => {
+    on('off');
+    expect(await code(build().svc.updateSettings(SCHOOL, { staffEmailEnabled: false, studentOfficeMessagesEnabled: false }, ctx))).toBe('STUDENT_OFFICE_MESSAGES_DISABLED');
+  });
+
+  it('reads as allowed until a school turns it off, records the change, and a later save that leaves it out keeps it', async () => {
+    on('on');
+    expect(await build().svc.settings(SCHOOL, ctx)).toEqual({ schoolId: SCHOOL, staffEmailEnabled: false, studentOfficeMessagesEnabled: true });
+    const first = build({ settings: stored });
+    expect(await first.svc.updateSettings(SCHOOL, { staffEmailEnabled: false, studentOfficeMessagesEnabled: false }, ctx)).toMatchObject({ studentOfficeMessagesEnabled: false });
+    expect(first.audit.commit.mock.calls[0][3][0]).toMatchObject({ before: { studentOfficeMessagesEnabled: true }, after: { studentOfficeMessagesEnabled: false } });
+    const later = build({ settings: { ...stored, studentOfficeMessagesEnabled: false } });
+    expect(await later.svc.updateSettings(SCHOOL, { staffEmailEnabled: true }, ctx)).toMatchObject({ staffEmailEnabled: true, studentOfficeMessagesEnabled: false });
+    expect(later.audit.commit.mock.calls[0][2][0].Put.Item.studentOfficeMessagesEnabled).toBe(false);
+  });
+
+  it('needs staff messaging only when the staff email choice changes', async () => {
+    on('on', 'off');
+    expect(await code(build({ settings: stored }).svc.updateSettings(SCHOOL, { staffEmailEnabled: false, studentOfficeMessagesEnabled: false }, ctx))).toBe('ok');
+    expect(await code(build({ settings: stored }).svc.updateSettings(SCHOOL, { staffEmailEnabled: true, studentOfficeMessagesEnabled: false }, ctx))).toBe('STAFF_MESSAGES_DISABLED');
+  });
+});
+
 describe('messages role table', () => {
   const allowed = (out: Record<string, unknown>) => Object.keys(out).filter((p) => out[p] === 'allow').sort();
   const guards = new Map([[AcademicAggregatesStaffOnlyGuard, (_r: unknown, identity: any) => new AcademicAggregatesStaffOnlyGuard(identity)]]);
@@ -244,3 +272,15 @@ describe('StaffMessagesService reminders (#1601)', () => {
 });
 
 function svc(b: { svc: StaffMessagesService }) { return b.svc; }
+
+describe('a staff message goes to who teaches on the school\'s day', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it('includes a teacher starting today in Nepal while UTC still says yesterday', async () => {
+    flags('on');
+    const { svc, identity } = build({ sections: [section(S1, { staff: [{ staffId: 'st-new', classroomPosition: 'TeacherOfRecord', beginDate: '2026-11-21' }] })] });
+    identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+    const res = await svc.send(send({ sectionIds: [S1], dryRun: true }), ctx, new Date('2026-11-20T19:00:00.000Z'));
+    expect(res.recipients.map((r) => r.staffId)).toEqual(['st-new']);
+  });
+});

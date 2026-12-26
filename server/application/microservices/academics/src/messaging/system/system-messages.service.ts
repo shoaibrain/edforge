@@ -43,6 +43,14 @@ export const SYSTEM_INBOX_PAGE = 50;
 export const SYSTEM_MESSAGE_RETENTION_DAYS = 400;
 const expiresAt = (iso: string, days = SYSTEM_MESSAGE_RETENTION_DAYS) => Math.floor(Date.parse(iso) / 1000) + Math.min(days, SYSTEM_MESSAGE_RETENTION_DAYS) * 86_400;
 
+/**
+ * The words a lock screen may show. A push is read by whoever holds the phone,
+ * so these are fixed words written here: never a name, a figure, or anything a
+ * person typed. A send that names none gets the first one.
+ */
+export const PUSH_TITLES = ['Message from school', 'New message', 'New notice from school', 'A note from school', 'A form is waiting', 'Cover cancelled', 'School bus', 'Bus near your stop'] as const;
+export type PushTitle = (typeof PUSH_TITLES)[number];
+
 export interface SystemMessageInput {
   schoolId: string;
   /** Who sends, e.g. `today.nudge` or `transport.bus_alert`: lower case, dots and underscores. */
@@ -54,6 +62,8 @@ export interface SystemMessageInput {
   recipients: string[];
   title: string;
   body: string;
+  /** What the lock screen says; `title` and `body` are read only after sign-in. */
+  pushTitle?: PushTitle;
   /** An in-app path such as `/transport/routes/{id}`; never another site. */
   link?: string;
   channels?: SystemMessageChannel[];
@@ -86,6 +96,7 @@ export interface SystemMessageEntity {
   category: SystemMessageCategory;
   title: string;
   body: string;
+  pushTitle?: PushTitle;
   link?: string;
   studentId?: string;
   studentFirstName?: string;
@@ -216,6 +227,7 @@ export class SystemMessagesService {
       category: input.category,
       title: clean(input.title),
       body: clean(input.body),
+      ...(input.pushTitle ? { pushTitle: input.pushTitle } : {}),
       ...(input.link ? { link: input.link } : {}),
       ...(input.studentId ? { studentId: input.studentId } : {}),
       ...(input.studentId && input.studentFirstName && clean(input.studentFirstName) ? { studentFirstName: clean(input.studentFirstName) } : {}),

@@ -54,11 +54,12 @@ import {
 import type { BulkCreateSectionsByGradeDto, BulkCreateSectionsByGradeResponseDto, SchoolHoursConfig, SectionRuleIssue } from '@aibrains/shared-types';
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
+import { SectionRulesService, effectiveDateIssue, sectionRuleException } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
 import { classTeachers, type ClassTeacherItem } from './class-teachers';
 import { periodFitsShiftBell, periodsOutsideGradeBell } from './period-hours';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
+import { schoolDay } from '../common/services/school-day';
 
 @Injectable()
 export class SectionsService {
@@ -205,7 +206,7 @@ export class SectionsService {
       if (resolvedPeriod?.startTime && dto.classPeriodId) byId.set(dto.classPeriodId, resolvedPeriod);
       const timed = periodIds.filter((id) => byId.get(id)?.startTime && byId.get(id)?.endTime);
       const bells = await this.identityClient.listBellSchedules(dto.schoolId, identityCtx);
-      const today = todayIso();
+      const today = await schoolDay(this.identityClient, context);
       const schoolConfig = timed.length > 0 ? await this.identityClient.getSchoolConfiguration(dto.schoolId, identityCtx) : null;
       if (schoolConfig?.startTime && schoolConfig?.endTime) {
         const hoursConfig: SchoolHoursConfig = {
@@ -755,7 +756,7 @@ export class SectionsService {
     }
 
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.update', existing);
-    const effectiveDate = dto.effectiveDate ?? todayIso();
+    const effectiveDate = dto.effectiveDate ?? (await schoolDay(this.identityClient, context));
     const storedStaff = currentStaff(existing);
     const resolvedStaff = resolveStaff(dto, storedStaff);
     const newInputIssues: SectionRuleIssue[] = [...resolvedStaff.issues, ...effectiveDateIssue(dto.effectiveDate)];
@@ -1077,7 +1078,7 @@ export class SectionsService {
 
 /** #1720 — the classroom changed since the editor read it. */
 /** Only a person still employed can be newly given a classroom; one already on it is left as the school set it. */
-function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
+export function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
   if (!ENDED_EMPLOYMENT.has(staff.employmentStatus)) return;
   throw new ConflictException({
     code: 'STAFF_EMPLOYMENT_ENDED',

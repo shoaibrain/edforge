@@ -53,6 +53,7 @@ import {
 } from '../common/search/finance-search';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
+import { schoolToday } from '../common/utils/school-today';
 import { billingPeriodKeyOf, billsPeriod, claimPeriodKeyOf, normaliseBillingPeriod, type PeriodRangeOf } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
 import { dueDateFromFees } from '../common/utils/due-date.util';
@@ -105,6 +106,7 @@ import type {
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import { nameByCurrentYear } from '../common/utils/year-names';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
 import { draftRunDuplicates, type DraftDuplicatesSummary } from './draft-duplicates';
@@ -825,6 +827,27 @@ export function billedFeeIds(
 /** Whether an invoice labelled `stored` that bills `feeId` counts for that fee's year. */
 export type YearBoundMatch = (stored: string | undefined, feeId: string) => boolean;
 
+/** `academicYearLabels` widens the year filter to every label the year's bills are stored under. */
+function pushYearFilter(
+  options: { academicYear?: string; academicYearLabels?: string[] },
+  parts: string[],
+  values: Record<string, any>,
+): void {
+  const labels = options.academicYearLabels;
+  if (!labels || labels.length < 2) {
+    parts.push('academicYear = :academicYear');
+    values[':academicYear'] = options.academicYear;
+    return;
+  }
+  const keys = labels.map((label, i) => {
+    values[`:academicYear${i}`] = label;
+    return `:academicYear${i}`;
+  });
+  // A bill's own year id decides; only a bill without one goes by its label.
+  const list = keys.join(', ');
+  parts.push(`(academicYearId IN (${list}) OR (attribute_not_exists(academicYearId) AND academicYear IN (${list})))`);
+}
+
 /**
  * A fee tied to a year by id can only be billed for that year, so an invoice
  * billing it counts even when its label is one no year answers to any more:
@@ -1027,6 +1050,18 @@ export function periodClaimPeriod(billingPeriodKey: string, enrollmentInvoice: b
   return year ? `${billingPeriodKey}@${year}` : billingPeriodKey;
 }
 
+/**
+ * The period part of a yearly fee's claim: an annual or one-time fee is billed
+ * once a year, whatever the bill's period. Upper case, so that no normalised
+ * period label can equal it.
+ */
+export function yearlyClaimPeriod(fee: { academicYearId?: string }, academicYear?: string): string | undefined {
+  const year = fee.academicYearId ?? (academicYear ? normaliseBillingPeriod(academicYear) : '');
+  return year ? `YEARLY@${year}` : undefined;
+}
+
+const isYearly = (fee: { frequency?: string }) => fee.frequency === 'annual' || fee.frequency === 'one_time';
+
 /** What an overridden draft issue writes in its issuing transaction (FIN-AG.6/AG.12). */
 interface DraftIssueBypass {
   /** The `overridden` agreement audit row and the queryable bypass row. */
@@ -1063,6 +1098,8 @@ export type GenerateInvoiceInput = GenerateInvoiceDto & {
   /** FIN-AG.6 — why the operator bills catalog prices over the agreement; at least 10 characters. */
   overrideReason?: string;
   proRateDiscounts?: ProRateDiscount[];
+  /** Set by the server from the year lookup; never taken from a request. */
+  academicYearId?: string;
 };
 
 /** Per-call inputs to the planner that are not part of the request body. */
@@ -1224,6 +1261,16 @@ const forecastRow = (i: Invoice) => ({
   amountDue: i.amountDue,
   dueDate: (i.dueDate ?? '').slice(0, 10),
 });
+
+/**
+ * The school index is sorted by status, so these are the only runs that can
+ * hold the asked statuses. Overdue also covers past-due part-paid bills.
+ */
+function statusSortPrefixes(status: string | string[]): string[] {
+  const asked = new Set([status].flat());
+  if (asked.has('overdue')) asked.add('partially_paid');
+  return [...asked].map((s) => GSIKeyBuilder.entitySort('INVOICE', `${s}#`));
+}
 
 @Injectable()
 export class InvoicesService {
@@ -1584,9 +1631,11 @@ export class InvoicesService {
     limit: number,
     cursor: string | undefined,
     skPrefix = 'INVOICE',
+    skPrefixes?: string[],
   ) {
     return queryGSIMatches<InvoiceEntity>(this.dynamoDBClient, client, indexName, pkValue, {
       skPrefix,
+      skPrefixes,
       filterExpression: filter.expression,
       expressionAttributeValues: filter.values,
       expressionAttributeNames: filter.names,
@@ -1728,6 +1777,71 @@ export class InvoicesService {
    * async path to run before it queues a job (review #7 on #760): every fee
    * billable for the year, and a period for every monthly or quarterly fee.
    */
+  /**
+   * Every label a bill of this year may be stored under: its name, id, short
+   * name, and the names its fees carry from before a rename.
+   */
+  async yearLabels(schoolId: string, asked: string | undefined, context: RequestContext): Promise<string[] | undefined> {
+    const years = asked ? await this.identityClient.getAcademicYears?.(schoolId, context) : null;
+    if (!asked || !years?.length) return undefined;
+    const year = years.find(y => y.yearId === asked || sameYear(y.name, asked) || (!!y.shortName && sameYear(y.shortName, asked)));
+    if (!year) return undefined;
+    const others = years.filter(y => y.yearId !== year.yearId);
+    const labels = [year.name, year.yearId, year.shortName, ...((await this.feeStructuresService.yearLabels?.(schoolId, year.yearId, context)) ?? [])]
+      .filter((l): l is string => !!l && !others.some(y => y.yearId === l || sameYear(y.name, l)));
+    return [...new Set([asked, ...labels])];
+  }
+
+  /**
+   * The same bills, each showing the name its year has now. Read side only:
+   * what is stored is not changed. A label no year has is traced through the
+   * bill's fees.
+   */
+  async inCurrentYearNames<T extends { academicYear?: string; academicYearId?: string; lineItems?: Array<{ feeStructureId?: string }> }>(
+    schoolId: string,
+    invoices: T[],
+    context: RequestContext,
+  ): Promise<T[]> {
+    const years = invoices.length ? await this.identityClient.getAcademicYears?.(schoolId, context) : null;
+    return nameByCurrentYear(invoices, years, ids => this.feeStructuresService.getByIds(schoolId, ids, context));
+  }
+
+  /**
+   * The request with its year as the school names it now, and that year's id:
+   * the id is which year a bill is for, the name is for reading. A year may be
+   * given by name, id, short name, or the label its fees still carry from
+   * before a rename. Anything else is refused. Left as sent when identity
+   * cannot be read or the school has no years.
+   */
+  async inBillingYear<T extends { academicYear?: string; feeStructureIds?: string[] }>(
+    schoolId: string,
+    dto: T,
+    context: RequestContext,
+  ): Promise<T & { academicYearId?: string }> {
+    const label = dto.academicYear;
+    // Spec-harness tolerance, as in planAgreementPricing: production always reads years.
+    const years = label ? await this.identityClient.getAcademicYears?.(schoolId, context) : null;
+    if (!label || !years?.length) return dto;
+    const shortNamed = years.filter(y => y.shortName && sameYear(y.shortName, label));
+    let year = years.find(y => y.yearId === label)
+      ?? years.find(y => sameYear(y.name, label))
+      ?? (shortNamed.length === 1 ? shortNamed[0] : undefined);
+    if (!year) {
+      const fees = dto.feeStructureIds?.length
+        ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
+        : [];
+      const labelled = fees.find(f => !!f.academicYear && sameYear(f.academicYear, label));
+      if (!labelled) {
+        throw new BadRequestException({
+          code: FinanceErrors.ACADEMIC_YEAR_NOT_FOUND,
+          message: `"${label}" is not one of this school's academic years.`,
+        });
+      }
+      year = years.find(y => y.yearId === labelled.academicYearId);
+    }
+    return year ? { ...dto, academicYear: year.name, academicYearId: year.yearId } : dto;
+  }
+
   async assertBulkRequestBillable(
     schoolId: string,
     dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string },
@@ -2022,6 +2136,8 @@ export class InvoicesService {
       context: RequestContext;
       /** The billed fees' families; a claim is per family, not per id. */
       families?: FeeFamilies;
+      /** The fees billed, to claim each annual or one-time one for its year. */
+      feeStructures?: ReadonlyArray<{ feeStructureId: string; frequency?: string; academicYearId?: string }>;
     },
   ): Promise<void> {
     const { agreementPlan, bypassMarker, context } = write;
@@ -2057,6 +2173,19 @@ export class InvoicesService {
         );
         if (!claimed.has(key)) claimed.set(key, feeStructureId);
       }
+    }
+    // A yearly fee is claimed for the year too: two requests under different
+    // periods, or none, would otherwise each pass the read-then-write guard.
+    // Not the fees an agreement replaces: it prices one over several bills.
+    const yearly = new Map((write.feeStructures ?? []).filter(isYearly).map(fee => [fee.feeStructureId, fee]));
+    for (const li of entity.lineItems ?? []) {
+      const fee = li.isCustom || li.agreementId ? undefined : yearly.get(li.feeStructureId);
+      const period = fee && yearlyClaimPeriod(fee, entity.academicYear);
+      if (!period) continue;
+      const key = EntityKeyBuilder.invoicePeriodClaim(
+        entity.schoolId, entity.studentId, periodClaimFeeId(li.feeStructureId, write.families), period,
+      );
+      if (!claimed.has(key)) claimed.set(key, li.feeStructureId);
     }
     const periodClaimKeys = [...claimed.keys()];
     if (periodClaimKeys.length > 0) entity.periodClaimKeys = periodClaimKeys;
@@ -2226,7 +2355,7 @@ export class InvoicesService {
       const periodHit = periodClaimKeys.findIndex((_, i) => reasons[periodClaimStart + i]?.Code === 'ConditionalCheckFailed');
       if (periodHit >= 0) {
         const message =
-          `An invoice for this billing period is already being written for this student and fee; nothing was written. `
+          `This student and fee are already billed, or being billed, for this period or year; nothing was written. `
           + `Refresh to see it.`;
         throw new ConflictException({ code: 'DUPLICATE_PERIOD', message, feeStructureIds: [claimed.get(periodClaimKeys[periodHit])!] });
       }
@@ -3098,14 +3227,17 @@ export class InvoicesService {
     } catch { /* use schoolId as fallback */ }
 
     // 8. Generate invoice number
+    const today = await this.schoolToday(context);
     const invoiceNumber = await this.sequenceService.nextInvoiceNumber(
       client,
       context.tenantId,
       schoolId,
+      undefined,
+      today,
     );
 
     const now = new Date().toISOString();
-    const issuedDate = dto.issuedDate || now.split('T')[0];
+    const issuedDate = dto.issuedDate || today;
     const shouldAutoIssue = dto.autoIssue === true;
 
     // 8a. Resolve tenant currency (Sprint C2.T1).
@@ -3124,6 +3256,7 @@ export class InvoicesService {
         studentName: resolvedStudentName,
         schoolName,
         academicYear: dto.academicYear,
+        academicYearId: dto.academicYearId,
         billingPeriod: dto.billingPeriod,
         billingPeriodRange,
         lineItems,
@@ -3159,7 +3292,8 @@ export class InvoicesService {
       agreementPlan,
       bypassMarker,
       context,
-      families: entity.billingPeriodKey ? await families() : undefined,
+      families: entity.billingPeriodKey || plannedFees.some(isYearly) ? await families() : undefined,
+      feeStructures: plannedFees,
     });
 
     this.eventsService.publishInvoiceGenerated(
@@ -3205,9 +3339,12 @@ export class InvoicesService {
     const period = periodClaimPeriod(periodKey, claim.enrollmentInvoice, claim.academicYear);
     await Promise.all(
       feeStructures.map(async (fee) => {
-        const key = EntityKeyBuilder.invoicePeriodClaim(schoolId, studentId, periodClaimFeeId(fee.feeStructureId, families), period);
-        const row = await this.dynamoDBClient.getItem(client, context.tenantId, key, { consistentRead: true });
-        if (row) claimed.add(fee.feeStructureId);
+        const yearPeriod = isYearly(fee) ? yearlyClaimPeriod(fee, claim.academicYear) : undefined;
+        for (const part of yearPeriod ? [period, yearPeriod] : [period]) {
+          const key = EntityKeyBuilder.invoicePeriodClaim(schoolId, studentId, periodClaimFeeId(fee.feeStructureId, families), part);
+          const row = await this.dynamoDBClient.getItem(client, context.tenantId, key, { consistentRead: true });
+          if (row) claimed.add(fee.feeStructureId);
+        }
       }),
     );
     return claimed;
@@ -3514,6 +3651,7 @@ export class InvoicesService {
       status?: string | string[];
       studentId?: string;
       academicYear?: string;
+      academicYearLabels?: string[];
       /** FB-5.5 — see pushBillingSourceFilter. */
       billingSource?: 'agreement' | 'standard';
       /** Only invoices priced by this agreement version chain. */
@@ -3598,7 +3736,10 @@ export class InvoicesService {
     }
 
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const result = await this.queryInvoicesPage(client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor);
+    const result = await this.queryInvoicesPage(
+      client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor,
+      'INVOICE', options.status ? statusSortPrefixes(options.status) : undefined,
+    );
     return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })) };
   }
 
@@ -3606,6 +3747,7 @@ export class InvoicesService {
   private buildSchoolListFilter(options: InvoiceDateRange & {
     status?: string | string[];
     academicYear?: string;
+    academicYearLabels?: string[];
     billingSource?: 'agreement' | 'standard';
     agreementChainId?: string;
   }, today: string): { expression?: string; values?: Record<string, any>; names?: Record<string, string> } {
@@ -3616,8 +3758,7 @@ export class InvoicesService {
       this.pushStatusFilter(options.status, filterParts, filterValues, filterNames, today);
     }
     if (options.academicYear) {
-      filterParts.push('academicYear = :academicYear');
-      filterValues[':academicYear'] = options.academicYear;
+      pushYearFilter(options, filterParts, filterValues);
     }
     if (options.billingSource) {
       this.pushBillingSourceFilter(options.billingSource, filterParts);
@@ -3882,12 +4023,13 @@ export class InvoicesService {
     const started = Date.now();
     const items: Invoice[] = [];
     let cursor: string | undefined;
+    const labels = await this.yearLabels(schoolId, filters.academicYear, context);
     for (let page = 0; page < maxPages; page++) {
-      const options = { ...filters, limit: pageSize, cursor };
+      const options = { ...filters, ...(labels && { academicYearLabels: labels }), limit: pageSize, cursor };
       const result = readsGradeIndex(filters)
         ? await this.listBySchoolAndGrade(schoolId, filters.gradeLevel!, context, options)
         : await this.list(schoolId, context, options);
-      items.push(...result.items);
+      items.push(...await this.inCurrentYearNames(schoolId, result.items, context));
       if (!result.hasMore || !result.lastEvaluatedKey) return { items, truncated: result.hasMore };
       cursor = result.lastEvaluatedKey;
       if (items.length >= maxInvoices || Date.now() - started >= timeBudgetMs) break;
@@ -3929,6 +4071,7 @@ export class InvoicesService {
     options: InvoiceDateRange & {
       status?: string | string[];
       academicYear?: string;
+      academicYearLabels?: string[];
       billingSource?: 'agreement' | 'standard';
       agreementChainId?: string;
       gradeLevel?: string;
@@ -4035,8 +4178,7 @@ export class InvoicesService {
       this.pushStatusFilter(options.status, filterParts, filterValues, filterNames, today);
     }
     if (options.academicYear) {
-      filterParts.push('academicYear = :academicYear');
-      filterValues[':academicYear'] = options.academicYear;
+      pushYearFilter(options, filterParts, filterValues);
     }
     if (options.billingSource) {
       this.pushBillingSourceFilter(options.billingSource, filterParts);
@@ -4179,6 +4321,7 @@ export class InvoicesService {
   private buildStudentListFilter(options: InvoiceDateRange & {
     status?: string | string[];
     academicYear?: string;
+    academicYearLabels?: string[];
     billingSource?: 'agreement' | 'standard';
     agreementChainId?: string;
     invoiceNumber?: string;
@@ -4196,8 +4339,7 @@ export class InvoicesService {
       this.pushStatusFilter(options.status, filterParts, filterValues, filterNames, today);
     }
     if (options.academicYear) {
-      filterParts.push('academicYear = :academicYear');
-      filterValues[':academicYear'] = options.academicYear;
+      pushYearFilter(options, filterParts, filterValues);
     }
     if (options.billingSource) {
       this.pushBillingSourceFilter(options.billingSource, filterParts);
@@ -4335,7 +4477,8 @@ export class InvoicesService {
     options?: { fallbackArchetype?: PdfArchetype },
   ): Promise<Buffer> {
     const tStart = Date.now();
-    const invoice = await this.getEntity(schoolId, invoiceId, context);
+    const stored = await this.getEntity(schoolId, invoiceId, context);
+    const [invoice] = await this.inCurrentYearNames(schoolId, [stored], context);
     const tAfterDdb = Date.now();
 
     // Parallel fetch: branding sub-document + template config.
@@ -6893,6 +7036,7 @@ export class InvoicesService {
                 studentId: studentId,
                 feeStructureIds: applicableFeeIds,
                 academicYear: dto.academicYear,
+                academicYearId: (dto as { academicYearId?: string }).academicYearId,
                 billingPeriod: dto.billingPeriod,
                 dueDate: dto.dueDate,
                 notes: dto.notes,
@@ -7117,7 +7261,7 @@ export class InvoicesService {
     );
 
     const now = new Date().toISOString();
-    const issuedDate = dto.issuedDate || now.split('T')[0];
+    const issuedDate = dto.issuedDate || (await this.schoolToday(context));
 
     // 5. Worker creates DRAFTS only (operator decision 1).
     const entity = createInvoiceEntity(
@@ -7130,6 +7274,7 @@ export class InvoicesService {
         studentName: resolvedStudentName,
         schoolName: dto.cachedSchoolName,
         academicYear: dto.academicYear,
+        academicYearId: (dto as GenerateInvoiceInput).academicYearId,
         billingPeriod: dto.billingPeriod,
         billingPeriodRange: rangeOf?.(dto.billingPeriod),
         lineItems,
@@ -7168,9 +7313,10 @@ export class InvoicesService {
       agreementPlan,
       bypassMarker,
       context,
-      families: families ?? (entity.billingPeriodKey
+      families: families ?? (entity.billingPeriodKey || feeStructures.some(isYearly)
         ? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context)
         : undefined),
+      feeStructures,
     });
 
     this.eventsService
@@ -7204,8 +7350,8 @@ export class InvoicesService {
     const filterParts = ['#status = :draft', 'schoolId = :schoolId'];
     const values: Record<string, unknown> = { ':draft': 'draft', ':schoolId': schoolId };
     if (query.academicYear) {
-      filterParts.push('academicYear = :academicYear');
-      values[':academicYear'] = query.academicYear;
+      const academicYearLabels = await this.yearLabels(schoolId, query.academicYear, context);
+      pushYearFilter({ academicYear: query.academicYear, academicYearLabels }, filterParts, values);
     }
     const run: InvoiceEntity[] = [];
     let truncated = false;
@@ -7239,6 +7385,11 @@ export class InvoicesService {
       studentIds = studentIds.slice(0, DRAFT_DUPLICATES_MAX_STUDENTS);
     }
     const years = new Set(run.map((inv) => inv.academicYear).filter(Boolean));
+    const ownYears = run.map((inv) => inv.academicYearId).filter((id): id is string => !!id);
+    for (const year of [...years]) {
+      for (const label of (await this.yearLabels(schoolId, year, context)) ?? []) years.add(label);
+    }
+    for (const id of ownYears) years.add(id);
     const byId = new Map(run.map((inv) => [inv.invoiceId, inv]));
     const runIds = new Set(byId.keys());
     for (let i = 0; i < studentIds.length; i += LIST_FOR_STUDENTS_CONCURRENCY) {
@@ -7253,7 +7404,10 @@ export class InvoicesService {
             }),
         ),
       );
-      for (const inv of reads.flat()) if (years.has(inv.academicYear) && !byId.has(inv.invoiceId)) byId.set(inv.invoiceId, inv);
+      for (const inv of reads.flat()) {
+        const sameRunYear = years.has(inv.academicYear) || (!!inv.academicYearId && years.has(inv.academicYearId));
+        if (sameRunYear && !byId.has(inv.invoiceId)) byId.set(inv.invoiceId, inv);
+      }
     }
 
     const [catalogs, families] = await Promise.all([
@@ -7370,8 +7524,8 @@ export class InvoicesService {
     const filterParts: string[] = [];
     const filterValues: Record<string, any> = {};
     if (options.academicYear) {
-      filterParts.push('academicYear = :academicYear');
-      filterValues[':academicYear'] = options.academicYear;
+      const academicYearLabels = await this.yearLabels(schoolId, options.academicYear, context);
+      pushYearFilter({ academicYear: options.academicYear, academicYearLabels }, filterParts, filterValues);
     }
     if (options.olderThanDays !== undefined) {
       // Draft "age" anchors on createdAt (drafts carry an issuedDate that is
@@ -7616,7 +7770,7 @@ export class InvoicesService {
   /** Every invoice row for the student (GSI2, read to exhaustion). */
   /** FIN-AG.17 — today in the tenant's timezone (UTC when it is unknown; never throws). */
   async schoolToday(context: RequestContext): Promise<string> {
-    return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
+    return schoolToday(this.identityClient, context);
   }
 
   /** The student index spans schools, so only the billing school's invoices count. */

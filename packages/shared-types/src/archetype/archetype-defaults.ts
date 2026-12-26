@@ -13,7 +13,7 @@
  * Per-archetype academic policy defaults read by:
  * - Sprint A.2 Course extension (curriculumRef)
  * - Sprint A.3 Exam entity (examPattern, examType from boardExams)
- * - Sprint D.1 GradingPolicy (gpaScale, letterGrades — incl. NG per v3.4.1 H2)
+ * - Sprint D.1 GradingPolicy (gpaScale, letterGrades — incl. NG)
  * - Sprint D.3-D.6 ExternalAssessment family (boardExams definitions)
  * - Sprint E.1 Flash I/II reporting (complianceForms)
  *
@@ -23,7 +23,7 @@
  * archetype-specific.
  *
  * **v3.4 research-resolved decisions baked in:**
- * - Letter grades include `NG` (Not Graded) with isTerminalFail=true (v3.4.1 H2)
+ * - PABSON grades below 35 as `NG` (Not Graded), with no points
  * - `complianceForms` lists only IEMIS_FLASH_I + IEMIS_FLASH_II — Forms 7/2/19
  *   are NOT modern CEHRD per v3.4 E.1.0 §7 research
  * - PABSON gradeLadder uses CEHRD bands incl. ECD/PPC/KG per pilot fixture
@@ -106,16 +106,15 @@ const PABSON: ArchetypeDefaults = {
     { letter: 'B',  minPct: 60, maxPct: 69.99, gpaPoints: 2.8, isPassing: true },
     { letter: 'C+', minPct: 50, maxPct: 59.99, gpaPoints: 2.4, isPassing: true },
     { letter: 'C',  minPct: 40, maxPct: 49.99, gpaPoints: 2.0, isPassing: true },
-    { letter: 'D+', minPct: 35, maxPct: 39.99, gpaPoints: 1.6, isPassing: true },
-    { letter: 'D',  minPct: 20, maxPct: 34.99, gpaPoints: 1.2, isPassing: false },
-    { letter: 'E',  minPct:  0, maxPct: 19.99, gpaPoints: 0.8, isPassing: false },
+    // Letter Grading Directive 2083, schedule 1: nothing below 35 earns a
+    // letter or points. D+/D/E (schedule 2) are only for 2079 candidates.
+    { letter: 'D',  minPct: 35, maxPct: 39.99, gpaPoints: 1.6, isPassing: true },
     {
       letter: 'NG',
       minPct: 0,
-      maxPct: 0,
+      maxPct: 34.99,
       gpaPoints: 0,
       isPassing: false,
-      isTerminalFail: true,
       displayName: 'Not Graded',
     },
   ],

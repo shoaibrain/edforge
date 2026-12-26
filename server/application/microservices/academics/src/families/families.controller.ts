@@ -37,10 +37,11 @@ import {
 import { Request } from 'express';
 import { FamiliesService } from './families.service';
 import { FamilyGroupsFlagGuard } from './family-groups-flag.guard';
-import { FamiliesStaffOnlyGuard, OWN_FAMILY_SIBLINGS_KEY } from './families-staff-only.guard';
+import { FamiliesStaffOnlyGuard, OWN_FAMILY_SIBLINGS_KEY, FAMILY_READER_ROLE_KEY } from './families-staff-only.guard';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { seesFullContact } from '../students/guardian-directory';
 import { RequestContext } from '../common/entities';
 import {
   CreateFamilyDtoZ,
@@ -303,6 +304,10 @@ export class StudentFamilyController {
     }
     const context = buildContext(tenant, req);
     const linkedTo = (req as unknown as Record<string, unknown>)[OWN_FAMILY_SIBLINGS_KEY];
-    return this.familiesService.getStudentFamily(studentId, schoolId, context, typeof linkedTo === 'string' ? { siblingsLinkedTo: linkedTo } : {});
+    const role = (req as unknown as Record<string, unknown>)[FAMILY_READER_ROLE_KEY];
+    return this.familiesService.getStudentFamily(studentId, schoolId, context, {
+      ...(typeof linkedTo === 'string' && { siblingsLinkedTo: linkedTo }),
+      fullContact: seesFullContact(typeof role === 'string' ? role : undefined, context.role),
+    });
   }
 }
