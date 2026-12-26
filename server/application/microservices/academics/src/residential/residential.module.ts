@@ -12,6 +12,7 @@ import { ResidentialLeaveService } from './residential-leave.service';
 import { ResidentialService } from './residential.service';
 import { ResidentialFamilyController } from './residential-family.controller';
 import { ResidentialFamilyService } from './residential-family.service';
+import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { ResidentialFeesService } from './residential-fees.service';
 import { ResidentialRollCallController } from './residential-roll-call.controller';
 import { ResidentialRollCallService } from './residential-roll-call.service';
@@ -24,6 +25,6 @@ import { RESIDENCE_WARDEN_AUTHORITY } from '../common/decorators/residence-warde
 @Module({
   imports: [AuthModule, HttpClientModule, CollectorsModule],
   controllers: [ResidentialController, ResidentialRollCallController, ResidentialDiningController, ResidentialFamilyController],
-  providers: [ResidentialService, ResidentialWardensService, { provide: RESIDENCE_WARDEN_AUTHORITY, useExisting: ResidentialWardensService }, ResidentialLeaveService, ResidentialFeesService, ResidentialRollCallService, ResidentialDiningService, ResidentialFamilyService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
+  providers: [ResidentialService, ResidentialWardensService, { provide: RESIDENCE_WARDEN_AUTHORITY, useExisting: ResidentialWardensService }, ResidentialLeaveService, ResidentialFeesService, ResidentialRollCallService, ResidentialDiningService, ResidentialFamilyService, SystemMessagesService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
 })
 export class ResidentialModule {}
