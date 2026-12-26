@@ -19,6 +19,7 @@
  * Behind the academics flag `acadRolloverSections`.
  */
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { v5 as uuidv5 } from 'uuid';
 import { academicFlag } from '@app/common-utils';
 import type { CopyYearDto, CopyYearProposalItem, CopyYearResult, CopyYearUndoDto, CopyYearUndoResult, SectionResponseDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -31,6 +32,10 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 export const COPY_BUDGET_MS = 18 * 1000;
 const PAGE = 200;
 const MAX_PAGES = 15;
+
+/** A copy's id follows from what it copies, so two copies run at once cannot both make it. */
+export const copyIdOf = (toYearId: string, sourceSectionId: string, attempt: number) =>
+  uuidv5(`${toYearId}/${sourceSectionId}/${attempt}`, uuidv5.URL);
 
 const keyOf = (s: { courseId?: string; sectionNumber: string }) => `${s.courseId}#${s.sectionNumber.trim().toUpperCase()}`;
 
@@ -117,6 +122,11 @@ export class SectionCopyYearService {
         continue;
       }
       const keepTeacher = pick.keepTeacher && !!src.primaryTeacherId;
+      const copy = await this.copyOf(dto, src.sectionId, context);
+      if (copy.made) {
+        result.existing.push({ sourceSectionId: src.sectionId, sectionId: copy.sectionId });
+        continue;
+      }
       try {
         const made = await this.sections.createSection({
           courseId: src.courseId,
@@ -132,10 +142,14 @@ export class SectionCopyYearService {
           ...(src.instructionLanguage ? { instructionLanguage: src.instructionLanguage } : {}),
           ...(src.keepsDailyRegister !== undefined ? { keepsDailyRegister: src.keepsDailyRegister } : {}),
           ...(keepTeacher ? { primaryTeacherId: src.primaryTeacherId } : {}),
-        } as never, context);
+        } as never, context, { sectionId: copy.sectionId });
         inTarget.set(keyOf(src), made);
         result.created.push({ sourceSectionId: src.sectionId, sectionId: made.sectionId, keptTeacher: keepTeacher });
       } catch (err) {
+        if ((await this.copyOf(dto, src.sectionId, context)).made) {
+          result.existing.push({ sourceSectionId: src.sectionId, sectionId: copy.sectionId });
+          continue;
+        }
         result.failed.push({ sourceSectionId: src.sectionId, ...errorOf(err) });
       }
     }
@@ -144,6 +158,17 @@ export class SectionCopyYearService {
       `existing=${result.existing.length} failed=${result.failed.length} remaining=${result.remaining.length}`,
     );
     return result;
+  }
+
+  /** The live copy of this classroom, else the id the next one takes; a retired copy is never written over. */
+  private async copyOf(dto: CopyYearDto, sourceSectionId: string, context: RequestContext): Promise<{ sectionId: string; made: boolean }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    for (let attempt = 0; ; attempt++) {
+      const sectionId = copyIdOf(dto.toYearId, sourceSectionId, attempt);
+      const key = EntityKeyBuilder.section(dto.schoolId, sectionId);
+      const row = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, key, true);
+      if (!row || row.isActive !== false) return { sectionId, made: !!row };
+    }
   }
 
   /** Retire classrooms the copy made, each only while it is unedited (version 1), live and has no students. */

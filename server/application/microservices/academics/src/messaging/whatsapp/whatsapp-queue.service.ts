@@ -111,9 +111,9 @@ export function whatsappDigits(phone: string | undefined): { digits?: string; re
 }
 
 /** The guardian a `family:` entry on the list stands for. */
-export function familyGuardian(student: Student): Guardian | undefined {
+export function familyGuardian(student: Student, block?: Pick<ContactBlock, 'person'>): Guardian | undefined {
   const all = readingGuardians(student);
-  const open = all.filter((g) => !g.contactRestricted);
+  const open = all.filter((g) => !g.contactRestricted && !block?.person(g));
   return open.find((g) => g.isPrimary) ?? open[0] ?? all.find((g) => g.isPrimary) ?? all[0];
 }
 
@@ -126,7 +126,7 @@ export async function whatsappReach(
   guardian: Guardian,
   block: ContactBlock,
 ): Promise<{ digits?: string; blocked?: NonNullable<WhatsappQueueItemDto['blockedReason']> }> {
-  if (guardian.contactRestricted || block.login(guardian.userId) || block.number(guardian.phone)) return { blocked: 'contact_restricted' };
+  if (block.person(guardian)) return { blocked: 'contact_restricted' };
   const { digits, reason } = whatsappDigits(guardian.phone);
   if (!digits) return { blocked: reason };
   const consent = await ddb.getItem<MessageConsentEntity>(client, tenantId, EntityKeyBuilder.messageConsent(studentId, guardian.guardianId, 'whatsapp'));
@@ -186,9 +186,9 @@ export class WhatsappQueueService {
         if (done) continue;
         const message = await this.ddb.getItem<SystemMessageEntity>(client, context.tenantId, EntityKeyBuilder.systemMessage(schoolId, row.sendId));
         if (!message || await this.closedToParty(client, context.tenantId, message.studentId, row.party)) continue;
-        const found = await this.family(client, context.tenantId, row.schoolId, row.party);
-        if (own && !(found && own.has(found.student.studentId))) continue;
         block ??= await loadContactBlock(this.ddb, context.tenantId);
+        const found = await this.family(client, context.tenantId, row.schoolId, row.party, block);
+        if (own && !(found && own.has(found.student.studentId))) continue;
         const item = await this.itemFor(client, row, message, context.tenantId, block, found);
         if (!access.send) delete item.link;
         items.push(item);
@@ -210,7 +210,7 @@ export class WhatsappQueueService {
     const base = { sendId: row.sendId, party: row.party, queuedAt: row.queuedAt, title: message.title };
     const found = await this.closedToParty(client, tenantId, message.studentId, row.party)
       ? null
-      : known !== undefined ? known : await this.family(client, tenantId, row.schoolId, row.party);
+      : known !== undefined ? known : await this.family(client, tenantId, row.schoolId, row.party, block);
     if (!found) return { ...base, blockedReason: 'guardian_not_found' };
     const { student, guardian } = found;
     const named = { ...base, guardianName: `${guardian.firstName} ${guardian.lastName}`.trim(), studentName: `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim() };
@@ -227,11 +227,11 @@ export class WhatsappQueueService {
   }
 
   /** The student and guardian a queue party stands for, at this school. */
-  private async family(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, tenantId: string, schoolId: string, party: string): Promise<{ student: Student; guardian: Guardian } | null> {
+  private async family(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, tenantId: string, schoolId: string, party: string, block: ContactBlock): Promise<{ student: Student; guardian: Guardian } | null> {
     if (FAMILY_RE.test(party)) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(party.slice('family:'.length)));
       if (!student || student.primarySchoolId !== schoolId) return null;
-      const guardian = familyGuardian(student);
+      const guardian = familyGuardian(student, block);
       return guardian ? { student, guardian } : null;
     }
     const userId = party.slice('guardian:'.length);

@@ -46,6 +46,7 @@ import {
   RefundData,
   createPaymentEntity,
   createPaymentIdempotencySentinel,
+  PAYMENT_IDEMPOTENCY_TTL_HOURS,
 } from '../common/entities/payment.entity';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
@@ -308,6 +309,32 @@ export function manualPaymentRequestHash(dto: RecordManualPaymentDto): string {
   });
 }
 
+/** How long the same payment from the same cashier counts as the first one sent again. */
+export const SAME_PAYMENT_MS = 5 * 60 * 1000;
+
+/**
+ * Who sent it and everything they sent but the key: the web makes a new key when
+ * the payment form is reopened, so only the content says it is the same payment.
+ * Anything different is another payment.
+ */
+function manualPaymentSendHash(dto: RecordManualPaymentDto, userId: string): string {
+  return requestHash({
+    userId,
+    request: manualPaymentRequestHash(dto),
+    referenceNumber: dto.referenceNumber?.trim() || null,
+    notes: dto.notes?.trim() || null,
+    payerName: dto.payerName ?? null,
+    paidWith: dto.paidWith ?? null,
+  });
+}
+
+/** The send record for this content: what was last recorded from it, and whether that still answers. */
+interface SameSend {
+  hash: string;
+  seenPaymentId?: string;
+  first?: PaymentEntity;
+}
+
 function normaliseDiscounts(discounts: ReadonlyArray<{ lineItemId: string; amount: number }>) {
   return discounts
     .map((d) => ({ lineItemId: d.lineItemId, amount: d.amount }))
@@ -423,8 +450,12 @@ export class PaymentsService {
     }
     await this.assertCounterDiscountsAllowed(schoolId, dto, context);
 
+    // Before the bill is checked: a payment sent again may have paid it off.
+    const send = await this.findSameSend(schoolId, manualPaymentSendHash(dto, context.userId), context);
+    if (send.first) return this.answerWithFirst(schoolId, send.first, dto, context);
+
     if (dto.applications) {
-      return this.recordMultiTargetManualPayment(schoolId, dto, dto.applications, context);
+      return this.recordMultiTargetManualPayment(schoolId, dto, dto.applications, context, send);
     }
 
     // Schema superRefine guarantees exactly-one-of; defensive re-check so a
@@ -759,6 +790,7 @@ export class PaymentsService {
           },
         }, context),
         ...discountAuditItems,
+        this.sendRecordPut(schoolId, send, paymentEntity.paymentId, context),
         ...sentinelItems,
       ]);
     } catch (err: any) {
@@ -776,12 +808,15 @@ export class PaymentsService {
         ];
         const labels = ['payment_put', 'invoice_apply', ...ledgerLabels, 'account_update', 'audit_put'];
         if (discountAuditItems.length > 0) labels.push('discount_audit_put');
+        labels.push('payment_send');
         if (sentinelItems.length > 0) labels.push('idempotency_sentinel');
 
         const replayed = await this.replayOnSentinelConflict(
           schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
+        const { first } = await this.findSameSend(schoolId, send.hash, context);
+        if (first) return this.answerWithFirst(schoolId, first, dto, context);
 
         const detail = reasons.map((r, i) => `${labels[i] ?? `op_${i}`}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
@@ -865,6 +900,7 @@ export class PaymentsService {
     dto: RecordManualPaymentDto,
     applicationsInput: NonNullable<RecordManualPaymentDto['applications']>,
     context: RequestContext,
+    send: SameSend,
   ): Promise<Payment> {
     type Input = (typeof applicationsInput)[number];
     const invoiceInputs = applicationsInput.filter(
@@ -1321,6 +1357,9 @@ export class PaymentsService {
       });
     }
 
+    transactItems.push(this.sendRecordPut(schoolId, send, paymentEntity.paymentId, context));
+    labels.push('payment_send');
+
     // LILI-BUG #501 — idempotency sentinel, LAST item (see the single-target
     // path for the rationale).
     if (dto.idempotencyKey) {
@@ -1341,7 +1380,7 @@ export class PaymentsService {
       labels.push('idempotency_sentinel');
     }
 
-    // DDB hard ceiling — the schema's cap of 20 entries keeps us ≤ 62; assert
+    // DDB hard ceiling — the schema's cap of 20 entries keeps us ≤ 63; assert
     // anyway so a future widening can't silently split the atomicity guarantee.
     this.assertTransactItemLimit(transactItems.length, 'This payment');
 
@@ -1355,6 +1394,8 @@ export class PaymentsService {
           schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
+        const { first } = await this.findSameSend(schoolId, send.hash, context);
+        if (first) return this.answerWithFirst(schoolId, first, dto, context);
 
         const detail = reasons.map((r, i) => `${labels[i] ?? `op_${i}`}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
@@ -4677,6 +4718,85 @@ export class PaymentsService {
     } catch {
       return payment;
     }
+  }
+
+  private async findSameSend(schoolId: string, hash: string, context: RequestContext): Promise<SameSend> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const row = await this.dynamoDBClient.getItem<{ paymentId: string; sentAtMs: number }>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.paymentSend(schoolId, hash),
+      { consistentRead: true },
+    );
+    if (!row) return { hash };
+    const seen: SameSend = { hash, seenPaymentId: row.paymentId };
+    if (Date.now() - row.sentAtMs >= SAME_PAYMENT_MS) return seen;
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, row.paymentId),
+      { consistentRead: true },
+    );
+    // A voided, refunded or bounced payment is no longer the money: record it anew.
+    const stands = payment?.status === 'completed' && payment.clearance !== 'bounced';
+    return stands ? { ...seen, first: payment } : seen;
+  }
+
+  /** Written with the payment, so of two sends at the same moment only one commits. */
+  private sendRecordPut(schoolId: string, send: SameSend, paymentId: string, context: RequestContext): TransactItem {
+    const now = Date.now();
+    return {
+      Put: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Item: {
+          tenantId: context.tenantId,
+          entityKey: EntityKeyBuilder.paymentSend(schoolId, send.hash),
+          entityType: 'PAYMENT_SEND',
+          schoolId,
+          paymentId,
+          sentAtMs: now,
+          ttl: Math.floor(now / 1000) + PAYMENT_IDEMPOTENCY_TTL_HOURS * 3600,
+        },
+        ...(send.seenPaymentId
+          ? { ConditionExpression: 'paymentId = :seen', ExpressionAttributeValues: { ':seen': send.seenPaymentId } }
+          : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
+      },
+    };
+  }
+
+  /**
+   * Answers a payment sent again with the one already recorded. A new key is
+   * tied to it too, so a later retry with that key cannot record it twice.
+   */
+  private async answerWithFirst(
+    schoolId: string,
+    first: PaymentEntity,
+    dto: RecordManualPaymentDto,
+    context: RequestContext,
+  ): Promise<Payment> {
+    if (dto.idempotencyKey) {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      try {
+        await this.dynamoDBClient.transactWrite(client, [{
+          Put: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Item: createPaymentIdempotencySentinel(
+              context.tenantId,
+              schoolId,
+              dto.idempotencyKey,
+              first.paymentId,
+              context.userId,
+              manualPaymentRequestHash(dto),
+            ),
+            ConditionExpression: 'attribute_not_exists(entityKey)',
+          },
+        }]);
+      } catch (err: any) {
+        if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
+      }
+    }
+    this.logger.log({ action: 'payment.resend_answered', schoolId, paymentId: first.paymentId });
+    return this.withCurrentAmountDue(schoolId, paymentEntityToDto(first), context);
   }
 
   /**

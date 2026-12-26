@@ -103,7 +103,7 @@ export class FeeReminderDeliveryService {
         return { status: answer(inbox, push), reach: { inApp: withLogin.length, push: withLogin.length, whatsapp: 0 } };
       }
       if (!(await academicFlagOn('acadWhatsappQueue', context.tenantId))) return { status: 'not_reachable', reason: 'whatsapp_off' };
-      const { blocked } = await whatsappReach(this.ddb, client, context.tenantId, dto.studentId, familyGuardian(student)!, block);
+      const { blocked } = await whatsappReach(this.ddb, client, context.tenantId, dto.studentId, familyGuardian(student, block)!, block);
       if (blocked) return { status: 'not_reachable', reason: blocked };
       const tap = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.noteId}:whatsapp`, recipients: [`family:${dto.studentId}`], title: 'Fee reminder', body, channels: ['whatsapp'] });
       if (tap.status === 'disabled') return { status: 'disabled' };
