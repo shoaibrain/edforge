@@ -1904,6 +1904,12 @@ export class SchoolsService {
       : await this.changeSchoolWeek(client, schoolId, config, updateDto.schoolDays!, schoolDaysFrom, context);
     if (weekChange) config = weekChange.claimed;
 
+    // A week written without a date starts tomorrow: days already gone are
+    // written down first, so they are never read under the new week.
+    if (schoolDaysFrom === undefined && updateDto.schoolDays) {
+      await this.keepPastDays(client, schoolId, config, updateDto.schoolDays, context);
+    }
+
     const updates: string[] = [];
     const values: Record<string, any> = {};
     const names: Record<string, string> = {};
@@ -2047,6 +2053,19 @@ export class SchoolsService {
         meta: { earliest: addDays(today, 1), latest },
       });
     }
+  }
+
+  private async keepPastDays(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    config: SchoolConfiguration,
+    next: readonly number[],
+    context: RequestContext,
+  ): Promise<void> {
+    const current = config.schoolDays;
+    if (!current?.length || sameWeek(current, next)) return;
+    const from = addDays(localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)), 1);
+    await applyWeekChange(this.dynamoDBClient, client, { schoolId, from, previous: [current], next }, context);
   }
 
   /**

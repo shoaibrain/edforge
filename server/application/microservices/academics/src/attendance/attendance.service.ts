@@ -2367,7 +2367,7 @@ export class AttendanceService {
         ? { ':entityType': 'SECTION', ':yearId': academicYearId }
         : { ':entityType': 'SECTION' };
 
-      const [allSections, dayRecords, schoolWeek] = await Promise.all([
+      const [allSections, dayRecords, schoolWeek, calendarRow] = await Promise.all([
         gsiPages<CourseSection>(
           'GSI1', partition, 'SECTION#',
           sectionFilter,
@@ -2375,6 +2375,7 @@ export class AttendanceService {
         ),
         gsiPages<SectionAttendance>('GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#'),
         this.schoolCalendar ? this.schoolCalendar.schoolWeek(schoolId, context.tenantId, context) : Promise.resolve(undefined),
+        Promise.resolve(this.identityClient?.getCalendarDate?.(schoolId, date, context)).catch(() => null),
       ]);
       const sections = allSections.filter(s => sectionOperational(s) && this.dataScopeService.isSectionInScope(scope, s.sectionId));
       result.totalSections = sections.length;
@@ -2423,7 +2424,7 @@ export class AttendanceService {
             isComplete,
             ...(marker?.takenBy && { takenBy: marker.takenBy }),
             ...(marker?.takenAt && { takenAt: marker.takenAt }),
-            ...(schoolWeek && { meetsToday: meetsOn(section, date, schoolWeek, undefined) }),
+            ...(schoolWeek && { meetsToday: meetsOn(section, date, schoolWeek, calendarRow?.isInstructionalDay || undefined) }),
             ...(section.keepsDailyRegister !== undefined && { keepsDailyRegister: section.keepsDailyRegister }),
           });
         });
