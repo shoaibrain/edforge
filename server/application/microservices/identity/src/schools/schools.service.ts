@@ -1817,7 +1817,7 @@ export class SchoolsService {
    */
   async updateConfiguration(
     schoolId: string,
-    dto: UpdateSchoolConfigDto,
+    updateDto: UpdateSchoolConfigDto,
     context: RequestContext
   ): Promise<SchoolConfigResponseDto> {
     return onRecordAsRead(() => this.updateConfigurationOnce(schoolId, updateDto, context));
