@@ -39,6 +39,10 @@ export const streamPostSchema = z.object({
   postId: z.string(),
   postedAt: isoDateSchema,
   authorId: z.string(),
+  /** Who posted it; kept after they leave. */
+  authorName: z.string().optional(),
+  /** Their role when they posted; absent on posts written before it was kept. */
+  authorRole: z.string().optional(),
   /** Classwork and notices. */
   title: z.string().optional(),
   /** The classwork description, the notice body or the diary note. */
