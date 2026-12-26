@@ -337,9 +337,9 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
     mockClient.send.mockResolvedValueOnce({});
     await service.putItemWithAudit(mockClient as any, { tenantId: 't', entityKey: 'K' }, auditPut as any);
 
-    // the transaction, then the write stamp
-    expect(mockClient.send).toHaveBeenCalledTimes(2);
-    const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
+    // the write stamp, the transaction, the write stamp
+    expect(mockClient.send).toHaveBeenCalledTimes(3);
+    const sent = sentInputOf(mockClient.send.mock.calls[1][0]);
     expect(sent.TransactItems).toEqual([
       { Put: { TableName: 'edforge-finance-test', Item: { tenantId: 't', entityKey: 'K' } } },
       auditPut,
@@ -347,13 +347,13 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
   });
 
   it('updateItemWithAudit updates and audits in one transaction, then reads the item back consistently', async () => {
-    mockClient.send.mockResolvedValueOnce({}).mockResolvedValueOnce({}).mockResolvedValueOnce({ Item: { entityKey: 'K', version: 2 } });
+    mockClient.send.mockResolvedValueOnce({}).mockResolvedValueOnce({}).mockResolvedValueOnce({}).mockResolvedValueOnce({ Item: { entityKey: 'K', version: 2 } });
 
     const result = await service.updateItemWithAudit(
       mockClient as any, 't', 'K', 'SET #v = #v + :one', { ':one': 1, ':v': 1 }, '#v = :v', { '#v': 'version' }, auditPut as any,
     );
 
-    const tx = sentInputOf(mockClient.send.mock.calls[0][0]);
+    const tx = sentInputOf(mockClient.send.mock.calls[1][0]);
     expect(tx.TransactItems).toHaveLength(2);
     expect(tx.TransactItems[0].Update).toMatchObject({
       Key: { tenantId: 't', entityKey: 'K' },
@@ -362,12 +362,12 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
       ExpressionAttributeNames: { '#v': 'version' },
     });
     expect(tx.TransactItems[1]).toBe(auditPut);
-    expect(sentInputOf(mockClient.send.mock.calls[2][0])).toMatchObject({ Key: { tenantId: 't', entityKey: 'K' }, ConsistentRead: true });
+    expect(sentInputOf(mockClient.send.mock.calls[3][0])).toMatchObject({ Key: { tenantId: 't', entityKey: 'K' }, ConsistentRead: true });
     expect(result).toEqual({ entityKey: 'K', version: 2 });
   });
 
   it('updateItemWithAudit turns a failed condition on the item into the same 409 updateItem gives', async () => {
-    mockClient.send.mockRejectedValueOnce(
+    mockClient.send.mockResolvedValueOnce({}).mockRejectedValueOnce(
       Object.assign(new Error('cancelled'), {
         name: 'TransactionCanceledException',
         CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
@@ -377,8 +377,8 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
     await expect(
       service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any),
     ).rejects.toBeInstanceOf(ConflictException);
-    // the refused transaction, then the write stamp
-    expect(mockClient.send).toHaveBeenCalledTimes(2);
+    // the write stamp, the refused transaction, the write stamp
+    expect(mockClient.send).toHaveBeenCalledTimes(3);
   });
 
   it('updateItemWithAudit rethrows any other failure, such as a clash on the audit row', async () => {
@@ -386,7 +386,7 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
       name: 'TransactionCanceledException',
       CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
     });
-    mockClient.send.mockRejectedValueOnce(err);
+    mockClient.send.mockResolvedValueOnce({}).mockRejectedValueOnce(err);
 
     await expect(
       service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any),
@@ -395,14 +395,14 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
 
   it('updateItemWithAudit commits the extra writes with it, and a failed condition on one of them is a 409 (#536)', async () => {
     const extra = { Update: { TableName: 'x', Key: { tenantId: 't', entityKey: 'P' }, UpdateExpression: 'SET b = :b', ExpressionAttributeValues: { ':b': 2 } } };
-    mockClient.send.mockRejectedValueOnce(Object.assign(new Error('cancelled'), {
+    mockClient.send.mockResolvedValueOnce({}).mockRejectedValueOnce(Object.assign(new Error('cancelled'), {
       name: 'TransactionCanceledException',
       CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
     }));
     await expect(
       service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any, [extra as any]),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(sentInputOf(mockClient.send.mock.calls[0][0]).TransactItems).toEqual([expect.anything(), auditPut, extra]);
+    expect(sentInputOf(mockClient.send.mock.calls[1][0]).TransactItems).toEqual([expect.anything(), auditPut, extra]);
   });
 });
 
