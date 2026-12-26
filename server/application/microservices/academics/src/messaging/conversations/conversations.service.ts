@@ -28,6 +28,8 @@ import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
 import { guardianRecipients, isOpenGuardian, isRestrictedGuardian, studentIsCurrent } from '../family-recipients';
 import type { MessagingSettingsEntity } from '../staff-messages.service';
+import { loadContactBlock } from '../contact-block';
+import { readingGuardians } from '../../common/record-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -431,6 +433,10 @@ export class ConversationsService {
     if (who.kind !== 'staff' || !conv.studentId || officeGuardian(conv)) return;
     const addressees = conv.members.filter((m) => !m.readOnly).map((m) => m.party);
     if ((await this.restrictedParties(tenantId, conv.studentId, addressees)).size > 0) throw new ForbiddenException(GUARDIAN_RESTRICTED);
+    const guardians = addressees.filter((p) => p.startsWith('guardian:'));
+    if (guardians.length === 0) return;
+    const block = await loadContactBlock(this.ddb, tenantId);
+    if (guardians.some((p) => block.login(partyOf(p).id))) throw new ForbiddenException(GUARDIAN_RESTRICTED);
   }
 
   private async officeGuardianRestricted(tenantId: string, conv: ConversationEntity): Promise<boolean> {
@@ -525,13 +531,14 @@ export class ConversationsService {
     const students = studentIds.size
       ? await this.ddb.batchGetItems<Student>(client, [...studentIds].map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })))
       : [];
+    const block = students.some((s) => s.guardians?.some((g) => g.userId)) ? await loadContactBlock(this.ddb, context.tenantId) : undefined;
     for (const student of students) {
       if (student.tenantId !== context.tenantId || !studentIsCurrent(student, schoolId) || !UUID_RE.test(student.studentId)) continue;
       const about = { studentId: student.studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       add(items, { party: { kind: 'student', id: student.studentId }, kind: 'student', name: about.name, about });
       for (const g of student.guardians ?? []) {
         const name = `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim();
-        if (g.userId && isOpenGuardian(student, g.userId) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
+        if (g.userId && isOpenGuardian(student, g.userId) && !block?.login(g.userId) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
       }
     }
     return { items, partial };
@@ -548,7 +555,7 @@ export class ConversationsService {
     for (const studentId of who.studentIds) {
       const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
       if (!student || student.status === 'inactive' || !UUID_RE.test(studentId)) continue;
-      if (who.kind === 'guardian' && !student.guardians?.some((g) => g.userId === me)) continue;
+      if (who.kind === 'guardian' && !readingGuardians(student).some((g) => g.userId === me)) continue;
       if (who.kind === 'student' && me !== studentId) continue;
       const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       if (office && (who.kind === 'guardian' || studentIsCurrent(student, schoolId))) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
@@ -736,7 +743,7 @@ export class ConversationsService {
     const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student || !studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That child is not at this school' });
     const guardianLabel = (userId: string) => {
-      const g = student.guardians?.find((x) => x.userId === userId);
+      const g = readingGuardians(student).find((x) => x.userId === userId);
       return g ? `${g.firstName} ${g.lastName}`.trim() : undefined;
     };
     const studentLabel = `${student.firstName} ${student.lastName}`.trim();
@@ -746,6 +753,7 @@ export class ConversationsService {
     if (familyParty.kind === 'guardian' && guardianLabel(familyParty.id) === undefined) throw notAllowed();
     // A guardian under a custody or no-contact restriction is never listed, and naming one anyway is refused.
     if (familyParty.kind === 'guardian' && !isOpenGuardian(student, familyParty.id)) throw notAllowed();
+    if (familyParty.kind === 'guardian' && staffCaller && (await loadContactBlock(this.ddb, context.tenantId)).login(familyParty.id)) throw notAllowed();
     const teacherLabel = staffCaller ? await this.staffLabel(teacherId, dto.schoolId, context) : await this.familyStaffLabel(teacherId, dto.schoolId, context);
     if (teacherLabel === undefined) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That teacher is not at this school' });
     const familyLabel = familyParty.kind === 'student' ? studentLabel : guardianLabel(familyParty.id);
@@ -795,7 +803,7 @@ export class ConversationsService {
       if (!studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'You are not enrolled at this school' });
       return { labels, callerLabel: `${student.firstName} ${student.lastName}`.trim(), watchers: [], studentId };
     }
-    const guardian = student.guardians?.find((g) => g.userId === partyOf(who.party).id);
+    const guardian = readingGuardians(student).find((g) => g.userId === partyOf(who.party).id);
     if (!guardian) throw notAllowed();
     return {
       labels,

@@ -8,8 +8,8 @@ import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery
 import { endpointHash, isPushEndpoint, type MessagePrefsEntity, type PushSubscriptionEntity, MAX_PUSH_SUBSCRIPTIONS } from '../prefs/message-prefs.service';
 import { inQuietHours, quietHoursEnd } from '../prefs/quiet-hours';
 import { isRestrictedGuardian } from '../family-recipients';
-import type { Student } from '../../common/entities/student.entity';
-import { PUSH_TITLES, TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
+import { loadContactBlock } from '../contact-block';
+import { PUSH_TITLES, TIME_CRITICAL_CATEGORIES, messageChild, survivingStudent, type SystemMessageEntity } from '../system/system-messages.service';
 import { VAPID_SUBJECT, type VapidKeyStore } from './vapid-keys';
 import { encryptPushPayload, vapidAuthorization } from './web-push';
 import { testSinkActive, testSinkRow } from '@app/common-utils';
@@ -55,6 +55,8 @@ export function pushHeldItem(tenantId: string, payload: PushHeldPayload, at: Dat
  * is gone and its subscription is removed. Nothing is retried: the delivery
  * marker already stops a second send, and a push service outage must not turn
  * into repeats.
+ * A safety alert (a child unaccounted for) goes through quiet hours and a muted
+ * category whatever the switches say; push turned off still wins.
  *
  * The endpoint is checked against the push-service host list again here, the
  * request never follows a redirect, and it times out, so a stored row can
@@ -84,14 +86,15 @@ export class PushAdapter implements ChannelAdapter {
     const sendId = target.sendRef.slice('send:'.length);
     const item = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
     if (!item) return { status: 'skipped', reason: 'message_missing' };
-    if (prefs?.mutedCategories?.includes(item.category)) return { status: 'skipped', reason: 'category_muted' };
+    if (!item.safetyAlert && prefs?.mutedCategories?.includes(item.category)) return { status: 'skipped', reason: 'category_muted' };
     // Checked again here: a held or delayed push may go out after the school stopped contact.
-    if (item.studentId && target.party.startsWith('guardian:')) {
-      const student = await this.ddb.getItem<Student>(client, target.tenantId, EntityKeyBuilder.student(item.studentId), true);
+    const about = messageChild(item);
+    if (about && target.party.startsWith('guardian:')) {
+      const student = await survivingStudent(this.ddb, target.tenantId, about);
       if (isRestrictedGuardian(student, target.party.slice('guardian:'.length))) return { status: 'skipped', reason: 'contact_restricted' };
     }
     if (item.staleAfter && this.now().getTime() >= Date.parse(item.staleAfter)) return { status: 'skipped', reason: 'stale' };
-    if (inQuietHours(prefs?.quietHours, prefs?.timeZone, this.now())) {
+    if (!item.safetyAlert && inQuietHours(prefs?.quietHours, prefs?.timeZone, this.now())) {
       const timeCritical = item.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(item.category);
       if (!(item.quietHold && timeCritical)) {
         const end = item.quietHold && holds < MAX_HOLDS ? quietHoursEnd(prefs?.quietHours, prefs?.timeZone, this.now()) : undefined;
@@ -188,7 +191,8 @@ export class PushHeldHandler {
     const target: DeliveryTarget = { tenantId: item.tenantId, schoolId: p.schoolId, sendRef: p.sendRef, party: p.party };
     let outcome: ChannelOutcome;
     try {
-      outcome = await this.push.deliver(target, p.holds);
+      const marked = p.party.startsWith('guardian:') && (await loadContactBlock(this.ddb, item.tenantId)).login(p.party.slice('guardian:'.length));
+      outcome = marked ? { status: 'skipped', reason: 'contact_restricted' } : await this.push.deliver(target, p.holds);
     } catch (err) {
       outcome = { status: 'failed', reason: err instanceof Error ? err.message.slice(0, 200) : 'error' };
     }

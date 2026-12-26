@@ -107,6 +107,21 @@ export class RefundsController {
     return this.refundsService.withdraw(schoolId, refundId, context);
   }
 
+  /** #655 — an approver ends an approved request that is not to be paid. */
+  @Post(':id/close')
+  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'approve', schoolIdParam: 'schoolId' })
+  async close(
+    @Param('schoolId') schoolId: string,
+    @Param('id') refundId: string,
+    @Body() dto: RejectRefundDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<RefundRequest> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.refundsService.close(schoolId, refundId, dto.reason, context);
+  }
+
   @Post(':id/process')
   @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })

@@ -75,6 +75,8 @@ function makeOkFetchResponse(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): any {
   const buf = Buffer.alloc(bodyBytes, 0);
+  // A PNG signature, so the byte check passes and the mocked sharp is reached.
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf);
   const chunkSize = opts?.chunkSize ?? Math.max(bodyBytes, 1);
   const state = { handedOutBytes: 0 };
   const response = {
@@ -430,8 +432,8 @@ describe('PdfLogoOptimizerService (Plan §5d)', () => {
   });
 
   it('zero-byte chunks: loop tolerates them without infinite-loop or NaN', async () => {
-    // Yield 3 empty chunks then 12 bytes of real data.
-    const realBytes = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    // Yield 3 empty chunks then 12 bytes of real data (a PNG signature and four more).
+    const realBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 10, 11, 12]);
     const emptyChunks = 3;
     g.fetch = jest.fn().mockResolvedValue({
       ok: true,

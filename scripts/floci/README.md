@@ -10,9 +10,13 @@ bash scripts/floci/smoke-cross-tenant.sh    # onboard two tenants, check isolati
 bash scripts/floci/up.sh --enforce          # restart with IAM enforcement on, state kept
 bash scripts/floci/smoke-cross-tenant.sh    # same checks under IAM
 bash scripts/floci/isolation-suite.sh       # #1969: smoke, route sweep, negative token-vending test
+bash scripts/floci/first-day.sh             # one new customer: invite, school, year, student, first bill
 ```
 
 `cloudbuild-floci.yaml` runs `up.sh` and `isolation-suite.sh` on Cloud Build.
+
+`first-day.sh` runs with IAM enforcement off past the academic year, for the
+index-query reason below; steps 1 to 8 also pass with it on.
 
 Needs Docker, Node 22, the AWS CLI and python3. The scripts force
 Floci's all-zero fake account and `AWS_ENDPOINT_URL`, and Floci resolves every

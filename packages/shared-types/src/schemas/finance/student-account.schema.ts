@@ -57,6 +57,13 @@ export const billingAccountResponseSchema = z.object({
   /** Server-computed: openingBalance − settledAgainstOpening. */
   openingBalanceRemaining: z.number().nonnegative().optional(),
 
+  /**
+   * AD `YYYY-MM-DD`, the last day of the latest billed period paid with
+   * nothing owing behind it. Name the month in the reader's calendar. Sent
+   * only on a one-account read, and omitted when there is nothing to state.
+   */
+  paidThrough: z.string().optional(),
+
   // ──────────────────────────────────────────────────────────────────────────
   // Read-time enrichment from academics — NOT stored on the entity
   // ──────────────────────────────────────────────────────────────────────────
@@ -341,6 +348,11 @@ export const statementLineSchema = z.object({
   date: z.string(),
   /** FIN-6.4: the day the charge belongs to when it differs, e.g. a previous balance's as-of date. */
   effectiveDate: z.string().optional(),
+  /**
+   * The day a payment was received, on its payment and discount lines, when it
+   * is not `date` (the day it was recorded, which orders the lines).
+   */
+  receivedDate: z.string().optional(),
   entryType: ledgerEntryTypeEnum,
   referenceId: z.string(),
   description: z.string(),
