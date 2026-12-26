@@ -62,7 +62,7 @@ describe('PermissionGuard — a second permission that also opens the route (#24
       if (resource === 'transport') throw new Error('down');
       return { allowed: false };
     });
-    await expect(guard().canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(guard().canActivate(ctx())).rejects.toMatchObject({ status: 503 });
   });
 
   it('remembers both answers, so a cached refusal still lets the holder of the second through', async () => {

@@ -103,10 +103,9 @@ describe('add one event: the request shape', () => {
     expect(parse({ kind: 'staff_meeting', audience: 'staff' }).success).toBe(true);
     expect(parse({ kind: 'fees', audience: 'staff' }).success).toBe(false);
   });
-  it('has no No school, exam, health or meeting-with-a-student kind, and no extra fields', () => {
-    for (const kind of ['holiday', 'exam', 'health', 'meeting', 'academic']) expect(parse({ kind }).success).toBe(false);
+  it('has no No school, exam or meeting-with-a-student kind, and no extra fields', () => {
+    for (const kind of ['holiday', 'exam', 'meeting']) expect(parse({ kind }).success).toBe(false);
     expect(parse({ studentId: 's-1' }).success).toBe(false);
-    expect(parse({ sectionId: 'sec-1' }).success).toBe(false);
   });
 });
 

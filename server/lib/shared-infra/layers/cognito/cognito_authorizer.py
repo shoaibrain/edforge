@@ -18,6 +18,8 @@ TRUSTED_CACHE_SECONDS = 300
 FAILURE_BACKOFF_SECONDS = 15
 # A previously loaded set is served at most this long after its load.
 MAX_STALE_SECONDS = 900
+# A trusted pool's signing keys are reused this long, and are never served older.
+JWKS_CACHE_SECONDS = 300
 # Set on every validated result, overwriting any same-named token claim.
 ISSUER_TRUSTED_KEY = 'edforge:issuerTrusted'
 METRIC_NAMESPACE = 'EdForge/Auth'
@@ -96,17 +98,15 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
     """
 
     def __init__(self, ssm_client=None, fetch_keys=None, now=time.time):
-        self._ssm = ssm_client
+        # Built here, not on first use: this runs while the function starts, which has
+        # far more CPU than a request does.
+        self._ssm = ssm_client or boto3.client('ssm', region_name=region)
+        self._keys = {}
         self._fetch_keys = fetch_keys or _fetch_jwks
         self._now = now
         self._trusted = None
         self._trusted_at = 0.0
         self._failed_at = None
-
-    def _ssm_client(self):
-        if self._ssm is None:
-            self._ssm = boto3.client('ssm', region_name=region)
-        return self._ssm
 
     def _load_trusted(self, path):
         trusted = {}
@@ -115,7 +115,7 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
             kwargs = {'Path': path, 'Recursive': True}
             if token:
                 kwargs['NextToken'] = token
-            page = self._ssm_client().get_parameters_by_path(**kwargs)
+            page = self._ssm.get_parameters_by_path(**kwargs)
             for p in page.get('Parameters', []):
                 try:
                     value = json.loads(p['Value'])
@@ -150,6 +150,17 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
         if self._trusted is not None and now - self._trusted_at < MAX_STALE_SECONDS:
             return self._trusted
         return None
+
+    def signing_keys(self, user_pool_id, kid):
+        """A trusted pool's signing keys, fetched again when `kid` is not among
+        them or the copy is JWKS_CACHE_SECONDS old."""
+        now = self._now()
+        held = self._keys.get(user_pool_id)
+        if held and now - held[1] < JWKS_CACHE_SECONDS and any(k.get('kid') == kid for k in held[0]):
+            return held[0]
+        keys = self._fetch_keys(user_pool_id)
+        self._keys[user_pool_id] = (keys, now)
+        return keys
 
     def validateJWT(self, event):
         try:
@@ -188,7 +199,11 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
                 expected = {claims.get('aud')}
 
             try:
-                keys = self._fetch_keys(user_pool_id)
+                if reason:
+                    # An unchecked issuer names its own pool: nothing is kept for it.
+                    keys = self._fetch_keys(user_pool_id)
+                else:
+                    keys = self.signing_keys(user_pool_id, jwt.get_unverified_headers(token).get('kid'))
             except Exception as e:
                 logger.error('Failed to fetch JWT keys: {}'.format(str(e)))
                 return False

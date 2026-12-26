@@ -27,6 +27,7 @@ const EXCLUDED_ENTITY_TYPES: readonly RegExp[] = [
   /^GATEWAY_CONFIG$/,
   /^COUNTER$/,
   /^FINANCE_ACTIVE_EXPORT$/,
+  /^ATTENDANCE_DAY_(SHEET|MARK)$/,
 ];
 
 /** Attribute names whose values are secrets or secret derivatives; the column stays, the value is replaced. */

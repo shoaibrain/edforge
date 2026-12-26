@@ -7,10 +7,11 @@ const family = { familyId: 'f1', schoolId: 's1', name: 'Sample family', primaryC
 const guardian = (userId: string, extra: Record<string, unknown> = {}) => ({ userId, firstName: 'Other', lastName: 'Adult', ...extra });
 const payer = (extra: Record<string, unknown> = {}) => ({ userId: 'payer-u', firstName: 'Payer', lastName: 'Person', phone: '15550100', ...extra });
 
-function service(guardians: unknown[], others: { studentId: string; guardians: unknown[] }[] = []) {
+function service(guardians: unknown[], others: { studentId: string; guardians: unknown[] }[] = [], tenant?: unknown[]) {
   const db = {
     getClient: jest.fn().mockResolvedValue({}),
-    query: jest.fn().mockResolvedValue({ items: others.map(({ studentId }) => ({ studentId, studentName: studentId })) }),
+    getSystemClient: () => ({}),
+    query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: tenant && prefix === 'STUDENT#' ? tenant : others.map(({ studentId }) => ({ studentId, studentName: studentId })) })),
     batchGetItems: jest.fn().mockResolvedValue(others),
     getItem: jest.fn().mockResolvedValue({ studentId: 'kid', guardians }),
   };
@@ -53,6 +54,12 @@ describe("a student's family read, by reader", () => {
   it("does not count a guardian of a sibling who is not the reader's child", async () => {
     const out = await read({ siblingsLinkedTo: 'me' }, [guardian('me')], [{ studentId: 'half-sibling', guardians: [payer()] }]);
     expect(out.primaryContact).toEqual({ name: contact.name });
+  });
+
+  it('gives a guardian only the name when the contact is marked on a child who is not theirs', async () => {
+    const s = service([guardian('me'), payer()], [], [{ guardians: [payer({ contactRestricted: true })] }]);
+    const { family: out } = await s.getStudentFamily('kid', 's1', { tenantId: 't', userId: 'me', jwtToken: 'j' } as never, { siblingsLinkedTo: 'me' });
+    expect(out!.primaryContact).toEqual({ name: contact.name });
   });
 
   it('shows a restricted guardian their own contact', async () => {

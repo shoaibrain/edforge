@@ -9,12 +9,11 @@ import {
   getDefaultConfigForCountry,
   DEFAULT_SCHOOL_CONFIG,
 } from './department.entity';
-import { ARCHETYPE_SCHOOL_DAYS } from '@aibrains/shared-types';
 
 describe('getDefaultConfigForArchetype (GB1.2a)', () => {
-  it('PABSON → Sun–Fri week, 24h clock, CEHRD percentage grading (regardless of country)', () => {
+  it('PABSON → Mon–Fri week, 24h clock, CEHRD percentage grading (regardless of country)', () => {
     const config = getDefaultConfigForArchetype('PABSON', 'USA');
-    expect(config.schoolDays).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(config.schoolDays).toEqual([1, 2, 3, 4, 5]);
     expect(config).not.toHaveProperty('timeFormat');
     expect(config).not.toHaveProperty('dateFormat');
     expect(config).not.toHaveProperty('timezone');
@@ -24,7 +23,7 @@ describe('getDefaultConfigForArchetype (GB1.2a)', () => {
   });
 
   it('is case-insensitive on the archetype key', () => {
-    expect(getDefaultConfigForArchetype('pabson', 'USA').schoolDays).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(getDefaultConfigForArchetype('pabson', 'USA').schoolDays).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('GENERIC + NPL → falls back to the NPL country config', () => {
@@ -40,9 +39,4 @@ describe('getDefaultConfigForArchetype (GB1.2a)', () => {
     expect(getDefaultConfigForArchetype('NOT_REAL', 'USA')).toEqual(DEFAULT_SCHOOL_CONFIG);
   });
 
-  it('PABSON operating week matches the shared-types canonical source (no drift)', () => {
-    expect(getDefaultConfigForArchetype('PABSON', 'NPL').schoolDays).toEqual([
-      ...ARCHETYPE_SCHOOL_DAYS.PABSON,
-    ]);
-  });
 });

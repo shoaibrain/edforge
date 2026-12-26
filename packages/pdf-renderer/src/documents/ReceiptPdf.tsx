@@ -34,7 +34,7 @@ import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency } from '../core/format';
+import { formatDate, formatCurrency, formatNamedAmount } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -237,10 +237,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   // Rows use the totals' formatter without the symbol, so they add up to the
   // subtotal printed under them (and carry paisa, which formatNumber drops).
   const renderMoney = (v: number): string =>

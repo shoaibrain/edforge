@@ -57,6 +57,8 @@ export class ApiGateway extends Construct {
       tracing: lambda.Tracing.ACTIVE,
       // Cold starts read the trusted IdP set from SSM.
       timeout: cdk.Duration.seconds(10),
+      // Lambda shares out CPU by memory; at the 128 MB default a cold check took 3 s.
+      memorySize: 512,
       layers: [props.lambdaEcsSaaSLayers],
       logRetention: logs.RetentionDays.ONE_MONTH,
       role: new cdk.aws_iam.Role(this, 'AuthorizerFunctionRole', {

@@ -11,7 +11,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { CourseSection } from '../common/entities/course.entity';
-import { sectionLetter } from '../sections/class-teachers';
+import { studentSectionLetters } from '../sections/student-section-letters';
 import { requestedRoleContext } from '../common/role-context';
 import { reviewLocked } from '../common/guards/read-only-access.guard';
 
@@ -83,7 +83,7 @@ export class WatchListService {
     ids.sort((a, b) => nameOf(a).localeCompare(nameOf(b)) || a.localeCompare(b));
     const page = ids.slice(options.offset, options.offset + options.limit);
     const next = options.offset + page.length;
-    const letters = await this.sectionLetters(client, schoolId, page, listed.academicYearId, context);
+    const letters = await studentSectionLetters(this.dynamoDBClient, client, context.tenantId, schoolId, page, listed.academicYearId);
     const items: WatchListItem[] = page.map((studentId) => ({
       studentId,
       studentName: nameOf(studentId),
@@ -290,36 +290,6 @@ export class WatchListService {
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
     return rows.filter((r) => !r.academicYearId || r.academicYearId === academicYearId);
-  }
-
-  /**
-   * The letter of each student's class: their register classroom's, else the
-   * one letter all their classrooms of the year share.
-   */
-  private async sectionLetters(
-    client: DynamoDBDocumentClient, schoolId: string, studentIds: string[], academicYearId: string, context: RequestContext,
-  ): Promise<Map<string, string>> {
-    const letters = new Map<string, string>();
-    if (!studentIds.length) return letters;
-    const [enrollments, sections] = await Promise.all([
-      this.sectionEnrollments(client, schoolId, '', academicYearId, context),
-      queryEveryPage<CourseSection>(async (startKey, limit) => {
-        const page = await this.dynamoDBClient.queryGSI<CourseSection>(
-          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
-          'isActive = :isActive', { ':isActive': true }, undefined, limit, true, startKey,
-        );
-        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-      }),
-    ]);
-    const rooms = new Map(sections.map((s) => [s.sectionId, s]));
-    for (const studentId of studentIds) {
-      const own = enrollments.filter((e) => e.studentId === studentId).map((e) => rooms.get(e.sectionId)).filter((s): s is CourseSection => !!s);
-      const letterOf = (s: CourseSection) => (s.gradeLevel ? sectionLetter(s.sectionNumber ?? '', s.gradeLevel, s.courseName) : '');
-      const register = own.find((s) => s.keepsDailyRegister === true);
-      const found = new Set((register ? [register] : own).map(letterOf).filter(Boolean));
-      if (found.size === 1) letters.set(studentId, [...found][0]);
-    }
-    return letters;
   }
 
   private async nameAdders(items: WatchListItem[], context: RequestContext): Promise<void> {
