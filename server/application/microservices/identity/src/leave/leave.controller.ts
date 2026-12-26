@@ -10,6 +10,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Body,
   Param,
   Query,
@@ -30,7 +31,7 @@ import { RequestContext } from '../common/entities/base.entity';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { createZodDto } from 'nestjs-zod';
 import { academicFlagOn } from '@app/common-utils';
-import { leaveStatusSchema, createLeaveRequestWithValidationSchema, schoolLeaveQuerySchema } from '@aibrains/shared-types';
+import { leaveStatusSchema, createLeaveRequestWithValidationSchema, schoolLeaveQuerySchema, reopenLeaveSchema, setLeaveClassCoverSchema } from '@aibrains/shared-types';
 import type {
   LeaveRequestResponseDto,
   LeaveFilterDto,
@@ -47,6 +48,8 @@ import {
 } from '../common/dto/zod-dtos';
 
 export class CreateLeaveRequestDtoZ extends createZodDto(createLeaveRequestWithValidationSchema) {}
+export class ReopenLeaveDtoZ extends createZodDto(reopenLeaveSchema) {}
+export class SetLeaveClassCoverDtoZ extends createZodDto(setLeaveClassCoverSchema) {}
 
 @Controller('staff/:staffId/leave')
 @UseGuards(JwtAuthGuard)
@@ -156,6 +159,32 @@ export class LeaveController {
     const context = this.buildContext(tenant, req);
     const selfWithdraw = (req as unknown as Record<string, unknown>)[STAFF_SELF_WRITE_REQ] === true;
     return this.leaveService.cancelLeaveRequest(staffId, leaveId, cancelDto.cancellationReason, context, { onlyPending: selfWithdraw });
+  }
+
+  @Patch(':leaveId/reopen')
+  @UseGuards(StaffWriteScopeGuard)
+  @StaffWriteNoSelf()
+  async reopenLeaveRequest(
+    @Param('staffId') staffId: string,
+    @Param('leaveId') leaveId: string,
+    @Body() reopenDto: ReopenLeaveDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<LeaveRequestResponseDto> {
+    return this.leaveService.reopenLeaveRequest(staffId, leaveId, reopenDto, this.buildContext(tenant, req));
+  }
+
+  @Put(':leaveId/cover')
+  @UseGuards(StaffWriteScopeGuard)
+  @StaffWriteNoSelf()
+  async setClassCover(
+    @Param('staffId') staffId: string,
+    @Param('leaveId') leaveId: string,
+    @Body() coverDto: SetLeaveClassCoverDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<LeaveRequestResponseDto> {
+    return this.leaveService.setClassCover(staffId, leaveId, coverDto, this.buildContext(tenant, req));
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

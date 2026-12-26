@@ -17,6 +17,7 @@
  * was first written. Companion fix to S3.1 (calendar-date).
  */
 
+import type { LeaveClassCoverDto, LeaveHistoryEntryDto } from '@aibrains/shared-types';
 import { BaseEntity } from './base.entity';
 
 // ============================================
@@ -109,6 +110,8 @@ export interface Leave extends BaseEntity {
   substituteStaffId?: string;
   substituteStaffName?: string;
   coverageNotes?: string;
+  classCover?: LeaveClassCoverDto[];
+  history?: LeaveHistoryEntryDto[];
   
   // Emergency Contact
   emergencyContact?: LeaveEmergencyContact;

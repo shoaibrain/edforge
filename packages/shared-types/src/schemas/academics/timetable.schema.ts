@@ -151,11 +151,14 @@ export const sectionTimetableRangeQuerySchema = z.object({
   view: z.literal('timetable'),
   from: dateSchema,
   to: dateSchema,
-  scope: z.enum(['me', 'classes', 'school']),
+  scope: z.enum(['me', 'classes', 'school']).optional(),
+  /** #2696 — one staff member's days, in place of `scope` (`acadLeaveSheetReads`). */
+  staffId: z.string().uuid().optional(),
   academicYearId: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(TIMETABLE_RANGE_PAGE_DAYS_MAX).optional(),
   cursor: z.string().min(1).optional(),
-}).refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['from'] })
+}).refine((q) => (q.scope === undefined) !== (q.staffId === undefined), { message: 'Give exactly one of scope or staffId', path: ['scope'] })
+  .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['from'] })
   .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 < TIMETABLE_RANGE_MAX_DAYS, {
     message: `The range spans at most ${TIMETABLE_RANGE_MAX_DAYS} days`, path: ['to'],
   });
@@ -172,7 +175,7 @@ export const sectionTimetableRangeResponseSchema = z.object({
   schoolId: z.string(),
   from: dateSchema,
   to: dateSchema,
-  scope: z.enum(['me', 'classes', 'school']),
+  scope: z.enum(['me', 'classes', 'school', 'staff']),
   /** One row per meeting, ordered by date then start time. */
   items: z.array(timetableOccurrenceSchema),
   /** Dates in this page that are not school days (closures, weekends). */

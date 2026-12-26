@@ -15,7 +15,7 @@
  * grade bells (#1638 B3/B5), one more batch get of the classrooms' courses,
  * whose grades pick each classroom's bell.
  */
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, ConflictException } from '@nestjs/common';
 import type {
   SectionTimetableQueryDto,
   SectionTimetableRangeQueryDto,
@@ -69,11 +69,19 @@ const nullsLast = (a: string | null, b: string | null) => (a === b ? 0 : a === n
 
 const label = (s: CourseSection) => s.sectionName?.trim() || [s.sectionNumber, s.courseName].filter(Boolean).join(' ');
 
-/** Approved leave of a member of the classroom's staff on the date that names a substitute; the teacher of record's first. */
-export function coverFor(section: CourseSection, date: string, leave: readonly LeaveCoverRow[]): TimetableCoverDto | null {
+/**
+ * Approved leave of a member of the classroom's staff on the date that names a substitute; the teacher of record's
+ * first. With `classPeriodId`, a substitute named for that very period wins over one named for the whole leave.
+ */
+export function coverFor(section: CourseSection, date: string, leave: readonly LeaveCoverRow[], classPeriodId?: string): TimetableCoverDto | null {
   const staff = staffOnDate(section, date);
-  const onLeave = leave.filter((l) => l.substituteStaffId && l.startDate <= date && date <= l.endDate && staff.some((s) => s.staffId === l.staffId));
-  const pick = onLeave.find((l) => teachingRoleOnDate(section, l.staffId, date) === 'primary') ?? onLeave[0];
+  const onDate = leave.filter((l) => l.startDate <= date && date <= l.endDate && staff.some((s) => s.staffId === l.staffId));
+  const preferred = <T extends LeaveCoverRow>(rows: T[]) => rows.find((l) => teachingRoleOnDate(section, l.staffId, date) === 'primary') ?? rows[0];
+  const named = classPeriodId === undefined ? [] : onDate.flatMap((l) => {
+    const own = l.classCover?.find((c) => c.date === date && c.sectionId === section.sectionId && c.classPeriodId === classPeriodId);
+    return own ? [{ ...l, substituteStaffId: own.substituteStaffId, substituteName: own.substituteName }] : [];
+  });
+  const pick = preferred(named.length > 0 ? named : onDate.filter((l) => l.substituteStaffId));
   if (!pick?.substituteStaffId) return null;
   return {
     substituteStaffId: pick.substituteStaffId,
@@ -123,15 +131,12 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
 
   const rows: Array<{ period: Omit<TimetablePeriodDto, 'order'>; bellOrder: number }> = [];
   for (const s of sections) {
-    const cover = leave ? coverFor(s, date, leave) : null;
-    const coverNeeded = leave && !cover ? coverNeededFor(s, date, leave) : null;
-    const included = 'school' in subject
+    const needed = leave ? coverNeededFor(s, date, leave) : null;
+    const onClass = 'school' in subject
       || ('staffId' in subject
-        ? teachingRoleOnDate(s, subject.staffId, date) !== null || cover?.substituteStaffId === subject.staffId
+        ? teachingRoleOnDate(s, subject.staffId, date) !== null
         : subject.sectionIds.has(s.sectionId));
     const links = input.coverLinks?.filter((l) => l.sectionId === s.sectionId) ?? [];
-    const coversHere = 'staffId' in subject && links.some((l) => l.staffId === subject.staffId);
-    if (!included && !coversHere) continue;
     const staff = [...new Set(staffOnDate(s, date).map((m) => m.staffId))].map((staffId) => ({
       staffId,
       ...(staffId === s.primaryTeacherId && s.primaryTeacherName && { name: s.primaryTeacherName }),
@@ -141,8 +146,9 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
     for (const m of meetingsOn(s, date, week) ?? []) {
       if (m.dayOfWeek !== weekday) continue;
       const link = links.find((l) => l.classPeriodId === m.classPeriodId);
-      // A substitute who is not otherwise on the classroom sees only the period they cover.
-      if (!included && (!('staffId' in subject) || link?.staffId !== subject.staffId)) continue;
+      const cover = leave ? coverFor(s, date, leave, m.classPeriodId) : null;
+      // A substitute who is not otherwise on the classroom sees only the periods they cover.
+      if (!onClass && (!('staffId' in subject) || (link ? link.staffId : cover?.substituteStaffId) !== subject.staffId)) continue;
       const bp = bellPeriods.get(m.classPeriodId);
       if (bellPeriods.size > 0 && !bp) continue;
       rows.push({
@@ -158,7 +164,7 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
           room: s.locationRoomNumber || s.roomNumber || null,
           staff,
           cover: link ? linkCover(link, s, date) : cover,
-          coverNeeded: link ? null : coverNeeded,
+          coverNeeded: link || cover ? null : needed,
           attendanceTaken: null,
         },
       });
@@ -265,8 +271,14 @@ export class SectionTimetableService {
    */
   async timetableRange(query: SectionTimetableRangeQueryDto, context: RequestContext): Promise<SectionTimetableRangeResponseDto> {
     const { schoolId } = query;
+    if (query.staffId && !(await academicFlagOn('acadLeaveSheetReads', context.tenantId))) {
+      throw new ConflictException({ code: 'TIMETABLE_STAFF_RANGE_DISABLED', message: "A staff member's timetable over several days is not turned on for this school" });
+    }
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const portal = scope.type === 'student';
+    if (query.staffId && portal) {
+      throw new ForbiddenException({ code: 'TIMETABLE_STAFF_ONLY', message: 'The timetable read is for school staff.' });
+    }
     if (query.scope === 'school' && scope.type !== 'school') {
       throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "The whole school's timetable needs a school-wide role." });
     }
@@ -297,7 +309,7 @@ export class SectionTimetableService {
       schoolId,
       from: query.from,
       to: query.to,
-      scope: query.scope,
+      scope: query.scope ?? 'staff',
       items,
       nonSchoolDates,
       ...(next && next <= query.to && { nextCursor: Buffer.from(JSON.stringify({ d: next })).toString('base64url') }),
@@ -323,6 +335,7 @@ export class SectionTimetableService {
       } while (cursor);
       return { date, schoolId: query.schoolId, isSchoolDay, bell: null, periods };
     }
+    if (query.staffId) return this.timetable({ ...base, staffId: query.staffId }, context);
     return this.timetable(studentId ? { ...base, studentId } : { ...base, teacher: 'me' }, context, studentId);
   }
 

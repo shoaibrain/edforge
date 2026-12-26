@@ -179,6 +179,8 @@ export interface LeaveCoverRow {
   substituteName?: string;
   startDate: string;
   endDate: string;
+  /** #2696 — cover of single periods; wins over `substituteStaffId` for its period. */
+  classCover?: Array<{ date: string; sectionId: string; classPeriodId: string; substituteStaffId: string; substituteName?: string }>;
 }
 
 const BELL_SOURCES: readonly string[] = ['calendar_date', 'effective_default', 'class_periods'];
@@ -234,8 +236,20 @@ export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
     const staffName = str(l.staffName);
     const substituteStaffId = str(l.substituteStaffId);
     const substituteName = str(l.substituteName) ?? str(l.substituteStaffName);
+    const classCover = (Array.isArray(l.classCover) ? l.classCover : []).flatMap((entry) => {
+      const c = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+      const date = isoDay(c.date);
+      const sectionId = str(c.sectionId);
+      const classPeriodId = str(c.classPeriodId);
+      const substitute = str(c.substituteStaffId);
+      const name = str(c.substituteName);
+      return date && sectionId && classPeriodId && substitute
+        ? [{ date, sectionId, classPeriodId, substituteStaffId: substitute, ...(name && { substituteName: name }) }]
+        : [];
+    });
     return [{
       staffId, startDate, endDate,
+      ...(classCover.length > 0 && { classCover }),
       ...(leaveId && { leaveId }),
       ...(staffName && { staffName }),
       ...(substituteStaffId && { substituteStaffId }),

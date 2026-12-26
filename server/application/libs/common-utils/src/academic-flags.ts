@@ -143,6 +143,9 @@ export const ACADEMIC_FLAGS = {
   acadFirstYearAdminOnly: 'identity',
   acadAttendanceNudge: 'academics',
   acadStaffSelfLeave: 'identity',
+  // #2696 — Leave sheets: reopen an answered staff request and name cover per period.
+  acadStaffLeaveSheets: 'identity',
+  acadLeaveSheetReads: 'academics',
   acadStaffCoverRead: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
