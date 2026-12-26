@@ -5,20 +5,21 @@
  * Uses circuit breaker and retry strategy for resilience.
  */
 
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import type { ShiftBellHours } from '../../sections/period-hours';
 import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { maskEmail } from '@app/logger';
 import { HttpClientService, RequestContext } from '@app/http-client';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 
-import { type AttendancePolicy, type CalendarBlockListItemDto } from '@aibrains/shared-types';
 import {
-  getDescriptor,
-  hasDescriptor,
-  type Archetype as PdfArchetype,
-  type DocType,
-  type SchoolBrandingSource,
-} from '@aibrains/pdf-renderer';
+  type AttendancePolicy,
+  type CalendarBlockListItemDto,
+  type CalendarDateResponseDto,
+  type GradingPeriodResponseDto,
+  type SchoolLeaveListResponse,
+} from '@aibrains/shared-types';
+import type { Archetype as PdfArchetype, DocType, SchoolBrandingSource } from '@aibrains/pdf-renderer';
 // NOTE: `getDescriptor` / `hasDescriptor` are runtime imports, so academics
 // bundles @react-pdf transitively through @aibrains/pdf-renderer (~3 MB).
 // Converting these two to a descriptor-only entry point is tracked in the
@@ -173,6 +174,8 @@ export interface LeaveCoverRow {
   substituteName?: string;
   startDate: string;
   endDate: string;
+  /** #2696 — cover of single periods; wins over `substituteStaffId` for its period. */
+  classCover?: Array<{ date: string; sectionId: string; classPeriodId: string; substituteStaffId: string; substituteName?: string }>;
 }
 
 const BELL_SOURCES: readonly string[] = ['calendar_date', 'effective_default', 'class_periods'];
@@ -228,8 +231,20 @@ export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
     const staffName = str(l.staffName);
     const substituteStaffId = str(l.substituteStaffId);
     const substituteName = str(l.substituteName) ?? str(l.substituteStaffName);
+    const classCover = (Array.isArray(l.classCover) ? l.classCover : []).flatMap((entry) => {
+      const c = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+      const date = isoDay(c.date);
+      const sectionId = str(c.sectionId);
+      const classPeriodId = str(c.classPeriodId);
+      const substitute = str(c.substituteStaffId);
+      const name = str(c.substituteName);
+      return date && sectionId && classPeriodId && substitute
+        ? [{ date, sectionId, classPeriodId, substituteStaffId: substitute, ...(name && { substituteName: name }) }]
+        : [];
+    });
     return [{
       staffId, startDate, endDate,
+      ...(classCover.length > 0 && { classCover }),
       ...(leaveId && { leaveId }),
       ...(staffName && { staffName }),
       ...(substituteStaffId && { substituteStaffId }),
@@ -415,6 +430,12 @@ export class RequestScopedSchoolCache {
 
 const TENANT_TIMEZONE_TTL_MS = 5 * 60_000;
 const tenantTimezoneCache = new Map<string, { timeZone: string; at: number }>();
+
+/** Identity adds the signature, seal and letterhead images only for our own services. */
+function paperAssetHeaders(): Record<string, string> {
+  const key = process.env.INTERNAL_API_KEY;
+  return key ? { 'x-internal-api-key': key } : {};
+}
 
 /** Identity's cap on `GET /schools/:schoolId/staff/names`. */
 const STAFF_NAMES_PER_CALL = 50;
@@ -607,14 +628,14 @@ export class IdentityClientService {
     docType: string,
     fallbackArchetype?: PdfArchetype,
   ): PdfTemplateCurrentResponse {
-    if (!hasDescriptor(docType as DocType)) {
+    if (!pdfRenderer().hasDescriptor(docType as DocType)) {
       throw new ServiceUnavailableException(
         `Identity service unavailable AND docType '${docType}' is not a known descriptor — ` +
           `cannot synthesize fallback config. Known docTypes are registered in @aibrains/pdf-renderer.`,
       );
     }
     const archetype = fallbackArchetype ?? 'GENERIC';
-    const descriptor = getDescriptor(docType as DocType);
+    const descriptor = pdfRenderer().getDescriptor(docType as DocType);
     return {
       docType: docType as DocType,
       templateConfig: descriptor.defaults(archetype, 'en-US') as unknown as Record<string, unknown>,
@@ -771,6 +792,62 @@ export class IdentityClientService {
       if (error?.response?.status === 404) return [];
       this.handleError(error, 'getGradingPeriods', `${schoolId}/${academicYearId}`);
       throw error;
+    }
+  }
+
+  /** The grading-periods read as identity answers it, one page: `hasMore` means it is not the whole list. */
+  async readGradingPeriods(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<{ items: GradingPeriodResponseDto[]; hasMore: boolean }> {
+    try {
+      const response = await this.httpClient.get<{ items?: GradingPeriodResponseDto[]; hasMore?: boolean }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${academicYearId}/grading-periods`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], hasMore: !!response.data.hasMore };
+    } catch (error) {
+      this.handleError(error, 'readGradingPeriods', `${schoolId}/${academicYearId}`);
+    }
+  }
+
+  /** The calendar-dates read as identity answers it: every year's rows between two dates. */
+  async readCalendarDates(
+    schoolId: string,
+    query: { from: string; to: string; limit: number },
+    context: RequestContext,
+  ): Promise<{ items: CalendarDateResponseDto[]; hasMore: boolean }> {
+    try {
+      const qs = new URLSearchParams({ ...query, limit: String(query.limit) }).toString();
+      const response = await this.httpClient.get<{ items?: CalendarDateResponseDto[]; hasMore?: boolean }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/calendar-dates?${qs}`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], hasMore: !!response.data.hasMore };
+    } catch (error) {
+      this.handleError(error, 'readCalendarDates', schoolId);
+    }
+  }
+
+  /** The leaders' approved-leave read as identity answers it. */
+  async readApprovedSchoolLeave(
+    schoolId: string,
+    query: { from: string; to: string },
+    context: RequestContext,
+  ): Promise<SchoolLeaveListResponse> {
+    try {
+      const qs = new URLSearchParams({ ...query, status: 'approved' }).toString();
+      const response = await this.httpClient.get<Partial<SchoolLeaveListResponse>>(
+        `${this.identityServiceUrl}/schools/${schoolId}/leave?${qs}`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], truncated: !!response.data.truncated };
+    } catch (error) {
+      this.handleError(error, 'readApprovedSchoolLeave', schoolId);
     }
   }
 
@@ -1149,7 +1226,7 @@ export class IdentityClientService {
     context: RequestContext,
     email?: string,
     emailVerified?: boolean,
-  ): Promise<{ role: string; roles?: string[]; staffId?: string } | null> {
+  ): Promise<{ role: string; roles?: string[]; staffId?: string; readOnly?: boolean; staffLinkUnread?: boolean } | null> {
     // Check cache first (avoids repeated Identity Service + staff email lookups)
     const cacheKey = `${userId}:${schoolId}`;
     const cached = this.roleCache.get(cacheKey);
@@ -1164,6 +1241,7 @@ export class IdentityClientService {
     // Step 1: Fetch role from identity service
     let role: string;
     let roles: string[];
+    let readOnly = false;
     try {
       const response = await this.httpClient.get<{
         role: string;
@@ -1173,12 +1251,14 @@ export class IdentityClientService {
         departmentId?: string;
         isActive?: boolean;
         expiresAt?: string;
+        readOnly?: boolean;
       }>(
         `${this.identityServiceUrl}/users/${userId}/roles/${schoolId}`,
         {},
         context,
       );
       role = response.data.role;
+      readOnly = response.data.readOnly === true;
       // Every role held at the school (CORE-4.B09); older responses carry `role` only.
       roles = Array.isArray(response.data.roles) && response.data.roles.includes(role) ? response.data.roles : [role];
       // The single-school role read returns the row whatever its state, so a
@@ -1224,11 +1304,13 @@ export class IdentityClientService {
         }
       }
       if (!staffId) {
+        // An unread link is not "no link": caching it would leave the teacher without classes for minutes.
+        if (own.failed) return { role, roles, ...(readOnly && { readOnly }), staffLinkUnread: true };
         this.logger.warn(`Teacher ${userId} has no staffId`);
       }
     }
 
-    const result = { role, roles, staffId };
+    const result = { role, roles, staffId, ...(readOnly && { readOnly }) };
     this.roleCache.set(cacheKey, { data: result, cachedAt: Date.now() });
     return result;
   }
@@ -1304,7 +1386,7 @@ export class IdentityClientService {
   async getBranding(schoolId: string, context: RequestContext): Promise<SchoolBrandingFetchResponse> {
     const response = await this.httpClient.get<SchoolBrandingFetchResponse>(
       `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/branding`,
-      {},
+      { headers: paperAssetHeaders() },
       context,
     );
     return response.data;
@@ -1552,7 +1634,7 @@ export class IdentityClientService {
    */
   async listApprovedLeave(
     schoolId: string,
-    query: { from: string; to: string; involving?: 'me' },
+    query: { from: string; to: string; involving?: 'me'; view?: 'cover' },
     context: RequestContext,
   ): Promise<{ rows: LeaveCoverRow[]; truncated: boolean }> {
     try {
@@ -1561,6 +1643,7 @@ export class IdentityClientService {
         to: query.to,
         status: 'approved',
         ...(query.involving && { involving: query.involving }),
+        ...(query.view && { view: query.view }),
       }).toString();
       const response = await this.httpClient.get<{ items?: unknown[]; truncated?: boolean }>(
         `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/leave?${qs}`,

@@ -10,7 +10,7 @@
 
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, localIsoDate } from '@app/common-utils';
+import { academicFlagOn, localIsoDate, asked } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -205,7 +205,7 @@ export class DashboardService {
   private async assertView(resource: 'attendance' | 'exams', schoolId: string, context: RequestContext): Promise<void> {
     if (context.role === 'TenantAdmin') return;
     const httpContext = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
-    const decision = await this.identityClient?.checkPermission(context.userId, resource, 'view', schoolId, httpContext);
+    const decision = asked(await this.identityClient?.checkPermission(context.userId, resource, 'view', schoolId, httpContext));
     if (!decision?.allowed) throw new ForbiddenException(`Permission denied: ${resource}:view`);
   }
 

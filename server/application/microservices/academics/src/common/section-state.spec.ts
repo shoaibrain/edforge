@@ -52,6 +52,7 @@ const noop = new Proxy({}, { get: () => async () => undefined });
 const scope = {
   resolveScope: async () => ({ type: 'school', schoolId: SCHOOL }),
   isStudentInScope: () => true,
+  checkStudentInScope: async () => true,
   isSectionInScope: () => true,
   checkSectionWrite: async () => undefined,
 };
@@ -83,7 +84,7 @@ const WRITES: Array<[string, (s: Services, sectionId: string) => Promise<unknown
   ['classwork.reorderItems', (s, id) => s.classwork.reorderItems(SCHOOL, id, [], ctx)],
   ['sectionAttendance.record', (s, id) => s.attendance.recordSectionAttendance({ studentId: STUDENT, sectionId: id, schoolId: SCHOOL, date: '2026-11-19', status: 'present' } as never, ctx)],
   ['sectionAttendance.bulk', (s, id) => s.attendance.recordBulkSectionAttendance({ sectionId: id, schoolId: SCHOOL, date: '2026-11-19', records: [{ studentId: STUDENT, status: 'present' }] } as never, ctx)],
-  ['sectionAttendance.update', (s, id) => s.attendance.updateSectionAttendance('2026-11-18', id, STUDENT, { status: 'late' } as never, ctx)],
+  ['sectionAttendance.update', (s, id) => s.attendance.updateSectionAttendance('2026-11-18', id, STUDENT, { status: 'late' } as never, ctx, SCHOOL)],
   ['grades.record', (s, id) => s.grades.recordAssignmentGrade({ ...grade, sectionId: id, assignment: { assignmentId: 'a1', assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10, earnedPoints: 5 } } as never, ctx)],
   ['grades.recordBulk', (s, id) => s.grades.recordBulkGrades({ ...grade, sectionId: id, assignment: { assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10 }, grades: [{ studentId: STUDENT, earnedPoints: 5 }] } as never, ctx)],
   ['grades.finalizeBulk', (s, id) => s.grades.bulkFinalizeGrades(id, 'term-1', SCHOOL, ctx)],

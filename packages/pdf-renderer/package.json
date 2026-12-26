@@ -39,7 +39,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc && node scripts/copy-fonts.js",
+    "build": "node scripts/patch-text-layout.js && tsc && node scripts/copy-fonts.js",
     "watch": "tsc --watch",
     "clean": "rimraf dist fonts",
     "typecheck": "tsc --noEmit",

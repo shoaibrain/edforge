@@ -40,7 +40,7 @@ function harness(existing: Record<string, unknown> | null = null) {
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
   const http = { post: jest.fn().mockResolvedValue({}) };
   const service = new EnrollmentService(ddb as any, http as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
-  (service as any).identityClient = {
+  (service as any).identityClient = { getTenantTimezone: jest.fn().mockResolvedValue(null),
     getAcademicYears: jest.fn().mockResolvedValue([
       { yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2099-12-31' },
     ]),

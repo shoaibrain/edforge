@@ -49,6 +49,10 @@ export const studentLeaveResponseSchema = z.object({
   leaveId: z.string().uuid(),
   schoolId: z.string().uuid(),
   studentId: z.string().uuid(),
+  /** #2696 — on the school queue, while `acadLeaveSheetReads` is on. */
+  studentName: z.string().optional(),
+  gradeLevel: z.string().optional(),
+  sectionLetter: z.string().optional(),
   fromDate: dateSchema,
   toDate: dateSchema,
   days: z.number().int().positive(),

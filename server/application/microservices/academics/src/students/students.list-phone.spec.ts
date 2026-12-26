@@ -25,8 +25,10 @@ const roster = () => [
   student('s4', [g({ phone: undefined, alternatePhone: OTHER_PHONE })]),
 ];
 
-function build(scope: any, contextRole = 'User', students = roster()) {
+function build(scope: any, contextRole = 'User', students = roster(), tenant: unknown[] = []) {
   const ddb: any = {
+    getSystemClient: () => ({}),
+    query: async () => ({ items: tenant }),
     getClient: jest.fn().mockResolvedValue({}),
     queryGSI: jest.fn().mockResolvedValue({ items: students, hasMore: false }),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => students.find((x) => key.endsWith(x.studentId))),
@@ -163,6 +165,7 @@ describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', ()
     on();
     const res = await build({ type: 'student', role: 'Parent', studentIds: ['s1'] }).list();
     expect(res.items[0]).not.toHaveProperty('guardianPhone');
+    delete process.env.CORE_FLAGS_JSON;
     expect(JSON.stringify(res)).not.toContain('567');
   });
 
@@ -177,5 +180,15 @@ describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', ()
   it('a per-tenant override turns it on for that tenant only', async () => {
     process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadStudentListPhone@tenant:${T}`]: 'on' } });
     expect(byId(await build({ type: 'school', role: 'Principal' }).list()).s1.guardianPhone).toBe(PHONE);
+  });
+});
+
+describe('a guardian marked no contact on a sibling', () => {
+  it('has no phone on the list row', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentListPhone: 'on' } });
+    const rows = [student('a', [g()])];
+    const res = await build({ type: 'school', role: 'Principal' }, 'User', rows, [{ guardians: [g({ contactRestricted: true })] }]).list();
+    expect(res.items[0]).not.toHaveProperty('guardianPhone');
+    delete process.env.CORE_FLAGS_JSON;
   });
 });

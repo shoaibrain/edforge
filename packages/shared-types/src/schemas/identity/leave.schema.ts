@@ -121,6 +121,51 @@ export const updateLeaveRequestSchema = baseLeaveRequestSchema.partial().refine(
 export type UpdateLeaveRequestDto = z.infer<typeof updateLeaveRequestSchema>;
 
 // ============================================
+// Cover per period, and history (#2696)
+// ============================================
+
+export const LEAVE_CLASS_COVER_MAX = 200;
+
+const leaveClassCoverKeySchema = z.object({
+  date: dateSchema,
+  sectionId: z.string().uuid(),
+  classPeriodId: z.string().min(1).max(100),
+});
+
+export const leaveClassCoverSchema = leaveClassCoverKeySchema.extend({
+  substituteStaffId: z.string().uuid(),
+  substituteName: z.string().optional(),
+});
+export type LeaveClassCoverDto = z.infer<typeof leaveClassCoverSchema>;
+
+/** `PUT /staff/{staffId}/leave/{leaveId}/cover` replaces every per-period cover of the request. */
+export const setLeaveClassCoverSchema = z.object({
+  items: z.array(leaveClassCoverKeySchema.extend({ substituteStaffId: z.string().uuid() })).max(LEAVE_CLASS_COVER_MAX),
+  /** The `updatedAt` the caller read; a stale one is 409. */
+  expectedUpdatedAt: z.string().min(1),
+}).refine(
+  (v) => new Set(v.items.map((i) => `${i.date}|${i.sectionId}|${i.classPeriodId}`)).size === v.items.length,
+  { message: 'One cover teacher per date, classroom and period', path: ['items'] },
+);
+export type SetLeaveClassCoverDto = z.infer<typeof setLeaveClassCoverSchema>;
+
+export const reopenLeaveSchema = z.object({ note: z.string().trim().min(1).max(500).optional() });
+export type ReopenLeaveDto = z.infer<typeof reopenLeaveSchema>;
+
+export const leaveHistoryEntrySchema = z.object({
+  action: z.literal('reopened'),
+  /** The answer that was undone. */
+  from: z.enum(['approved', 'rejected']),
+  at: z.string(),
+  by: z.string(),
+  decidedBy: z.string().optional(),
+  decidedAt: z.string().optional(),
+  rejectionReason: z.string().optional(),
+  note: z.string().optional(),
+});
+export type LeaveHistoryEntryDto = z.infer<typeof leaveHistoryEntrySchema>;
+
+// ============================================
 // Leave Request Response Schema
 // ============================================
 
@@ -159,6 +204,8 @@ export const leaveRequestResponseSchema = z.object({
   // Substitute
   substituteStaffId: z.string().optional(),
   substituteStaffName: z.string().optional(),
+  classCover: z.array(leaveClassCoverSchema).optional(),
+  history: z.array(leaveHistoryEntrySchema).optional(),
   coverageNotes: z.string().optional(),
   
   // Emergency contact
@@ -216,6 +263,7 @@ export const leaveCoverItemSchema = z.object({
   hours: z.number().nullable(),
   status: leaveStatusSchema,
   coverageNotes: z.string().nullable(),
+  classCover: z.array(leaveClassCoverSchema).optional(),
 });
 export type LeaveCoverItemDto = z.infer<typeof leaveCoverItemSchema>;
 
@@ -226,18 +274,22 @@ export type LeaveCoverItemDto = z.infer<typeof leaveCoverItemSchema>;
 const leaveIsoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 export const SCHOOL_LEAVE_MAX_RANGE_DAYS = 400;
 
-/** `view=counts` gives approved leave per day with no names; `involving=me` gives the caller's own leave and the leave they cover. */
+/** `view=counts` gives approved leave per day with no names; `involving=me` gives the caller's own leave and the leave they cover; `view=cover` (`acadStaffCoverRead`) gives staff who covers whom, without reasons. */
 export const schoolLeaveQuerySchema = z
   .object({
     from: leaveIsoDay,
     to: leaveIsoDay,
     status: leaveStatusSchema.optional(),
-    view: z.enum(['counts']).optional(),
+    view: z.enum(['counts', 'cover']).optional(),
     involving: z.enum(['me']).optional(),
   })
   .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['to'] })
   .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= SCHOOL_LEAVE_MAX_RANGE_DAYS, {
     message: `the range can span at most ${SCHOOL_LEAVE_MAX_RANGE_DAYS} days`,
+    path: ['to'],
+  })
+  .refine((q) => q.view !== 'cover' || (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 < 7, {
+    message: 'view=cover spans at most 7 days',
     path: ['to'],
   });
 export type SchoolLeaveQueryDto = z.infer<typeof schoolLeaveQuerySchema>;

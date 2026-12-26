@@ -20,6 +20,7 @@ import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../commo
 import type { CourseSection } from '../common/entities/course.entity';
 import { staffOnDate } from '../sections/section-staff';
 import { MAX_TRANSACT_ITEMS, conditionFailedAt, countOutcomes, requireMessaging, sendIdFor } from './messaging-common';
+import { schoolDay } from '../common/services/school-day';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -136,7 +137,7 @@ export class StaffMessagesService {
       throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: 'Some classrooms were not found at the school', meta: { sectionIds: missing } });
     }
 
-    const today = now.toISOString().slice(0, 10);
+    const today = await schoolDay(this.identityClient, context, now);
     const byStaff = new Map<string, StaffMessageRecipientDto['sections']>();
     const sectionsWithoutStaff: string[] = [];
     for (const id of sectionIds) {

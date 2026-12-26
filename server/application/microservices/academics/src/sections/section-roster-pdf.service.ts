@@ -5,8 +5,9 @@
  * printed date follows that template's date format: B.S., or B.S. with A.D.
  * beneath in dual mode.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderClassListPdf, type ClassListRow, type ClassListTemplateConfig, type PdfTemplateConfig } from '@aibrains/pdf-renderer';
+import type { ClassListRow, ClassListTemplateConfig, PdfTemplateConfig } from '@aibrains/pdf-renderer';
 import type { SectionRosterPdfQueryDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -14,7 +15,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { CourseSection } from '../common/entities/course.entity';
 import { EntityKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { SectionEnrollmentService } from './section-enrollment.service';
-import { todayIso } from './section-rules.service';
+import { schoolDay } from '../common/services/school-day';
 
 /** Used when the school's invoice template cannot be read: A4, every header line, B.S. with A.D. */
 const FALLBACK_TEMPLATE: PdfTemplateConfig = {
@@ -91,13 +92,14 @@ export class SectionRosterPdfService {
       columns: { studentId: include.has('studentId'), grade: include.has('grade') },
     };
     const classroomName = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
-    const buffer = await renderClassListPdf({
+    const printedOn = query.printedOn ?? (await schoolDay(this.identityClient, context));
+    const buffer = await pdfRenderer().renderClassListPdf({
       data: {
         classroomName,
         courseName: section.sectionName ? section.courseName : undefined,
         academicYear: years.find((y) => y.yearId === section.academicYearId)?.name,
         teacherName: section.primaryTeacherName,
-        printedOn: query.printedOn ?? todayIso(),
+        printedOn,
         rows,
       },
       template: classListTemplate,
@@ -119,6 +121,6 @@ export class SectionRosterPdfService {
     });
     this.logger.log(JSON.stringify({ event: 'pdf_generated', docType: 'CLASS_LIST', schoolId, sectionId, rows: rows.length, sizeBytes: buffer.length }));
     const slug = classroomName.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'classroom';
-    return { buffer, fileName: `${slug}_class-list_${query.printedOn ?? todayIso()}.pdf` };
+    return { buffer, fileName: `${slug}_class-list_${printedOn}.pdf` };
   }
 }
