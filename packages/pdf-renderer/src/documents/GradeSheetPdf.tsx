@@ -199,7 +199,7 @@ function Paper({
     ] as Array<[string, string, string | undefined]> : []),
   ];
   const ne = lang === 'ne';
-  const statement = data.statement ?? (ne ? template.statementNe ?? template.statement : template.statement ?? template.statementNe) ?? label('statement', lang);
+  const statement = data.statement ?? (ne ? template.statementNe ?? template.statement : template.statement ?? template.statementNe) ?? label(data.kind === 'transcript' ? 'transcriptStatement' : 'statement', lang);
   const duplicate = data.duplicateNumber !== undefined ? label('duplicate', lang, { n: data.duplicateNumber }) : undefined;
 
   const closingWords = [data.remarks ? `${label('remarks', lang)}: ${data.remarks}` : '', statement].filter(Boolean);
