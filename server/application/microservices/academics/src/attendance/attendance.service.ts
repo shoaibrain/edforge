@@ -2424,7 +2424,7 @@ export class AttendanceService {
             isComplete,
             ...(marker?.takenBy && { takenBy: marker.takenBy }),
             ...(marker?.takenAt && { takenAt: marker.takenAt }),
-            ...(schoolWeek && { meetsToday: meetsOn(section, date, schoolWeek, calendarRow?.isInstructionalDay || undefined) }),
+            ...(schoolWeek && { meetsToday: meetsOn(section, date, schoolWeek, calendarRow?.isInstructionalDay) }),
             ...(section.keepsDailyRegister !== undefined && { keepsDailyRegister: section.keepsDailyRegister }),
           });
         });
