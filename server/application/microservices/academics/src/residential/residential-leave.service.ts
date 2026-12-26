@@ -242,6 +242,9 @@ export class ResidentialLeaveService {
       throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_NOT_WAITING', message: 'This pass is not waiting for a guardian' });
     }
     const agreed = decision === 'agree';
+    if (agreed && Date.parse(leave.expectedOut) <= Date.now()) {
+      throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_LAPSED', message: 'The leaving time has passed, so this pass cannot be agreed to. Decline it and ask again.' });
+    }
     const next: ResidentialLeaveRow = {
       ...leave, familyAgreement: agreed ? 'agreed' : 'declined', status: agreed ? 'requested' : 'rejected',
       updatedAt: new Date().toISOString(), updatedBy: context.userId,
