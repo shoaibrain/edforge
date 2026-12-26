@@ -5,7 +5,7 @@
  * student asks for waits for a guardian before the school can approve it.
  * Staff use the residential routes instead; a restricted guardian gets nothing.
  */
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import type { FamilyLeaveAgreementDto, FamilyResidentialLeaveDto, FamilyResidentialPass, StudentRoomResponse } from '@aibrains/shared-types';
 import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -14,6 +14,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { userRecordBlocked } from '../common/record-access';
+import { SystemMessagesService } from '../messaging/system/system-messages.service';
+import { guardianRecipients } from '../messaging/family-recipients';
 import { ResidentialLeaveService } from './residential-leave.service';
 import { ResidentialKeys, ResidentialService, type Client, type ResidenceRoomRow, type ResidenceRow, type ResidencyRow } from './residential.service';
 
@@ -24,12 +26,15 @@ const OPEN = new Set(['requested', 'approved', 'out']);
 
 @Injectable()
 export class ResidentialFamilyService {
+  private readonly logger = new Logger(ResidentialFamilyService.name);
+
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly residential: ResidentialService,
     private readonly leaves: ResidentialLeaveService,
     private readonly identity: IdentityClientService,
+    @Optional() private readonly messages?: SystemMessagesService,
   ) {}
 
   async room(schoolId: string, studentId: string, context: RequestContext): Promise<StudentRoomResponse> {
@@ -69,6 +74,7 @@ export class ResidentialFamilyService {
       throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_PAST', message: 'The return is already past' });
     }
     const made = await this.leaves.place(client, schoolId, { ...dto, studentId }, context, caller === 'guardian' ? 'agreed' : 'waiting');
+    if (made.familyAgreement === 'waiting') await this.tellGuardians(client, schoolId, studentId, made.leaveId, context);
     return pass(made);
   }
 
@@ -83,6 +89,24 @@ export class ResidentialFamilyService {
   async withdraw(schoolId: string, studentId: string, leaveId: string, context: RequestContext): Promise<FamilyResidentialPass> {
     const { client, caller } = await this.familyWrite(schoolId, studentId, context);
     return pass(await this.leaves.withdrawAsFamily(client, schoolId, studentId, leaveId, caller, context));
+  }
+
+  /** The guardians who may answer. Nothing about the child or the pass is in the words; the pass stands if this fails. */
+  private async tellGuardians(client: Client, schoolId: string, studentId: string, leaveId: string, context: RequestContext): Promise<void> {
+    try {
+      const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+      if (!student || !this.messages) return;
+      const barred = new Set((student.guardians ?? []).filter((g) => g.contactRestricted || userRecordBlocked(student, g.userId!)).map((g) => `guardian:${g.userId}`));
+      const recipients = guardianRecipients(student).filter((r) => !barred.has(r));
+      if (!recipients.length) return;
+      await this.messages.send({ tenantId: context.tenantId }, {
+        schoolId, source: 'residential.pass_waiting', dedupeKey: leaveId, category: 'general', recipients, studentId,
+        title: 'A pass is waiting for your answer', body: 'A residence pass has been asked for. Agree or decline it before the leaving time.',
+        channels: ['in_app', 'push'],
+      });
+    } catch (err) {
+      this.logger.error({ action: 'residential.pass_waiting.failed', leaveId, error: (err as Error).name });
+    }
   }
 
   /** These routes ask for a read permission, so the guard does not refuse an archived school for them. */
