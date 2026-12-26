@@ -88,6 +88,8 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  /** A bus whose paper on file has lapsed cannot start a trip. */
+  acadVehiclePaperGate: 'academics',
   acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',

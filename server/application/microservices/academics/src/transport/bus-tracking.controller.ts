@@ -8,7 +8,7 @@ import type { RequestContext } from '../common/entities';
 import { BusTrackingService } from './bus-tracking.service';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { tripEventSchema, type TripEventDto } from '@aibrains/shared-types';
-import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusConsentDto, StandInDto, StartTripDto, StopTimesQueryDto, TransportSettingsDto, TripLocationsDto, TripStopEventsDto } from './bus-tracking.dto';
+import { BoardingScansDto, BusSchoolQueryDto, ClearStandInQueryDto, GrantBusConsentDto, StandInDto, StartTripDto, StopTimesQueryDto, PaperOverrideDto, TransportSettingsDto, TripLocationsDto, TripStopEventsDto } from './bus-tracking.dto';
 
 /**
  * #1935 (C4.8) — live bus location from the driver's phone, behind
@@ -101,6 +101,14 @@ export class BusTrackingController {
   @RequirePermission({ resource: 'transport', action: 'manage' })
   clearStandIn(@Param('routeId', ParseUUIDPipe) routeId: string, @Query() q: ClearStandInQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.clearStandIn(routeId, q, contextOf(t, req));
+  }
+
+  @Post('vehicles/:vehicleId/paper-override')
+  @HttpCode(200)
+  // edit, not manage: the school's leaders and the transport office can let a bus go.
+  @RequirePermission({ resource: 'transport', action: 'edit' })
+  overridePaper(@Param('vehicleId', ParseUUIDPipe) vehicleId: string, @Body() dto: PaperOverrideDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.overridePaper(vehicleId, dto, contextOf(t, req));
   }
 
   @Put('settings')
