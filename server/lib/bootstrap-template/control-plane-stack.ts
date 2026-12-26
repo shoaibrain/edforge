@@ -1,4 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import { type Construct } from 'constructs';
 import * as path from 'path';
@@ -204,6 +205,10 @@ export class ControlPlaneStack extends cdk.Stack {
           }
         : undefined,
     });
+
+    // The provisioner saves the tenant's record through the seeder before it reports success.
+    this.tenantSeeder.lambda.grantInvoke(this.tenantLifecycle.provisioner);
+    (this.tenantLifecycle.provisioner as lambda.Function).addEnvironment('TENANT_SEEDER_FUNCTION_NAME', this.tenantSeeder.lambda.functionName);
 
     // NOTE: C0a (Cognito PostAuthentication trigger) was originally wired
     // here against the control-plane pool (`cognitoAuth.userPool`), but that

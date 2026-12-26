@@ -8,6 +8,7 @@ import {
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
+import { tenantSetupIncomplete } from '../common/errors/tenant-setup-incomplete';
 import { PeopleAuditService } from '../common/services/people-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { resolvedSwitches } from './feature-switches';
@@ -230,9 +231,10 @@ export class TenantsService {
     let settings = found;
     if (!settings) {
       const tenant = await tenantRow();
-      const orgName = tenant?.name || 'My Organization';
-      const country = tenant?.country || tenant?.address?.country;
-      const archetype = tenant?.archetype;
+      if (!tenant) throw tenantSetupIncomplete();
+      const orgName = tenant.name || 'My Organization';
+      const country = tenant.country || tenant.address?.country;
+      const archetype = tenant.archetype;
 
       settings = createDefaultWorkspaceSettings(tenantId, orgName, context.userId, country, archetype);
       await this.dynamoDBClient.putItem(client, settings);

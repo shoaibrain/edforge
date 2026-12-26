@@ -191,6 +191,19 @@ describe('TenantsService', () => {
   });
 
   describe('getWorkspaceSettings — lazy-creation with country', () => {
+    it('saves no default settings while the tenant record is missing, and succeeds once it is there', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      await expect(service.getWorkspaceSettings('tenant-123', mockContext))
+        .rejects.toMatchObject({ response: { errorCode: 'TENANT_SETUP_INCOMPLETE' } });
+      expect(mockDynamoDBClientService.putItem).not.toHaveBeenCalled();
+
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ name: 'New School', country: 'NPL', archetype: 'PABSON' });
+      const settings = await service.getWorkspaceSettings('tenant-123', mockContext);
+      expect(settings.regional.defaultCurrency).toBe('NPR');
+      expect(mockDynamoDBClientService.putItem).toHaveBeenCalledTimes(1);
+    });
+
     it('should create Nepal defaults when tenant has country NPL', async () => {
       // First call: no existing workspace settings
       // Second call: tenant metadata with country
