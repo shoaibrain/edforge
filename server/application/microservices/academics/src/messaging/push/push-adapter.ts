@@ -9,8 +9,7 @@ import { endpointHash, isPushEndpoint, type MessagePrefsEntity, type PushSubscri
 import { inQuietHours, quietHoursEnd } from '../prefs/quiet-hours';
 import { isRestrictedGuardian } from '../family-recipients';
 import { loadContactBlock } from '../contact-block';
-import type { Student } from '../../common/entities/student.entity';
-import { PUSH_TITLES, TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
+import { PUSH_TITLES, TIME_CRITICAL_CATEGORIES, messageChild, survivingStudent, type SystemMessageEntity } from '../system/system-messages.service';
 import { VAPID_SUBJECT, type VapidKeyStore } from './vapid-keys';
 import { encryptPushPayload, vapidAuthorization } from './web-push';
 import { testSinkActive, testSinkRow } from '@app/common-utils';
@@ -87,8 +86,9 @@ export class PushAdapter implements ChannelAdapter {
     if (!item) return { status: 'skipped', reason: 'message_missing' };
     if (prefs?.mutedCategories?.includes(item.category)) return { status: 'skipped', reason: 'category_muted' };
     // Checked again here: a held or delayed push may go out after the school stopped contact.
-    if (item.studentId && target.party.startsWith('guardian:')) {
-      const student = await this.ddb.getItem<Student>(client, target.tenantId, EntityKeyBuilder.student(item.studentId), true);
+    const about = messageChild(item);
+    if (about && target.party.startsWith('guardian:')) {
+      const student = await survivingStudent(this.ddb, target.tenantId, about);
       if (isRestrictedGuardian(student, target.party.slice('guardian:'.length))) return { status: 'skipped', reason: 'contact_restricted' };
     }
     if (item.staleAfter && this.now().getTime() >= Date.parse(item.staleAfter)) return { status: 'skipped', reason: 'stale' };

@@ -374,6 +374,8 @@ export type CreateSchoolDto = z.infer<typeof createSchoolSchema>;
 // ============================================
 
 export const updateSchoolSchema = z.object({
+  /** The version the page read; a later one refuses the write with VERSION_CONFLICT. */
+  expectedVersion: z.number().int().min(0).optional(),
   /**
    * Listed explicitly so callers get a stable TypeScript type. At runtime the
    * identity service's `classifyUpdateFields` rejects any attempt to change

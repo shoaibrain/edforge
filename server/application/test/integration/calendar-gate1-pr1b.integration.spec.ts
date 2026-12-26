@@ -105,7 +105,7 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
         name: 'BS 2083',
         shortName: '2083',
         startDate: '2026-04-14',
-        endDate: '2027-04-14',
+        endDate: '2027-04-13',
         startDateBS: '2083/01/01',
         endDateBS: '2083/12/30',
         calendarType: 'annual',
@@ -216,8 +216,8 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
     expect(preview.targetYear).toMatchObject({
       action: 'create',
       name: 'BS 2084',
-      startDate: '2027-04-15',
-      endDate: '2028-04-13',
+      startDate: '2027-04-14',
+      endDate: '2028-04-12',
       startDateBS: '2084/01/01',
       endDateBS: '2084/12/30',
       status: 'planning',
@@ -270,8 +270,8 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
       status: 'planning',
       isCurrent: false,
       rolledOverFromYearId: year2083Id,
-      startDate: '2027-04-15',
-      endDate: '2028-04-13',
+      startDate: '2027-04-14',
+      endDate: '2028-04-12',
     });
 
     // Real DDB verification: strictly 3 terms + strictly 3 paired AcademicSessions for BS 2084

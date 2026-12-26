@@ -337,3 +337,32 @@ describe('updateStudent — removing a linked guardian removes its link row (COR
     await expect(svc.updateStudent(STUDENT_ID, { guardians: [] }, ctx)).rejects.toThrow('Transaction cancelled');
   });
 });
+
+describe('updateStudent — the "no contact" mark is cleared only by saying so', () => {
+  const marked = () => [storedGuardian({ contactRestricted: true, userId: undefined, hasPortalAccess: false })];
+  const save = async (guardian: Record<string, unknown>) => {
+    const { svc, dynamoDBClient } = build({ guardians: marked() });
+    await svc.updateStudent(STUDENT_ID, { guardians: [guardian] }, ctx);
+    return writtenGuardians(dynamoDBClient)![0];
+  };
+
+  it('a save that leaves the field out keeps the mark', async () => {
+    expect((await save(payloadGuardian({ firstName: 'Renamed' }))).contactRestricted).toBe(true);
+  });
+
+  it.each([
+    ['without an id', { guardianId: undefined }],
+    ['with an id the record does not have', { guardianId: GUARDIAN_B }],
+  ])('the same person sent back %s keeps the mark', async (_n, extra) => {
+    expect((await save(payloadGuardian(extra))).contactRestricted).toBe(true);
+  });
+
+  it('someone else added in their place is not marked', async () => {
+    const other = payloadGuardian({ guardianId: undefined, relationship: 'mother', firstName: 'Other', email: 'other@example.test' });
+    expect((await save(other)).contactRestricted).toBeUndefined();
+  });
+
+  it('an explicit false clears it', async () => {
+    expect((await save(payloadGuardian({ contactRestricted: false }))).contactRestricted).toBeFalsy();
+  });
+});

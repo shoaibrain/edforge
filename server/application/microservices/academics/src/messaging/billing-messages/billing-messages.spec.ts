@@ -104,7 +104,7 @@ describe('BillingMessagesService.send', () => {
     expect(res).toMatchObject({ status: 'queued', reach: { inApp: 1, push: 1, whatsapp: 0 }, recipients: [{ party: `guardian:${U1}`, name: 'Sarah Lane' }] });
     expect((res as { sendIds: string[] }).sendIds).toHaveLength(2);
     const [inbox, push] = messages.send.mock.calls.map((c: unknown[]) => c[1]);
-    expect(inbox).toMatchObject({ source: 'finance.receipt', category: 'billing', channels: ['in_app'], recipients: [`guardian:${U1}`], title: 'Receipt R-0042', link: '/fees' });
+    expect(inbox).toMatchObject({ studentId: STUDENT, source: 'finance.receipt', category: 'billing', channels: ['in_app'], recipients: [`guardian:${U1}`], title: 'Receipt R-0042', link: '/fees' });
     expect(push).toMatchObject({ channels: ['push'], body: BILLING_PUSH_BODY });
     expect(push.body).not.toContain('Ava');
   });
@@ -113,7 +113,7 @@ describe('BillingMessagesService.send', () => {
     const { svc, messages } = build('Accountant', student([{ firstName: 'Sarah', lastName: 'Lane', isPrimary: true }]), doc({ kind: 'invoice', documentId: 'inv-1', number: 'INV-0042', dueDate: '2026-12-31', paidOn: undefined }));
     const res = await svc.send(dto({ kind: 'invoice', documentId: 'inv-1' }), context);
     expect(res).toMatchObject({ status: 'queued', reach: { inApp: 0, push: 0, whatsapp: 1 }, recipients: [{ party: `family:${STUDENT}`, name: 'Sarah Lane' }] });
-    expect(messages.send.mock.calls[0][1]).toMatchObject({ source: 'finance.invoice', channels: ['whatsapp'], recipients: [`family:${STUDENT}`] });
+    expect(messages.send.mock.calls[0][1]).toMatchObject({ studentId: STUDENT, source: 'finance.invoice', channels: ['whatsapp'], recipients: [`family:${STUDENT}`] });
   });
 
   it('answers no_family and disabled without sending more', async () => {

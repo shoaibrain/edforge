@@ -15,6 +15,7 @@ import type {
   HealthVisit, HealthVisitStatus, HealthVisitSummary, UpdateHealthVisitInput, VoidHealthVisitInput,
   HealthPlace, HealthReading, HealthRoomSetup, SetHealthRoomInput,
 } from './health-room.dto';
+import { readingGuardians } from '../common/record-access';
 
 /** Write visits, and open one to read why. Anyone not named here or below sees nothing. */
 const FULL_ROLES = new Set(['TenantAdmin', 'Nurse']);
@@ -417,14 +418,14 @@ export class HealthRoomService {
   private async deliver(context: RequestContext, row: VisitRow, student: StudentRow | undefined, client: DynamoDBDocumentClient): Promise<void> {
     try {
       const recipients: string[] = [];
-      for (const g of student?.guardians ?? []) {
+      for (const g of readingGuardians(student)) {
         if (!g.userId || g.contactRestricted) continue;
         const link = await this.dynamoDb.getItem(client, context.tenantId, EntityKeyBuilder.guardianLink(g.userId, row.studentId));
         if (link) recipients.push(`guardian:${g.userId}`);
       }
       if (!recipients.length) return;
       await this.systemMessages.send({ tenantId: context.tenantId }, {
-        schoolId: row.schoolId, source: SOURCE, dedupeKey: row.visitId, category: 'notice', recipients,
+        schoolId: row.schoolId, source: SOURCE, dedupeKey: row.visitId, category: 'notice', recipients, studentId: row.studentId,
         title: `A note from school about ${student?.preferredName || student?.firstName || 'your child'}`.slice(0, 120),
         pushTitle: 'A note from school',
         body: 'Open the app to read it.',
@@ -462,7 +463,7 @@ export class HealthRoomService {
       if (error instanceof ForbiddenException) throw studentNotFound(studentId);
       throw error;
     }
-    const guardian = (student.guardians ?? []).find((g) => g.userId === context.userId);
+    const guardian = readingGuardians(student).find((g) => g.userId === context.userId);
     if (!guardian || guardian.contactRestricted) throw studentNotFound(studentId);
     if (!(await this.dynamoDb.getItem(client, context.tenantId, EntityKeyBuilder.guardianLink(context.userId, studentId)))) throw studentNotFound(studentId);
     return { client, schoolId };

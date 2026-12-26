@@ -36,6 +36,7 @@ import type { Student } from '../entities/student.entity';
 import type { GuardianLink } from '../entities/guardian-link.entity';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 import { ROLE_CONTEXTS, requestedRoleContext, type RoleContext } from '../role-context';
+import { readingGuardians } from '../record-access';
 
 /**
  * Data scope describing what rows a user can access
@@ -296,7 +297,7 @@ export class DataScopeService {
           startKey,
         );
         for (const student of page.items) {
-          const isGuardian = student.guardians?.some(g => g.userId === userId) ?? false;
+          const isGuardian = readingGuardians(student).some(g => g.userId === userId);
           const isSelf = !!student.portalUserId && student.portalUserId === userId;
           if (isGuardian || isSelf) studentIds.add(student.studentId);
         }
@@ -506,7 +507,7 @@ export class DataScopeService {
       .filter((student): student is Student =>
         !!student
         && student.primarySchoolId === schoolId
-        && (student.guardians?.some(g => g.userId === userId) ?? false))
+        && readingGuardians(student).some(g => g.userId === userId))
       .map(student => student.studentId);
   }
 

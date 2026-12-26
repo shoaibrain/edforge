@@ -7,7 +7,7 @@ import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import { MESSAGE_FANOUT, processDeliveryChunk, type DeliveryChunkMessage } from '../delivery/message-delivery';
 import {
   SYSTEM_BODY_MAX, SYSTEM_MESSAGE_RETENTION_DAYS, SystemInboxAdapter, SystemMessageError, SystemMessagesService, systemSendId, validateSystemMessage,
-  type SystemMessageInput,
+  type SystemMessageInput, messageChild
 } from './system-messages.service';
 
 const TENANT = 'tenant-1';
@@ -293,6 +293,38 @@ describe('in-app delivery and the inbox', () => {
     expect((await svc.inbox(TENANT, G(1), SCHOOL, undefined, new Set(['stu-1']))).items.find((i) => i.sendId === plain.sendId)).not.toHaveProperty('studentId');
   });
 
+  it('a message about a child whose record is closed to this adult is not shown, even one delivered before; other adults and other children are unaffected', async () => {
+    const { svc, ddb, rows } = build();
+    flags('on');
+    const closed = '55555555-0000-4000-8000-000000000001';
+    const open = '55555555-0000-4000-8000-000000000002';
+    const about = await svc.send({ tenantId: TENANT }, input({ studentId: closed, title: 'About the closed child' }), NOW);
+    const other = await svc.send({ tenantId: TENANT }, input({ studentId: open, dedupeKey: 'other', title: 'About a sibling' }), NOW);
+    const adapter = new SystemInboxAdapter(ddb, () => NOW, 0);
+    for (const s of [about, other]) {
+      await processDeliveryChunk(ddb, { version: 1, jobType: 'messaging_chunk', tenantId: TENANT, schoolId: SCHOOL, sendRef: `send:${s.sendId}`, chunk: 0, recipients: [G(1), G(2)], channels: ['in_app'] }, { in_app: adapter }, () => NOW);
+    }
+    const blocks = [{ guardianId: 'g-1', userId: G(1).slice('guardian:'.length) }];
+    rows.set(EntityKeyBuilder.student(closed), { tenantId: TENANT, entityKey: EntityKeyBuilder.student(closed), studentId: closed, guardians: [], recordAccessBlocks: blocks });
+
+    expect((await svc.inbox(TENANT, G(1), SCHOOL)).items.map((i) => i.title)).toEqual(['About a sibling']);
+    expect((await svc.inbox(TENANT, G(2), SCHOOL)).items).toHaveLength(2);
+  });
+
+  it('an old message holding a merged-away id stays hidden after the surviving record is closed', async () => {
+    const { svc, ddb, rows } = build();
+    flags('on');
+    const gone = '55555555-0000-4000-8000-000000000003';
+    const kept = '55555555-0000-4000-8000-000000000004';
+    const sent = await svc.send({ tenantId: TENANT }, input({ studentId: gone }), NOW);
+    await processDeliveryChunk(ddb, { version: 1, jobType: 'messaging_chunk', tenantId: TENANT, schoolId: SCHOOL, sendRef: `send:${sent.sendId}`, chunk: 0, recipients: [G(1), G(2)], channels: ['in_app'] }, { in_app: new SystemInboxAdapter(ddb, () => NOW, 0) }, () => NOW);
+    rows.set(EntityKeyBuilder.student(gone), { tenantId: TENANT, entityKey: EntityKeyBuilder.student(gone), studentId: gone, guardians: [], mergedIntoStudentId: kept });
+    rows.set(EntityKeyBuilder.student(kept), { tenantId: TENANT, entityKey: EntityKeyBuilder.student(kept), studentId: kept, guardians: [], recordAccessBlocks: [{ guardianId: 'g-1', userId: G(1).slice('guardian:'.length) }] });
+
+    expect((await svc.inbox(TENANT, G(1), SCHOOL)).items).toEqual([]);
+    expect((await svc.inbox(TENANT, G(2), SCHOOL)).items).toHaveLength(1);
+  });
+
   it('refuses a cursor from another inbox', async () => {
     const { svc } = build();
     const foreign = Buffer.from(JSON.stringify({ tenantId: TENANT, entityKey: `SYS_INBOX#${G(2)}#${SCHOOL}#0#x` })).toString('base64');
@@ -307,5 +339,16 @@ describe('in-app delivery and the inbox', () => {
     expect(await adapter.deliver({ tenantId: TENANT, schoolId: SCHOOL, sendRef: 'send:abc', party: G(1) })).toEqual({ status: 'sent' });
     client.send.mockRejectedValue(new Error('down'));
     await expect(adapter.deliver({ tenantId: TENANT, schoolId: SCHOOL, sendRef: 'send:abc', party: G(1) })).rejects.toThrow('down');
+  });
+});
+
+describe('which child a stored message is about', () => {
+  it('uses the stored id, else the one an older link carries', () => {
+    expect(messageChild({ studentId: 'stu-1', link: '/incidents/i1?studentId=stu-2' })).toBe('stu-1');
+    expect(messageChild({ link: '/incidents/i1?studentId=stu-2' })).toBe('stu-2');
+    expect(messageChild({ link: '/health-room/v1?studentId=stu-3' })).toBe('stu-3');
+    expect(messageChild({ link: '/transport/students/stu-4/bus' })).toBe('stu-4');
+    expect(messageChild({ link: '/notices/n1' })).toBeUndefined();
+    expect(messageChild({})).toBeUndefined();
   });
 });

@@ -12,6 +12,7 @@ import { SystemMessageError, SystemMessagesService, systemSendId, type SystemSen
 import { loadContactBlock } from '../contact-block';
 import { familyGuardian, whatsappReach, type WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
 import { FinanceFeeReminderReader, type FinanceFeeReminder } from './finance-fee-reminder-reader';
+import { readingGuardians } from '../../common/record-access';
 
 /** A reminder is a money job: the vice principal never acts on money (RULES 9). */
 export const FEE_REMINDER_SENDERS: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'Accountant']);
@@ -84,14 +85,14 @@ export class FeeReminderDeliveryService {
     if (!reminder || reminder.noteId !== dto.noteId || reminder.studentId !== dto.studentId) {
       throw new NotFoundException({ code: 'FEE_REMINDER_NOT_FOUND', message: 'No fee reminder waiting to be sent for this student' });
     }
-    const guardians = student.guardians ?? [];
+    const guardians = readingGuardians(student);
     if (guardians.length === 0) return { status: 'no_family' };
 
     const block = await loadContactBlock(this.ddb, context.tenantId);
     const withLogin = [...new Set(guardians.filter((g) => g.userId && !g.contactRestricted && !block.login(g.userId)).map((g) => `guardian:${g.userId}`))].filter(isPartyKey);
     const studentName = `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim();
     const body = feeReminderText(studentName, reminder);
-    const base = { schoolId: dto.schoolId, source: FEE_REMINDER_SOURCE, category: 'billing' as const };
+    const base = { schoolId: dto.schoolId, source: FEE_REMINDER_SOURCE, category: 'billing' as const, studentId: dto.studentId };
     const ctx = { tenantId: context.tenantId };
 
     try {

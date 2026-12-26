@@ -1,8 +1,10 @@
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 /**
  * Roles Service - ABAC Role Assignment Management
  */
 
-import { recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
+import { accessEndInstant, recordIamFailure, versionGuard, withGuard } from '@app/common-utils';
+import { assertVersionRead, onRecordAsRead } from '../common/services/record-as-read';
 import { isReadAction, SCHOOL_ARCHIVED } from '../common/guards/school-archived';
 import { accessLockKey } from '@app/auth';
 import {
@@ -30,6 +32,7 @@ import {
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
 import { liveGrants } from './role-sync.service';
+import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget } from '../common/services/people-audit.service';
 import { PERMISSION_REGISTRY } from '../common/constants/permission-registry';
 import {
@@ -72,6 +75,9 @@ export function resolveRowPermissions(row: Pick<RoleAssignment, 'role' | 'roles'
   return out;
 }
 
+/** Only ever written under a guard on the version read, so the next number is known. */
+const nextVersion = (read: { version?: number } | null | undefined): number => (read?.version ?? 0) + 1;
+
 @Injectable()
 export class RolesService {
   private readonly logger = new Logger(RolesService.name);
@@ -86,6 +92,13 @@ export class RolesService {
     this.peopleAudit = new PeopleAuditService(dynamoDBClient);
   }
 
+  /** A chosen last day ends on the workspace's clock, the one clock every school in a tenant runs on. */
+  private async onSchoolClock<T extends { expiresAt?: string | null }>(dto: T, client: DynamoDBDocumentClient, tenantId: string): Promise<T> {
+    if (!dto.expiresAt) return dto;
+    const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings());
+    return { ...dto, expiresAt: accessEndInstant(dto.expiresAt, settings?.regional?.defaultTimezone) };
+  }
+
   /**
    * Assign a role to a user for a specific school
    */
@@ -94,7 +107,16 @@ export class RolesService {
     assignRoleDto: AssignRoleDto,
     context: RequestContext
   ): Promise<RoleAssignmentResponseDto> {
+    return onRecordAsRead(() => this.assignRoleOnce(userId, assignRoleDto, context));
+  }
+
+  private async assignRoleOnce(
+    userId: string,
+    assignRoleDto: AssignRoleDto,
+    context: RequestContext
+  ): Promise<RoleAssignmentResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    assignRoleDto = await this.onSchoolClock(assignRoleDto, client, context.tenantId);
 
     // Check if user has permission to assign roles
     if (context.globalRole !== 'TenantAdmin') {
@@ -133,7 +155,7 @@ export class RolesService {
     const existingRole = await this.dynamoDBClient.getItem<RoleAssignment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.roleAssignment(userId, assignRoleDto.schoolId)
+      EntityKeyBuilder.roleAssignment(userId, assignRoleDto.schoolId), true
     );
 
     if (existingRole && existingRole.isActive) {
@@ -154,22 +176,24 @@ export class RolesService {
       );
       const g = this.adminGrants(existingRole, (gs) => replaceGrants(gs, () => false, this.adminGrant(assignRoleDto.role, context)));
       const next = this.rolesFor(g, { role: primary, roles: updatedRoles });
+      const guard = versionGuard(existingRole);
       const updated = await this.dynamoDBClient.updateItem<RoleAssignment>(
         client,
         context.tenantId,
         EntityKeyBuilder.roleAssignment(userId, assignRoleDto.schoolId),
         'SET #role = :role, #roles = :roles, updatedAt = :updatedAt, ' +
-          'updatedBy = :updatedBy, #version = #version + :inc' +
+          'updatedBy = :updatedBy, #version = :nextVersion' +
           ', grants = :grants',
         {
           ':role': next.role,
           ':roles': next.roles,
           ':updatedAt': now,
           ':updatedBy': context.userId,
-          ':inc': 1,
+          ':nextVersion': nextVersion(existingRole),
           ':grants': g.grants,
+          ...guard.values,
         },
-        undefined,
+        guard.condition,
         { '#role': 'role', '#roles': 'roles', '#version': 'version' },
       );
       this.logger.log(
@@ -189,6 +213,7 @@ export class RolesService {
       const now = new Date().toISOString();
       const g = this.adminGrants(existingRole, (gs) => replaceGrants(gs, () => false, this.adminGrant(assignRoleDto.role, context)));
       const next = this.rolesFor(g, { role: assignRoleDto.role, roles: [assignRoleDto.role] });
+      const guard = versionGuard(existingRole);
       const reactivated = await this.dynamoDBClient.updateItem<RoleAssignment>(
         client,
         context.tenantId,
@@ -198,7 +223,7 @@ export class RolesService {
         'reactivatedAt = :reactivatedAt, reactivatedFrom = :reactivatedFrom, ' +
         'deactivatedAt = :nullVal, deactivatedBy = :nullVal, deactivationReason = :nullVal, ' +
         'gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, ' +
-        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = :nextVersion' +
         ', grants = :grants',
         {
           ':role': next.role,
@@ -216,10 +241,11 @@ export class RolesService {
           ':gsi3sk': GSIKeyBuilder.schoolUserRole(next.role, userId),
           ':updatedAt': now,
           ':updatedBy': context.userId,
-          ':inc': 1,
+          ':nextVersion': nextVersion(existingRole),
           ':grants': g.grants,
+          ...guard.values,
         },
-        undefined,
+        guard.condition,
         { '#role': 'role', '#roles': 'roles', '#version': 'version' }
       );
 
@@ -249,7 +275,7 @@ export class RolesService {
 
     const g = this.adminGrants(null, () => [this.adminGrant(assignRoleDto.role, context)]);
     roleAssignment.grants = g.grants;
-    await this.dynamoDBClient.putItem(client, roleAssignment);
+    await this.dynamoDBClient.putItem(client, roleAssignment, 'attribute_not_exists(entityKey)');
 
     this.logger.log(`Role assigned: ${userId} -> ${assignRoleDto.role} at school ${assignRoleDto.schoolId}`);
     // P0.15 audit — parent-data-dispute triage relies on knowing who granted
@@ -384,7 +410,7 @@ export class RolesService {
       throw new NotFoundException('Role assignment not found');
     }
 
-    return this.toRoleAssignmentResponse(role);
+    return this.toEditableRole(role);
   }
 
   /**
@@ -396,12 +422,22 @@ export class RolesService {
     updateRoleDto: UpdateRoleDto,
     context: RequestContext
   ): Promise<RoleAssignmentResponseDto> {
+    return onRecordAsRead(() => this.updateRoleOnce(userId, schoolId, updateRoleDto, context));
+  }
+
+  private async updateRoleOnce(
+    userId: string,
+    schoolId: string,
+    updateRoleDto: UpdateRoleDto,
+    context: RequestContext
+  ): Promise<RoleAssignmentResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    updateRoleDto = await this.onSchoolClock(updateRoleDto, client, context.tenantId);
 
     const existingRole = await this.dynamoDBClient.getItem<RoleAssignment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.roleAssignment(userId, schoolId)
+      EntityKeyBuilder.roleAssignment(userId, schoolId), true
     );
 
     if (!existingRole) {
@@ -441,6 +477,8 @@ export class RolesService {
     if (updateRoleDto.role === 'Principal' && context.globalRole !== 'TenantAdmin') {
       throw new ForbiddenException('Only TenantAdmin can assign Principal role');
     }
+
+    assertVersionRead(updateRoleDto.expectedVersion, existingRole);
 
     const updates: string[] = [];
     const values: Record<string, any> = {};
@@ -507,26 +545,26 @@ export class RolesService {
     }
 
     if (updates.length === 0 && removes.length === 0) {
-      return this.toRoleAssignmentResponse(existingRole);
+      return this.toEditableRole(existingRole);
     }
 
-    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = #version + :inc');
+    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = :nextVersion');
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
-    values[':inc'] = 1;
+    values[':nextVersion'] = nextVersion(existingRole);
     names['#version'] = 'version';
 
-    // CORE-13.B02 (DATA-08) — with `versionCheck` on, only over the version read above.
-    const guard = await versionGuardIfOn('identity', existingRole);
+    // CORE-13.B02 (DATA-08) — only over the version read above.
+    const guard = versionGuard(existingRole);
     const updatedRole = await this.dynamoDBClient.updateItem<RoleAssignment>(
       client,
       context.tenantId,
       EntityKeyBuilder.roleAssignment(userId, schoolId),
       `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
-      { ...values, ...guard?.values },
-      withGuard(undefined, guard),
+      { ...values, ...guard.values },
+      guard.condition,
       names
-    ).catch((err: unknown) => versionConflictOr(err, guard));
+    );
 
     this.logger.log(`Role updated: ${userId} at school ${schoolId}`);
 
@@ -537,7 +575,7 @@ export class RolesService {
       after: roleAuditSnapshot(updatedRole),
     });
 
-    return this.toRoleAssignmentResponse(updatedRole);
+    return this.toEditableRole(updatedRole);
   }
 
   /**
@@ -549,13 +587,23 @@ export class RolesService {
     changeDto: ChangeSchoolRoleDto,
     context: RequestContext
   ): Promise<RoleAssignmentResponseDto> {
+    return onRecordAsRead(() => this.changeRoleOnce(userId, schoolId, changeDto, context));
+  }
+
+  private async changeRoleOnce(
+    userId: string,
+    schoolId: string,
+    changeDto: ChangeSchoolRoleDto,
+    context: RequestContext
+  ): Promise<RoleAssignmentResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    changeDto = await this.onSchoolClock(changeDto, client, context.tenantId);
 
     // Get existing role — must be active
     const existingRole = await this.dynamoDBClient.getItem<RoleAssignment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.roleAssignment(userId, schoolId)
+      EntityKeyBuilder.roleAssignment(userId, schoolId), true
     );
 
     if (!existingRole || !existingRole.isActive) {
@@ -605,6 +653,7 @@ export class RolesService {
     const next = this.rolesFor(g, this.replacePrimaryRole(existingRole, changeDto.newRole));
 
     // Atomic update: same SK, swap role, preserve history
+    const guard = versionGuard(existingRole);
     const updatedRole = await this.dynamoDBClient.updateItem<RoleAssignment>(
       client,
       context.tenantId,
@@ -614,7 +663,7 @@ export class RolesService {
       'departmentId = :departmentId, expiresAt = :expiresAt, ' +
       (changeDto.permissionOverrides ? 'permissionOverrides = :permissionOverrides, ' : '') +
       'gsi3sk = :gsi3sk, ' +
-      'updatedAt = :now, updatedBy = :updatedBy, #version = #version + :inc' +
+      'updatedAt = :now, updatedBy = :updatedBy, #version = :nextVersion' +
       ', grants = :grants',
       {
         ':role': next.role,
@@ -627,11 +676,12 @@ export class RolesService {
         ':expiresAt': changeDto.expiresAt || null,
         ':gsi3sk': GSIKeyBuilder.schoolUserRole(next.role, userId),
         ':updatedBy': context.userId,
-        ':inc': 1,
+        ':nextVersion': nextVersion(existingRole),
         ':true': true,
         ':grants': g.grants,
+        ...guard.values,
       },
-      'isActive = :true',
+      withGuard('isActive = :true', guard),
       { '#role': 'role', '#roles': 'roles', '#version': 'version' }
     );
 
@@ -668,6 +718,15 @@ export class RolesService {
     deactivateDto: DeactivateRoleDto,
     context: RequestContext
   ): Promise<void> {
+    return onRecordAsRead(() => this.deactivateRoleOnce(userId, schoolId, deactivateDto, context));
+  }
+
+  private async deactivateRoleOnce(
+    userId: string,
+    schoolId: string,
+    deactivateDto: DeactivateRoleDto,
+    context: RequestContext
+  ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Check permission
@@ -685,7 +744,8 @@ export class RolesService {
     await this.assertCanDelegate('deactivate', userId, schoolId, context);
 
     // An admin's deactivation ends every grant at the school.
-    const before = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
+    const before = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId), true);
+    const guard = before ? versionGuard(before) : undefined;
     let after: RoleAssignment;
     try {
       after = await this.dynamoDBClient.updateItem<RoleAssignment>(
@@ -693,7 +753,7 @@ export class RolesService {
         context.tenantId,
         EntityKeyBuilder.roleAssignment(userId, schoolId),
         'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
-          ', grants = :grants',
+          ', grants = :grants, #version = :nextVersion',
         {
           ':isActive': false,
           ':deactivatedAt': new Date().toISOString(),
@@ -701,13 +761,17 @@ export class RolesService {
           ':reason': deactivateDto.reason,
           ':updatedAt': new Date().toISOString(),
           ':grants': [],
+          ':nextVersion': nextVersion(before),
+          ...guard?.values,
         },
         // An UpdateItem on a missing key creates the item: without this, deactivating a
         // role the user never had wrote a phantom row of nothing but deactivation fields (DATA-03).
-        'attribute_exists(entityKey)',
+        withGuard('attribute_exists(entityKey)', guard),
+        { '#version': 'version' },
       );
     } catch (err: unknown) {
-      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+      // With no row read, the failed condition means there is none; otherwise someone wrote it meanwhile.
+      if (!before && (err as { name?: string })?.name === 'ConditionalCheckFailedException') {
         throw new NotFoundException('Role assignment not found');
       }
       throw err;
@@ -943,14 +1007,24 @@ export class RolesService {
     let deactivatedCount = 0;
     const nowIso = now.toISOString();
 
-    for (const role of activeRoles) {
-      if (role.expiresAt && new Date(role.expiresAt) < now) {
-        const expired = await this.dynamoDBClient.updateItem<RoleAssignment>(
+    const isExpired = (r: RoleAssignment | null | undefined) => !!r?.isActive && !!r.expiresAt && new Date(r.expiresAt) < now;
+    for (const found of activeRoles) {
+      if (!found.expiresAt || new Date(found.expiresAt) >= now) continue;
+      let listed: RoleAssignment | null | undefined = found;
+      const ended = await onRecordAsRead(async () => {
+        // A role extended or granted again since the list was read is left alone.
+        const role = listed ?? await this.dynamoDBClient.getItem<RoleAssignment>(
+          client, context.tenantId, EntityKeyBuilder.roleAssignment(found.userId, found.schoolId), true,
+        );
+        listed = undefined;
+        if (!role || (role !== found && !isExpired(role))) return undefined;
+        const guard = versionGuard(role);
+        const after = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(role.userId, role.schoolId),
           'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
-            ', grants = :grants',
+            ', grants = :grants, #version = :nextVersion',
           {
             ':isActive': false,
             ':deactivatedAt': nowIso,
@@ -958,19 +1032,25 @@ export class RolesService {
             ':reason': 'expired',
             ':updatedAt': nowIso,
             ':grants': [],
-          }
+            ':nextVersion': nextVersion(role),
+            ...guard.values,
+          },
+          guard.condition,
+          { '#version': 'version' },
         );
-        await this.peopleAudit.record(context, {
-          action: 'ROLE_EXPIRED',
-          ...roleAuditTarget(role.userId, role.schoolId),
-          before: roleAuditSnapshot(role),
-          after: roleAuditSnapshot(expired),
-          reason: 'expired',
-          actorKind: 'system',
-          actorUserId: 'SYSTEM_CLEANUP',
-        });
-        deactivatedCount++;
-      }
+        return { before: role, after };
+      });
+      if (!ended) continue;
+      await this.peopleAudit.record(context, {
+        action: 'ROLE_EXPIRED',
+        ...roleAuditTarget(found.userId, found.schoolId),
+        before: roleAuditSnapshot(ended.before),
+        after: roleAuditSnapshot(ended.after),
+        reason: 'expired',
+        actorKind: 'system',
+        actorUserId: 'SYSTEM_CLEANUP',
+      });
+      deactivatedCount++;
     }
 
     this.logger.log(`Expired role cleanup: ${deactivatedCount} deactivated out of ${activeRoles.length} scanned`);
@@ -1026,6 +1106,11 @@ export class RolesService {
   /**
    * Convert role assignment to response DTO
    */
+  /** The one-assignment answers an editor saves from; lists keep their shape. */
+  private toEditableRole(role: RoleAssignment): RoleAssignmentResponseDto {
+    return { ...this.toRoleAssignmentResponse(role), ...(role.version !== undefined && { version: role.version }) };
+  }
+
   private toRoleAssignmentResponse(role: RoleAssignment): RoleAssignmentResponseDto {
     return {
       userId: role.userId,

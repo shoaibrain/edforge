@@ -30,6 +30,7 @@ import {
   type NotRidingEntryDto, type OtherCollectorEntryDto, type RouteStop, type StandInDto, type StartTripDto, type StopTimesQueryDto, type TransportSettingsDto, type TripEventDto, type TripLocationsDto,
   type TripStopEventsDto,
 } from '@aibrains/shared-types';
+import { userRecordBlocked } from '../common/record-access';
 
 type Crew = 'driver' | 'aide';
 
@@ -1067,7 +1068,7 @@ export class BusTrackingService {
    */
   private async isRestrictedGuardian(client: DynamoDBDocumentClient, studentId: string, context: RequestContext): Promise<boolean> {
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
-    return !student || !!student.guardians?.some((g) => g.userId === context.userId && g.contactRestricted);
+    return !student || userRecordBlocked(student, context.userId) || !!student.guardians?.some((g) => g.userId === context.userId && g.contactRestricted);
   }
 
   /** The caller's own staff record at the school: consent and trips belong to a person, never to whoever asks. */

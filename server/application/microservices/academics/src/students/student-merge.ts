@@ -1,6 +1,7 @@
 import { normalizeSearch } from '@app/common-utils';
-import type { Guardian } from '../common/entities/student.entity';
+import type { Guardian, Student } from '../common/entities/student.entity';
 import { normalisePhone, normaliseEmail } from './contacts/contact-match';
+import { guardianRecordBlocked, recordAccessRef, type RecordAccessBlock } from '../common/record-access';
 
 /**
  * ACAD-5.B06 (#1258.4) — the pure parts of merging two student records.
@@ -36,7 +37,7 @@ export function mentions(row: unknown, id: string): boolean {
  * The same person: one contact record, or a shared email or phone with the same
  * name or relationship (a family may share a phone), or name and relationship.
  */
-function sameGuardian(a: Guardian, b: Guardian): boolean {
+export function sameGuardian(a: Guardian, b: Guardian): boolean {
   if (a.contactId && a.contactId === b.contactId) return true;
   const ea = normaliseEmail(a.email);
   const pa = normalisePhone(a.phone);
@@ -81,6 +82,23 @@ export function mergeGuardians(survivor: Guardian[] = [], duplicate: Guardian[] 
     added++;
   }
   return { guardians: out, added, combined: out.slice(0, survivor.length).filter((row, i) => row !== survivor[i]) };
+}
+
+/**
+ * The survivor's blocks plus the duplicate's. A blocked person who is combined
+ * into a survivor row is also blocked under that row's ids.
+ */
+export function mergeRecordAccessBlocks(
+  survivor: Pick<Student, 'recordAccessBlocks'>,
+  duplicate: Pick<Student, 'recordAccessBlocks' | 'guardians'>,
+  merged: Guardian[],
+): RecordAccessBlock[] | undefined {
+  if (!duplicate.recordAccessBlocks?.length) return undefined;
+  const blocked = (duplicate.guardians ?? []).filter((g) => guardianRecordBlocked(duplicate, g));
+  const carried = merged.filter((row) => blocked.some((g) => sameGuardian(row, g))).map(recordAccessRef);
+  const out = new Map<string, RecordAccessBlock>();
+  for (const b of [...(survivor.recordAccessBlocks ?? []), ...duplicate.recordAccessBlocks, ...carried]) out.set(JSON.stringify(b), b);
+  return [...out.values()];
 }
 
 /** Free-text notes of both records, the survivor's first; undefined when nothing has to change. */

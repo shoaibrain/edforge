@@ -58,6 +58,7 @@ describe('one-call admission (DynamoDB Local, ACAD-5.B08)', () => {
     for (const level of ['log', 'debug', 'warn'] as const) jest.spyOn(Logger.prototype, level).mockImplementation(() => {});
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(client);
     const identity: any = {
       getSchool: async () => ({ schoolId, schoolCode: 'TST' }),
       getAcademicYears: async () => [{ yearId: year, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }],

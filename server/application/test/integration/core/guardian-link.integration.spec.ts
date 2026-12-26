@@ -41,6 +41,7 @@ describe('guardian link rows (CORE-5.B03, DynamoDB Local)', () => {
     process.env.TABLE_NAME = table;
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
     svc = new (StudentsService as any)(
       ddb,
       { publishStudentUpdated: jest.fn().mockResolvedValue(undefined) },

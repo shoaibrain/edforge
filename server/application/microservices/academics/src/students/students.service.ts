@@ -107,6 +107,7 @@ import {
 } from './iemis-transform';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { withPrimaryGuardian } from './primary-guardian';
+import { sameGuardian } from './student-merge';
 import { ContactsService, type GuardianPlan } from './contacts/contacts.service';
 import { assertTransactionFits, type TransactItem as ContactTransactItem } from './contacts/contact-rows';
 
@@ -1788,7 +1789,9 @@ export class StudentsService {
           }
           updates.push('guardians = :guardians');
           const newIds = new Set<string>();
-          const mergedGuardians = withPrimaryGuardian(value.map((g: any) => {
+          // A marked person sent back under no id, or another one, is still that person.
+          const droppedMarked = (student.guardians ?? []).filter(g => g.contactRestricted && !keptIds.has(g.guardianId));
+          const mergedGuardians = withPrimaryGuardian(value.map((g: any, i: number) => {
             const stored = g.guardianId ? storedGuardians.get(g.guardianId) : undefined;
             // CORE-5.B07 — a guardian added with portal access requested stores
             // the request; a stored guardian keeps its own.
@@ -1803,6 +1806,11 @@ export class StudentsService {
             };
             if (portalIntent) merged.portalIntent = true;
             else delete merged.portalIntent;
+            // "No contact" is cleared only by sending `false`; a save that does not mention it keeps it.
+            if (updateStudentDto.guardians?.[i]?.contactRestricted === undefined
+              && (stored ? stored.contactRestricted : droppedMarked.some((m) => sameGuardian(m, merged)))) {
+              merged.contactRestricted = true;
+            }
             if (!stored) newIds.add(merged.guardianId);
             return merged;
           }));

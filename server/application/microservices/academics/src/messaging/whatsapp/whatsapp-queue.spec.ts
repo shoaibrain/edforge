@@ -103,6 +103,17 @@ describe('WhatsappQueueService.list', () => {
     expect(items[0].blockedReason).toBeUndefined();
   });
 
+  it('a queued message about a child closed to this adult is not listed under a sibling, and cannot be opened', async () => {
+    const rows: Record<string, any> = base(guardian(), { [consentKey]: consent() });
+    const messageKey = EntityKeyBuilder.systemMessage(SCHOOL, SEND);
+    rows[messageKey] = { ...rows[messageKey], studentId: 'closed-child' };
+    rows[EntityKeyBuilder.student('closed-child')] = { studentId: 'closed-child', primarySchoolId: SCHOOL, guardians: [guardian()], recordAccessBlocks: [{ guardianId: 'g-1', userId: USER }] };
+    const { svc, audit } = service(rows);
+    expect((await svc.list(SCHOOL, undefined, ctx)).items).toEqual([]);
+    await expect(svc.mark({ schoolId: SCHOOL, sendId: SEND, party: `guardian:${USER}`, queuedAt: NOW.toISOString(), status: 'opened' } as never, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_NOT_LINKABLE' } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
   it('reaches a family with no login through the student\'s primary guardian', async () => {
     const rows = base(guardian({ userId: undefined }), { [consentKey]: consent() }, `family:${STUDENT}`);
     const { items } = await service(rows).svc.list(SCHOOL, undefined, ctx);

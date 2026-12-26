@@ -16,6 +16,7 @@ const BODY = { code: 'EMAIL_IN_USE', message: 'This email address is already in 
 function users(opts: { sameTenant?: boolean; otherTenant?: boolean }) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
+    query: jest.fn().mockResolvedValue({ items: [] }),
     queryGSI: jest.fn().mockResolvedValue({ items: opts.sameTenant ? [{ userId: 'u1' }] : [] }),
     getItem: jest.fn().mockResolvedValue({ tier: 'basic' }),
     putItem: jest.fn(),
@@ -26,7 +27,7 @@ function users(opts: { sameTenant?: boolean; otherTenant?: boolean }) {
     if (cmd.type === 'AdminGetUserCommand') return { UserAttributes: [{ Name: 'sub', Value: 'x' }, { Name: 'custom:tenantId', Value: 'tenant-elsewhere' }] };
     return { User: { Attributes: [{ Name: 'sub', Value: 'n' }] } };
   });
-  Object.assign(svc, { cognitoClient: { send }, peopleAudit: { record: jest.fn() } });
+  Object.assign(svc, { cognitoClient: { send }, peopleAudit: { record: jest.fn() }, contactMarks: { contactBlock: async () => ({ block: { person: () => false, login: () => false }, studentGuardians: [] }) } });
   return svc;
 }
 const body = async (p: Promise<unknown>) => {

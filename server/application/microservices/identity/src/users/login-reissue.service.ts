@@ -13,6 +13,8 @@ import {
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { ChangeLoginEmailDto, LoginEmailChangeRefusal, LoginEmailChangeResultDto } from '@aibrains/shared-types';
 import { deliverInvite } from './invite-delivery';
+import { assertContactable } from './contact-allowed';
+import { AcademicsContactMarksReaderService } from '../common/services/academics-contact-marks-reader.service';
 import { newOutboxItem, normaliseEmail, recordCoreMetric, type OutboxItem } from '@app/common-utils';
 import { maskEmail } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -119,6 +121,7 @@ export class LoginReissueService {
   private readonly logger = new Logger(LoginReissueService.name);
   private readonly cognito: CognitoIdentityProviderClient;
   private readonly userPoolId: string;
+  private readonly contactMarks = new AcademicsContactMarksReaderService();
 
   constructor(private readonly ddb: DynamoDBClientService) {
     this.cognito = new CognitoIdentityProviderClient({ region: process.env.AWS_REGION });
@@ -145,6 +148,9 @@ export class LoginReissueService {
     assertAssignable(staff);
     if (DISABLED_STATUSES.has(user.status)) refuse('disabled');
     if (user.status !== 'pending' || user.lastLoginAt) refuse('signed_in');
+    await assertContactable(this.contactMarks, this.ddb, client, tenantId, {
+      userId: user.userId, email, phone: user.phone, firstName: user.firstName, lastName: user.lastName,
+    });
     const rows = await this.rowsOf(client, tenantId, user.userId);
     const formerIds = user.previousUserIds ?? [];
     if (rows.some((r) => !MOVABLE.has(r.entityType ?? '')) || transactionSize(rows.length, formerIds.length) > MAX_TRANSACT_ITEMS) refuse('other_records');

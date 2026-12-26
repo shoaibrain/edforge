@@ -487,7 +487,7 @@ export class StudentAccountsService {
     context: RequestContext,
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     withFamilies: boolean,
-  ): Promise<{ facts: Map<string, AccountFacts>; today: string; onAgreement?: Set<string> } | undefined> {
+  ): Promise<{ facts: Map<string, AccountFacts>; today: string; timeZone: string | null; onAgreement?: Set<string> } | undefined> {
     const [enriched, rows, timeZone, families] = await Promise.all([
       this.enrichWithStudentDirectory(accounts, schoolId, context),
       readOpenInvoices(this.dynamoDBClient, client, context, schoolId),
@@ -506,7 +506,7 @@ export class StudentAccountsService {
         }
       }
     }
-    return { facts, today, onAgreement: await this.readAgreementStudents(schoolId, context, client, today) };
+    return { facts, today, timeZone, onAgreement: await this.readAgreementStudents(schoolId, context, client, today) };
   }
 
   /**
@@ -558,10 +558,10 @@ export class StudentAccountsService {
       const live = rows && plansOf(rows, f.account.totalPaid ?? 0, computed.today).find((p) => p.state === 'active' || p.state === 'broken' || p.state === 'completed');
       if (live) livePlans.set(f.account.studentId, live);
     }
-    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId), collections.get(f.account.studentId), livePlans.get(f.account.studentId))]));
+    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId), collections.get(f.account.studentId), livePlans.get(f.account.studentId), computed.timeZone)]));
     const reminders = new Map<string, NonNullable<ReturnType<typeof reminderOf>>>();
     for (const f of list) {
-      const r = reminderOf(f, computed.today, collections.get(f.account.studentId), livePlans.get(f.account.studentId));
+      const r = reminderOf(f, computed.today, collections.get(f.account.studentId), livePlans.get(f.account.studentId), computed.timeZone);
       if (r) reminders.set(f.account.studentId, r);
     }
     const lastNames = sort === 'lastName'

@@ -43,3 +43,16 @@ export function zonedMidnightUtc(date: string, timeZone: string | null | undefin
   }
   return new Date(utcMidnight).toISOString();
 }
+
+const END_OF_UTC_DAY = /^(\d{4}-\d{2}-\d{2})T23:59:59(\.\d{1,3})?Z$/;
+
+/**
+ * Clients send a chosen last day as the end of that day in UTC. It is stored as
+ * the last instant of that day in `timeZone`; any other instant is kept.
+ */
+export function accessEndInstant(value: string, timeZone: string | null | undefined): string {
+  const day = END_OF_UTC_DAY.exec(value)?.[1];
+  if (!day) return value;
+  const next = new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
+  return new Date(Date.parse(zonedMidnightUtc(next, timeZone)) - 1).toISOString();
+}

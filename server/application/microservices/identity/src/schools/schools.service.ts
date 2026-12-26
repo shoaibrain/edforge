@@ -13,13 +13,14 @@ import {
   Optional,
 } from '@nestjs/common';
 import { tenantSetupIncomplete } from '../common/errors/tenant-setup-incomplete';
+import { assertVersionRead, onRecordAsRead } from '../common/services/record-as-read';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
 import { inEffectOn, uncoveredGrades } from './bell-resolution';
 import type { BellSchedule } from '../common/entities/bell-schedule.entity';
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
-import { flaggedRefusal, academicFlag, localIsoDate, VERSION_CONFLICT, versionConflictOr, versionGuard } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, localIsoDate, versionGuard } from '@app/common-utils';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -795,16 +796,27 @@ export class SchoolsService {
     updateDto: UpdateSchoolDto,
     context: RequestContext
   ): Promise<SchoolResponseDto> {
+    return onRecordAsRead(() => this.updateSchoolOnce(schoolId, updateDto, context));
+  }
+
+  private async updateSchoolOnce(
+    schoolId: string,
+    dto: UpdateSchoolDto,
+    context: RequestContext
+  ): Promise<SchoolResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = await this.dynamoDBClient.getItem<School>(
       client,
       context.tenantId,
-      EntityKeyBuilder.school(schoolId)
+      EntityKeyBuilder.school(schoolId),
+      true,
     );
 
     if (!school) {
       throw new NotFoundException('School not found');
     }
+    const { expectedVersion, ...updateDto } = dto;
+    assertVersionRead(expectedVersion, school);
 
     // Field governance: check mutability
     const { immutable, locked } = classifyUpdateFields(updateDto as Record<string, any>);
@@ -970,7 +982,8 @@ export class SchoolsService {
       return schoolEntityToDto(school);
     }
 
-    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = #version + :inc');
+    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
+    values[':zero'] = 0;
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
     values[':inc'] = 1;
@@ -978,13 +991,14 @@ export class SchoolsService {
     names['#updatedBy'] = 'updatedBy';
     names['#version'] = 'version';
 
+    const guard = versionGuard(school);
     const updatedSchool = await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard.values },
+      guard.condition,
       names
     );
 
@@ -1038,21 +1052,26 @@ export class SchoolsService {
     updateDto: UpdateSchoolGradeLevelsDto,
     context: RequestContext,
   ): Promise<SchoolResponseDto> {
+    return onRecordAsRead(() => this.updateGradeLevelsOnce(schoolId, updateDto, context));
+  }
+
+  private async updateGradeLevelsOnce(
+    schoolId: string,
+    updateDto: UpdateSchoolGradeLevelsDto,
+    context: RequestContext,
+  ): Promise<SchoolResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = await this.dynamoDBClient.getItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
-      updateDto.expectedVersion !== undefined,
+      true,
     );
 
     if (!school) {
       throw new NotFoundException('School not found');
     }
-    // A page that says which version it read never writes over a later one.
-    if (updateDto.expectedVersion !== undefined && updateDto.expectedVersion !== (school.version ?? 0)) {
-      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
-    }
+    assertVersionRead(updateDto.expectedVersion, school);
 
     // Validate every code against the catalog (Zod refinement also runs
     // at the controller boundary, but defense-in-depth at the service
@@ -1099,7 +1118,8 @@ export class SchoolsService {
       names['#gradeLevelLabels'] = 'gradeLevelLabels';
     }
 
-    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = #version + :inc');
+    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
+    values[':zero'] = 0;
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
     values[':inc'] = 1;
@@ -1107,16 +1127,16 @@ export class SchoolsService {
     names['#updatedBy'] = 'updatedBy';
     names['#version'] = 'version';
 
-    const guard = updateDto.expectedVersion === undefined ? undefined : versionGuard(school);
+    const guard = versionGuard(school);
     const updatedSchool = await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
       `SET ${updates.join(', ')}`,
-      { ...values, ...guard?.values },
-      guard?.condition,
+      { ...values, ...guard.values },
+      guard.condition,
       names,
-    ).catch((err: unknown) => versionConflictOr(err, guard));
+    );
 
     this.logger.log(
       `School grade levels updated: ${schoolId} (+${added.length}/-${removed.length})`,
@@ -1175,11 +1195,20 @@ export class SchoolsService {
     newStatus: SchoolStatus,
     context: RequestContext
   ): Promise<SchoolResponseDto> {
+    return onRecordAsRead(() => this.transitionStatusOnce(schoolId, newStatus, context));
+  }
+
+  private async transitionStatusOnce(
+    schoolId: string,
+    newStatus: SchoolStatus,
+    context: RequestContext
+  ): Promise<SchoolResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = await this.dynamoDBClient.getItem<School>(
       client,
       context.tenantId,
-      EntityKeyBuilder.school(schoolId)
+      EntityKeyBuilder.school(schoolId),
+      true,
     );
 
     if (!school) {
@@ -1274,7 +1303,9 @@ export class SchoolsService {
     const names: Record<string, string> = {
       '#status': 'status', '#updatedAt': 'updatedAt', '#updatedBy': 'updatedBy', '#version': 'version',
     };
-    let updateExpression = 'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = #version + :inc';
+    let updateExpression = 'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc';
+    const guard = versionGuard(school);
+    Object.assign(values, { ':zero': 0, ...guard.values });
     if (newStatus === 'archived') {
       updateExpression += ', #statusBeforeArchive = :statusBeforeArchive';
       values[':statusBeforeArchive'] = currentStatus;
@@ -1289,7 +1320,7 @@ export class SchoolsService {
       EntityKeyBuilder.school(schoolId),
       updateExpression,
       values,
-      undefined,
+      guard.condition,
       names,
     );
 
@@ -1773,6 +1804,15 @@ export class SchoolsService {
     updateDto: UpdateSchoolConfigDto,
     context: RequestContext
   ): Promise<SchoolConfigResponseDto> {
+    return onRecordAsRead(() => this.updateConfigurationOnce(schoolId, updateDto, context));
+  }
+
+  private async updateConfigurationOnce(
+    schoolId: string,
+    dto: UpdateSchoolConfigDto,
+    context: RequestContext
+  ): Promise<SchoolConfigResponseDto> {
+    const { expectedVersion, ...updateDto } = dto;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     if (context.globalRole !== 'TenantAdmin') {
@@ -1787,7 +1827,8 @@ export class SchoolsService {
     const config = await this.dynamoDBClient.getItem<SchoolConfiguration>(
       client,
       context.tenantId,
-      EntityKeyBuilder.schoolConfig(schoolId)
+      EntityKeyBuilder.schoolConfig(schoolId),
+      true,
     );
 
     if (!config) {
@@ -1796,6 +1837,8 @@ export class SchoolsService {
           `Cannot update a configuration that does not exist.`,
       );
     }
+
+    assertVersionRead(expectedVersion, config);
 
     // S0.4: fetch the School row once for calendarSystem so both response
     // paths in this method (no-op fast-path and post-update) surface it.
@@ -1889,7 +1932,10 @@ export class SchoolsService {
       return this.toConfigResponse(config!, school);
     }
 
-    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy');
+    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
+    const guard = versionGuard(config);
+    Object.assign(values, { ':zero': 0, ':inc': 1, ...guard.values });
+    names['#version'] = 'version';
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
     names['#updatedAt'] = 'updatedAt';
@@ -1901,7 +1947,7 @@ export class SchoolsService {
       EntityKeyBuilder.schoolConfig(schoolId),
       `SET ${updates.join(', ')}`,
       values,
-      undefined,
+      guard.condition,
       names
     );
 
@@ -2008,6 +2054,7 @@ export class SchoolsService {
   ): SchoolConfigResponseDto {
     return {
       schoolId: config.schoolId,
+      ...(config.version !== undefined && { version: config.version }),
       // S0.4: surface the school's calendarSystem on the configuration
       // response. Lives on the School entity, not on SchoolConfiguration —
       // we read-through so frontend DateInput consumers can route to the
@@ -2105,6 +2152,7 @@ export class SchoolsService {
     departmentId: string,
     context: RequestContext
   ): Promise<DepartmentResponseDto> {
+    await this.assertSchoolReadable(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const department = await this.dynamoDBClient.getItem<Department>(
       client,
@@ -2127,6 +2175,7 @@ export class SchoolsService {
     context: RequestContext,
     limit: number = 50
   ): Promise<PaginatedResult<DepartmentResponseDto>> {
+    await this.assertSchoolReadable(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const result = await this.dynamoDBClient.queryFilled<Department>(
       client,

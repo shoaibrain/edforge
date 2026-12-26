@@ -37,6 +37,7 @@ import { AttendancePolicyResolverService } from './attendance-policy-resolver.se
 import { drainSectionAttendanceForDate, granularStudentSets, drainStudentSectionAttendance, granularDateSets } from '../common/services/section-attendance-granular.util';
 import {
   SchoolAttendance,
+  SCHOOL_DAY_FIELDS,
 } from '../common/entities/school-attendance.entity';
 import { Enrollment } from '../common/entities/enrollment.entity';
 import { CourseSection } from '../common/entities/course.entity';
@@ -99,6 +100,8 @@ const POLICY_CACHE_TTL_MS = 60_000;
 const STUDENT_RATES_CACHE_TTL_MS = 60_000;
 const STUDENT_RATES_CACHE_MAX_SIZE = 50;
 export const MAX_STUDENT_RATES_WINDOW_DAYS = 366;
+/** A school year; a longer trend is refused rather than cut. */
+const MAX_TREND_DAYS = 366;
 
 interface SectionCompletion {
   totalSections: number;
@@ -158,7 +161,12 @@ export function attendanceBreakdowns(
   const counted = records.filter((r) => schoolDay.has(r.date) && grades.has(r.studentId));
   const group = <K>(key: (r: (typeof counted)[number]) => K) => {
     const out = new Map<K, typeof counted>();
-    for (const r of counted) out.set(key(r), [...(out.get(key(r)) ?? []), r]);
+    for (const r of counted) {
+      const k = key(r);
+      const list = out.get(k);
+      if (list) list.push(r);
+      else out.set(k, [r]);
+    }
     return out;
   };
   const weigh = (rs: typeof counted) => {
@@ -695,6 +703,7 @@ export class AttendanceService {
     const result = {
       items: await this.everyGSIPage<SchoolAttendance>(
         client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#',
+        undefined, undefined, SCHOOL_DAY_FIELDS,
       ),
     };
 
@@ -1122,7 +1131,14 @@ export class AttendanceService {
     opts: { schoolDays?: boolean } = {},
   ): Promise<DailyAttendanceSummaryDto[]> {
     this.logger.debug(`getAttendanceTrend: entry, schoolId=${schoolId}, startDate=${startDate}, endDate=${endDate}, academicYearId=${academicYearId || 'none'}`);
-    const dates = enumerateDatesUTC(startDate, endDate).slice(0, 90);
+    const dates = enumerateDatesUTC(startDate, endDate);
+    if (dates.length > MAX_TREND_DAYS) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        message: `Date range must not exceed ${MAX_TREND_DAYS} days`,
+        meta: { startDate, endDate, maxDays: MAX_TREND_DAYS },
+      });
+    }
 
     let instructional: Set<string> | undefined;
     if (opts.schoolDays && this.schoolCalendar && dates.length) {
@@ -1519,7 +1535,7 @@ export class AttendanceService {
           return await queryEveryPage<SchoolAttendance>(async (startKey, limit) => {
             const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
               client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-              undefined, undefined, undefined, limit, true, startKey,
+              undefined, undefined, undefined, limit, true, startKey, SCHOOL_DAY_FIELDS,
             );
             return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
           });
@@ -1764,7 +1780,7 @@ export class AttendanceService {
             return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
               const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
                 client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-                undefined, undefined, undefined, pageSize, true, startKey,
+                undefined, undefined, undefined, pageSize, true, startKey, SCHOOL_DAY_FIELDS,
               );
               return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
             }, 1000);
@@ -1897,7 +1913,7 @@ export class AttendanceService {
               return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
                 const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
                   client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-                  undefined, undefined, undefined, pageSize, true, startKey,
+                  undefined, undefined, undefined, pageSize, true, startKey, SCHOOL_DAY_FIELDS,
                 );
                 return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
               }, 1000);
@@ -2098,6 +2114,7 @@ export class AttendanceService {
         const trend = schoolDays30.filter((d) => d.dayState === undefined || d.dayState === 'recorded');
         const sevenDaysAgoStr = addDaysUTC(effectiveDate, -7);
         const last7 = schoolDays30.filter((d) => d.date > sevenDaysAgoStr);
+        // Empty when the year cannot be read in full, so no part of it is shown as the whole.
         let yearDays: DailyAttendanceSummaryDto[] = schoolDays30;
         try {
           if (academicYear?.startDate && new Date(academicYear.startDate) < thirtyDaysAgo) {
@@ -2108,6 +2125,7 @@ export class AttendanceService {
           }
         } catch (error) {
           this.logger.warn(`Failed to compute academic year average: ${error}`);
+          yearDays = [];
         }
         const periodMetrics = {
           last7Days: periodMetric(last7),
@@ -2441,10 +2459,10 @@ export class AttendanceService {
 
   private everyGSIPage<T>(
     client: DynamoDBDocumentClient, index: string, pk: string, skPrefix: string,
-    filter?: string, values?: Record<string, unknown>,
+    filter?: string, values?: Record<string, unknown>, attributes?: readonly string[],
   ): Promise<T[]> {
     return queryEveryPage<T>(async (startKey, limit) => {
-      const page = await this.dynamoDBClient.queryGSI<T>(client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey);
+      const page = await this.dynamoDBClient.queryGSI<T>(client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey, attributes);
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
   }
