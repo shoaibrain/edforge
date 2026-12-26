@@ -8,18 +8,14 @@
  * - Student data lookups
  */
 
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
 import { classifyFinanceAccess, effectiveRoles, FINANCE_STAFF_ROLES, type FinanceAccess } from '../auth/finance-access';
 import { isValidTimeZone } from '../utils/local-date.util';
-import {
-  getDescriptor,
-  hasDescriptor,
-  type Archetype as PdfArchetype,
-  type DocType,
-} from '@aibrains/pdf-renderer';
+import type { Archetype as PdfArchetype, DocType } from '@aibrains/pdf-renderer';
 import { DirectReads, type StudentEnrollmentRecord } from './direct-reads';
 import { tenantDocumentClient } from './dynamodb-client.service';
 
@@ -199,6 +195,12 @@ export interface BrandingAssetUrls {
   letterheadBackground?: string;
   seal?: string;
   signatories?: Record<string, string>;
+}
+
+/** Identity adds the signature, seal and letterhead images only for our own services. */
+function paperAssetHeaders(): Record<string, string> {
+  const key = process.env.INTERNAL_API_KEY;
+  return key ? { 'x-internal-api-key': key } : {};
 }
 
 /** Identity-side response for `GET /schools/:schoolId/branding`. Sprint C.1.5. */
@@ -404,14 +406,14 @@ export class IdentityClientService {
     docType: string,
     fallbackArchetype?: PdfArchetype,
   ): PdfTemplateCurrentResponse {
-    if (!hasDescriptor(docType as DocType)) {
+    if (!pdfRenderer().hasDescriptor(docType as DocType)) {
       throw new ServiceUnavailableException(
         `Identity service unavailable AND docType '${docType}' is not a known descriptor — ` +
           `cannot synthesize fallback config. Known docTypes are registered in @aibrains/pdf-renderer.`,
       );
     }
     const archetype = fallbackArchetype ?? 'GENERIC';
-    const descriptor = getDescriptor(docType as DocType);
+    const descriptor = pdfRenderer().getDescriptor(docType as DocType);
     return {
       docType: docType as DocType,
       templateConfig: descriptor.defaults(archetype, 'en-US') as unknown as Record<string, unknown>,
@@ -465,7 +467,7 @@ export class IdentityClientService {
       `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/branding`;
     const response = await this.httpClient.get<BrandingFetchResponse>(
       url,
-      {},
+      { headers: paperAssetHeaders() },
       { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
     );
     return response.data;
@@ -632,6 +634,9 @@ export class IdentityClientService {
         return response.data;
       } catch (error: any) {
         if (attempt === this.MAX_RETRIES) {
+          this.logger.error(
+            `checkPermission FAILED after ${this.MAX_RETRIES + 1} attempts: ${resource}:${action} at ${schoolId}: ${error.message} (status ${error.response?.status})`,
+          );
           return { allowed: false, reason: 'Permission check unavailable' };
         }
         await this.sleep(BACKOFF_BASE * Math.pow(2, attempt));

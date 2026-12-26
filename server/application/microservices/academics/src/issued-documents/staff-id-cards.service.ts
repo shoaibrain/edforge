@@ -7,8 +7,9 @@
  * stored; one audit row records who printed which staff cards, written
  * before any photo is read.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderIdCardPdf, type IdCardData } from '@aibrains/pdf-renderer';
+import type { IdCardData } from '@aibrains/pdf-renderer';
 import { ID_CARDS_MAX, type StaffIdCardsQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn, sniffContentType } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -85,7 +86,7 @@ export class StaffIdCardsService {
       photoSrc: photos.get(s.staffId),
     }));
     const validUntil = query.validUntil ?? years.find((y) => y.isCurrent)?.endDate;
-    const buffer = await renderIdCardPdf({
+    const buffer = await pdfRenderer().renderIdCardPdf({
       data: { kind: 'staff', cards, layout: query.layout, validUntil },
       template: look.template,
       branding: look.branding,

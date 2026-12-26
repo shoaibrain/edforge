@@ -1,6 +1,7 @@
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
 import { decodeKey, queryEveryPage, academicFlagOn, DocumentObjectStorage } from '@app/common-utils';
-import { mergePdfBuffers } from '@aibrains/pdf-renderer';
+
 import type { ClassGradeSheetsQueryDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -78,7 +79,7 @@ export class GradeSheetMergeService {
       throw new NotFoundException({ code: 'GRADE_SHEETS_NONE', message: 'No issued grade-sheet for this exam in this part of the classroom; issue them first', meta: { offset: query.offset } });
     }
 
-    const buffer = await mergePdfBuffers(buffers, { title: 'Grade sheets' });
+    const buffer = await pdfRenderer().mergePdfBuffers(buffers, { title: 'Grade sheets' });
     if (buffer.length > MAX_MERGED_BYTES) throw this.tooLarge(query.limit);
 
     await this.audit.commit(client, context, [], used.map((f) => ({

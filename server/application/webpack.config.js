@@ -59,6 +59,10 @@ function makeExternals() {
       // native-ish quirks; safest to externalize for the same reason.
       'pdfkit',
       'fontkit',
+      // sharp is native and loads its platform binaries with plain requires;
+      // they resolve from node_modules (or the Lambda layer) at runtime.
+      'sharp',
+      '@img',
     ];
     if (externalPrefixes.some((p) => request === p || request.startsWith(p + '/'))) {
       // Format `commonjs <package>` tells webpack to emit a `require()`

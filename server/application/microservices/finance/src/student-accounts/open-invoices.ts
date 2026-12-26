@@ -9,7 +9,6 @@ const OPEN_STATUSES = ['issued', 'partially_paid', 'overdue'] as const;
 const PAGE_SIZE = 1000;
 /** Per read: 20 pages of 1,000 open invoices. Past that the figures are left out, not reported short. */
 const MAX_PAGES = 20;
-const PROJECTION = '#studentId, #schoolId, #status, #amountDue, #dueDate';
 const PROJECTION_NAMES = {
   '#studentId': 'studentId',
   '#schoolId': 'schoolId',
@@ -56,12 +55,13 @@ async function readAll(
   index: string,
   pk: string,
   skPrefix: string,
+  names: Record<string, string> = PROJECTION_NAMES,
 ): Promise<OpenInvoiceRow[] | undefined> {
   const rows: OpenInvoiceRow[] = [];
   let cursor: ReturnType<typeof decodeCursor>;
   for (let page = 0; page < MAX_PAGES; page++) {
     const result = await ddb.queryGSI<OpenInvoiceRow>(
-      client, index, pk, skPrefix, 'begins_with', undefined, undefined, PROJECTION_NAMES, PAGE_SIZE, true, cursor, undefined, PROJECTION,
+      client, index, pk, skPrefix, 'begins_with', undefined, undefined, names, PAGE_SIZE, true, cursor, undefined, Object.keys(names).join(', '),
     );
     rows.push(...result.items);
     if (!result.lastEvaluatedKey) return rows;
@@ -87,4 +87,21 @@ export async function readOpenInvoices(
   const pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
   const reads = await Promise.all(OPEN_STATUSES.map((status) => readAll(ddb, client, 'GSI1', pk, `INVOICE#${status}#`)));
   return reads.some((r) => r === undefined) ? undefined : reads.flat() as OpenInvoiceRow[];
+}
+
+export type StudentBillRow = OpenInvoiceRow & Pick<InvoiceEntity, 'billingPeriodRange'>;
+
+/** Every bill of one student at one school, in every status. Undefined at the page ceiling. */
+export async function readStudentBills(
+  ddb: DynamoDBClientService,
+  client: Client,
+  context: RequestContext,
+  schoolId: string,
+  studentId: string,
+): Promise<StudentBillRow[] | undefined> {
+  const rows: StudentBillRow[] | undefined = await readAll(
+    ddb, client, 'GSI2', GSIKeyBuilder.studentScope(context.tenantId, studentId), 'INVOICE#',
+    { ...PROJECTION_NAMES, '#billingPeriodRange': 'billingPeriodRange' },
+  );
+  return rows?.filter((r) => r.schoolId === schoolId);
 }

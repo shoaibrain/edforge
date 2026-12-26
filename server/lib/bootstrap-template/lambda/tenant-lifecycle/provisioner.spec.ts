@@ -7,6 +7,12 @@ const cognitoSend = jest.fn();
 const snsSend = jest.fn();
 const eventsSend = jest.fn();
 const cfnSend = jest.fn();
+const lambdaSend = jest.fn();
+
+jest.mock('@aws-sdk/client-lambda', () => {
+  const actual = jest.requireActual('@aws-sdk/client-lambda');
+  return { ...actual, LambdaClient: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => lambdaSend(...a) })) };
+});
 
 jest.mock('@aws-sdk/client-cognito-identity-provider', () => {
   const actual = jest.requireActual('@aws-sdk/client-cognito-identity-provider');
@@ -34,6 +40,7 @@ const ENV = {
   TENANT_API_URL: 'https://api.example.com/prod',
   PROVISIONING_ALERT_TOPIC_ARN: 'arn:aws:sns:ap-south-1:111111111111:edforge-provisioning-alerts',
   TENANT_ALERT_TOPIC_PREFIX: 'edforge-alerts-tenant-',
+  TENANT_SEEDER_FUNCTION_NAME: 'tenant-seeder',
 };
 
 type Cmd = { constructor: { name: string }; input: Record<string, any> };
@@ -76,6 +83,7 @@ beforeEach(() => {
   cfnSend.mockReset().mockResolvedValue({
     Stacks: [{ Outputs: [{ OutputKey: 'TenantUserpoolId', OutputValue: 'ap-south-1_pool' }, { OutputKey: 'UserPoolClientId', OutputValue: 'client-1' }] }],
   });
+  lambdaSend.mockReset().mockResolvedValue({ StatusCode: 200 });
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -206,5 +214,59 @@ describe('tenant provisioner', () => {
     await expect(handler(onboarding({ tenantRegistrationId: undefined }))).rejects.toThrow(/tenantRegistrationId/);
     expect(eventsSend).not.toHaveBeenCalled();
     expect(cognitoSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('tenant provisioner — each step fails once, then the event runs again', () => {
+  const boom = () => Promise.reject(Object.assign(new Error('boom'), { name: 'ServiceException' }));
+  const failOnce = (mock: jest.Mock, command: string) => {
+    const normal = mock.getMockImplementation() ?? (async () => ({}));
+    let failed = false;
+    mock.mockImplementation(async (cmd: Cmd) => {
+      if (!failed && name(cmd) === command) {
+        failed = true;
+        return boom();
+      }
+      return normal(cmd);
+    });
+  };
+  const sent = () => eventsSend.mock.calls.map((c) => (c[0] as Cmd).input.Entries[0].DetailType as string);
+
+  it.each([
+    ['reading the tenant stack', cfnSend, 'DescribeStacksCommand'],
+    ['creating the admin user', cognitoSend, 'AdminCreateUserCommand'],
+    ['creating the group', cognitoSend, 'CreateGroupCommand'],
+    ['adding the admin to the group', cognitoSend, 'AdminAddUserToGroupCommand'],
+    ['creating the alert topic', snsSend, 'CreateTopicCommand'],
+    ['subscribing the admin', snsSend, 'SubscribeCommand'],
+    ['saving the record and settings', lambdaSend, 'InvokeCommand'],
+  ])('%s: reports the failure, never success; the re-run succeeds', async (_step, mock, command) => {
+    cfnSend.mockImplementation(async () => ({
+      Stacks: [{ Outputs: [{ OutputKey: 'TenantUserpoolId', OutputValue: 'ap-south-1_pool' }, { OutputKey: 'UserPoolClientId', OutputValue: 'client-1' }] }],
+    }));
+    const handler = freshHandler();
+    failOnce(mock, command);
+
+    await expect(handler(onboarding())).rejects.toThrow('boom');
+    expect(sent()).toEqual(['sbt_aws_provisionFailure']);
+
+    await handler(onboarding());
+    expect(sent()).toEqual(['sbt_aws_provisionFailure', 'sbt_aws_provisionSuccess']);
+  });
+
+  it('a seeder that raises an error fails the run', async () => {
+    const handler = freshHandler();
+    lambdaSend.mockResolvedValue({ FunctionError: 'Unhandled', Payload: Buffer.from('{"errorMessage":"throttled"}') });
+
+    await expect(handler(onboarding())).rejects.toThrow('record and settings were not saved');
+    expect(sent()).toEqual(['sbt_aws_provisionFailure']);
+  });
+
+  it('hands the seeder exactly what it then announces', async () => {
+    const handler = freshHandler();
+    await handler(onboarding());
+
+    const payload = JSON.parse(Buffer.from((lambdaSend.mock.calls[0][0] as Cmd).input.Payload).toString());
+    expect(payload.detail).toEqual(JSON.parse((eventsSend.mock.calls[0][0] as Cmd).input.Entries[0].Detail));
   });
 });

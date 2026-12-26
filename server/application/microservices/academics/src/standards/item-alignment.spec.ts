@@ -100,7 +100,7 @@ describe('ExamCoursesService alignment', () => {
     };
     const check = jest.fn().mockResolvedValue(undefined);
     const svc = new ExamCoursesService(db, { publishExamCourseUpdated: jest.fn().mockResolvedValue(undefined) } as never, { check } as never);
-    const res = await svc.updateExamCourse('e', 'ec', { learningStandardIds: [LS] }, ctx);
+    const res = await svc.updateExamCourse('e', 'ec', { learningStandardIds: [LS] }, ctx, SCHOOL);
     expect(check).toHaveBeenCalledWith({}, SCHOOL, [LS], ctx, { field: 'learningStandardIds', route: 'exam-courses.update' }, undefined);
     expect(db.updateItem.mock.calls[0][3]).toContain('learningStandardIds = :learningStandardIds');
     expect(res.learningStandardIds).toEqual([LS]);

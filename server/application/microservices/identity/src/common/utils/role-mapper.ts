@@ -17,14 +17,14 @@ const STAFF_TO_SCHOOL_ROLE: Record<StaffRole, SchoolRole> = {
   counselor: 'Counselor',
   nurse: 'Nurse',
   admin_staff: 'Staff',
-  support_staff: 'Staff',
-  it_staff: 'Staff',
+  support_staff: 'Support',
+  it_staff: 'Support',
   transport_crew: 'TransportCrew',
-  librarian: 'Staff',
+  librarian: 'Librarian',
   substitute: 'Teacher',
-  contractor: 'Staff',
+  contractor: 'Support',
 };
 
 export function staffRoleToSchoolRole(staffRole: StaffRole): SchoolRole {
-  return STAFF_TO_SCHOOL_ROLE[staffRole] ?? 'Staff';
+  return STAFF_TO_SCHOOL_ROLE[staffRole] ?? 'Support';
 }
