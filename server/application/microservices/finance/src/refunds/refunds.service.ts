@@ -11,7 +11,8 @@ import { paidPerInvoice, refundWouldStrandMoney, refundedFromInvoice } from '../
 import { PaymentsService } from '../payments/payments.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { assertMayAsk, assertMayDecide, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
-import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { AuditLoggerService, AuditAction } from '@app/logger';
@@ -113,6 +114,9 @@ export class RefundsService {
     // #1879: a request is capped by what the payment can still give back:
     // its amount, less refunds already made, less requests still in flight.
     const refundedAlready = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    // Every ask moves a count on the payment, so two asks that both read the
+    // same open requests cannot both be saved.
+    const asks = payment.refundAsks ?? 0;
     const inFlight = await this.openOnPayment(schoolId, dto.paymentId, context);
     const refundable = subMoney(subMoney(payment.amount, refundedAlready), inFlight.total);
     if (cmpMoney(amount, refundable) > 0) {
@@ -210,10 +214,25 @@ export class RefundsService {
           after: { status: entity.status },
         }, context),
         bodyHash ? 'attribute_not_exists(entityKey)' : undefined,
+        [{
+          Update: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Key: { tenantId: context.tenantId, entityKey: paymentKey },
+            UpdateExpression: 'SET refundAsks = :next',
+            ConditionExpression: asks ? 'refundAsks = :seen' : 'attribute_not_exists(refundAsks)',
+            ExpressionAttributeValues: { ':next': asks + 1, ...(asks ? { ':seen': asks } : {}) },
+          },
+        }],
       );
     } catch (err) {
       const replayed = bodyHash && (await this.replay(client, context, schoolId, refundId, bodyHash));
       if (replayed) return replayed;
+      if ((err as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({
+          code: FinanceErrors.CONCURRENT_UPDATE,
+          message: 'Another refund was asked for on this payment at the same moment. Check it, then try again.',
+        });
+      }
       throw err;
     }
 
@@ -281,7 +300,7 @@ export class RefundsService {
     schoolId: string,
     context: RequestContext,
     options: { status?: string; limit?: number; cursor?: string } = {},
-  ): Promise<{ items: RefundRequest[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: RefundRequest[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
@@ -297,24 +316,24 @@ export class RefundsService {
       ? { '#s': 'status' }
       : undefined;
 
-    const result = await this.dynamoDBClient.queryGSI<RefundRequestEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'REFUND',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      filterExprNames,
-      options.limit || 50,
-      true,
-      decodeCursor(options.cursor),
-    );
+    const result = await queryGSIMatches<RefundRequestEntity>(this.dynamoDBClient, client, 'GSI1', gsi1pk, {
+      skPrefix: 'REFUND',
+      ...(options.status
+        ? {
+            filterExpression: filterParts.join(' AND '),
+            expressionAttributeValues: filterValues,
+            expressionAttributeNames: filterExprNames,
+          }
+        : {}),
+      limit: options.limit || 50,
+      cursor: options.cursor,
+    });
 
     return {
       items: result.items.map(refundRequestEntityToDto),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 

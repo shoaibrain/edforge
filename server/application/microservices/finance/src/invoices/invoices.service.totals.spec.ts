@@ -151,7 +151,7 @@ describe('InvoicesService.totals', () => {
     await service.list(SCHOOL, ctx, { status: ['paid'] });
 
     expect(dynamoDBClient.queryGSI.mock.calls[0][5]).toBe('(#status IN (:status0, :status1))');
-    expect(dynamoDBClient.queryGSI.mock.calls[1][5]).toBe('#status = :status');
+    expect(dynamoDBClient.queryGSI.mock.calls.at(-1)![5]).toBe('#status = :status');
   });
 
   it('date bounds are inclusive filters on every list path', async () => {

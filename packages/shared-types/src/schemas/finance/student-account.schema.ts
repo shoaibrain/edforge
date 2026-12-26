@@ -71,6 +71,8 @@ export const billingAccountResponseSchema = z.object({
   // and render grade as unknown rather than assuming presence.
   /** Authoritative full name incl. middle name (academics `fullName`). */
   studentFullName: z.string().optional(),
+  /** The class section letter, when `classSectionYear` asked for it (#2673). */
+  classSection: z.string().optional(),
   /** Student's current grade level (academics `currentGradeLevel`). */
   gradeLevel: z.string().optional(),
   /**
@@ -219,6 +221,11 @@ export type StudentAccountSummary = z.infer<typeof studentAccountSummarySchema>;
  *     account already has EdForge invoices or payments
  */
 export const setOpeningBalanceSchema = z.object({
+  /**
+   * The previous balance the page showed, null when it showed none. A balance
+   * changed since then is refused (409 OPENING_BALANCE_CHANGED).
+   */
+  expectedAmount: moneyAmount({ allowZero: true }).nullable().optional(),
   amount: moneyAmount({ allowZero: true }),
   asOf: z.string().date(),
   note: z.string().max(500).optional(),
@@ -247,7 +254,7 @@ export const studentAccountFilterSchema = z.object({
 
 export type StudentAccountFilterDto = z.infer<typeof studentAccountFilterSchema>;
 
-export const studentAccountsSortEnum = z.enum(['overdueAmount', 'daysLate', 'owed', 'name', 'lastPayment', 'followUp']);
+export const studentAccountsSortEnum = z.enum(['overdueAmount', 'daysLate', 'owed', 'name', 'lastPayment', 'followUp', 'lastName']);
 export type StudentAccountsSort = z.infer<typeof studentAccountsSortEnum>;
 
 /**
@@ -264,7 +271,7 @@ export const studentAccountsListQuerySchema = z.object({
   enrollment: z.string().optional(),
   sort: studentAccountsSortEnum.optional().describe(
     'overdueAmount | daysLate: rank the accounts with overdue invoices, highest first (tie: the other key, then studentId). '
-      + 'owed | name | lastPayment | followUp (the follow-up score, see `followUp` on each row), or any filter: every account matching all filters, sorted, paged with `cursor`. '
+      + 'owed | name | lastName | lastPayment | followUp (the follow-up score, see `followUp` on each row), or any filter: every account matching all filters, sorted, paged with `cursor`. '
       + 'The overdueAmount / daysLate ranking is one page only: `limit` defaults to 20 (max 100), `hasMore` is false and no cursor is returned. '
       + 'Accounts with nothing past due are left out; `enrollment` applies, `studentId`, `search`, `cursor` and `hasOutstandingBalance` do not. `partial: true` (and no items) when the open invoices cannot be read in full.',
   ),
@@ -278,6 +285,7 @@ export const studentAccountsListQuerySchema = z.object({
   onAgreement: z.enum(['true']).optional(),
   neverPaid: z.enum(['true']).optional(),
   view: z.enum(['families']).optional().describe('`families`: families with their members\' balances (#1496).'),
+  classSectionYear: z.string().max(80).optional().describe('An academic year id: add each row\'s class section letter in that year. Flag `finPageReads`.'),
 });
 
 export type StudentAccountsListQuery = z.infer<typeof studentAccountsListQuerySchema>;
@@ -355,6 +363,8 @@ export const accountStatementResponseSchema = z.object({
   studentName: z.string(),
   /** Authoritative full name from academics; absent when enrollment data is missing. */
   studentFullName: z.string().optional(),
+  /** The class section letter, when `classSectionYear` asked for it (#2673). */
+  classSection: z.string().optional(),
   gradeLevel: z.string().optional(),
 
   /** Tenant's default currency, from WorkspaceSettings. */

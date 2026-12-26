@@ -1552,7 +1552,7 @@ export class IdentityClientService {
    */
   async listApprovedLeave(
     schoolId: string,
-    query: { from: string; to: string; involving?: 'me' },
+    query: { from: string; to: string; involving?: 'me'; view?: 'cover' },
     context: RequestContext,
   ): Promise<{ rows: LeaveCoverRow[]; truncated: boolean }> {
     try {
@@ -1561,6 +1561,7 @@ export class IdentityClientService {
         to: query.to,
         status: 'approved',
         ...(query.involving && { involving: query.involving }),
+        ...(query.view && { view: query.view }),
       }).toString();
       const response = await this.httpClient.get<{ items?: unknown[]; truncated?: boolean }>(
         `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/leave?${qs}`,

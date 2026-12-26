@@ -284,3 +284,16 @@ describe('invoiceEntityToDto — line feeType', () => {
     expect(dto.lineItems[0].feeType).toBeUndefined();
   });
 });
+
+describe('invoiceEntityToDto — billing period', () => {
+  it('returns the label as stored and the dates it covers', () => {
+    const dto = invoiceEntityToDto(makeEntity({ billingPeriod: 'Mangsir 2083', billingPeriodRange: '2026-11-17..2026-12-15' }));
+    expect(dto).toMatchObject({ billingPeriod: 'Mangsir 2083', billingPeriodRange: '2026-11-17..2026-12-15' });
+  });
+
+  it('gives a bill without stored dates its label only', () => {
+    const dto = invoiceEntityToDto(makeEntity({ billingPeriod: 'Mangsir 2083' }));
+    expect(dto.billingPeriod).toBe('Mangsir 2083');
+    expect(dto.billingPeriodRange).toBeUndefined();
+  });
+});

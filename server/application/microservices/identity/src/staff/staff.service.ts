@@ -25,7 +25,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, versionGuardIfOn, withGuard,
+  clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
@@ -65,6 +65,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
   const primaryAssignment = staff.schoolAssignments?.find((a) => a.isPrimary);
   return {
     staffId: staff.staffId,
+    version: staff.version,
     staffUniqueId: staff.staffUniqueId,
     tenantId: staff.tenantId,
     userId: staff.userId,
@@ -495,11 +496,16 @@ export class StaffService {
     const staff = await this.dynamoDBClient.getItem<Staff>(
       client,
       context.tenantId,
-      StaffKeyBuilder.staff(staffId)
+      StaffKeyBuilder.staff(staffId),
+      updateDto.expectedVersion !== undefined
     );
 
     if (!staff) {
       throw new NotFoundException('Staff member not found');
+    }
+    // A page that says which version it read never writes over a later one.
+    if (updateDto.expectedVersion !== undefined && updateDto.expectedVersion !== (staff.version ?? 0)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
     const editable = new Set<string>();
     if (!staff.userId) editable.add('email');
@@ -591,8 +597,8 @@ export class StaffService {
     values[':inc'] = 1;
     names['#version'] = 'version';
 
-    // CORE-13.B02 (DATA-08) — with `versionCheck` on, only over the version read above.
-    const guard = await versionGuardIfOn('identity', staff);
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, or a version sent, only over the version read above.
+    const guard = updateDto.expectedVersion !== undefined ? versionGuard(staff) : await versionGuardIfOn('identity', staff);
     const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
       client,
       context.tenantId,
