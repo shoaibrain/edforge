@@ -83,7 +83,7 @@ it('takes a fee line, the totals and the signature over together', async () => {
     expect({
       rows,
       lastLine: pageOf(`Fee line ${rows}`),
-      signature: texts.filter((t) => t.text.startsWith('Alder Ridge')).pop()?.page,
+      signature: texts.filter((t) => t.text.startsWith('Alder Ridge') && !t.text.includes(' · Page ')).pop()?.page,
     }).toEqual({ rows, lastLine: total, signature: total });
   }
 }, 180_000);

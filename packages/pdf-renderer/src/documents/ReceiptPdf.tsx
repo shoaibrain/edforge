@@ -29,6 +29,7 @@ import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
@@ -131,6 +132,8 @@ export interface ReceiptDocumentData {
    */
   paidAmount: number;
   currency: string;
+  /** The student account's balance just after this payment; negative is credit held. */
+  balanceAfter?: number;
   /**
    * Tax-compliance block. PAN/VAT come from `branding` (school-level); the
    * `taxableAmount` + `taxAmount` are receipt-level. All four are required
@@ -152,6 +155,30 @@ const styles = StyleSheet.create({
   metaBlock: {
     marginTop: DEFAULT_SPACING.md,
     marginBottom: DEFAULT_SPACING.sm,
+  },
+  // Two columns, so the facts above the table take half the height.
+  metaColumns: {
+    flexDirection: 'row',
+  },
+  receiptFacts: {
+    flexGrow: 1.15,
+    flexBasis: 0,
+    paddingRight: DEFAULT_SPACING.md,
+  },
+  studentFacts: {
+    flexGrow: 1,
+    flexBasis: 0,
+  },
+  balanceRow: {
+    alignSelf: 'flex-end',
+    width: '60%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  balanceText: {
+    fontSize: DEFAULT_FONT_SIZE.sm,
+    color: DEFAULT_COLORS.text,
   },
   sectionTitle: {
     fontSize: DEFAULT_FONT_SIZE.md,
@@ -256,16 +283,24 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         ? t('receipt', 'watermarkRefunded', langs[0])
         : undefined;
 
-  // Primary metadata block — receipt-specific keys (no due-date concept).
-  const metadataEntries: KeyValueEntry[] = [
+  const receiptEntries: KeyValueEntry[] = [
     { label: buildPrimary('receiptNumber', langs), value: data.receiptNumber },
     { label: buildPrimary('paymentDate', langs), value: formatDate(data.paidDate, template.dateFormat) },
     { label: buildPrimary('invoiceRef', langs), value: data.invoiceNumber },
+  ];
+  if (template.paymentDetails.showPaymentMethod) {
+    receiptEntries.push({ label: buildPrimary('paymentMethod', langs), value: data.paymentMethod });
+  }
+  if (template.paymentDetails.showTransactionId && data.transactionId) {
+    receiptEntries.push({ label: buildPrimary('transactionId', langs), value: data.transactionId });
+  }
+  if (template.paymentDetails.showPaidBy) {
+    receiptEntries.push({ label: buildPrimary('paidBy', langs), value: data.paidBy });
+  }
+
+  // KeyValueTable skips empty rows. The internal `studentId` is never printed.
+  const studentEntries: KeyValueEntry[] = [
     { label: buildPrimary('studentName', langs), value: data.studentName },
-    // Governance-correct identifiers replace the raw studentId UUID: school
-    // roll number primary, EMIS id as a secondary line for official
-    // reconciliation. KeyValueTable skips rows whose value is empty, so the
-    // internal UUID (`data.studentId`) never reaches the document.
     { label: buildPrimary('studentNumber', langs), value: data.studentNumber },
     { label: buildPrimary('emisStudentId', langs), value: data.emisStudentId },
     { label: buildPrimary('gradeLevel', langs), value: data.gradeLevel },
@@ -273,18 +308,10 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
     { label: buildPrimary('billingPeriod', langs), value: data.billingPeriod },
   ];
 
-  // Payment-channel block — entries collapse to [] when all toggles are off,
-  // so an operator who wants a minimal receipt drops the whole sub-section.
-  const paymentEntries: KeyValueEntry[] = [];
-  if (template.paymentDetails.showPaymentMethod) {
-    paymentEntries.push({ label: buildPrimary('paymentMethod', langs), value: data.paymentMethod });
-  }
-  if (template.paymentDetails.showTransactionId && data.transactionId) {
-    paymentEntries.push({ label: buildPrimary('transactionId', langs), value: data.transactionId });
-  }
-  if (template.paymentDetails.showPaidBy) {
-    paymentEntries.push({ label: buildPrimary('paidBy', langs), value: data.paidBy });
-  }
+  const balanceLabel =
+    data.status === 'paid' && data.balanceAfter !== undefined
+      ? t('receipt', data.balanceAfter < 0 ? 'creditAfter' : 'balanceAfter', langs[0])
+      : undefined;
 
   // Tax-breakdown block — PABSON VAT-compliance requirement. PAN/VAT come from
   // branding (school-level); taxableAmount/taxAmount are receipt-level. The
@@ -347,6 +374,9 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
       }
     : template.margins;
 
+  // A transaction id does not fit half a narrow page, so those stack.
+  const twoColumns = contentWidthPt(template.pageSize, template.orientation, margins) >= 450;
+
   return (
     <Document title={`Receipt ${data.receiptNumber}`} subject="Payment Receipt">
       <Page
@@ -357,6 +387,12 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         typeface={branding.typeface}
       >
         {watermarkLabel && <Watermark text={watermarkLabel} />}
+        <ContinuationLine
+          school={schoolNameIn(branding, langs[0])}
+          parts={[`${buildPrimary('receiptNumber', langs)} ${data.receiptNumber}`]}
+          margins={margins}
+          lang={langs[0]}
+        />
 
         {!hasLetterhead && (
           <BrandedHeader branding={headerBranding} config={headerConfig} />
@@ -377,22 +413,15 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
               {buildSecondary('title', langs)}
             </Text>
           )}
-          <KeyValueTable entries={metadataEntries} />
-        </View>
-
-        {/* Payment-channel block — only rendered when the operator has at
-            least one of the three sub-toggles on AND the corresponding data
-            is present. Section title is dual-language for parity with the
-            primary metadata block. */}
-        {paymentEntries.length > 0 && (
-          <View style={styles.metaBlock} wrap={false}>
-            <DualLabel
-              primary={buildPrimary('paymentDetailsTitle', langs)}
-              secondary={buildSecondary('paymentDetailsTitle', langs)}
-            />
-            <KeyValueTable entries={paymentEntries} />
+          <View style={twoColumns ? styles.metaColumns : undefined}>
+            <View style={twoColumns ? styles.receiptFacts : undefined}>
+              <KeyValueTable entries={receiptEntries} columnRatios={twoColumns ? [1, 2.1] : undefined} />
+            </View>
+            <View style={twoColumns ? styles.studentFacts : undefined}>
+              <KeyValueTable entries={studentEntries} columnRatios={twoColumns ? [1, 1.4] : undefined} />
+            </View>
           </View>
-        )}
+        </View>
 
         {/* Line items — receipt simplifies to description / amount / tax / total. */}
         <LineItemTable
@@ -411,6 +440,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
           contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
           contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
           footer={
+            <>
             <TotalsBlock
               entries={{
                 subtotal: data.subtotal,
@@ -441,6 +471,15 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
               }}
               renderCurrency={renderCurrency}
             />
+            {balanceLabel && (
+              <View style={styles.balanceRow} wrap={false}>
+                <Text style={[styles.balanceText, { fontFamily: pickFontFamily(balanceLabel) }]}>
+                  {balanceLabel}
+                </Text>
+                <Text style={styles.balanceText}>{renderCurrency(Math.abs(data.balanceAfter ?? 0))}</Text>
+              </View>
+            )}
+            </>
           }
         />
 

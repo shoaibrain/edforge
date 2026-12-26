@@ -13,6 +13,7 @@ import * as React from 'react';
 import { View, Text, StyleSheet, renderToBuffer } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
@@ -20,7 +21,7 @@ import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
-import { footerTextOf, letterheadOf } from '../core/school-paper';
+import { footerTextOf, letterheadOf, schoolNameIn } from '../core/school-paper';
 import { SignatureBlock } from '../components/SignatureBlock';
 import { VerifyQr } from '../components/VerifyQr';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
@@ -116,7 +117,6 @@ const styles = StyleSheet.create({
   totalText: { fontSize: DEFAULT_FONT_SIZE.md, fontWeight: 'bold', color: DEFAULT_COLORS.text },
   statement: { marginTop: DEFAULT_SPACING.md, fontSize: DEFAULT_FONT_SIZE.sm, lineHeight: 1.4, color: DEFAULT_COLORS.text },
   verify: { marginTop: DEFAULT_SPACING.md, alignItems: 'flex-start' },
-  continued: { position: 'absolute', top: 16, fontSize: DEFAULT_FONT_SIZE.xs, color: DEFAULT_COLORS.textMuted },
 });
 
 type CellStyle = (typeof styles)[keyof typeof styles];
@@ -208,13 +208,11 @@ function Paper({
     <Document title={`${title} ${data.serialNumber}`} subject={title}>
       <Page size={template.pageSize} orientation={template.orientation} margins={template.margins} typeface={typeface}>
         {duplicate && <Watermark text={duplicate} fontSize={64} />}
-        {/* A loose second page still says whose sheet it is. */}
-        <Text
-          fixed
-          style={[styles.continued, { right: `${template.margins.right}mm` }, font(s.name)]}
-          render={({ pageNumber, totalPages }) =>
-            pageNumber > 1 ? `${toPrintable(s.name)} · ${data.serialNumber} · ${pageNumber} / ${totalPages}` : ''
-          }
+        <ContinuationLine
+          school={schoolNameIn(branding, lang)}
+          parts={[s.name, data.serialNumber]}
+          margins={template.margins}
+          lang={lang}
         />
         <BrandedHeader branding={letterhead.branding} config={letterhead.config} />
         <View style={styles.titleBlock}>

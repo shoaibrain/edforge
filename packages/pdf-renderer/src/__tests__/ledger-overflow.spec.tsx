@@ -396,7 +396,11 @@ describe('long statements across pages', () => {
     it('prints the letterhead and title on the first page, the column header on every page', () => {
       expect(pages[0]).toContain('Saraswati Higher Secondary School');
       pages.forEach((text, p) => {
-        if (p > 0) expect(text).not.toContain('Saraswati Higher Secondary School');
+        // Later pages carry only the one-line reference, never the letterhead or title again.
+        if (p > 0) {
+          expect(text).toContain(`Saraswati Higher Secondary School Account No. ACC-2026-000042 · Page ${p + 1} of ${pages.length}`);
+          expect(text.match(/Saraswati Higher Secondary School/g)).toHaveLength(1);
+        }
         expect(text).toContain('Description');
         expect(text).toContain('Balance');
       });

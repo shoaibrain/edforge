@@ -35,6 +35,7 @@ import { Page } from '../primitives/Page';
 import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { BrandedHeader, headerTextLines } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
 import {
@@ -507,6 +508,12 @@ export const StatementPdf: React.FC<
           letterheadBackgroundSrc={branding.letterheadBackgroundSrc}
           typeface={branding.typeface}
         >
+          <ContinuationLine
+            school={schoolNameIn(branding, langs[0])}
+            parts={[`${primary('accountNumber', langs)} ${data.accountId}`]}
+            margins={margins}
+            lang={langs[0]}
+          />
           {pageIndex === 0 && (
             <>
               {!hasLetterhead && <BrandedHeader branding={headerBranding} config={headerConfig} />}
