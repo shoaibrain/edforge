@@ -38,6 +38,14 @@ describe('attendance-day-sheets-switch', () => {
     expect(t.run.mock.calls.every(([, args]) => !args.apply)).toBe(true);
   });
 
+  it('prints pass or fail only, never how many schools or days', async () => {
+    const t = build(['MISSING', 'MISSING']);
+    await daySheets(t.deps, 'preview');
+    const output = t.lines.join('\n');
+    expect(output).toContain('compare: fail, some days not ready');
+    expect(output.replace(/switch now:.*\n/, '')).not.toMatch(/\d|schools|MISSING/);
+  });
+
   it('switches on after a clean fill and compare, and compares again', async () => {
     const t = build(['MISSING', 'MATCH', 'MATCH']);
     await daySheets(t.deps, 'on');

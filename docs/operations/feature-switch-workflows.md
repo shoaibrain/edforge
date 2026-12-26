@@ -7,7 +7,7 @@ Two manual workflows, both on `main` only, started by the repository owner, and 
 | Feature switch (one tenant) | Preview, then turn one listed switch on, off or unset for the `test` or `pilot` tenant |
 | Faster attendance reads (stored days) | Preview, then fill, compare and switch `acadAttendanceDaySheets` on; or switch it off |
 
-Only switches that let people read something are listed. A switch that can message a real person is not, and adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values.
+Only switches that let people read something are listed. A switch that can message a real person is not, and adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
 
 ## One-time setup
 
