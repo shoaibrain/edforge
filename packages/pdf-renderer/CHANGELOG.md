@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Added
+- Invoices print the school's student number (`studentNumber`), the school's PAN and VAT numbers, and how to pay. Receipts print the balance after the payment (`balanceAfter`).
+- Every page after the first of an invoice, receipt, statement, class list, grade sheet or transcript names the school, the document and "Page N of M".
+- Templates with Bikram Sambat dates show the B.S. academic year beside an `AD-AD` year name on invoices and receipts.
+
+### Changed
+- Receipts set their facts in two columns and fold the payment details into them, so an ordinary receipt is one page. Narrow pages stack them.
+
 ### Fixed
 - Nepali words ending in ई or ऐ lost their last glyph or two on every paper (राई printed as राइ). The build fixes the fault in `@react-pdf/textkit` (`scripts/patch-text-layout.js`); an install from npm does not carry the fix, which only the renderer's own build and the service bundles apply.
 - An ordinary invoice fits one page: the invoice and student facts sit in two columns, and a signature image no longer leaves a blank gap above the line. On a longer one the last fee line, totals and signature move to the next page together. While nothing is paid on an invoice with a balance brought forward, it no longer repeats the grand total as "Paid", "Due" and "This invoice".

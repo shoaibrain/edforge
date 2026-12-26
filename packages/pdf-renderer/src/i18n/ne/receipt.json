@@ -34,5 +34,7 @@
   "notes": "टिप्पणी",
   "thankYou": "तपाईंको भुक्तानीको लागि धन्यवाद।",
   "watermarkVoided": "रद्द",
-  "watermarkRefunded": "फिर्ता"
+  "watermarkRefunded": "फिर्ता",
+  "balanceAfter": "यो भुक्तानीपछिको बाँकी",
+  "creditAfter": "खातामा जम्मा रहेको"
 }
