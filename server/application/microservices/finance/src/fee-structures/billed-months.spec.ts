@@ -12,6 +12,7 @@ import { assertMonthlyFeesBilled, labelledMonth, monthNumberOf } from '../common
 import { readBilledMonths } from '../common/services/billed-months';
 import { schoolMonthsTouched } from '../agreements/agreement-reports';
 import { InvoicesService } from '../invoices/invoices.service';
+import { RecurringBillingService } from '../common/services/recurring-billing.service';
 import { EnrollmentBillingService } from '../webhooks/enrollment-billing.service';
 import type { BillingMonthsEntity } from '../common/entities/billing-months.entity';
 
@@ -193,5 +194,63 @@ describe('billing through the invoice service', () => {
     await expect(service.assertBulkRequestBillable(S, request, context)).rejects.toThrow('does not bill monthly fees');
     flagOff();
     await expect(service.assertBulkRequestBillable(S, request, context)).resolves.toBeUndefined();
+  });
+});
+
+describe('every billing path refuses the month', () => {
+  const monthly = { feeStructureId: 'm', name: 'Tuition', frequency: 'monthly', gradeLevels: [], amount: 100 };
+  const dto = { studentId: 'student-a', studentIds: ['student-a'], feeStructureIds: ['m'], academicYear: '2026-27', billingPeriod: 'June 2027' };
+
+  function billing() {
+    const service = Object.create(InvoicesService.prototype) as any;
+    service.logger = new Logger('test');
+    service.feeStructuresService = { getByIds: jest.fn(async () => [monthly]) };
+    service.assertBillable = jest.fn(async () => undefined);
+    service.resolveStudentIdsForBulkGenerate = jest.fn(async () => ['student-a']);
+    service.dynamoDBClient = ddb(row(AUG_TO_MAY));
+    service.tenantSettings = settings('gregorian');
+    return service;
+  }
+
+  const paths: Array<[string, (service: any) => Promise<unknown>]> = [
+    ['one bill', (s) => s.generate(S, dto, context)],
+    ['one preview', (s) => s.previewInvoice(S, dto, context)],
+    ['bulk preview', (s) => s.bulkPreview(S, dto, context)],
+    ['bulk run', (s) => s.generateBulk(S, dto, context)],
+    ['bulk worker', (s) => s.generateForBulkWorker(S, dto, context)],
+  ];
+
+  it.each(paths)('%s', async (_name, run) => {
+    flagOn();
+    await expect(run(billing())).rejects.toThrow('does not bill monthly fees');
+  });
+});
+
+describe('the missing-bill warning', () => {
+  async function pending(): Promise<number> {
+    const fee = { tenantId: T, schoolId: S, feeStructureId: 'm', name: 'Tuition', frequency: 'monthly', amount: 100 };
+    const client = {
+      send: jest.fn(async (command: any) => {
+        const input = command.params ?? command.input ?? command;
+        if (input.Key) return { Item: row(AUG_TO_MAY) };
+        return input.IndexName ? { Items: [] } : { Items: [fee] };
+      }),
+    };
+    const service = new RecurringBillingService({ getSystemClient: () => client, getTableName: () => 'tbl' } as any, {} as any);
+    return (await service.generateRecurringInvoices()).pending;
+  }
+
+  afterEach(() => { jest.useRealTimers(); });
+
+  it('skips a monthly fee in a month the school does not bill', async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.useFakeTimers().setSystemTime(new Date('2027-06-10T12:00:00Z'));
+    flagOn();
+    await expect(pending()).resolves.toBe(0);
+    flagOff();
+    await expect(pending()).resolves.toBe(1);
+    jest.setSystemTime(new Date('2026-09-10T12:00:00Z'));
+    flagOn();
+    await expect(pending()).resolves.toBe(1);
   });
 });
