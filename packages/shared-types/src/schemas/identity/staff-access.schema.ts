@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import { employmentStatusSchema, employmentTypeSchema, staffAccessStatusSchema, staffRoleSchema } from './staff.schema';
+import { schoolRoleSchema } from './user.schema';
 
 const count = z.number().int().min(0);
 const countsBy = <T extends [string, ...string[]]>(values: z.ZodEnum<T>) =>
@@ -62,6 +63,10 @@ export type StaffSummaryDto = z.infer<typeof staffSummarySchema>;
  */
 export const createStaffAccountSchema = z.object({
   temporaryPassword: z.string().min(8).max(256).optional(),
+  /** A staff role for the new login, on top of the one the job gives. Behind `acadLoginRole`. */
+  role: schoolRoleSchema.exclude(['Parent', 'Student']).optional(),
+  /** The school `role` applies at; needed only when the person works at more than one. */
+  schoolId: z.string().min(1).optional(),
 }).strict();
 export type CreateStaffAccountDto = z.infer<typeof createStaffAccountSchema>;
 
@@ -70,5 +75,7 @@ export const staffAccountResultSchema = z.object({
   userId: z.string().uuid(),
   outcome: z.enum(['created', 'linked']),
   accessStatus: staffAccessStatusSchema,
+  /** Present when a role was asked for; false means the login exists but the role must be added from the person's roles. */
+  roleGiven: z.boolean().optional(),
 });
 export type StaffAccountResultDto = z.infer<typeof staffAccountResultSchema>;

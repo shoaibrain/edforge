@@ -176,6 +176,7 @@ export const ACADEMIC_FLAGS = {
   acadTestSinkPush: 'academics',
   acadCalendarEventDetail: 'identity',
   acadStaffNamesRead: 'identity',
+  acadLoginRole: 'identity',
   acadCalendarAddEvent: 'identity',
   acadCalendarStaffAdd: 'identity',
   acadCalendarFamilyVisibility: 'identity',

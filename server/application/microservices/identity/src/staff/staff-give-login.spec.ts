@@ -11,6 +11,9 @@ import { StaffAccountService } from './staff-account.service';
 import { StaffController } from './staff.controller';
 import { LifecycleTable } from './staff-lifecycle-table.fixture';
 
+const on = jest.fn();
+jest.mock('@app/common-utils', () => ({ ...jest.requireActual('@app/common-utils'), academicFlagOn: (...args: unknown[]) => on(...args) }));
+
 const T = 'tenant-1';
 const SCHOOL = '33333333-3333-4333-8333-333333333333';
 const ctx = { tenantId: T, userId: 'admin-1', email: '', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
@@ -34,10 +37,11 @@ function setup(staff: Record<string, unknown> = {}) {
     }),
   };
   const roleSync = { syncRoleAssignment: jest.fn().mockResolvedValue(undefined) };
-  const svc = new StaffAccountService(table as never, {} as never, usersService as never, roleSync as never);
+  const rolesService = { assignRole: jest.fn().mockResolvedValue({}), getRole: jest.fn().mockRejectedValue(new NotFoundException()) };
+  const svc = new StaffAccountService(table as never, {} as never, usersService as never, roleSync as never, rolesService as never);
   const user = (userId: string, over: Record<string, unknown> = {}) =>
     table.rows.set(`${T}|USER#${userId}`, { tenantId: T, entityKey: `USER#${userId}`, entityType: 'USER', userId, email: 'asha@example.test', status: 'active', ...over });
-  return { svc, table, usersService, roleSync, user };
+  return { svc, table, usersService, roleSync, rolesService, user };
 }
 
 describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
@@ -112,5 +116,53 @@ describe('POST /staff/:staffId/account — placeholder email', () => {
     expect(err.getResponse()).toMatchObject({ code: 'EMAIL_NOT_DELIVERABLE' });
     expect(s.usersService.createUser).not.toHaveBeenCalled();
     expect(s.table.rows.get(`${T}|STAFF#s1`)?.userId).toBeUndefined();
+  });
+});
+
+describe('POST /staff/:staffId/account with a role (acadLoginRole)', () => {
+  beforeEach(() => {
+    for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {});
+    on.mockReset().mockResolvedValue(true);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const oneSchool = { schoolAssignments: [] };
+
+  it('gives the role at the only school, after the job roles', async () => {
+    const s = setup(oneSchool);
+    await expect(s.svc.giveLogin('s1', { role: 'Accountant' }, ctx)).resolves.toMatchObject({ outcome: 'created', roleGiven: true });
+    expect(s.rolesService.assignRole).toHaveBeenCalledWith('new-user', { schoolId: SCHOOL, role: 'Accountant' }, ctx);
+    expect(s.roleSync.syncRoleAssignment.mock.invocationCallOrder[0]).toBeLessThan(s.rolesService.assignRole.mock.invocationCallOrder[0]);
+  });
+
+  it('adds nothing when the job already gives the role', async () => {
+    const s = setup(oneSchool);
+    await expect(s.svc.giveLogin('s1', { role: 'Teacher' }, ctx)).resolves.toMatchObject({ roleGiven: true });
+    expect(s.rolesService.assignRole).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the switch is off', false, { role: 'Accountant' as const }, {}, 'LOGIN_ROLE_DISABLED'],
+    ['two schools and none named', true, { role: 'Accountant' as const }, {}, 'LOGIN_ROLE_SCHOOL_REQUIRED'],
+    ['a school the person does not work at', true, { role: 'Accountant' as const, schoolId: 'old-school' }, {}, 'LOGIN_ROLE_SCHOOL_NOT_ASSIGNED'],
+  ])('%s: refused before any login is made', async (_n, flag, dto, staff, code) => {
+    on.mockResolvedValue(flag);
+    const s = setup(staff);
+    await expect(s.svc.giveLogin('s1', dto, ctx)).rejects.toMatchObject({ response: { code } });
+    expect(s.usersService.createUser).not.toHaveBeenCalled();
+    expect(s.table.rows.get(`${T}|STAFF#s1`)?.userId).toBeUndefined();
+  });
+
+  it('says so when the login is made and the role could not be given', async () => {
+    const s = setup(oneSchool);
+    s.rolesService.assignRole.mockRejectedValue(new Error('boom'));
+    await expect(s.svc.giveLogin('s1', { role: 'Accountant' }, ctx)).resolves.toMatchObject({ userId: 'new-user', roleGiven: false });
+  });
+
+  it('a role already held counts as given', async () => {
+    const s = setup(oneSchool);
+    s.rolesService.assignRole.mockRejectedValue(new ConflictException());
+    s.rolesService.getRole.mockResolvedValue({ isActive: true, role: 'Accountant', roles: ['Accountant'] });
+    await expect(s.svc.giveLogin('s1', { role: 'Accountant' }, ctx)).resolves.toMatchObject({ roleGiven: true });
   });
 });
