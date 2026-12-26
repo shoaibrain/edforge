@@ -11,7 +11,6 @@ import {
   Param,
   Query,
   UseGuards,
-  UseInterceptors,
   Req,
   Res,
   Header,
@@ -25,8 +24,6 @@ import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { EnrollmentExportGuard } from './enrollment-export.guard';
-import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
-import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import { EnrollmentResponseDto, EnrollmentSummaryDto, markNoShowSchema, reEnrollStudentSchema, type MarkNoShowDto, type MovementsResponseDto } from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
 import {
@@ -134,8 +131,7 @@ export class EnrollmentController {
   @Get('schools/:schoolId/years/:yearId/enrollments/summary')
   @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'enrollment', action: 'view' })
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(300)
+  @Header('Cache-Control', 'private, no-store')
   async getEnrollmentSummary(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,

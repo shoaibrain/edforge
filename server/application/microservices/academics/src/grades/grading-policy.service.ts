@@ -507,7 +507,7 @@ export class GradingPolicyService {
 
   /**
    * Lowest-passing letter's `minPct` → policy's `minimumPassingGrade`. For
-   * PABSON that's `D` at 35; for GENERIC US that's `D` at 60. If no
+   * PABSON CEHRD that's `D+` at 35; for GENERIC US that's `D` at 60. If no
    * `isPassing: true` row exists (shouldn't happen on a sane archetype),
    * returns 60 as a conservative default.
    */

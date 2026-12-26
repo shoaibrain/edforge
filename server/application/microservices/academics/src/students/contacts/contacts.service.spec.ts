@@ -9,6 +9,8 @@ const T = 'tenant-1';
 const SCHOOL = 'school-1';
 const C1 = 'c1c1c1c1-0000-4000-8000-000000000001';
 const ctx = { tenantId: T, userId: 'u-1', jwtToken: 'j', role: 'User' } as any;
+/** Key prefixes of the queries other than the tenant-wide "no contact" read. */
+const memberReads = (ddb: any): string[] => ddb.query.mock.calls.map((c: unknown[]) => c[2]).filter((p: string) => p !== 'STUDENT#');
 
 const guardian = (guardianId: string, over: Record<string, unknown> = {}) => ({
   guardianId, relationship: 'mother', firstName: 'Sita', lastName: 'Rai', phone: '9801234567',
@@ -36,6 +38,7 @@ interface World {
 function build(w: World = {}) {
   const items = w.items ?? {};
   const ddb: any = {
+    getSystemClient: () => ({}),
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: () => 'tbl',
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => items[key]),
@@ -213,7 +216,7 @@ describe('ContactsService reads (#1625)', () => {
     ];
     const { svc, ddb } = build({ roster, role: 'Teacher', items: { [`CONTACT#${C1}`]: contact() }, gsi2: { s1: [{ studentId: 's1', familyId: 'f1' }] } });
     const page = await svc.list(SCHOOL, {} as any, ctx);
-    expect(ddb.query).not.toHaveBeenCalled();
+    expect(memberReads(ddb)).toHaveLength(0);
     expect(page.total).toBe(2);
     const sita = page.items.find((c) => c.firstName === 'Sita')!;
     expect(sita).toMatchObject({ source: 'contact', contactId: C1, contactMasked: true, familyIds: ['f1'] });
@@ -227,8 +230,7 @@ describe('ContactsService reads (#1625)', () => {
     const roster = Array.from({ length: 26 }, (_, i) => student(`s${i}`, [guardian(`g${i}`, { phone: `98000000${String(i).padStart(2, '0')}`, firstName: `P${i}` })]));
     const { svc, ddb } = build({ roster, members: [{ studentId: 's3', familyId: 'f9' }] });
     const page = await svc.list(SCHOOL, { limit: 200 } as any, ctx);
-    expect(ddb.query).toHaveBeenCalledTimes(1);
-    expect(ddb.query.mock.calls[0][2]).toBe('FAMILY_MEMBER#');
+    expect(memberReads(ddb)).toEqual(['FAMILY_MEMBER#']);
     expect(page.items.find((c) => c.firstName === 'P3')!.familyIds).toEqual(['f9']);
   });
 
@@ -254,7 +256,7 @@ describe('ContactsService reads (#1625)', () => {
     const world = { items: { [`CONTACT#${C1}`]: contact(), 'STUDENT#s1': s1 }, gsi2: { [`CONTACT#${C1}`]: [association('s1')], s1: [{ studentId: 's1', familyId: 'f1' }] } };
     const one = build(world);
     await expect(one.svc.get(SCHOOL, C1, ctx)).resolves.toMatchObject({ contactId: C1, contactMasked: false, phones: [{ telephoneNumber: '9801234567' }], familyIds: ['f1'] });
-    expect(one.ddb.query).not.toHaveBeenCalled();
+    expect(memberReads(one.ddb)).toHaveLength(0);
     expect(one.ddb.queryGSI).toHaveBeenCalledWith({}, 'GSI2', 's1', 'FAMILY#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': T });
     expect(await code(build(world).svc.get('school-9', C1, ctx))).toBe('CONTACT_NOT_FOUND');
     expect(await code(build({ ...world, scopeType: 'section' }).svc.get(SCHOOL, C1, ctx))).toBe('SHARED_CONTACT_SCHOOL_ONLY');

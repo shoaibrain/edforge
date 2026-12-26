@@ -97,6 +97,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     item: T,
     auditPut: TransactItem,
     conditionExpression?: string,
+    alsoWrite: TransactItem[] = [],
   ): Promise<void> {
     await this.transactWrite(client, [
       {
@@ -107,6 +108,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
         },
       },
       auditPut,
+      ...alsoWrite,
     ]);
   }
 

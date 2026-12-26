@@ -248,7 +248,7 @@ describe('S0 discovery gaps (DynamoDB Local, ACAD-7.B09)', () => {
     } as any);
     const target = 'ffffffff-0000-4000-8000-000000000001';
     await putAll([...Array.from({ length: 150 }, (_, n) => row(id(n, '44444444'))), row(target)] as unknown as Record<string, unknown>[]);
-    const svc = new SchoolAttendancDerivationService(ddb, { resolveEffectivePolicy: jest.fn().mockRejectedValue(new Error('none')) } as any);
+    const svc = new SchoolAttendancDerivationService(ddb, { resolveEffectivePolicy: jest.fn().mockResolvedValue({ effectiveMode: 'derived_from_section', countingPolicy: { granularPresenceThresholdPct: 50 } }) } as any);
     const derived = await svc.deriveSchoolAttendance(tenantId, target, schoolId, date, 'jwt', 'op');
     expect(derived?.status).toBe('present');
     expect(derived?.studentId).toBe(target);

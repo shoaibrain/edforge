@@ -24,6 +24,7 @@
   "totalDiscount": "Total discount",
   "grandTotal": "Grand total",
   "paidAmount": "Amount paid",
+  "amountCredited": "Credits/adjustments",
   "taxBreakdownTitle": "Tax Compliance",
   "panNumber": "PAN",
   "vatNumber": "VAT",
