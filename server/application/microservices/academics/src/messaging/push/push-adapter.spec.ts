@@ -69,6 +69,54 @@ describe('PushAdapter skips, never sends, when', () => {
   });
 });
 
+describe('PushAdapter safety alerts', () => {
+  const night = { push: true, mutedCategories: ['transport'], quietHours: { start: '21:00', end: '06:30' }, timeZone: 'Asia/Kathmandu' };
+
+  it('go out at once in quiet hours with the category muted, whatever the hold switch says', async () => {
+    const { adapter } = build({ prefs: night, subs: [sub(fcm(1))], message: { safetyAlert: true }, now: new Date('2026-12-17T16:00:00Z') });
+    expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+  });
+
+  it('still respect push turned off', async () => {
+    const { adapter } = build({ prefs: { push: false }, subs: [sub(fcm(1))], message: { safetyAlert: true } });
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
+  });
+});
+
+describe('PushAdapter contact settings', () => {
+  it.each([
+    [true, { status: 'skipped', reason: 'contact_restricted' }],
+    [false, { status: 'sent' }],
+  ])('checks the guardian again at delivery for a note about one child (restricted: %s)', async (contactRestricted, outcome) => {
+    const { adapter, ddb } = build({ subs: [sub(fcm(1))], message: { studentId: 's-1' } });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key.startsWith('STUDENT#') ? { guardians: [{ userId: PARTY.slice('guardian:'.length), contactRestricted }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual(outcome);
+  });
+});
+
+describe('PushAdapter and a closed child record', () => {
+  const userId = PARTY.slice('guardian:'.length);
+  it.each([
+    ['the note names the child', { studentId: 's-1' }],
+    ['an older note carries the child only in its link', { link: '/incidents/i-1?studentId=s-1' }],
+  ])('sends nothing to the closed adult when %s', async (_name, message) => {
+    const { adapter, ddb, fetchFn } = build({ subs: [sub(fcm(1))], message });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key.startsWith('STUDENT#') ? { guardians: [{ userId }], recordAccessBlocks: [{ guardianId: 'g-1', userId }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+  it('sends nothing when an old note holds a merged-away id and the surviving record is closed', async () => {
+    const { adapter, ddb, fetchFn } = build({ subs: [sub(fcm(1))], message: { studentId: 's-gone' } });
+    const read = ddb.getItem.getMockImplementation()!;
+    ddb.getItem.mockImplementation(async (c, t, key) => (key === 'STUDENT#s-gone' ? { guardians: [{ userId }], mergedIntoStudentId: 's-kept' } as never
+      : key === 'STUDENT#s-kept' ? { guardians: [{ userId }], recordAccessBlocks: [{ guardianId: 'g-1', userId }] } as never : read(c, t, key)));
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
 describe('PushAdapter sending', () => {
   it('sends one encrypted, VAPID-signed push per device, never following a redirect', async () => {
     const { adapter, fetchFn } = build({ subs: [sub(fcm(1)), sub(fcm(2))] });
@@ -127,40 +175,26 @@ describe('PushAdapter sending', () => {
   });
 });
 
-describe('PushAdapter lock-screen payload (acadPushTitleOnly)', () => {
+describe('PushAdapter lock-screen payload', () => {
   const sentPayload = () => JSON.parse((jest.mocked(webPush.encryptPushPayload).mock.calls.at(-1)![1] as Buffer).toString('utf8'));
-  const body = 'Leo Ortiz was marked absent from Grade 4 this morning.';
+  const message = { title: 'A note from school about Leo', body: 'Leo Ortiz was marked absent from Grade 4 this morning.' };
 
-  beforeEach(() => jest.mocked(academicFlagOn).mockClear());
-
-  it('off: the push carries the body as before', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(false);
-    const { adapter } = build({ subs: [sub(fcm(1))], message: { body } });
+  it('carries fixed words, the link and the tag, never the message\'s title or body', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1)), sub(fcm(2))], message });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    expect(academicFlagOn).toHaveBeenCalledWith('acadPushTitleOnly', TENANT);
-    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', body, link: '/transport', category: 'transport', tag: SEND });
+    expect(sentPayload()).toEqual({ title: 'Message from school', link: '/transport', tag: SEND });
   });
 
-  it('on: the push carries the title, the link and the tag, never the body', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(true);
-    const { adapter } = build({ subs: [sub(fcm(1)), sub(fcm(2))], message: { body } });
+  it('says what the sender chose from the fixed list', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { ...message, pushTitle: 'A note from school', link: undefined } });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    const payload = sentPayload();
-    expect(payload).toEqual({ title: 'Bus 4 is late', link: '/transport', tag: SEND });
-    expect(JSON.stringify(payload)).not.toContain('Leo');
+    expect(sentPayload()).toEqual({ title: 'A note from school', tag: SEND });
   });
 
-  it('on, with no link: only the title and the tag', async () => {
-    jest.mocked(academicFlagOn).mockResolvedValue(true);
-    const { adapter } = build({ subs: [sub(fcm(1))], message: { body, link: undefined } });
+  it('ignores words that are not on the list', async () => {
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { ...message, pushTitle: 'About Leo' as never } });
     expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
-    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', tag: SEND });
-  });
-
-  it('the switch is not read when nothing would be sent', async () => {
-    const { adapter } = build({ subs: [] });
-    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'no_subscription' });
-    expect(academicFlagOn).not.toHaveBeenCalled();
+    expect(JSON.stringify(sentPayload())).not.toContain('Leo');
   });
 });
 
@@ -215,6 +249,19 @@ describe('quiet hours hold the push instead of dropping it (#2370, acadPushQuiet
   it('still honours the push switch and muted kinds before holding', async () => {
     expect(await held({ prefs: { ...quiet, push: false } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'push_off' });
     expect(await held({ prefs: { ...quiet, mutedCategories: ['notice'] } }).adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'category_muted' });
+  });
+
+  it('the held job sends nothing when a sibling record marked this person while it was held', async () => {
+    const h = held({ now: new Date('2026-12-18T00:45:00Z') });
+    const login = PARTY.slice('guardian:'.length);
+    const query = h.ddb.query.getMockImplementation() as unknown as (...a: unknown[]) => Promise<{ items: unknown[] }>;
+    h.ddb.query.mockImplementation((async (...a: unknown[]) => (a[2] === 'STUDENT#'
+      ? { items: [{ guardians: [{ userId: login, contactRestricted: false }] }, { guardians: [{ userId: login, contactRestricted: true }] }] }
+      : query(...a))) as never);
+    const job = new PushHeldHandler(h.ddb as never, h.adapter, () => new Date('2026-12-18T00:45:00Z'));
+    const item = pushHeldItem(TENANT, { schoolId: SCHOOL, sendRef: `send:${SEND}`, party: PARTY, holds: 1 }, new Date('2026-12-18T00:45:00Z'), LATE);
+    expect(await job.handle(item)).toEqual({ status: 'skipped', reason: 'contact_restricted' });
+    expect(h.fetchFn).not.toHaveBeenCalled();
   });
 
   it('the held job sends it when the window has ended and records the outcome on the delivery record', async () => {

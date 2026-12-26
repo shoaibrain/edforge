@@ -11,7 +11,7 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
  * with single-instance deployment.
  */
 
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
 import { bsToGregorian } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -21,7 +21,7 @@ import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { PaymentEntity } from '../common/entities/payment.entity';
 import { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
-import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { fromPaisa, subMoney, toPaisa } from '../common/utils/money';
 import { paidShareOfLines } from '../common/utils/invoice-amounts';
 import { addDays, daysBetween } from '../common/utils/school-days';
@@ -30,8 +30,12 @@ import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals
 import { dailyCollections, type DailyCollection } from './daily-collections';
 import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
 import { addDraftRun, sortDraftRuns, type DraftRun, type DraftRunTally } from './draft-runs';
-import { addToSection, sectionRows, type SectionBreakdown, type SectionTally } from './by-section';
+import { addLate, addToSection, lateRows, sectionRows, type LateInSection, type LateTally, type SectionBreakdown, type SectionTally } from './by-section';
+import { addNotDue, feeShare, notDueRows, type NotDueFee, type NotDueTally } from './by-fee';
 import { financeFlagOn } from '../common/flags/finance-flags';
+import { nameByCurrentYear } from '../common/utils/year-names';
+import { sameYear } from '../fee-structures/fee-billable';
+import type { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -40,6 +44,15 @@ export interface CashTodaySummary {
   paymentCount: number;
   byMethod: Record<string, number>;
   lastPaymentAt: string | null;
+  /** When the day's first payment was taken; with flag `finPageReads` on. */
+  firstPaymentAt?: string | null;
+}
+
+export interface TermWindow {
+  termId: string;
+  name: string;
+  startDate: string;
+  endDate: string;
 }
 
 export interface DashboardFilters {
@@ -48,6 +61,10 @@ export interface DashboardFilters {
   academicYear?: string;
   /** #1501 — the year by id; its label scopes invoices and its dates scope payments when `from` and `to` are absent. */
   academicYearId?: string;
+  /** #2674 — one term of `academicYearId`; sets `from` and `to` (flag `finPageReads`). */
+  termId?: string;
+  /** The term `termId` named, once found. */
+  term?: TermWindow;
   /** #1501 — one school month `YYYY-MM` (Bikram Sambat on a BS school); sets `from` and `to`. */
   month?: string;
   /**
@@ -60,6 +77,8 @@ export interface DashboardFilters {
    * legacy view).
    */
   excludeDrafts?: boolean;
+  /** One fee type: narrows `bySection` and `lateBySection` to its share of each bill (flag `finPageReads`). */
+  feeType?: string;
 }
 
 export interface GradeLevelBreakdown {
@@ -248,6 +267,19 @@ export interface DashboardSummary {
    * with flag `finOwedBySection` on and the sections readable.
    */
   bySection?: SectionBreakdown[];
+  /** The fee type `bySection` and `lateBySection` were narrowed to; absent when they cover every fee. */
+  bySectionFeeType?: string;
+  /** #2674 — the term the figures cover; absent when none was asked for. */
+  term?: TermWindow;
+  /**
+   * Billed and not yet due, per fee; adds up to the `notDue` amount of the
+   * first `agingReport` bucket. With flag `finPageReads` on.
+   */
+  notDueByFee?: NotDueFee[];
+  /** Who is past due in each section of `bySection`, over the same invoices; absent with `bySection`. */
+  lateBySection?: LateInSection[];
+  /** For each month of `months` with bills unpaid: how many, and the days the oldest is past due (0 when none is). */
+  stillOutByMonth: Array<{ month: string; bills: number; daysLate: number }>;
   /** #2365 — the academic year whose class sections `bySection` uses. */
   bySectionYear?: { academicYearId: string; academicYear: string };
   byFeeType: FeeTypeBreakdown[];
@@ -340,9 +372,13 @@ export class DashboardService {
     const includeDrafts = filters.excludeDrafts === false;
     filters = await this.resolvePeriod(schoolId, context, filters);
     const bySectionOn = await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
+    const pageReadsOn = await financeFlagOn('finPageReads', context.tenantId).catch(() => false);
+    const feeType = bySectionOn && pageReadsOn ? filters.feeType : undefined;
     const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`
       // #2365: bySection is read with the caller's own academics scope, so one caller's copy is never another's.
-      + (bySectionOn ? `:bySection:${context.userId}` : '');
+      + (bySectionOn ? `:bySection:${context.userId}` : '')
+      + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '')
+      + (filters.term ? `:term:${filters.term.termId}` : '');
     const cached = this.cache.get(cacheKey);
 
     if (cached && cached.expiresAt > Date.now()) {
@@ -366,7 +402,14 @@ export class DashboardService {
     const tz = timeZone || 'UTC';
     const todayLocal = localIsoDate(tz);
     const sectionLookup = bySectionOn ? await this.classSections(schoolId, context, filters, todayLocal) : null;
-    const allInvoices = invoiceRead.items;
+    // Each bill under the name its year has now, so a renamed year keeps its old bills.
+    const schoolYears = await this.academicYears(schoolId, context);
+    const allInvoices = await nameByCurrentYear(invoiceRead.items, schoolYears, ids => this.dynamoDBClient.batchGetItems<FeeStructureEntity>(
+      client, ids.map(id => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.feeStructure(schoolId, id) })),
+    )).catch(() => invoiceRead.items);
+    const asked = filters.academicYear;
+    const askedYear = asked && schoolYears?.find(y => y.yearId === asked || sameYear(y.name, asked))?.name;
+    if (askedYear) filters = { ...filters, academicYear: askedYear };
     const allPayments = paymentRead.items;
     const activeAgreementRows = agreementRead.items;
     const truncated = invoiceRead.truncated || paymentRead.truncated || agreementRead.truncated || accountRead.truncated;
@@ -444,6 +487,7 @@ export class DashboardService {
     // Amounts in paisa until the output is built.
     const gradeMap = new Map<string, GradeLevelBreakdown>();
     const sectionMap = new Map<string, SectionTally>();
+    const lateMap: LateTally = new Map();
     const feeTypeMap = new Map<string, FeeTypeBreakdown>();
 
     // Aging buckets: current, 1-30, 31-60, 61-90, 90+
@@ -456,6 +500,7 @@ export class DashboardService {
     ];
     const bucketAccounts = agingBuckets.map(() => new Set<string>());
     const notDue: AgingSubTotal = { count: 0, amount: 0 };
+    const notDueFees: NotDueTally = new Map();
     const dueToday: AgingSubTotal = { count: 0, amount: 0 };
     const dueSoon: DueSoonBucket = { from: todayLocal, to: addDays(todayLocal, 6), count: 0, accountCount: 0, amount: 0 };
     const dueSoonAccounts = new Set<string>();
@@ -532,7 +577,18 @@ export class DashboardService {
 
         if (sectionLookup) {
           const section = inv.academicYear === sectionLookup.year.name ? sectionLookup.sections.get(inv.studentId) ?? null : null;
-          addToSection(sectionMap, grade, section, { invoicedPaisa: billedPaisa, collectedPaisa: paidPaisa, outstandingPaisa: owedPaisa });
+          const lines = inv.lineItems ?? [];
+          if (!feeType || lines.some((li) => (li.feeType || 'other') === feeType)) {
+            const share = (paisa: number) => (feeType ? feeShare(paisa, lines, feeType) : paisa);
+            const owed = share(owedPaisa);
+            const collected = share(paidPaisa);
+            // Billed is built from its parts, so a fee's row balances as the bill does.
+            const billed = collected + owed + share(billedPaisa - paidPaisa - owedPaisa);
+            addToSection(sectionMap, grade, section, { invoicedPaisa: billed, collectedPaisa: collected, outstandingPaisa: owed });
+            if (owed > 0 && inv.dueDate && inv.dueDate.slice(0, 10) < todayLocal) {
+              addLate(lateMap, grade, section, { studentId: inv.studentId, studentName: inv.studentName ?? '', paisa: owed });
+            }
+          }
         }
       }
 
@@ -572,6 +628,7 @@ export class DashboardService {
           const sub = daysPastDue < 0 ? notDue : dueToday;
           sub.count++;
           sub.amount += inv.amountDue;
+          if (sub === notDue) addNotDue(notDueFees, this.paisaOrZero(inv.amountDue, inv), inv.lineItems ?? [], inv.dueDate);
         }
         if (daysPastDue <= 0 && daysPastDue > -7) {
           dueSoon.count++;
@@ -632,12 +689,20 @@ export class DashboardService {
 
     // Fill in monthly invoiced amounts
     let discountsGiven = 0;
+    const stillOut = new Map<string, { month: string; bills: number; daysLate: number }>();
     for (const inv of invoices) {
       if (BILLED_STATUSES.has(inv.status) && invoicedOn(inv)) {
         const month = monthEntry(invoicedOn(inv).slice(0, 10));
         if (month) {
           month.invoiced += billedChargeOf(inv);
           month.paidOnBills! += inv.amountPaid;
+          if (inv.amountDue > 0) {
+            const out = stillOut.get(month.month) ?? { month: month.month, bills: 0, daysLate: 0 };
+            out.bills++;
+            const due = inv.dueDate?.slice(0, 10);
+            if (due && due < todayLocal) out.daysLate = Math.max(out.daysLate, daysBetween(due, todayLocal));
+            stillOut.set(month.month, out);
+          }
         }
         discountsGiven += inv.discountTotal ?? 0;
       }
@@ -694,6 +759,7 @@ export class DashboardService {
     let cashTodayTotal = 0;
     let cashTodayCount = 0;
     let cashTodayLastAt: string | null = null;
+    let cashTodayFirstAt: string | null = null;
     for (const pay of allPayments) {
       if (pay.status !== 'completed' && pay.status !== 'partially_refunded') continue;
       const ts = pay.paidAt || pay.createdAt;
@@ -708,6 +774,7 @@ export class DashboardService {
       cashTodayCount += 1;
       cashTodayByMethod[method] = roundMoney((cashTodayByMethod[method] || 0) + net);
       if (!cashTodayLastAt || ts > cashTodayLastAt) cashTodayLastAt = ts;
+      if (!cashTodayFirstAt || ts < cashTodayFirstAt) cashTodayFirstAt = ts;
     }
 
     const period = filters.month && filters.from && filters.to
@@ -773,7 +840,9 @@ export class DashboardService {
         paymentCount: cashTodayCount,
         byMethod: cashTodayByMethod,
         lastPaymentAt: cashTodayLastAt,
+        ...(pageReadsOn ? { firstPaymentAt: cashTodayFirstAt } : {}),
       },
+      ...(pageReadsOn ? { notDueByFee: notDueRows(notDueFees) } : {}),
       paymentsByGateway,
       paymentsByGatewayAmount: Object.fromEntries(
         Object.entries(paymentsByGatewayAmount).map(([gateway, amount]) => [gateway, roundMoney(amount)]),
@@ -788,6 +857,8 @@ export class DashboardService {
         .sort((a, b) => a.gradeLevel.localeCompare(b.gradeLevel)),
       ...(sectionLookup ? {
         bySection: sectionRows(sectionMap),
+        lateBySection: lateRows(lateMap),
+        ...(feeType ? { bySectionFeeType: feeType } : {}),
         bySectionYear: { academicYearId: sectionLookup.year.yearId, academicYear: sectionLookup.year.name },
       } : {}),
       byFeeType: [...feeTypeMap.values()]
@@ -836,8 +907,10 @@ export class DashboardService {
           payments: m.paymentCount,
           byMethod: roundMethods(m.byMethod),
         })),
+      stillOutByMonth: [...stillOut.values()].sort((a, b) => a.month.localeCompare(b.month)),
       discounts: roundMoney(discountsGiven),
       ...(lastYear ? { lastYearSameDate: lastYear } : {}),
+      ...(filters.term ? { term: filters.term } : {}),
       recentPayments,
       recentInvoices,
     };
@@ -856,6 +929,10 @@ export class DashboardService {
    * rest of the summary filters on. An unknown year is a 400; a malformed month too.
    */
   private async resolvePeriod(schoolId: string, context: RequestContext, filters: DashboardFilters): Promise<DashboardFilters> {
+    const termId = filters.termId && (await financeFlagOn('finPageReads', context.tenantId).catch(() => false)) ? filters.termId : undefined;
+    if (termId && (!filters.academicYearId || filters.month || filters.from || filters.to)) {
+      throw new BadRequestException({ code: 'INVALID_TERM', message: 'termId goes with academicYearId, and without month, from or to' });
+    }
     if (!filters.month && !filters.academicYearId) return filters;
     const out: DashboardFilters = { ...filters };
     if (filters.month) {
@@ -881,7 +958,19 @@ export class DashboardService {
         throw new BadRequestException({ code: 'ACADEMIC_YEAR_NOT_FOUND', message: `Academic year ${filters.academicYearId} not found for this school` });
       }
       out.academicYear = year.name;
-      if (!filters.month) {
+      if (termId) {
+        const terms = await this.identityClient!.getTermsForYear(schoolId, year.yearId, context);
+        if (!terms) {
+          throw new ServiceUnavailableException({ code: 'TERMS_UNAVAILABLE', message: 'The school terms cannot be read just now' });
+        }
+        const term = terms.find((t) => t.termId === termId);
+        if (!term) {
+          throw new BadRequestException({ code: 'TERM_NOT_FOUND', message: `Term ${termId} not found in this academic year` });
+        }
+        out.from = term.startDate.slice(0, 10);
+        out.to = term.endDate.slice(0, 10);
+        out.term = { termId, name: term.name, startDate: out.from, endDate: out.to };
+      } else if (!filters.month) {
         out.from = filters.from ?? year.startDate?.slice(0, 10);
         out.to = filters.to ?? year.endDate?.slice(0, 10);
       }

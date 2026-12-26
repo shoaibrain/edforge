@@ -87,6 +87,13 @@ export class PaymentsController {
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<Payment> {
+    // Without a key a resend cannot be told from a second payment of the same amount.
+    if (!dto.idempotencyKey) {
+      throw new BadRequestException({
+        code: 'IDEMPOTENCY_KEY_REQUIRED',
+        message: 'idempotencyKey is required, so that a payment sent twice is recorded once.',
+      });
+    }
     const context = buildRequestContext(tenant, req, schoolId);
 
     return this.paymentsService.recordManualPayment(schoolId, dto, context);
@@ -126,8 +133,7 @@ export class PaymentsController {
    */
   @Post('schools/:schoolId/payments/initiate-multi')
   @Idempotent()
-  @UseGuards(FinanceFlagGuard('finMultiBillPay'), PermissionGuard, FamilyPayerGuard)
-  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  @UseGuards(FinanceFlagGuard('finMultiBillPay'), FamilyPayerGuard)
   async initiateMultiPayment(
     @Param('schoolId') schoolId: string,
     @Body() dto: InitiateMultiPaymentDtoZ,
@@ -140,8 +146,11 @@ export class PaymentsController {
       const owners = await Promise.all(
         dto.applications.map((a) => this.paymentsService.getInvoiceForOwnershipCheck(schoolId, a.invoiceId, context)),
       );
-      for (const studentId of new Set(owners.map((o) => o.studentId))) {
-        await this.identityClient.enforceStudentOwnership(studentId, schoolId, context);
+      // Own children only, by guardian link. Not enforceStudentOwnership,
+      // which lets finance staff through for every family.
+      const children = await this.identityClient.getLinkedStudentIds(context.userId, schoolId, context);
+      if (!owners.every((o) => children.includes(o.studentId))) {
+        throw new ForbiddenException('Access denied to this resource');
       }
     }
 
@@ -159,8 +168,13 @@ export class PaymentsController {
 
     // Ownership check: resolve schoolId + studentId from session, then enforce
     const sessionCtx = await this.paymentsService.resolveSessionContext(sessionId, context);
-    for (const studentId of sessionCtx.studentIds ?? [sessionCtx.studentId]) {
-      await this.identityClient.enforceStudentOwnership(studentId, sessionCtx.schoolId, context);
+    const paid = sessionCtx.studentIds ?? [sessionCtx.studentId];
+    // A guardian who can start a payment can finish it, whatever their role (#2366).
+    const children = await this.identityClient.getLinkedStudentIds(context.userId, sessionCtx.schoolId, context);
+    if (!paid.every((studentId) => children.includes(studentId))) {
+      for (const studentId of paid) {
+        await this.identityClient.enforceStudentOwnership(studentId, sessionCtx.schoolId, context);
+      }
     }
 
     return this.paymentsService.verifyPayment(sessionId, callbackData, context);

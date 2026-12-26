@@ -6,6 +6,27 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added
+- Academics transport: the office records a missed drop or bus check after a trip; `recordedLateAt` on a trip check.
+- Academics transport handovers: `notAtStop` and `staysOnBus` scan events, `handedToCollectorId`, `waitedSeconds`, the empty-bus check, and the matching ride and trip fields.
+- Academics transport: the school's transport rules (`updateTransportRulesSchema`, `TransportRules`, `TransportRulesView`).
+- Academics transport: `rules` and `aideMissing` on a my-trips item.
+- Academics transport: `paperOverrideSchema`, `VEHICLE_PAPER_GATE_KINDS`.
+- Academics residence passes: optional `collectorId` on create and mark-out; `collectorId`, `lateNoticeAt` and `familyLateNoticeAt` on the pass; `extendResidentialLeaveSchema`.
+- Academics residence, family side: `familyResidentialLeaveSchema`, `familyLeaveAgreementSchema`, `FamilyResidentialPass`, `StudentRoomResponse`; `familyAgreement` on a residence pass.
+- Academics transport: the Missing case (`raiseMissingSchema`, `closeMissingSchema`, `missingListQuerySchema`, `missingCaseSchema`).
+
+## [0.131.0] — prepared 2026-12-25 (publish is an owner action)
+
+### Added
+- Academics transport: `TransportSettingsView`, read with `GET /academics/transport/settings?schoolId`.
+- Residence leave: `collectorCheck` on a leave, and `collectedBy` on its exit (`residentialLeaveExitSchema`).
+- Health room: `setHealthRoomSchema`, `place` on a visit, `readings` and `removeReadingAt`, `room` on the day view.
+- Academics: the dashboard overview response (`dashboardOverviewSchema`, `DashboardOverviewDto` and its parts).
+- Health room: `temperatureC` on a visit.
+- `sectionTimetableQuerySchema`: `classOf`. `schoolLeaveQuerySchema`: `view=cover`.
+- Academics transport: `landmark` on a route stop.
+
 ## [0.130.0] — prepared 2026-12-25 (publish is an owner action)
 
 Contracts for backend release 4. No export is removed. Every new feature is behind a switch that is off unless a school has it on.
@@ -20,12 +41,14 @@ Contracts for backend release 4. No export is removed. Every new feature is behi
 - Academics transport: stop-reached events, stop times and unaccounted riders (#2436).
 - Finance: counter payment method switches (#2358); one online payment for several bills (#2366); credit note history; section breakdown on the dashboard.
 - Smaller optional fields on attendance, classroom stream, device, incident, notice, people tags, promotion, student, billing agreement, discount rule, fee structure, invoice, money request, refund, calendar date and staff access contracts.
+- Academics: optional `unknownSessionIds` on the course usage summary (`courseUsageResponseSchema`), the sessions whose offerings are not counted.
 - Academics transport: `bus` (label, colour, plate) on the student bus view; `vehicle.plate` and `vehicle.busColour` on my-trips; `notRiding` and `otherCollector` declared on my-trips riders. A running trip on my-trips now carries the same stop, delay and help fields as the live read, with `helpPhone`.
 - Academics transport: plan change `kind: 'otherCollector'` with `collectorId`; `otherCollector` on the student bus view, route riders and my-trips riders, and `notRiding` on my-trips riders (#2432).
 - Academics: cover offers take `action: 'release'` (cancel an accepted cover), with optional `version`; the offer answers `released` and `substituteNotified`.
 - Identity: optional `leaveWaiting` on the staff summary (`staffSummarySchema`).
 - Identity: optional `familiesSee` on a calendar event (`calendarEventSchema`). `false` hides the event from parents and students; absent reads as before.
 - Academics transport: `crew.busLabel` on the student bus view; `driverFirstName` and `aideFirstName` per trip and `today` on the my-trips response.
+- Academics: optional `studentId` on the day attendance list query (`attendanceListQuerySchema`).
 
 ## [0.129.0] — prepared 2026-12-24 (publish is an owner action)
 

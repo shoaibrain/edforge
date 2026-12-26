@@ -11,11 +11,11 @@ import {
   Body,
   Query,
   UseGuards,
-  UseInterceptors,
   Req,
   Logger,
   BadRequestException,
   GoneException,
+  Header,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { decodeOffset } from '@app/common-utils';
@@ -24,8 +24,6 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
-import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
-import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
   resolveSchoolDaySchema,
   AttendanceResponseDto,
@@ -101,7 +99,7 @@ export class AttendanceController {
    * instructional status and the school's months (BS for a Bikram Sambat
    * archetype). One of `calendarMonth` (school calendar, e.g. 2083-07), `from`
    * and `to`, or neither for the whole academic year (default: the current one).
-   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks,terms,exams,fees,leave
+   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks,terms,exams,fees,leave,calendarDates,approvedLeave,gradingPeriods (+partsFrom&partsTo)
    * R4B-9: each included layer is checked on its own (exams:view, billing:view,
    * staff role for leave); a layer the caller may not see is absent, one that
    * could not be read is null.
@@ -120,6 +118,8 @@ export class AttendanceController {
     @Query('include') include?: string,
     @Query('view') view?: string,
     @Query('limit') limit?: string,
+    @Query('partsFrom') partsFrom?: string,
+    @Query('partsTo') partsTo?: string,
   ): Promise<SchoolCalendarResponseDto | SchoolCalendarUpcomingResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
     if (view === 'upcoming') {
@@ -152,6 +152,11 @@ export class AttendanceController {
         includeExams: includes.has('exams'),
         includeFees: includes.has('fees'),
         includeLeave: includes.has('leave'),
+        includeCalendarDates: includes.has('calendarDates'),
+        includeApprovedLeave: includes.has('approvedLeave'),
+        includeGradingPeriods: includes.has('gradingPeriods'),
+        partsFrom,
+        partsTo,
       },
       this.buildContext(tenant, req),
     );
@@ -276,7 +281,7 @@ export class AttendanceController {
   /**
    * A day's attendance records.
    * GET /academics/attendance?schoolId=&date=[&status=absent,late][&include=guardianContact]
-   *   [&teacher=me|&sectionId=][&groupId=][&limit=][&cursor=]
+   *   [&teacher=me|&sectionId=][&groupId=][&studentId=][&limit=][&cursor=]
    * Leaders read the school; a teacher's scope keeps them to their students
    * (#1628 R4B-3). Guardian phones are returned, never logged.
    */
@@ -295,9 +300,10 @@ export class AttendanceController {
     @Query('teacher') teacher?: string,
     @Query('sectionId') sectionId?: string,
     @Query('groupId') groupId?: string,
+    @Query('studentId') studentId?: string,
   ): Promise<AttendanceListResponseDto> {
     this.logger.log(
-      `GET /academics/attendance — schoolId=${schoolId} date=${date} limit=${limit || '100'} status=${status || '[all]'} include=${include || '[none]'} teacher=${teacher || '[none]'} sectionId=${sectionId ? '[provided]' : '[none]'} groupId=${groupId ? '[provided]' : '[none]'} cursor=${cursor ? '[provided]' : '[none]'}`,
+      `GET /academics/attendance — schoolId=${schoolId} date=${date} limit=${limit || '100'} status=${status || '[all]'} include=${include || '[none]'} teacher=${teacher || '[none]'} sectionId=${sectionId ? '[provided]' : '[none]'} groupId=${groupId ? '[provided]' : '[none]'} studentId=${studentId ? '[provided]' : '[none]'} cursor=${cursor ? '[provided]' : '[none]'}`,
     );
     const context = this.buildContext(tenant, req);
     const parsedLimit = limit ? parseInt(limit, 10) : undefined;
@@ -312,6 +318,7 @@ export class AttendanceController {
         teacher: (teacher || undefined) as 'me' | undefined,
         sectionId: sectionId || undefined,
         groupId: groupId || undefined,
+        studentId: studentId || undefined,
       },
       context,
     );
@@ -331,8 +338,7 @@ export class AttendanceController {
   @Get('summary')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'view' })
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(120)
+  @Header('Cache-Control', 'private, no-store')
   async getDailyAttendanceSummary(
     @Query('schoolId') schoolId: string,
     @Query('date') date: string,
@@ -443,8 +449,7 @@ export class AttendanceController {
   @Get('trend')
   @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'attendance', action: 'view' })
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(300)
+  @Header('Cache-Control', 'private, no-store')
   async getAttendanceTrend(
     @Query('schoolId') schoolId: string,
     @Query('startDate') startDate: string,

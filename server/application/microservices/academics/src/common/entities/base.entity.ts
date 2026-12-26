@@ -12,6 +12,7 @@
  */
 
 import { Logger } from '@nestjs/common';
+import { dayMarkKey, daySheetKey } from '../services/attendance-day-sheet.format';
 
 const keyLogger = new Logger('KeyBuilder');
 
@@ -215,6 +216,11 @@ export const EntityKeyBuilder = {
     warnIfMissing('attendance', { date, studentId });
     return `ATTENDANCE#${date}#${studentId}`;
   },
+
+  /** Changed before any write of a school-day row of this date; see `attendance-day-sheet.ts`. */
+  attendanceDayMark: dayMarkKey,
+
+  attendanceDaySheet: daySheetKey,
 
   schoolAttendance: (date: string, studentId: string): string => {
     warnIfMissing('schoolAttendance', { date, studentId });

@@ -53,8 +53,7 @@ import {
   NotFoundException,
   Param,
   Req,
-  UseGuards,
-} from '@nestjs/common';
+  UseGuards, ServiceUnavailableException } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials } from '@app/auth';
@@ -63,6 +62,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { FinanceJobEntity } from '../common/entities/finance-job.entity';
 import type { BulkGenerateResult } from '../invoices/bulk-generate-result';
+import { asked } from '@app/common-utils';
 
 @Controller('finance/jobs')
 @UseGuards(JwtAuthGuard)
@@ -100,16 +100,18 @@ export class BulkOpsController {
     if (tenant?.globalRole !== 'TenantAdmin') {
       let allowed = false;
       try {
-        const result = await this.identityClient.checkPermission(
+        const result = asked(await this.identityClient.checkPermission(
           context.userId,
           'billing',
           'view',
           job.schoolId,
           context,
-        );
+        ));
         // Every job is started from a finance-staff-only route, so reading one needs that role too.
         allowed = result?.allowed === true && !!(await this.identityClient.getFinanceStaffRole(job.schoolId, context));
       } catch (err) {
+        // An unanswered check is "try again", not "no such job".
+        if (err instanceof ServiceUnavailableException) throw err;
         // Fail-closed on transport failure — same 404 as a deny. Log
         // for ops visibility (the only difference between a deny and a
         // failure is server-side log signal, never response shape).

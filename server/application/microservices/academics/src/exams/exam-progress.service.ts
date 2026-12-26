@@ -143,6 +143,9 @@ export class ExamProgressService {
     }
     const active = enrollments.filter((e) => ACTIVE_ENROLLMENT.has(e.status));
     const examGrades = new Set(exam.gradeLevels ?? []);
+    // A teacher's classrooms can hold grades the exam is not for.
+    const otherGrades = new Set(examGrades.size === 0 ? [] : active.filter((e) => !examGrades.has(e.gradeLevel)).map((e) => e.studentId));
+    for (const e of active) if (examGrades.has(e.gradeLevel)) otherGrades.delete(e.studentId);
 
     const papers: ExamPaperProgressDto[] = [];
     for (const ec of live) {
@@ -150,7 +153,7 @@ export class ExamProgressService {
       if (mine) {
         students = new Set();
         for (const sec of scope.sections ?? []) {
-          if (sec.courseId === ec.courseId) for (const id of sec.studentIds) students.add(id);
+          if (sec.courseId === ec.courseId) for (const id of sec.studentIds) if (!otherGrades.has(id)) students.add(id);
         }
         if (students.size === 0) continue;
       } else {

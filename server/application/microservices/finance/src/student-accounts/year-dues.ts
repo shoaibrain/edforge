@@ -20,11 +20,11 @@ import { sameYear } from '../fee-structures/fee-billable';
 const OPEN_STATUSES = ['issued', 'partially_paid', 'overdue'] as const;
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 20;
-const PROJECTION = '#invoiceId, #invoiceNumber, #studentId, #studentName, #schoolId, #status, #amountDue, #dueDate, #academicYear';
+const PROJECTION = '#invoiceId, #invoiceNumber, #studentId, #studentName, #schoolId, #status, #amountDue, #dueDate, #academicYear, #academicYearId';
 const PROJECTION_NAMES = Object.fromEntries(PROJECTION.split(', ').map((p) => [p, p.slice(1)]));
 
 type OpenRow = Pick<InvoiceEntity,
-  'invoiceId' | 'invoiceNumber' | 'studentId' | 'studentName' | 'schoolId' | 'status' | 'amountDue' | 'dueDate' | 'academicYear'>;
+  'invoiceId' | 'invoiceNumber' | 'studentId' | 'studentName' | 'schoolId' | 'status' | 'amountDue' | 'dueDate' | 'academicYear' | 'academicYearId'>;
 
 const QUERY_ERRORS: Record<string, { code: string; message: string }> = {
   academicYear: { code: 'YEAR_DUES_YEAR_REQUIRED', message: 'academicYear (the year being closed) is required.' },
@@ -44,15 +44,24 @@ export function parseYearDuesQuery(query: Record<string, unknown>): YearDuesQuer
 }
 
 /** Per student, open invoices split into the closing year and the rest; most owed on the closing year first. */
-export function groupYearDues(rows: OpenRow[], schoolId: string, q: Pick<YearDuesQuery, 'academicYear' | 'academicYearId'>): YearDuesStudent[] {
+export function groupYearDues(
+  rows: OpenRow[],
+  schoolId: string,
+  q: Pick<YearDuesQuery, 'academicYear' | 'academicYearId'>,
+  /** Names the year's fees carry from before a rename. */
+  earlierNames: readonly string[] = [],
+): YearDuesStudent[] {
   const byStudent = new Map<string, YearDuesStudent>();
-  const inYear = (stored?: string) =>
-    !!stored && (sameYear(stored, q.academicYear) || (!!q.academicYearId && stored === q.academicYearId));
+  // A bill's own year id decides; only a bill without one goes by its label.
+  const inYear = ({ academicYear: stored, academicYearId }: OpenRow) =>
+    academicYearId && q.academicYearId
+      ? academicYearId === q.academicYearId
+      : !!stored && ([q.academicYear, ...earlierNames].some((n) => sameYear(stored, n)) || (!!q.academicYearId && stored === q.academicYearId));
   for (const r of rows) {
     if (r.schoolId !== schoolId || !(OPEN_STATUSES as readonly string[]).includes(r.status) || !(r.amountDue > 0)) continue;
     const s = byStudent.get(r.studentId) ?? { studentId: r.studentId, yearDue: 0, otherYearsDue: 0, invoices: [] };
     if (!s.studentName && r.studentName) s.studentName = r.studentName;
-    if (inYear(r.academicYear)) {
+    if (inYear(r)) {
       s.yearDue = addMoney(s.yearDue, r.amountDue);
       s.invoices.push({ invoiceId: r.invoiceId, invoiceNumber: r.invoiceNumber, ...(r.dueDate ? { dueDate: r.dueDate.slice(0, 10) } : {}), amountDue: r.amountDue, status: r.status });
     } else {
@@ -85,6 +94,20 @@ async function readStatus(ddb: DynamoDBClientService, client: Client, pk: string
   });
 }
 
+async function feeYearNames(ddb: DynamoDBClientService, client: Client, pk: string, yearId: string): Promise<string[]> {
+  const names = new Set<string>();
+  let cursor: ReturnType<typeof decodeCursor>;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const result = await ddb.queryGSI<{ academicYear?: string }>(
+      client, 'GSI1', pk, 'FEE_STRUCTURE', 'begins_with', 'academicYearId = :academicYearId', { ':academicYearId': yearId }, undefined, PAGE_SIZE, true, cursor,
+    );
+    for (const fee of result.items) if (fee.academicYear) names.add(fee.academicYear);
+    if (!result.lastEvaluatedKey) break;
+    cursor = decodeCursor(result.lastEvaluatedKey);
+  }
+  return [...names];
+}
+
 export async function yearDuesProposal(
   ddb: DynamoDBClientService,
   context: RequestContext,
@@ -94,7 +117,7 @@ export async function yearDuesProposal(
   const client = await ddb.getClient(context.tenantId, context.jwtToken);
   const pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
   const rows = (await Promise.all(OPEN_STATUSES.map((s) => readStatus(ddb, client, pk, s)))).flat();
-  const all = groupYearDues(rows, schoolId, q);
+  const all = groupYearDues(rows, schoolId, q, q.academicYearId ? await feeYearNames(ddb, client, pk, q.academicYearId) : []);
   const start = q.cursor ? Number(q.cursor) : 0;
   const limit = q.limit ?? 100;
   const items = all.slice(start, start + limit);

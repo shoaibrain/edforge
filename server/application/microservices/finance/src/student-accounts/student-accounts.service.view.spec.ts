@@ -76,6 +76,13 @@ describe('student accounts report views', () => {
     expect(page2.hasMore).toBe(false);
   });
 
+  it('answers every matching account at once when a server read asks unpaged', async () => {
+    const { service } = build([inv('a', longAgo, 1000), inv('b', longAgo, 500)]);
+    const all = await service.list(S, ctx, { sort: 'owed', minDaysLate: 31, limit: 1, unpaged: true });
+    expect(all.items.map((a) => a.studentId)).toEqual(['a', 'b']);
+    expect(all.hasMore).toBe(false);
+  });
+
   it('ranks by follow-up score and puts the reasons on each row', async () => {
     const { service } = build([inv('a', longAgo, 1000), inv('b', longAgo, 500)]);
     expect(usesAccountView({ sort: 'followUp' })).toBe(true);

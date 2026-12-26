@@ -175,6 +175,8 @@ export const inquirySummaryResponseSchema = z.object({
   byStage: z.record(z.number().int()),
   bySource: z.record(z.number().int()),
   followUpsDue: z.number().int(),
+  /** YYYY-MM-DD, the school-local day the oldest inquiry still open was recorded; absent when none is open. */
+  oldestOpenCreatedOn: z.string().optional(),
   /** Admitted out of every inquiry that reached an end (admitted or lost); null before any did. */
   conversionRate: z.number().nullable(),
 });

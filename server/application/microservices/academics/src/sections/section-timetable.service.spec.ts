@@ -296,7 +296,7 @@ describe('timetable query on GET /academics/sections', () => {
 
   it('needs exactly one subject and a valid date, and is never cached', async () => {
     const timetable = { timetable: jest.fn().mockResolvedValue({ periods: [] }) };
-    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never, {} as never);
+    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never, {} as never, {} as never);
     await expect(call(controller, 'timetable')).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { teacher: 'me', staffId: '00000000-0000-4000-8000-000000000002' })).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { teacher: 'me', date: '08-12-2026' })).rejects.toThrow(BadRequestException);
@@ -309,7 +309,7 @@ describe('timetable query on GET /academics/sections', () => {
 
   it('scope=school stands alone, and limit and cursor pass through only with it', async () => {
     const timetable = { timetable: jest.fn().mockResolvedValue({ periods: [] }) };
-    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never, {} as never);
+    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never, {} as never, {} as never);
     await expect(call(controller, 'timetable', { scope: 'school', teacher: 'me' })).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { scope: 'all' })).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { scope: 'school', limit: '0' })).rejects.toThrow(BadRequestException);

@@ -2,6 +2,8 @@
  * Users Service - User management with Cognito + DynamoDB
  */
 
+import { queryEveryPage } from '../common/services/query-pages';
+import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
   Injectable,
   Logger,
@@ -29,6 +31,7 @@ import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { IdentityEventsService } from '../common/services/identity-events.service';
+import { AcademicsContactMarksReaderService } from '../common/services/academics-contact-marks-reader.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
@@ -39,7 +42,9 @@ import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
-import { TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { assertContactable, contactRestricted, tenantSchoolIds } from './contact-allowed';
+import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
@@ -94,6 +99,7 @@ const RETIRED_SCHOOL_STATUSES = new Set<string>(['inactive', 'closed', 'archived
 
 @Injectable()
 export class UsersService {
+  private readonly contactMarks: AcademicsContactMarksReaderService;
   private readonly logger = new Logger(UsersService.name);
   private readonly cognitoClient: CognitoIdentityProviderClient;
   private readonly userPoolId: string;
@@ -115,6 +121,7 @@ export class UsersService {
     private readonly analytics: IdentityAnalyticsEventsService,
     private readonly analyticsRaw: AnalyticsEventsService,
   ) {
+    this.contactMarks = new AcademicsContactMarksReaderService();
     this.peopleAudit = new PeopleAuditService(dynamoDBClient);
     this.invitations = new InvitationHistory(dynamoDBClient);
     this.timelineReader = new UserTimeline(dynamoDBClient);
@@ -157,6 +164,9 @@ export class UsersService {
     if (existingUser.items.length > 0) {
       throw emailInUse();
     }
+    await assertContactable(this.contactMarks, this.dynamoDBClient, client, tenantId, {
+      userId: 'new-login', email, phone: createUserDto.phone, firstName: createUserDto.firstName, lastName: createUserDto.lastName,
+    });
 
     try {
       // Look up tenant metadata for tier
@@ -255,7 +265,7 @@ export class UsersService {
               primarySchoolId: createUserDto.schoolId,
               role: createUserDto.staffRole,
               employmentType: 'full_time',
-              hireDate: now.split('T')[0],  // YYYY-MM-DD
+              hireDate: localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
               email,
               departmentId: createUserDto.departmentId,
             },
@@ -391,6 +401,9 @@ export class UsersService {
     if (status === 'active') throw new ConflictException({ code: 'ACCOUNT_ALREADY_ACTIVE', message: 'This user has already signed in; there is no invitation to send' });
     if (status === 'disabled') throw new ConflictException({ code: 'ACCOUNT_DISABLED', message: 'Re-enable the account before sending an invitation' });
     assertNoPlaceholderLogin(user.cognitoUsername, user.email);
+    await assertContactable(this.contactMarks, this.dynamoDBClient, client, context.tenantId, {
+      userId, email: user.email, phone: user.phone, firstName: user.firstName, lastName: user.lastName,
+    });
 
     await deliverInvite(this.inviteDeps(), client, context.tenantId, { username: user.cognitoUsername, template: 'invite-resend', ref: userId });
     const kind = status === 'expired' ? 'reissued' : 'resent';
@@ -666,8 +679,9 @@ export class UsersService {
           'SET isActive = :isActive, reactivatedAt = :reactivatedAt, ' +
             'reactivatedFrom = :reactivatedFrom, deactivatedAt = :nullVal, ' +
             'deactivatedBy = :nullVal, deactivationReason = :nullVal, ' +
-            'updatedAt = :updatedAt, updatedBy = :updatedBy',
+            'updatedAt = :updatedAt, updatedBy = :updatedBy ADD version :inc',
           {
+            ':inc': 1,
             ':isActive': true,
             ':reactivatedAt': now,
             ':reactivatedFrom': role.role,
@@ -742,8 +756,9 @@ export class UsersService {
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(userId, role.schoolId),
-          'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt',
+          'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt ADD version :inc',
           {
+            ':inc': 1,
             ':isActive': false,
             ':deactivatedAt': now,
             ':deactivatedBy': context.userId,
@@ -1001,6 +1016,37 @@ export class UsersService {
     );
 
     return updatedPrefs;
+  }
+
+  /**
+   * Adds the staff jobs recorded at each school (Ed-Fi
+   * StaffEducationOrganizationAssignmentAssociation), so the app can tell a
+   * librarian from other Staff. For the signed-in person's own answer only; no
+   * permission check reads it.
+   */
+  async withStaffKinds(
+    assignments: SchoolAssignmentDto[],
+    staffId: string,
+    context: RequestContext,
+  ): Promise<SchoolAssignmentDto[]> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const rows = await queryEveryPage<StaffAssignment>(
+        this.dynamoDBClient,
+        client,
+        context.tenantId,
+        `STAFF#${staffId}#ASSIGN#`,
+        'assignmentStatus = :active',
+        { ':active': 'active' },
+      );
+      return assignments.map((assignment) => {
+        const kinds = [...new Set(rows.filter((row) => row.schoolId === assignment.schoolId).map((row) => row.role))].sort();
+        return kinds.length > 0 ? { ...assignment, staffKinds: kinds } : assignment;
+      });
+    } catch (error) {
+      this.logger.warn(`Staff jobs not read for ${staffId}: ${(error as Error).message}`);
+      return assignments;
+    }
   }
 
   /**
@@ -1498,6 +1544,18 @@ export class UsersService {
     dto: CreateParentAccountDto,
     context: RequestContext,
   ): Promise<ParentAccountResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const schoolIds = await tenantSchoolIds(this.dynamoDBClient, client, context.tenantId);
+    const { block, studentGuardians } = await this.contactMarks.contactBlock(context.tenantId, schoolIds, dto.studentId);
+    const refuseMarked = (marked: boolean) => {
+      if (marked) {
+        this.logger.warn({ action: 'parent_account.withheld', reason: 'CONTACT_RESTRICTED', schoolId: dto.schoolId, studentId: dto.studentId });
+        throw contactRestricted();
+      }
+    };
+    // The named entry is checked as it is on record: the request may carry no email or number, or other ones.
+    refuseMarked(block.person(dto) || studentGuardians.some((g) => !!dto.guardianId && g.guardianId === dto.guardianId && block.person(g)));
+
     // 1. Create the user account (or look up existing)
     let userResponse: UserResponseDto;
     let reused = false;
@@ -1530,6 +1588,8 @@ export class UsersService {
         throw error;
       }
     }
+
+    refuseMarked(block.login(userResponse.userId));
 
     // 2. Assign 'Parent' role at the school (idempotent)
     try {

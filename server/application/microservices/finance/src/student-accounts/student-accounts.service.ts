@@ -1,3 +1,4 @@
+import { financeFlagOn } from '../common/flags/finance-flags';
 import { addMoney, cmpMoney, subMoney } from '../common/utils/money';
 import {
   BadRequestException,
@@ -41,6 +42,7 @@ import {
 import { followUpOf, medianOwed } from './follow-up';
 import { reminderOf } from './reminder';
 import { readSchoolPlanRows } from '../instalment-plans/instalment-plans.service';
+import { paidThroughOf } from '../common/metrics/finance-definitions';
 import { checkBalanceRows, openingBalanceImportResult, sameMoney } from './opening-balance-import';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import type { OpeningBalanceImportDto, OpeningBalanceImportResultDto } from '@aibrains/shared-types';
@@ -51,7 +53,7 @@ import { readSchoolNotes } from '../collection-notes/collection-notes.service';
 import { collectionOf, type StudentCollection } from '../collection-notes/promise-state';
 import type { CollectionNoteEntity } from '../common/entities/collection-note.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
-import { openInvoiceTotals, readOpenInvoices, type OpenInvoiceTotals } from './open-invoices';
+import { openInvoiceTotals, readOpenInvoices, readStudentBills, type OpenInvoiceTotals } from './open-invoices';
 import type {
   BillingAccount,
   StudentAccountsSort,
@@ -83,6 +85,8 @@ export interface StudentAccountListOptions {
   sort?: StudentAccountsSort;
   minDaysLate?: number;
   include?: 'payerContact';
+  /** #2673: an academic year id; adds each row's class section letter (flag `finPageReads`). */
+  classSectionYear?: string;
   /** #1495 filters; any of them (or sort owed / name / lastPayment) serves the list from every account, sorted in memory. */
   late?: boolean;
   over60?: boolean;
@@ -91,9 +95,11 @@ export interface StudentAccountListOptions {
   familyId?: string;
   onAgreement?: boolean;
   neverPaid?: boolean;
+  /** Every matching account in one answer, for a server read that needs them all; no query parameter sets it. */
+  unpaged?: boolean;
 }
 
-const VIEW_SORTS = new Set<string>(['owed', 'name', 'lastPayment', 'followUp']);
+const VIEW_SORTS = new Set<string>(['owed', 'name', 'lastName', 'lastPayment', 'followUp']);
 const VIEW_PAGE_SIZE = 50;
 const VIEW_MAX_PAGE_SIZE = 200;
 
@@ -335,12 +341,38 @@ export class StudentAccountsService {
     }
   }
 
+  /** One account's `paidThrough`, behind finPageReads. Fail-soft: a failed read leaves the field out. */
+  async withPaidThrough(account: BillingAccount, schoolId: string, context: RequestContext): Promise<BillingAccount> {
+    try {
+      if (!(await financeFlagOn('finPageReads', context.tenantId))) return account;
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const bills = await readStudentBills(this.dynamoDBClient, client, context, schoolId, account.studentId);
+      const paidThrough = bills && paidThroughOf(bills, account.openingBalanceRemaining);
+      return paidThrough ? { ...account, paidThrough } : account;
+    } catch (err) {
+      this.logger.warn(`paidThrough of account ${account.id} unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      return account;
+    }
+  }
+
   async list(
     schoolId: string,
     context: RequestContext,
     options: StudentAccountListOptions = {},
   ): Promise<StudentAccountListResult> {
-    const result = await this.listAccounts(schoolId, context, options);
+    const pageReads = (options.sort === 'lastName' || options.classSectionYear)
+      ? await financeFlagOn('finPageReads', context.tenantId)
+      : false;
+    if (options.sort === 'lastName' && !pageReads) {
+      throw new BadRequestException({ message: 'Invalid student-accounts query', errors: [{ path: ['sort'], message: 'Invalid sort' }] });
+    }
+    let result = await this.listAccounts(schoolId, context, options);
+    if (options.classSectionYear && pageReads) {
+      const sections = await this.identityClient.getStudentClassSections(schoolId, options.classSectionYear, context);
+      if (sections) {
+        result = { ...result, items: result.items.map((a) => (sections.has(a.studentId) ? { ...a, classSection: sections.get(a.studentId) } : a)) };
+      }
+    }
     if (options.include !== 'payerContact') return result;
     return { ...result, items: await this.withPayerContacts(result.items, context) };
   }
@@ -373,10 +405,11 @@ export class StudentAccountsService {
         EntityKeyBuilder.billingAccount(schoolId, options.studentId),
       );
       const items = entity && (!enrolled || enrolled(entity.studentId)) ? [billingAccountEntityToDto(entity)] : [];
+      const withTotals = await this.withOpenInvoices(
+        await this.enrichWithStudentDirectory(items, schoolId, context), schoolId, context, client, options.studentId,
+      );
       return {
-        items: await this.withOpenInvoices(
-          await this.enrichWithStudentDirectory(items, schoolId, context), schoolId, context, client, options.studentId,
-        ),
+        items: await Promise.all(withTotals.map((a) => this.withPaidThrough(a, schoolId, context))),
         hasMore: false,
       };
     }
@@ -470,7 +503,7 @@ export class StudentAccountsService {
     context: RequestContext,
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     withFamilies: boolean,
-  ): Promise<{ facts: Map<string, AccountFacts>; today: string; onAgreement?: Set<string> } | undefined> {
+  ): Promise<{ facts: Map<string, AccountFacts>; today: string; timeZone: string | null; onAgreement?: Set<string> } | undefined> {
     const [enriched, rows, timeZone, families] = await Promise.all([
       this.enrichWithStudentDirectory(accounts, schoolId, context),
       readOpenInvoices(this.dynamoDBClient, client, context, schoolId),
@@ -489,7 +522,7 @@ export class StudentAccountsService {
         }
       }
     }
-    return { facts, today, onAgreement: await this.readAgreementStudents(schoolId, context, client, today) };
+    return { facts, today, timeZone, onAgreement: await this.readAgreementStudents(schoolId, context, client, today) };
   }
 
   /**
@@ -541,18 +574,21 @@ export class StudentAccountsService {
       const live = rows && plansOf(rows, f.account.totalPaid ?? 0, computed.today).find((p) => p.state === 'active' || p.state === 'broken' || p.state === 'completed');
       if (live) livePlans.set(f.account.studentId, live);
     }
-    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId), collections.get(f.account.studentId), livePlans.get(f.account.studentId))]));
+    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId), collections.get(f.account.studentId), livePlans.get(f.account.studentId), computed.timeZone)]));
     const reminders = new Map<string, NonNullable<ReturnType<typeof reminderOf>>>();
     for (const f of list) {
-      const r = reminderOf(f, computed.today, collections.get(f.account.studentId), livePlans.get(f.account.studentId));
+      const r = reminderOf(f, computed.today, collections.get(f.account.studentId), livePlans.get(f.account.studentId), computed.timeZone);
       if (r) reminders.set(f.account.studentId, r);
     }
-    const sorted = sortAccountFacts(list, sort);
+    const lastNames = sort === 'lastName'
+      ? await this.identityClient.getStudentLastNames(schoolId, context)
+      : undefined;
+    const sorted = sortAccountFacts(list, sort, lastNames);
     if (byFollowUp) sorted.sort((a, b) => (followUps.get(b.account.studentId)?.score ?? 0) - (followUps.get(a.account.studentId)?.score ?? 0));
     const limit = Math.min(VIEW_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.limit ?? VIEW_PAGE_SIZE)) || VIEW_PAGE_SIZE));
     const offset = Math.max(0, parseInt(Buffer.from(options.cursor ?? '', 'base64url').toString(), 10) || 0);
-    const page = sorted.slice(offset, offset + limit);
-    const hasMore = offset + limit < sorted.length;
+    const page = options.unpaged ? sorted : sorted.slice(offset, offset + limit);
+    const hasMore = !options.unpaged && offset + limit < sorted.length;
     const items = page.map((f) => ({
       ...f.account,
       overdueAmount: f.overdue,
@@ -1070,7 +1106,7 @@ export class StudentAccountsService {
     asOf: string,
     note: string | undefined,
     context: RequestContext,
-    options: { confirmExistingHistory?: boolean; today?: string } = {},
+    options: { confirmExistingHistory?: boolean; today?: string; expectedAmount?: number | null } = {},
   ): Promise<{
     account: BillingAccountEntity;
     ledgerEntryId: string | null;
@@ -1177,6 +1213,20 @@ export class StudentAccountsService {
         code: 'BILLING_ACCOUNT_NOT_FOUND',
         message: `BillingAccount ${accountId} not found in school ${schoolId}.`,
       });
+    }
+
+    // A page that says which balance it showed never writes over a later one.
+    const { expectedAmount } = options;
+    if (expectedAmount !== undefined) {
+      const current = account.openingBalance ?? null;
+      const same = expectedAmount === null || current === null ? expectedAmount === current : cmpMoney(expectedAmount, current) === 0;
+      if (!same) {
+        throw new ConflictException({
+          code: 'OPENING_BALANCE_CHANGED',
+          message: 'This previous balance changed after it was read; reload and try again',
+          meta: { accountId, currentAmount: current },
+        });
+      }
     }
 
     const isRevision = account.openingBalance != null;

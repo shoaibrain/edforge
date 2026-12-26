@@ -86,6 +86,28 @@ describe('SectionsSummaryService (NET-1)', () => {
     expect(grades[6]).toEqual({ ':term': 'term-1' });
   });
 
+  it('gives the same figures when each read returns only the attributes it asked for', async () => {
+    const full = {
+      ...data,
+      records: [...data.records, attend('a', 's3', 'present', { isActive: false })],
+      grades: [...data.grades, grade('a', 's3', { assignments: [{ assignmentId: 'q1', earnedPoints: 0, possiblePoints: 10 }] })],
+    };
+    const query = { schoolId: 's', termId: 'term-1', date: '2026-12-04' };
+    const expected = await make(full).svc.summary(query, ctx);
+
+    const { svc, queryGSI } = make(full);
+    const whole = queryGSI.getMockImplementation()!;
+    queryGSI.mockImplementation(async (...args: Parameters<typeof whole>) => {
+      const page = await whole(...args);
+      const fields = (args as unknown[])[11] as string[] | undefined;
+      return fields
+        ? { ...page, items: page.items.map((row: any) => Object.fromEntries(fields.filter((f) => f in row).map((f) => [f, row[f]]))) }
+        : page;
+    });
+    expect(await svc.summary(query, ctx)).toEqual(expected);
+    expect(queryGSI.mock.calls.filter((c) => (c as unknown[])[11]).map((c) => c[3]).sort()).toEqual(['GRADE#', 'SEC_ATTEND#', 'SEC_ENROLL#']);
+  });
+
   it('without a term reads no grades and leaves gradebook null; the day defaults to the tenant\'s today', async () => {
     const { svc, queryGSI, identity } = make(data);
     const out = await svc.summary({ schoolId: 's' }, ctx);

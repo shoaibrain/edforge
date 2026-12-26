@@ -11,6 +11,7 @@ import { CreditNoteEntity, createCreditNoteEntity } from '../common/entities/cre
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { ledgerAuditEntityToDto } from '../common/mappers/ledger-audit.mapper';
 import { ledgerAuditKeyPrefix } from '../common/entities/finance-ledger-audit.builder';
@@ -31,6 +32,18 @@ import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
 import type { CreditNote, CreditNoteHistory, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
+
+/**
+ * A create without an idempotency key that repeats, field for field, what the
+ * same person made this recently is that send again: a double press, or a
+ * press after an answer that never arrived.
+ */
+const SAME_SEND_MS = 2 * 60 * 1000;
+
+interface CreditNoteSend {
+  creditNoteId: string;
+  sentAtMs: number;
+}
 
 const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
 const NEW_REASONS: ReadonlySet<string> = new Set(['sibling_discount', 'charged_in_error']);
@@ -82,6 +95,14 @@ export class CreditNotesService {
     const student = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
     assertStudentConfirmedInSchool(student, dto.studentId, schoolId);
 
+    const bodyHash = dto.idempotencyKey ? requestHash({ ...dto, idempotencyKey: undefined }) : undefined;
+    const creditNoteId = options.creditNoteId
+      ?? (dto.idempotencyKey ? this.noteIdFor(context, schoolId, dto.idempotencyKey) : undefined);
+    if (bodyHash) {
+      const replayed = await this.replayCreate(client, context, schoolId, creditNoteId!, bodyHash);
+      if (replayed) return replayed;
+    }
+
     const currency = await resolveTenantCurrency(this.identityClient, dto.currency, context);
     const entity = createCreditNoteEntity(
       context.tenantId,
@@ -98,24 +119,33 @@ export class CreditNotesService {
         expiryDate: dto.expiryDate,
       },
       context.userId,
-      options.creditNoteId,
+      creditNoteId,
     );
+    if (bodyHash) entity.bodyHash = bodyHash;
 
-    await this.dynamoDBClient.putItemWithAudit(
-      client,
-      entity,
-      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
-        action: 'credit_note.created',
-        subjectType: 'CREDIT_NOTE',
-        subjectId: entity.creditNoteId,
-        schoolId,
-        studentId: dto.studentId,
-        reason: dto.description,
-        amount: entity.amount,
-        after: { status: entity.status, type: entity.type },
-      }, context),
-      'attribute_not_exists(entityKey)',
-    );
+    const audit = buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+      action: 'credit_note.created',
+      subjectType: 'CREDIT_NOTE',
+      subjectId: entity.creditNoteId,
+      schoolId,
+      studentId: dto.studentId,
+      reason: dto.description,
+      amount: entity.amount,
+      after: { status: entity.status, type: entity.type },
+    }, context);
+
+    if (creditNoteId) {
+      try {
+        await this.dynamoDBClient.putItemWithAudit(client, entity, audit, 'attribute_not_exists(entityKey)');
+      } catch (err) {
+        const replayed = bodyHash && (await this.replayCreate(client, context, schoolId, creditNoteId, bodyHash));
+        if (replayed) return replayed;
+        throw err;
+      }
+    } else {
+      const first = await this.putUnlessJustSent(client, context, schoolId, requestHash([context.userId, dto]), entity, audit);
+      if (first) return first;
+    }
 
     this.auditLogger.log(
       AuditAction.CREDIT_NOTE_CREATED,
@@ -127,6 +157,76 @@ export class CreditNotesService {
     return creditNoteEntityToDto(entity);
   }
 
+  /**
+   * Writes the note with the record of its send, in one transaction. Returns
+   * the note an identical send made moments ago instead of writing, unless
+   * that one has been cancelled since.
+   */
+  private async putUnlessJustSent(
+    client: any,
+    context: RequestContext,
+    schoolId: string,
+    sendHash: string,
+    entity: CreditNoteEntity,
+    audit: ReturnType<typeof buildAuditPut>,
+  ): Promise<CreditNote | null> {
+    const entityKey = EntityKeyBuilder.creditNoteSend(schoolId, sendHash);
+    for (let attempt = 1; ; attempt++) {
+      const sent = await this.dynamoDBClient.getItem<CreditNoteSend>(client, context.tenantId, entityKey, { consistentRead: true });
+      if (sent && Date.now() - sent.sentAtMs < SAME_SEND_MS) {
+        const note = await this.dynamoDBClient.getItem<CreditNoteEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.creditNote(schoolId, sent.creditNoteId),
+          { consistentRead: true },
+        );
+        if (note && note.status !== 'cancelled') {
+          this.logger.log({ action: 'credit_note.create_repeat_answered', schoolId, creditNoteId: sent.creditNoteId });
+          return creditNoteEntityToDto(note);
+        }
+      }
+      try {
+        await this.dynamoDBClient.putItemWithAudit(client, entity, audit, 'attribute_not_exists(entityKey)', [
+          {
+            Put: {
+              TableName: this.dynamoDBClient.getTableName(),
+              Item: { tenantId: context.tenantId, entityKey, creditNoteId: entity.creditNoteId, sentAtMs: Date.now() },
+              ...(sent
+                ? { ConditionExpression: 'creditNoteId = :seen', ExpressionAttributeValues: { ':seen': sent.creditNoteId } }
+                : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
+            },
+          },
+        ]);
+        return null;
+      } catch (err) {
+        // Lost the write to a concurrent send: read again and answer with its note.
+        if (attempt === 3) throw err;
+      }
+    }
+  }
+
+  private noteIdFor(context: RequestContext, schoolId: string, key: string): string {
+    const h = requestHash(['credit-note', context.tenantId, schoolId, context.userId, key]);
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  }
+
+  private async replayCreate(client: any, context: RequestContext, schoolId: string, creditNoteId: string, bodyHash: string): Promise<CreditNote | null> {
+    const prior = await this.dynamoDBClient.getItem<CreditNoteEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.creditNote(schoolId, creditNoteId),
+      { consistentRead: true },
+    );
+    if (!prior) return null;
+    if (prior.bodyHash !== bodyHash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key was already used for a different credit note.',
+      });
+    }
+    return creditNoteEntityToDto(prior);
+  }
+
   async list(
     schoolId: string,
     context: RequestContext,
@@ -136,7 +236,7 @@ export class CreditNotesService {
       limit?: number;
       cursor?: string;
     } = {},
-  ): Promise<{ items: CreditNote[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: CreditNote[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
@@ -153,30 +253,28 @@ export class CreditNotesService {
       filterValues[':type'] = options.type;
     }
 
-    const result = await this.dynamoDBClient.queryGSI<CreditNoteEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'CREDIT_NOTE',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      // Expression attribute names to avoid reserved-word collisions
-      filterParts.length > 0
+    const result = await queryGSIMatches<CreditNoteEntity>(this.dynamoDBClient, client, 'GSI1', gsi1pk, {
+      skPrefix: 'CREDIT_NOTE',
+      ...(filterParts.length > 0
         ? {
-            ...(options.status ? { '#st': 'status' } : {}),
-            ...(options.type ? { '#tp': 'type' } : {}),
+            filterExpression: filterParts.join(' AND '),
+            expressionAttributeValues: filterValues,
+            // Expression attribute names to avoid reserved-word collisions
+            expressionAttributeNames: {
+              ...(options.status ? { '#st': 'status' } : {}),
+              ...(options.type ? { '#tp': 'type' } : {}),
+            },
           }
-        : undefined,
-      options.limit || 50,
-      true,
-      decodeCursor(options.cursor),
-    );
+        : {}),
+      limit: options.limit || 50,
+      cursor: options.cursor,
+    });
 
     return {
       items: result.items.map(creditNoteEntityToDto),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 

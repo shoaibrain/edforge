@@ -12,13 +12,23 @@ import {
   InternalServerErrorException,
   Optional,
 } from '@nestjs/common';
+import { tenantSetupIncomplete } from '../common/errors/tenant-setup-incomplete';
+import { assertVersionRead, onRecordAsRead } from '../common/services/record-as-read';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
 import { inEffectOn, uncoveredGrades } from './bell-resolution';
+import {
+  addDays,
+  applyWeekChange,
+  sameWeek,
+  WEEK_CHANGE_MAX_DAYS_AHEAD,
+  WEEK_CHANGE_STALE_MS,
+} from './school-week-change';
+import { resolveSchoolDayNames } from '../common/utils/school-week';
 import type { BellSchedule } from '../common/entities/bell-schedule.entity';
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
-import { flaggedRefusal, academicFlag, localIsoDate } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, localIsoDate, versionGuard } from '@app/common-utils';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -152,6 +162,7 @@ import { AuditLogEntry, computeFieldChanges } from '../common/entities/audit.ent
 export function schoolEntityToDto(school: School): SchoolResponseDto {
   return {
     schoolId: school.schoolId,
+    version: school.version,
     schoolCode: school.schoolCode,
     emisSchoolCode: school.emisSchoolCode,
     name: school.name,
@@ -220,6 +231,14 @@ function withListLogo(school: School): SchoolResponseDto {
 const ARCHIVE_SOURCES: readonly SchoolStatus[] = ['active', 'suspended', 'inactive'];
 
 /** #1628 R4B-4: configuration fields a school Principal may change. */
+interface ClaimedWeekChange {
+  claimed: SchoolConfiguration;
+  startedAt: string;
+  record?: { from: string; previousSchoolDays: number[] };
+}
+
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
 const PRINCIPAL_CONFIG_FIELDS = new Set<string>(['attendanceBacklogDays']);
 
 @Injectable()
@@ -379,7 +398,8 @@ export class SchoolsService {
       context.tenantId,
       EntityKeyBuilder.tenantMetadata(),
     );
-    const archetype = tenantRow?.archetype?.toUpperCase();
+    if (!tenantRow) throw tenantSetupIncomplete();
+    const archetype = tenantRow.archetype?.toUpperCase();
     // GB1.1 — the governance body is the source of regional defaults, not the
     // school's address country. Fail soft to GENERIC for an unrecognized or
     // missing archetype, matching getActivationRequirements: a Cognito-claim
@@ -554,9 +574,6 @@ export class SchoolsService {
       }
     );
 
-    // Create school and default config together
-    await this.dynamoDBClient.putItem(client, school);
-
     // S2.T1: inherit the tenant's default attendance policy. Falls back to
     // undefined (the academics resolver applies the archetype default) when the
     // workspace-settings row hasn't been seeded yet OR the read fails. The school
@@ -597,7 +614,15 @@ export class SchoolsService {
         version: 1,
       }
     );
-    await this.dynamoDBClient.putItem(client, config);
+    // One transaction: a school without its config row cannot be configured, and
+    // a retried create is refused because the school code is already taken.
+    const TableName = this.dynamoDBClient.getTableName();
+    await this.dynamoDBClient.transactWrite(
+      client,
+      [school, config].map((Item) => ({
+        Put: { TableName, Item, ConditionExpression: 'attribute_not_exists(entityKey)' },
+      })),
+    );
 
     // Sprint C.3 — seed the archetype-canonical academic bell-schedule as
     // the school's default. PABSON gets the 7-period Sun-Fri shift,
@@ -612,7 +637,7 @@ export class SchoolsService {
         schoolId,
         {
           type: 'academic',
-          effectiveDate: now.split('T')[0],
+          effectiveDate: localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
           isDefault: true,
         },
         context,
@@ -787,16 +812,27 @@ export class SchoolsService {
     updateDto: UpdateSchoolDto,
     context: RequestContext
   ): Promise<SchoolResponseDto> {
+    return onRecordAsRead(() => this.updateSchoolOnce(schoolId, updateDto, context));
+  }
+
+  private async updateSchoolOnce(
+    schoolId: string,
+    dto: UpdateSchoolDto,
+    context: RequestContext
+  ): Promise<SchoolResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = await this.dynamoDBClient.getItem<School>(
       client,
       context.tenantId,
-      EntityKeyBuilder.school(schoolId)
+      EntityKeyBuilder.school(schoolId),
+      true,
     );
 
     if (!school) {
       throw new NotFoundException('School not found');
     }
+    const { expectedVersion, ...updateDto } = dto;
+    assertVersionRead(expectedVersion, school);
 
     // Field governance: check mutability
     const { immutable, locked } = classifyUpdateFields(updateDto as Record<string, any>);
@@ -962,7 +998,8 @@ export class SchoolsService {
       return schoolEntityToDto(school);
     }
 
-    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = #version + :inc');
+    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
+    values[':zero'] = 0;
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
     values[':inc'] = 1;
@@ -970,13 +1007,14 @@ export class SchoolsService {
     names['#updatedBy'] = 'updatedBy';
     names['#version'] = 'version';
 
+    const guard = versionGuard(school);
     const updatedSchool = await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard.values },
+      guard.condition,
       names
     );
 
@@ -1030,16 +1068,26 @@ export class SchoolsService {
     updateDto: UpdateSchoolGradeLevelsDto,
     context: RequestContext,
   ): Promise<SchoolResponseDto> {
+    return onRecordAsRead(() => this.updateGradeLevelsOnce(schoolId, updateDto, context));
+  }
+
+  private async updateGradeLevelsOnce(
+    schoolId: string,
+    updateDto: UpdateSchoolGradeLevelsDto,
+    context: RequestContext,
+  ): Promise<SchoolResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = await this.dynamoDBClient.getItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
+      true,
     );
 
     if (!school) {
       throw new NotFoundException('School not found');
     }
+    assertVersionRead(updateDto.expectedVersion, school);
 
     // Validate every code against the catalog (Zod refinement also runs
     // at the controller boundary, but defense-in-depth at the service
@@ -1086,7 +1134,8 @@ export class SchoolsService {
       names['#gradeLevelLabels'] = 'gradeLevelLabels';
     }
 
-    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = #version + :inc');
+    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
+    values[':zero'] = 0;
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
     values[':inc'] = 1;
@@ -1094,13 +1143,14 @@ export class SchoolsService {
     names['#updatedBy'] = 'updatedBy';
     names['#version'] = 'version';
 
+    const guard = versionGuard(school);
     const updatedSchool = await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard.values },
+      guard.condition,
       names,
     );
 
@@ -1161,11 +1211,20 @@ export class SchoolsService {
     newStatus: SchoolStatus,
     context: RequestContext
   ): Promise<SchoolResponseDto> {
+    return onRecordAsRead(() => this.transitionStatusOnce(schoolId, newStatus, context));
+  }
+
+  private async transitionStatusOnce(
+    schoolId: string,
+    newStatus: SchoolStatus,
+    context: RequestContext
+  ): Promise<SchoolResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = await this.dynamoDBClient.getItem<School>(
       client,
       context.tenantId,
-      EntityKeyBuilder.school(schoolId)
+      EntityKeyBuilder.school(schoolId),
+      true,
     );
 
     if (!school) {
@@ -1260,7 +1319,9 @@ export class SchoolsService {
     const names: Record<string, string> = {
       '#status': 'status', '#updatedAt': 'updatedAt', '#updatedBy': 'updatedBy', '#version': 'version',
     };
-    let updateExpression = 'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = #version + :inc';
+    let updateExpression = 'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc';
+    const guard = versionGuard(school);
+    Object.assign(values, { ':zero': 0, ...guard.values });
     if (newStatus === 'archived') {
       updateExpression += ', #statusBeforeArchive = :statusBeforeArchive';
       values[':statusBeforeArchive'] = currentStatus;
@@ -1275,7 +1336,7 @@ export class SchoolsService {
       EntityKeyBuilder.school(schoolId),
       updateExpression,
       values,
-      undefined,
+      guard.condition,
       names,
     );
 
@@ -1748,7 +1809,7 @@ export class SchoolsService {
       EntityKeyBuilder.school(schoolId),
     );
 
-    return this.toConfigResponse(config, school);
+    return this.toConfigResponse(config, school, await this.todayFor(config, context));
   }
 
   /**
@@ -1756,13 +1817,22 @@ export class SchoolsService {
    */
   async updateConfiguration(
     schoolId: string,
-    updateDto: UpdateSchoolConfigDto,
+    dto: UpdateSchoolConfigDto,
     context: RequestContext
   ): Promise<SchoolConfigResponseDto> {
+    return onRecordAsRead(() => this.updateConfigurationOnce(schoolId, updateDto, context));
+  }
+
+  private async updateConfigurationOnce(
+    schoolId: string,
+    dto: UpdateSchoolConfigDto,
+    context: RequestContext
+  ): Promise<SchoolConfigResponseDto> {
+    const { expectedVersion, schoolDaysFrom, ...updateDto } = dto;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     if (context.globalRole !== 'TenantAdmin') {
-      await this.assertPrincipalConfigEdit(client, schoolId, updateDto, context);
+      await this.assertPrincipalConfigEdit(client, schoolId, { ...updateDto, schoolDaysFrom }, context);
     }
 
     // The config row is created eagerly by createSchool with country-merged
@@ -1770,10 +1840,11 @@ export class SchoolsService {
     // exist or (b) the schoolId is wrong. Either case is operator error,
     // not a recoverable "let me lazy-create defaults" situation — the old
     // lazy-create silently produced US-defaults orphan rows.
-    const config = await this.dynamoDBClient.getItem<SchoolConfiguration>(
+    let config = await this.dynamoDBClient.getItem<SchoolConfiguration>(
       client,
       context.tenantId,
-      EntityKeyBuilder.schoolConfig(schoolId)
+      EntityKeyBuilder.schoolConfig(schoolId),
+      true,
     );
 
     if (!config) {
@@ -1782,6 +1853,8 @@ export class SchoolsService {
           `Cannot update a configuration that does not exist.`,
       );
     }
+
+    assertVersionRead(expectedVersion, config);
 
     // S0.4: fetch the School row once for calendarSystem so both response
     // paths in this method (no-op fast-path and post-update) surface it.
@@ -1796,7 +1869,10 @@ export class SchoolsService {
     // them, so a school that finds its real day after opening the year can
     // correct them, provided no live bell is left outside.
     const CONFIG_LOCKED_FIELDS = ['gradingScale', 'schoolDays', 'periodDuration', 'academicCalendarType'];
-    const lockedFieldsInUpdate = CONFIG_LOCKED_FIELDS.filter(f => (updateDto as any)[f] !== undefined);
+    if (schoolDaysFrom !== undefined) await this.assertWeekChangeStart(schoolDaysFrom, updateDto.schoolDays, context);
+    const lockedFieldsInUpdate = CONFIG_LOCKED_FIELDS.filter(
+      (f) => (updateDto as any)[f] !== undefined && !(f === 'schoolDays' && schoolDaysFrom !== undefined),
+    );
     const forceOverride = (updateDto as any).forceOverride === true;
     const overrideReason = (updateDto as any).overrideReason as string | undefined;
 
@@ -1823,6 +1899,11 @@ export class SchoolsService {
       await this.assertSchoolHoursChange(client, schoolId, config, updateDto, context);
     }
 
+    const weekChange = schoolDaysFrom === undefined
+      ? undefined
+      : await this.changeSchoolWeek(client, schoolId, config, updateDto.schoolDays!, schoolDaysFrom, context);
+    if (weekChange) config = weekChange.claimed;
+
     const updates: string[] = [];
     const values: Record<string, any> = {};
     const names: Record<string, string> = {};
@@ -1847,6 +1928,8 @@ export class SchoolsService {
       values[':schoolDays'] = updateDto.schoolDays;
       names['#schoolDays'] = 'schoolDays';
     }
+    // A week written without a date (no year open) replaces any change to come.
+    const dropChange = schoolDaysFrom === undefined && !!updateDto.schoolDays && !!config.schoolDaysChange;
 
     if (updateDto.gradingScale) {
       updates.push('#gradingScale = :gradingScale');
@@ -1871,11 +1954,37 @@ export class SchoolsService {
       names['#municipalityConfig'] = 'municipalityConfig';
     }
 
-    if (updates.length === 0) {
-      return this.toConfigResponse(config!, school);
+    if (weekChange?.record) {
+      updates.push('#schoolDaysChange = :schoolDaysChange');
+      values[':schoolDaysChange'] = weekChange.record;
+      names['#schoolDaysChange'] = 'schoolDaysChange';
     }
 
-    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy');
+    if (updates.length === 0) {
+      return this.toConfigResponse(config!, school, await this.todayFor(config!, context));
+    }
+
+    updates.push('#updatedAt = :updatedAt', '#updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
+    // A week change is finished against its own claim, so an unrelated edit
+    // made while the days were being written cannot strand it.
+    const guard = weekChange
+      ? { condition: '#weekChange.#startedAt = :startedAt', values: { ':startedAt': weekChange.startedAt } }
+      : versionGuard(config);
+    const removals: string[] = [];
+    if (dropChange) {
+      removals.push('#schoolDaysChange');
+      names['#schoolDaysChange'] = 'schoolDaysChange';
+    }
+    if (weekChange) {
+      removals.push('#weekChange');
+      Object.assign(names, { '#weekChange': 'weekChange', '#startedAt': 'startedAt' });
+      if (!weekChange.record) {
+        removals.push('#schoolDaysChange');
+        names['#schoolDaysChange'] = 'schoolDaysChange';
+      }
+    }
+    Object.assign(values, { ':zero': 0, ':inc': 1, ...guard.values });
+    names['#version'] = 'version';
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
     names['#updatedAt'] = 'updatedAt';
@@ -1885,9 +1994,9 @@ export class SchoolsService {
       client,
       context.tenantId,
       EntityKeyBuilder.schoolConfig(schoolId),
-      `SET ${updates.join(', ')}`,
+      `SET ${updates.join(', ')}${removals.length ? ` REMOVE ${removals.join(', ')}` : ''}`,
       values,
-      undefined,
+      guard.condition,
       names
     );
 
@@ -1897,6 +2006,7 @@ export class SchoolsService {
     // when something actually changed — a no-op update (all fields equal)
     // should not produce an audit row.
     const configChanges = computeFieldChanges(config as Record<string, any>, updateDto as Record<string, any>);
+    if (weekChange) configChanges.push({ field: 'schoolDaysFrom', oldValue: null, newValue: schoolDaysFrom });
     if (configChanges.length > 0) {
       await this.auditedWrite.emit(context, {
         schoolId,
@@ -1905,11 +2015,103 @@ export class SchoolsService {
         action: 'update',
         changes: configChanges,
         reason: overrideReason,
-        severity: forceOverride ? 'high' : 'normal',
+        severity: forceOverride || weekChange ? 'high' : 'normal',
       });
     }
 
-    return this.toConfigResponse(updatedConfig, school);
+    return this.toConfigResponse(updatedConfig, school, await this.todayFor(updatedConfig, context));
+  }
+
+  private async todayFor(config: SchoolConfiguration, context: RequestContext): Promise<string | undefined> {
+    return config.schoolDaysChange ? localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)) : undefined;
+  }
+
+  private async assertWeekChangeStart(
+    from: string,
+    schoolDays: readonly number[] | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    if (!schoolDays?.length) {
+      throw new BadRequestException({
+        code: 'SCHOOL_DAYS_REQUIRED',
+        message: 'Choose at least one school day for the new week',
+      });
+    }
+    const today = localIsoDate(await tenantTimeZone(this.dynamoDBClient, context));
+    const latest = addDays(today, WEEK_CHANGE_MAX_DAYS_AHEAD);
+    const real = !Number.isNaN(Date.parse(`${from}T00:00:00Z`)) && addDays(from, 0) === from;
+    if (!real || from <= today || from > latest) {
+      throw new BadRequestException({
+        code: 'SCHOOL_DAYS_FROM_INVALID',
+        message: `The new school week must start after today and no later than ${latest}`,
+        meta: { earliest: addDays(today, 1), latest },
+      });
+    }
+  }
+
+  /**
+   * Claims the change on the configuration row, then writes the days. The
+   * stored week stays as it was until the caller saves the new one, so a
+   * change that stops halfway recounts nothing and can simply be sent again.
+   * A change whose date has not come is taken back first, so it can be
+   * changed or withdrawn. Undefined when there is nothing to change.
+   */
+  private async changeSchoolWeek(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    config: SchoolConfiguration,
+    next: readonly number[],
+    from: string,
+    context: RequestContext,
+  ): Promise<ClaimedWeekChange | undefined> {
+    const current = config.schoolDays?.length
+      ? config.schoolDays
+      : (await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId)).map((d) => DAY_NAMES.indexOf(d));
+    const pending = config.weekChange;
+    const today = localIsoDate(await tenantTimeZone(this.dynamoDBClient, context));
+    const ahead = config.schoolDaysChange && config.schoolDaysChange.from > today ? config.schoolDaysChange : undefined;
+    if (!pending && sameWeek(current, next) && (!ahead || ahead.from === from)) return undefined;
+    if (pending && Date.now() - Date.parse(pending.startedAt) < WEEK_CHANGE_STALE_MS) {
+      throw new ConflictException({
+        code: 'SCHOOL_WEEK_CHANGE_IN_PROGRESS',
+        message: 'The school days are already being changed. Try again in a minute.',
+      });
+    }
+    // Days a halfway save or a change still ahead may have moved go back first,
+    // from the earliest of them; a day that has begun is never rewritten.
+    const tomorrow = addDays(today, 1);
+    const stale = pending ? [pending.schoolDays, ...(pending.earlierWeeks ?? [])] : [];
+    const [takeBack] = [ahead?.from, pending && (pending.from > tomorrow ? pending.from : tomorrow)]
+      .filter((d): d is string => !!d)
+      .sort();
+    const held: readonly number[] = ahead ? ahead.previousSchoolDays : current;
+    const startedAt = new Date().toISOString();
+    const guard = versionGuard(config);
+    const claim = {
+      from: takeBack && takeBack < from ? takeBack : from,
+      schoolDays: [...next],
+      ...(stale.length > 0 && { earlierWeeks: stale }),
+      startedAt,
+    };
+    const claimed = await this.dynamoDBClient.updateItem<SchoolConfiguration>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.schoolConfig(schoolId),
+      'SET #weekChange = :change, #version = if_not_exists(#version, :zero) + :inc',
+      { ':change': claim, ':zero': 0, ':inc': 1, ...guard.values },
+      guard.condition,
+      { '#weekChange': 'weekChange', '#version': 'version' },
+    );
+    if (takeBack) {
+      await applyWeekChange(this.dynamoDBClient, client, { schoolId, from: takeBack, previous: [held, current, ...stale], next: held }, context);
+    }
+    const changes = !sameWeek(held, next);
+    if (changes) {
+      const previous = [held, current, ...stale];
+      const { daysWritten, daysMoved } = await applyWeekChange(this.dynamoDBClient, client, { schoolId, from, previous, next }, context);
+      this.logger.log(`School week changed from ${from}: school=${schoolId} daysWritten=${daysWritten} daysMoved=${daysMoved}`);
+    }
+    return { claimed, startedAt, record: changes ? { from, previousSchoolDays: [...held] } : undefined };
   }
 
   // `createDefaultConfig` was removed as part of grade-level-fix/T4 / F-CONFIG-1a.
@@ -1991,9 +2193,14 @@ export class SchoolsService {
   private toConfigResponse(
     config: SchoolConfiguration,
     school?: Pick<School, 'calendarSystem'> | null,
+    today?: string,
   ): SchoolConfigResponseDto {
+    // Until its date, a change is something to come: the school runs as before.
+    const change = config.schoolDaysChange;
+    const ahead = change && today && change.from > today ? change : undefined;
     return {
       schoolId: config.schoolId,
+      ...(config.version !== undefined && { version: config.version }),
       // S0.4: surface the school's calendarSystem on the configuration
       // response. Lives on the School entity, not on SchoolConfiguration —
       // we read-through so frontend DateInput consumers can route to the
@@ -2007,7 +2214,9 @@ export class SchoolsService {
       // Resolved per-school attendance policy (may be undefined for legacy rows).
       // Coerce legacy stored values (daily/period/both) to the current enum.
       attendancePolicy: coerceAttendancePolicy(config.attendancePolicy),
-      schoolDays: config.schoolDays,
+      schoolDays: ahead ? ahead.previousSchoolDays : config.schoolDays,
+      ...(ahead && { schoolDaysChange: { from: ahead.from, schoolDays: config.schoolDays } }),
+      schoolDaysFromMaxDaysAhead: WEEK_CHANGE_MAX_DAYS_AHEAD,
       startTime: config.startTime,
       endTime: config.endTime,
       periodDuration: config.periodDuration,
@@ -2091,6 +2300,7 @@ export class SchoolsService {
     departmentId: string,
     context: RequestContext
   ): Promise<DepartmentResponseDto> {
+    await this.assertSchoolReadable(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const department = await this.dynamoDBClient.getItem<Department>(
       client,
@@ -2113,6 +2323,7 @@ export class SchoolsService {
     context: RequestContext,
     limit: number = 50
   ): Promise<PaginatedResult<DepartmentResponseDto>> {
+    await this.assertSchoolReadable(schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const result = await this.dynamoDBClient.queryFilled<Department>(
       client,

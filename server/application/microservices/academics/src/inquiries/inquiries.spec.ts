@@ -145,9 +145,9 @@ describe('InquiriesService', () => {
     at('2026-12-16T20:00:00Z');
     const items = [
       inquiry({ inquiryId: 'late', nextFollowUpOn: '2026-12-10', source: 'phone' }),
-      inquiry({ inquiryId: 'today', nextFollowUpOn: '2026-12-17', stage: 'visit' }),
+      inquiry({ inquiryId: 'today', nextFollowUpOn: '2026-12-17', stage: 'visit', createdAt: '2026-11-19T20:00:00.000Z' }),
       inquiry({ inquiryId: 'later', nextFollowUpOn: '2026-12-18' }),
-      inquiry({ inquiryId: 'lost', nextFollowUpOn: '2026-12-01', stage: 'lost' }),
+      inquiry({ inquiryId: 'lost', nextFollowUpOn: '2026-12-01', stage: 'lost', createdAt: '2026-11-01T00:00:00.000Z' }),
       inquiry({ inquiryId: 'won', stage: 'admitted' }),
     ];
     const { service } = build({}, { queryItems: items });
@@ -155,6 +155,8 @@ describe('InquiriesService', () => {
     expect((await service.list({ schoolId: SCHOOL, stage: 'visit' }, ctx)).items.map((i) => i.inquiryId)).toEqual(['today']);
     const s = await service.summary(SCHOOL, ctx);
     expect(s).toMatchObject({ total: 5, followUpsDue: 2, conversionRate: 0.5 });
+    // Kathmandu is ahead of UTC, so 20:00Z on 19 November is the 20th there; the older lost inquiry is closed and ignored.
+    expect(s.oldestOpenCreatedOn).toBe('2026-11-20');
     expect(s.byStage).toMatchObject({ inquiry: 2, visit: 1, admitted: 1, lost: 1, test: 0 });
     expect(s.bySource).toMatchObject({ walk_in: 4, phone: 1, referral: 0 });
   });

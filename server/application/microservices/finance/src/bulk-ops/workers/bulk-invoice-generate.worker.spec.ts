@@ -104,6 +104,7 @@ interface MockCollaborators {
     currentYYMM: jest.Mock;
   };
   identityClient: {
+    getTenantTimezone?: jest.Mock;
     getSchoolName: jest.Mock;
   };
   feeStructuresService: {
@@ -363,6 +364,22 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     expect(mocks.sequenceService.currentYYMM).toHaveBeenCalledTimes(1);
     expect(mocks.sequenceService.incrementSequenceBy).toHaveBeenCalledWith(expect.anything(), TENANT, SCHOOL, 'INVOICE#2611', 3);
     for (const call of mocks.sequenceService.formatInvoiceNumber.mock.calls) expect(call[3]).toBe('2611');
+  });
+
+  it('reserves under the school\'s month, not the UTC month', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-31T18:45:00Z'), advanceTimers: true });
+    const { worker, mocks } = makeWorker({
+      identityClient: { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') },
+    });
+
+    await worker.run(
+      JOB_ID,
+      { schoolId: SCHOOL, resolvedStudentIds: studentIds(3), feeStructureIds: ['fs-1'], academicYear: '2026-2027', dueDate: '2027-01-15' } as any,
+      ctx(),
+    );
+    jest.useRealTimers();
+
+    expect(mocks.sequenceService.currentYYMM).toHaveBeenCalledWith('2027-01-01');
   });
 
   it('worker-level catastrophe (sequence reservation fails) → markFailed + audit failed; no per-student work', async () => {
@@ -1600,5 +1617,22 @@ describe('BulkInvoiceGenerateWorker — enrollment types', () => {
     expect(mocks.jobsService.markCompleted).not.toHaveBeenCalled();
     expect(mocks.sequenceService.incrementSequenceBy).not.toHaveBeenCalled();
     expect(mocks.invoicesService.generateForBulkWorker).not.toHaveBeenCalled();
+  });
+});
+
+describe('BulkInvoiceGenerateWorker — the academic year', () => {
+  it('writes the year id the request was resolved to on every bill', async () => {
+    const { worker, mocks } = makeWorker();
+
+    await worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL, resolvedStudentIds: studentIds(2), feeStructureIds: ['fs-1'],
+        academicYear: '2026-2027', academicYearId: 'ay-1', dueDate: '2026-08-15',
+      } as any,
+      ctx(),
+    );
+
+    expect(mocks.invoicesService.generateForBulkWorker.mock.calls.map((c: any[]) => c[1].academicYearId)).toEqual(['ay-1', 'ay-1']);
   });
 });

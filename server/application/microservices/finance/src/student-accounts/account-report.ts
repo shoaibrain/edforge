@@ -166,7 +166,7 @@ export interface AccountViewQuery {
   hasOutstandingBalance?: boolean;
 }
 
-export type AccountViewSort = 'owed' | 'daysLate' | 'name' | 'lastPayment';
+export type AccountViewSort = 'owed' | 'daysLate' | 'name' | 'lastName' | 'lastPayment';
 
 export function matchesAccountView(f: AccountFacts, q: AccountViewQuery, onAgreement: ReadonlySet<string> | undefined): boolean {
   if (q.hasOutstandingBalance && !(f.balance > 0)) return false;
@@ -181,14 +181,20 @@ export function matchesAccountView(f: AccountFacts, q: AccountViewQuery, onAgree
 }
 
 /** Highest first for `owed`, `daysLate`, `lastPayment` (latest first); A to Z for `name`. Ties by name, then id. */
-export function sortAccountFacts(list: AccountFacts[], sort: AccountViewSort): AccountFacts[] {
+export function sortAccountFacts(
+  list: AccountFacts[],
+  sort: AccountViewSort,
+  lastNames?: ReadonlyMap<string, string>,
+): AccountFacts[] {
   const nm = (f: AccountFacts) => (f.account.studentFullName ?? f.account.studentName ?? '').toLowerCase();
+  // A student the roster cannot name sorts by the last word of the account's name.
+  const family = (f: AccountFacts) => (lastNames?.get(f.account.studentId) ?? nm(f).trim().split(/\s+/).at(-1) ?? '').toLowerCase();
   const key = (f: AccountFacts): number | string =>
-    sort === 'owed' ? Math.max(0, f.balance) : sort === 'daysLate' ? f.oldestDaysLate ?? -1 : sort === 'lastPayment' ? f.account.lastPaymentDate ?? '' : nm(f);
+    sort === 'owed' ? Math.max(0, f.balance) : sort === 'daysLate' ? f.oldestDaysLate ?? -1 : sort === 'lastPayment' ? f.account.lastPaymentDate ?? '' : sort === 'lastName' ? family(f) : nm(f);
   return [...list].sort((a, b) => {
     const ka = key(a);
     const kb = key(b);
-    if (ka !== kb) return sort === 'name' ? (ka < kb ? -1 : 1) : ka < kb ? 1 : -1;
+    if (ka !== kb) return sort === 'name' || sort === 'lastName' ? (ka < kb ? -1 : 1) : ka < kb ? 1 : -1;
     return nm(a) < nm(b) ? -1 : nm(a) > nm(b) ? 1 : a.account.studentId < b.account.studentId ? -1 : 1;
   });
 }

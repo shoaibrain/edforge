@@ -23,7 +23,7 @@ const ROOT = path.resolve(__dirname, '..', 'microservices');
 const TENANT_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const TENANT_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
 const FOREIGN_ID = 'cccccccc-0000-4000-8000-00000000000c';
-const VALID_SHAPE: Record<string, string> = { personType: 'student', asOf: '2026-01-01' };
+const VALID_SHAPE: Record<string, string> = { personType: 'student', asOf: '2026-01-01', expectedVersion: '1' };
 /** `Class.method` handlers that validate their body themselves, so they need one that passes to be seen past the check. */
 const VALID_BODY: Record<string, object> = {
   'CalendarEventRangeController.add': { kind: 'fees', title: FOREIGN_ID, date: FOREIGN_ID, isAllDay: true, audience: 'whole_school' },

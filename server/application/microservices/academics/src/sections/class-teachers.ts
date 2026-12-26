@@ -44,7 +44,7 @@ export function sectionLetter(identifier: string, grade: string, subject = ''): 
 }
 
 /** The classroom's grade; for a multi-grade course, the one its identifier names. */
-function gradeOf(section: CourseSection, courseGrades: readonly string[]): string {
+export function gradeOf(section: CourseSection, courseGrades: readonly string[]): string {
   if (section.gradeLevel) return section.gradeLevel;
   if (courseGrades.length < 2) return courseGrades[0] ?? '';
   const identifier = section.sectionNumber ?? '';

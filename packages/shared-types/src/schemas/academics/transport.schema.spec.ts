@@ -1,3 +1,4 @@
+import { routeStopSchema } from './transport.schema';
 import { BUS_LOCATION_CONSENT_VERSION, boardingScansSchema, grantBusConsentSchema, studentBusViewSchema, transportRouteResponseSchema } from './transport.schema';
 
 describe('transport schemas (#1935)', () => {
@@ -37,5 +38,14 @@ describe('transport schemas (#1935)', () => {
     expect(boardingScansSchema.safeParse({ schoolId, scans: [{ ...base, studentId, code: 'edforge:student:x' }] }).success).toBe(false);
     expect(boardingScansSchema.safeParse({ schoolId, scans: [base] }).success).toBe(false);
     expect(boardingScansSchema.safeParse({ schoolId, scans: [{ ...base, studentId: 'not-a-uuid' }] }).success).toBe(false);
+  });
+});
+
+describe('route stop landmark', () => {
+  it('is optional, trimmed and never empty', () => {
+    const stop = { stopId: 'gate', name: 'Gate' };
+    expect(routeStopSchema.parse({ ...stop, landmark: ' by the cell tower ' }).landmark).toBe('by the cell tower');
+    expect(routeStopSchema.safeParse({ ...stop, landmark: ' ' }).success).toBe(false);
+    expect(routeStopSchema.safeParse(stop).success).toBe(true);
   });
 });

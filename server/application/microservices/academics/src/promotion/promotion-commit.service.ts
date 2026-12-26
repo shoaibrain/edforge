@@ -86,6 +86,7 @@ const EXITS: Partial<Record<PromotionDecision, { status: AssociationExit['status
 };
 
 const CHANGED = 'the enrollment changed meanwhile or already has a decision; reload and retry';
+const CLASSROOMS_NOT_ENDED = 'the decision is saved, but not every classroom was ended; run the same decision again';
 const NEXT_YEAR_EXISTS = 'the student already has an enrollment in the target year; retrying will not help';
 
 interface CommitFailure {
@@ -171,6 +172,7 @@ export class PromotionCommitService {
       (await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, fromAyId)).map((e) => [e.enrollmentId, e.studentId]),
     );
     const prereadByEnrollmentId = new Map<string, Enrollment>();
+    const alreadyExited: Array<{ decision: PromotionCommitDecisionDto; enrollment: Enrollment }> = [];
     for (const decision of body.decisions) {
       const studentId = studentOf.get(decision.enrollmentId);
       const existing = studentId
@@ -183,6 +185,9 @@ export class PromotionCommitService {
       const refusal = promotionRefusal(existing);
       if (refusal) {
         failures.push({ enrollmentId: decision.enrollmentId, reason: refusal });
+        if (ENDS_CLASSROOMS.has(decision.decision) && existing.promotionDecision === decision.decision) {
+          alreadyExited.push({ decision, enrollment: existing });
+        }
         continue;
       }
       if (existing.promotionHold && !REDECIDABLE.has(decision.decision)) {
@@ -192,7 +197,7 @@ export class PromotionCommitService {
       prereadByEnrollmentId.set(decision.enrollmentId, existing);
     }
 
-    const overFailed = await this.promotingOverFailedResult(client, context.tenantId, body.decisions, prereadByEnrollmentId);
+    const { overFailed, resultOut } = await this.finalResults(client, context.tenantId, body.decisions, prereadByEnrollmentId);
 
     const exitTypes = new Map<PromotionDecision, string>();
     for (const [decision, exit] of Object.entries(EXITS) as Array<[PromotionDecision, NonNullable<(typeof EXITS)[PromotionDecision]>]>) {
@@ -204,10 +209,18 @@ export class PromotionCommitService {
         const ay1 = prereadByEnrollmentId.get(d.enrollmentId)!;
         return ay1.promotionHold
           ? this.planHeld(d, ay1, schoolId, fromAyId, targetAyId, context)
-          : this.plan(d, ay1, schoolId, fromAyId, targetAyId, exitTypes, context, overFailed.has(d.enrollmentId));
+          : this.plan(d, ay1, schoolId, fromAyId, targetAyId, exitTypes, context, overFailed.has(d.enrollmentId), resultOut.has(d.enrollmentId));
       });
 
     if (body.dryRun) return this.dryRun(schoolId, fromAyId, targetAyId, planned, prereadByEnrollmentId, failures);
+
+    // An earlier run saved these exits but may have stopped before ending the classrooms.
+    for (const { decision, enrollment } of alreadyExited) {
+      const unfinished = await this.endClassrooms(
+        client, [decision], new Map([[decision.enrollmentId, enrollment]]), schoolId, fromAyId, context, enrollment.exitWithdrawDate,
+      );
+      failures.push(...unfinished);
+    }
 
     const chunks: PlannedDecision[][] = [];
     for (const p of planned) {
@@ -226,7 +239,7 @@ export class PromotionCommitService {
       if (refused.length === 0) chunksSucceeded += 1;
       committedCount += committed.length;
       await this.scheduleAccessExpiries(client, committed, prereadByEnrollmentId, schoolId, context);
-      await this.endClassrooms(client, committed, prereadByEnrollmentId, schoolId, fromAyId, context);
+      failures.push(...await this.endClassrooms(client, committed, prereadByEnrollmentId, schoolId, fromAyId, context));
       this.eventsService.publishEnrollmentPromoted(
         context.tenantId, schoolId, fromAyId, targetAyId,
         chunkIndex, committed.length, committed.length,
@@ -329,14 +342,18 @@ export class PromotionCommitService {
     schoolId: string,
     fromAyId: string,
     context: RequestContext,
-  ): Promise<void> {
-    const today = await this.schoolToday(context);
+    exitDate?: string,
+  ): Promise<CommitFailure[]> {
+    const lastDay = exitDate ?? await this.schoolToday(context);
+    const unfinished: CommitFailure[] = [];
     const deps = { dynamoDBClient: this.dynamoDBClient, audit: () => this.audit, logger: this.logger };
     for (const d of committed) {
       const studentId = preread.get(d.enrollmentId)?.studentId;
       if (!studentId || !ENDS_CLASSROOMS.has(d.decision)) continue;
-      await endStudentSectionAssociations(deps, client, context, schoolId, studentId, fromAyId, today, `Promotion commit: ${d.decision}`);
+      const { failed } = await endStudentSectionAssociations(deps, client, context, schoolId, studentId, fromAyId, lastDay, `Promotion commit: ${d.decision}`);
+      if (failed > 0) unfinished.push({ enrollmentId: d.enrollmentId, reason: CLASSROOMS_NOT_ENDED });
     }
+    return unfinished;
   }
 
   /**
@@ -354,6 +371,7 @@ export class PromotionCommitService {
     exitTypes: Map<PromotionDecision, string>,
     context: RequestContext,
     overFailed: boolean,
+    resultOut: boolean,
   ): PlannedDecision {
     const tableName = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
@@ -409,7 +427,8 @@ export class PromotionCommitService {
         {
           studentName: ay1.studentName,
           gradeLevel: decision.targetGradeLevel,
-          status: 'provisional',
+          // A published final result activates next year; one already out will not be published again.
+          status: resultOut ? 'enrolled' : 'provisional',
           entryDate: today,
           enrollmentDate: today,
           startDate: today,
@@ -436,22 +455,27 @@ export class PromotionCommitService {
     return { decision, items, failureReasons, events };
   }
 
-  /** The promote and conditional decisions whose student already has a failed final result. */
-  private async promotingOverFailedResult(
+  /**
+   * Of the promote and conditional decisions, whose student has a failed final
+   * result, and whose final result is already published.
+   */
+  private async finalResults(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     tenantId: string,
     decisions: PromotionCommitDecisionDto[],
     preread: Map<string, Enrollment>,
-  ): Promise<Set<string>> {
+  ): Promise<{ overFailed: Set<string>; resultOut: Set<string> }> {
     const promoting = decisions.filter((d) => preread.has(d.enrollmentId) && (d.decision === 'promoted' || d.decision === 'conditional'));
-    const failed = new Set<string>();
+    const overFailed = new Set<string>();
+    const resultOut = new Set<string>();
     for (let i = 0; i < promoting.length; i += 10) {
       await Promise.all(promoting.slice(i, i + 10).map(async ({ enrollmentId }) => {
         const cards = await finalCards(this.dynamoDBClient, client, tenantId, enrollmentId);
-        if (cards.some(cardFailed)) failed.add(enrollmentId);
+        if (cards.some(cardFailed)) overFailed.add(enrollmentId);
+        if (cards.some((c) => c.status === 'published')) resultOut.add(enrollmentId);
       }));
     }
-    return failed;
+    return { overFailed, resultOut };
   }
 
   /**

@@ -185,6 +185,8 @@ export const attendanceResponseSchema = z.object({
   updatedAt: isoDateSchema,
   createdBy: z.string().optional(),
   updatedBy: z.string().optional(),
+  /** Who last set a mark other than present; staff reads of one student's attendance only. */
+  markedByName: z.string().optional(),
 });
 
 export type AttendanceResponseDto = z.infer<typeof attendanceResponseSchema>;
@@ -219,6 +221,8 @@ export const attendanceListQuerySchema = z.object({
   sectionId: z.string().min(1).optional(),
   /** #1948 — only the students in this saved group on `date`. */
   groupId: z.string().uuid().optional(),
+  /** Only this student's marks. */
+  studentId: z.string().min(1).optional(),
 });
 export type AttendanceListQueryDto = z.infer<typeof attendanceListQuerySchema>;
 

@@ -56,6 +56,7 @@ function build(opts: { party?: string; studentIds?: string[]; staffPages?: Array
   };
   const ddb = {
     getSystemClient: () => ({}),
+    query: jest.fn(async () => ({ items: Object.values(students) })),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => students[key] ?? null),
     batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => keys.map((k) => students[k.entityKey]).filter(Boolean)),
     queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => {
@@ -118,6 +119,21 @@ describe('GET /messages/conversations/recipients', () => {
     expect(names(await h.svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Ruth Lee', 'Wes Lee']);
   });
 
+  it('staff: a guardian marked "no contact" only on a brother or sister the teacher does not teach is not offered', async () => {
+    flags({ acadConversationRecipients: 'on' });
+    const h = build();
+    const other = (await h.ddb.getItem({}, TENANT, EntityKeyBuilder.student(NOT_TAUGHT))) as { guardians: Array<Record<string, unknown>> };
+    other.guardians = [{ firstName: 'Maya', lastName: 'Ortiz', email: 'M@example.com', contactRestricted: true }];
+    expect(names(await h.svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Dan Ortiz / Leo Ortiz', 'Leo Ortiz / Leo Ortiz', 'Ruth Lee', 'Wes Lee']);
+  });
+
+  it('staff: nothing is offered when whether a parent is marked cannot be read', async () => {
+    flags({ acadConversationRecipients: 'on' });
+    const h = build();
+    h.ddb.query.mockRejectedValueOnce(new Error('throttled'));
+    await expect(h.svc.recipients({ schoolId: SCHOOL }, context)).rejects.toThrow('throttled');
+  });
+
   it('staff: a failed staff directory read still lists the families, marked partial', async () => {
     flags({ acadConversationRecipients: 'on' });
     const { svc } = build({ staffError: new Error('down') });
@@ -178,6 +194,14 @@ describe('GET /messages/conversations/recipients', () => {
     const { svc } = build({ party: `student:${KID}`, studentIds: [KID] });
     const r = await svc.recipients({ schoolId: SCHOOL }, context);
     expect(names(r)).toEqual(['Ben Lee / Leo Ortiz', 'Cara Lee / Leo Ortiz']);
+  });
+
+  it('a student is offered the office only with its own switch and the office inbox on', async () => {
+    flags({ acadConversationRecipients: 'on', acadStudentOfficeMessages: 'on' });
+    const { svc } = build({ party: `student:${KID}`, studentIds: [KID] });
+    expect(names(await svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Ben Lee / Leo Ortiz', 'Cara Lee / Leo Ortiz']);
+    flags({ acadConversationRecipients: 'on', acadStudentOfficeMessages: 'on', acadOfficeInbox: 'on' });
+    expect(names(await svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Ben Lee / Leo Ortiz', 'Cara Lee / Leo Ortiz', 'School office / Leo Ortiz']);
   });
 
   it('searches by the start of any word of the name, case ignored', async () => {

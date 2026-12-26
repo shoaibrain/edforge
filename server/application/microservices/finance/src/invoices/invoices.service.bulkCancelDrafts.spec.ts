@@ -201,3 +201,16 @@ describe('InvoicesService.bulkCancelDrafts — FB-0.3(a)', () => {
     ).rejects.toThrow(BadRequestException);
   });
 });
+
+describe('draft clean-up of a renamed year', () => {
+  it('matches every label the year is stored under', async () => {
+    const { service, dynamoDBClient } = makeService();
+    jest.spyOn(service, 'yearLabels').mockResolvedValue(['Year now', 'ay-1', 'Old name']);
+
+    await service.bulkCancelDrafts(SCHOOL, { dryRun: true, academicYear: 'Year now' }, ctx);
+
+    const call = dynamoDBClient.queryGSI.mock.calls[0];
+    expect(JSON.stringify(call)).toContain('attribute_not_exists(academicYearId)');
+    expect(JSON.stringify(call)).toContain('Old name');
+  });
+});

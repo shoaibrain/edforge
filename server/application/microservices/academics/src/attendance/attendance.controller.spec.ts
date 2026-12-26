@@ -100,3 +100,32 @@ describe('GET attendance/alerts needs both dates', () => {
     expect(service.getAttendanceAlerts).not.toHaveBeenCalled();
   });
 });
+
+describe('GET attendance passes the student filter on', () => {
+  const service = { listAttendance: jest.fn<any>().mockResolvedValue({ items: [], hasMore: false }) };
+  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any);
+
+  it.each([['st-1', 'st-1'], ['', undefined], [undefined, undefined]])('studentId=%s', async (sent, passed) => {
+    await (controller as any).getAttendanceByDate('sch', '2026-12-01', '', tenant, req, undefined, undefined, undefined, undefined, undefined, undefined, sent);
+    expect(service.listAttendance).toHaveBeenLastCalledWith(expect.objectContaining({ schoolId: 'sch', studentId: passed }), expect.anything());
+  });
+});
+
+describe('AttendanceController.getSchoolCalendar extra parts', () => {
+  it('passes the three include values and the parts range to the read', async () => {
+    const range = jest.fn<any>().mockResolvedValue({});
+    const controller = new AttendanceController({} as any, {} as any, { range } as any, {} as any);
+
+    await controller.getSchoolCalendar('s', undefined, undefined, undefined, undefined, tenant, req,
+      'calendarDates,approvedLeave,gradingPeriods', undefined, undefined, '2027-01-01', '2027-01-31');
+
+    expect(range).toHaveBeenCalledWith('s', expect.objectContaining({
+      includeCalendarDates: true,
+      includeApprovedLeave: true,
+      includeGradingPeriods: true,
+      includeLeave: false,
+      partsFrom: '2027-01-01',
+      partsTo: '2027-01-31',
+    }), expect.objectContaining({ tenantId: 't1' }));
+  });
+});

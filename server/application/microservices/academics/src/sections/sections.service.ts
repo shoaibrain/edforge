@@ -54,11 +54,12 @@ import {
 import type { BulkCreateSectionsByGradeDto, BulkCreateSectionsByGradeResponseDto, SchoolHoursConfig, SectionRuleIssue } from '@aibrains/shared-types';
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
+import { SectionRulesService, effectiveDateIssue, sectionRuleException } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
 import { classTeachers, type ClassTeacherItem } from './class-teachers';
 import { periodFitsShiftBell, periodsOutsideGradeBell } from './period-hours';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
+import { schoolDay } from '../common/services/school-day';
 
 @Injectable()
 export class SectionsService {
@@ -84,6 +85,7 @@ export class SectionsService {
   async createSection(
     dto: CreateSectionDto,
     context: RequestContext,
+    fixed?: { sectionId: string },
   ): Promise<SectionResponseDto> {
     this.logger.debug(`createSection: entry, schoolId=${dto.schoolId}, courseId=${dto.courseId}, sectionNumber=${dto.sectionNumber}, primaryTeacherId=${dto.primaryTeacherId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -205,7 +207,7 @@ export class SectionsService {
       if (resolvedPeriod?.startTime && dto.classPeriodId) byId.set(dto.classPeriodId, resolvedPeriod);
       const timed = periodIds.filter((id) => byId.get(id)?.startTime && byId.get(id)?.endTime);
       const bells = await this.identityClient.listBellSchedules(dto.schoolId, identityCtx);
-      const today = todayIso();
+      const today = await schoolDay(this.identityClient, context);
       const schoolConfig = timed.length > 0 ? await this.identityClient.getSchoolConfiguration(dto.schoolId, identityCtx) : null;
       if (schoolConfig?.startTime && schoolConfig?.endTime) {
         const hoursConfig: SchoolHoursConfig = {
@@ -250,7 +252,7 @@ export class SectionsService {
     }, newInputIssues, resolvedStaff.legacyDuplicates, 'sections.create');
 
     const now = new Date().toISOString();
-    const sectionId = uuid();
+    const sectionId = fixed?.sectionId ?? uuid();
     const primaryTeacherName = teacher ? [teacher.firstName, teacher.lastSurname].filter(Boolean).join(' ') : undefined;
 
     const section = createSectionEntity(
@@ -292,7 +294,8 @@ export class SectionsService {
       },
     );
 
-    await this.dynamoDBClient.putItem(client, section);
+    if (fixed) await this.dynamoDBClient.putItem(client, section, 'attribute_not_exists(entityKey)');
+    else await this.dynamoDBClient.putItem(client, section);
     this.logger.debug(`createSection: section persisted, sectionId=${sectionId}, courseId=${dto.courseId}, schoolId=${dto.schoolId}`);
 
     this.logger.log(
@@ -680,27 +683,13 @@ export class SectionsService {
     // queryGSI over a partition full of soft-deleted section tombstones returns
     // a near-empty page + hasMore=true. queryGSIFilled drains until the page is
     // filled (or the partition is exhausted).
-    const result = await this.dynamoDBClient.queryGSIFilled<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'SECTION#',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-      expressionNames,
-      limit,
-      true,
-      exclusiveStartKey,
-    );
-
     // Authoritative total — first page only (client reads pages[0].total).
     // A filtered Query counts after the Limit, so item count understates the
     // match count; a COUNT pass over the same key + filter is cheap and correct.
-    let total: number | undefined;
-    if (!cursor) {
+    const countTotal = async (): Promise<number | undefined> => {
+      if (cursor) return undefined;
       try {
-        total = await this.dynamoDBClient.countGSI(
+        return await this.dynamoDBClient.countGSI(
           client,
           'GSI1',
           GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
@@ -714,8 +703,25 @@ export class SectionsService {
         this.logger.warn(
           `listSections: authoritative total unavailable for schoolId=${schoolId} — ${(err as Error).message}; continuing without total`,
         );
+        return undefined;
       }
-    }
+    };
+    const [result, total] = await Promise.all([
+      this.dynamoDBClient.queryGSIFilled<CourseSection>(
+        client,
+        'GSI1',
+        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+        'SECTION#',
+        'begins_with',
+        filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
+        Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
+        expressionNames,
+        limit,
+        true,
+        exclusiveStartKey,
+      ),
+      countTotal(),
+    ]);
 
     this.logger.debug(`listSections: resultCount=${result.items.length}, hasMore=${result.hasMore}, total=${total ?? 'n/a'}`);
     return {
@@ -755,7 +761,7 @@ export class SectionsService {
     }
 
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.update', existing);
-    const effectiveDate = dto.effectiveDate ?? todayIso();
+    const effectiveDate = dto.effectiveDate ?? (await schoolDay(this.identityClient, context));
     const storedStaff = currentStaff(existing);
     const resolvedStaff = resolveStaff(dto, storedStaff);
     const newInputIssues: SectionRuleIssue[] = [...resolvedStaff.issues, ...effectiveDateIssue(dto.effectiveDate)];
@@ -1077,7 +1083,7 @@ export class SectionsService {
 
 /** #1720 — the classroom changed since the editor read it. */
 /** Only a person still employed can be newly given a classroom; one already on it is left as the school set it. */
-function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
+export function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
   if (!ENDED_EMPLOYMENT.has(staff.employmentStatus)) return;
   throw new ConflictException({
     code: 'STAFF_EMPLOYMENT_ENDED',

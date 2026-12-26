@@ -22,6 +22,9 @@
  * finance-agreements spec creates its own table) so one spec's
  * requirements don't block another's run.
  */
+// No AWS here: feature switches read as "no key set", the same as a deployment that has written none.
+process.env.CORE_FLAGS_JSON ??= '{}';
+
 module.exports = {
   moduleFileExtensions: ['js', 'json', 'ts'],
   rootDir: '../..',

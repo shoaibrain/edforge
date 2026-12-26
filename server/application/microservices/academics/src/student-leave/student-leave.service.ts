@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey, forEachQueryPage, localIsoDate, queryEveryPage } from '@app/common-utils';
@@ -19,7 +19,10 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { CourseSection } from '../common/entities/course.entity';
-import { teachingRoleOnDate } from '../sections/section-staff';
+import { staffOnDate, teachingRoleOnDate } from '../sections/section-staff';
+import { studentSectionLetters } from '../sections/student-section-letters';
+import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
+import { readingGuardians } from '../common/record-access';
 
 export interface StudentLeaveEntity extends BaseEntity {
   entityType: 'STUDENT_LEAVE';
@@ -67,7 +70,10 @@ export class StudentLeaveService {
     private readonly dataScope: DataScopeService,
     private readonly identityClient: IdentityClientService,
     private readonly audit: AcademicAuditService,
+    private readonly childTeachers: ChildTeachersService,
   ) {}
+
+  private readonly logger = new Logger(StudentLeaveService.name);
 
   async create(schoolId: string, studentId: string, dto: CreateStudentLeaveDto, context: RequestContext): Promise<StudentLeaveResponseDto> {
     await this.assertOn(context);
@@ -156,7 +162,46 @@ export class StudentLeaveService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const rows = await this.forStudent(client, schoolId, studentId, context.tenantId);
     const reasons = caller.kind === 'guardian' || caller.kind === 'decider';
-    return { items: rows.sort((a, b) => b.fromDate.localeCompare(a.fromDate)).map((l) => toDto(l, reasons)) };
+    const homeroomTeacherName = caller.kind === 'guardian' ? await this.homeroomTeacherName(client, schoolId, studentId, context) : undefined;
+    return {
+      items: rows.sort((a, b) => b.fromDate.localeCompare(a.fromDate)).map((l) => toDto(l, reasons)),
+      ...(homeroomTeacherName && { homeroomTeacherName }),
+    };
+  }
+
+  /**
+   * The name, and nothing else, of the child's homeroom teacher today, for a
+   * guardian of the child who is not marked contact-restricted: the teacher of
+   * record of the daily-register classroom, or of every classroom when one
+   * person holds them all (the class-teacher rule). Left out when that does not
+   * name one person, or when a read fails: the leave list must still load.
+   * Behind `acadFamilyHomeroomName`.
+   */
+  private async homeroomTeacherName(client: DynamoDBDocumentClient, schoolId: string, studentId: string, context: RequestContext): Promise<string | undefined> {
+    if (!(await academicFlagOn('acadFamilyHomeroomName', context.tenantId))) return undefined;
+    try {
+      const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+      const mine = readingGuardians(student).filter((g) => g.userId === context.userId);
+      if (mine.length === 0 || mine.some((g) => g.contactRestricted)) return undefined;
+
+      const today = await this.today(context);
+      const identity = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
+      const year = (await this.identityClient.getAcademicYears(schoolId, identity)).find((y) => y.status === 'active');
+      if (!year) return undefined;
+      const rooms = (await this.childTeachers.sectionsOn(studentId, schoolId, today, context))
+        .filter((s) => s.academicYearId === year.yearId && s.status !== 'closed');
+      const register = rooms.filter((s) => s.keepsDailyRegister === true);
+      const teachers = new Set((register.length > 0 ? register : rooms)
+        .map((s) => staffOnDate(s, today).find((a) => a.classroomPosition === 'TeacherOfRecord')?.staffId));
+      const [staffId] = teachers;
+      if (teachers.size !== 1 || !staffId) return undefined;
+
+      const stored = rooms.find((s) => s.primaryTeacherId === staffId && s.primaryTeacherName)?.primaryTeacherName;
+      return stored ?? (await this.identityClient.getStaffNames(schoolId, [staffId], context)).get(staffId)?.name;
+    } catch (error) {
+      this.logger.warn({ action: 'student_leave.homeroom_name_unavailable', error: error instanceof Error ? error.message : 'unknown' });
+      return undefined;
+    }
   }
 
   async update(schoolId: string, studentId: string, leaveId: string, dto: UpdateStudentLeaveDto, context: RequestContext): Promise<StudentLeaveResponseDto> {
@@ -298,7 +343,36 @@ export class StudentLeaveService {
       .filter((l) => !seen || seen.has(l.studentId))
       .sort((a, b) => a.fromDate.localeCompare(b.fromDate) || a.leaveId.localeCompare(b.leaveId))
       .map((l) => toDto(l, reasonsFor(l)));
+    if (await academicFlagOn('acadLeaveSheetReads', context.tenantId)) await this.nameStudents(client, query.schoolId, items, context);
     return { items, ...(partial && { partial: true }) };
+  }
+
+  /** #2696 — the name and class of students already in the caller's queue. A failed read leaves them off. */
+  private async nameStudents(client: DynamoDBDocumentClient, schoolId: string, items: StudentLeaveResponseDto[], context: RequestContext): Promise<void> {
+    const ids = [...new Set(items.map((i) => i.studentId))];
+    if (ids.length === 0) return;
+    try {
+      const identity = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
+      const [students, years] = await Promise.all([
+        this.dynamoDb.batchGetItems<Student>(client, ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) }))),
+        this.identityClient.getAcademicYears(schoolId, identity),
+      ]);
+      const year = years.find((y) => y.status === 'active');
+      const letters = year
+        ? await studentSectionLetters(this.dynamoDb, client, context.tenantId, schoolId, ids, year.yearId)
+        : new Map<string, string>();
+      const byId = new Map(students.map((s) => [s.studentId, s]));
+      for (const item of items) {
+        const s = byId.get(item.studentId);
+        if (!s) continue;
+        item.studentName = `${s.firstName} ${s.lastName}`;
+        if (s.currentGradeLevel) item.gradeLevel = s.currentGradeLevel;
+        const letter = letters.get(item.studentId);
+        if (letter) item.sectionLetter = letter;
+      }
+    } catch (error) {
+      this.logger.warn({ action: 'student_leave.names_unavailable', error: error instanceof Error ? error.message : 'unknown' });
+    }
   }
 
   private async assertOn(context: RequestContext): Promise<void> {

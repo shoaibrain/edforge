@@ -71,4 +71,10 @@ describe('deleteStudent active-section guard (CORE-11.B02)', () => {
     await svc.deleteStudent('s1', ctx);
     expect(enrollmentService.withdrawStudent.mock.calls[0][3].withdrawalDate).toBe('2999-01-01');
   });
+
+  it('raises the version, so an edit page opened before cannot save over it', async () => {
+    const { svc, ddb } = build([{ items: [] }]);
+    await svc.deleteStudent('s1', ctx);
+    expect(ddb.updateItem.mock.calls[0][3]).toContain('#version = if_not_exists(#version, :zero) + :inc');
+  });
 });

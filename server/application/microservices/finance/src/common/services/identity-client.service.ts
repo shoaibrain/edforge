@@ -8,18 +8,14 @@
  * - Student data lookups
  */
 
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
 import { classifyFinanceAccess, effectiveRoles, FINANCE_STAFF_ROLES, type FinanceAccess } from '../auth/finance-access';
 import { isValidTimeZone } from '../utils/local-date.util';
-import {
-  getDescriptor,
-  hasDescriptor,
-  type Archetype as PdfArchetype,
-  type DocType,
-} from '@aibrains/pdf-renderer';
+import type { Archetype as PdfArchetype, DocType } from '@aibrains/pdf-renderer';
 import { DirectReads, type StudentEnrollmentRecord } from './direct-reads';
 import { tenantDocumentClient } from './dynamodb-client.service';
 
@@ -111,6 +107,7 @@ interface LinkedStudentsCacheEntry {
 export interface AcademicYearRow {
   yearId: string;
   name: string;
+  shortName?: string;
   startDate?: string;
   endDate?: string;
 }
@@ -200,6 +197,12 @@ export interface BrandingAssetUrls {
   signatories?: Record<string, string>;
 }
 
+/** Identity adds the signature, seal and letterhead images only for our own services. */
+function paperAssetHeaders(): Record<string, string> {
+  const key = process.env.INTERNAL_API_KEY;
+  return key ? { 'x-internal-api-key': key } : {};
+}
+
 /** Identity-side response for `GET /schools/:schoolId/branding`. Sprint C.1.5. */
 export interface BrandingFetchResponse {
   branding: SchoolBrandingResponse | null;
@@ -229,6 +232,8 @@ export class IdentityClientService {
    * (60s TTL, 100-entry LRU). Sprint C.1.4 — see `getCurrentTemplate`.
    */
   private readonly templateCache = new Map<string, TemplateCacheEntry>();
+  /** #2673 — last names read with a directory, kept beside it. */
+  private readonly directoryLastNames = new WeakMap<Map<string, StudentDirectoryEntry>, Map<string, string>>();
   private readonly studentDirectoryCache = new Map<
     string,
     { directory: Map<string, StudentDirectoryEntry>; cachedAt: number }
@@ -401,14 +406,14 @@ export class IdentityClientService {
     docType: string,
     fallbackArchetype?: PdfArchetype,
   ): PdfTemplateCurrentResponse {
-    if (!hasDescriptor(docType as DocType)) {
+    if (!pdfRenderer().hasDescriptor(docType as DocType)) {
       throw new ServiceUnavailableException(
         `Identity service unavailable AND docType '${docType}' is not a known descriptor — ` +
           `cannot synthesize fallback config. Known docTypes are registered in @aibrains/pdf-renderer.`,
       );
     }
     const archetype = fallbackArchetype ?? 'GENERIC';
-    const descriptor = getDescriptor(docType as DocType);
+    const descriptor = pdfRenderer().getDescriptor(docType as DocType);
     return {
       docType: docType as DocType,
       templateConfig: descriptor.defaults(archetype, 'en-US') as unknown as Record<string, unknown>,
@@ -462,7 +467,7 @@ export class IdentityClientService {
       `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/branding`;
     const response = await this.httpClient.get<BrandingFetchResponse>(
       url,
-      {},
+      { headers: paperAssetHeaders() },
       { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
     );
     return response.data;
@@ -629,6 +634,9 @@ export class IdentityClientService {
         return response.data;
       } catch (error: any) {
         if (attempt === this.MAX_RETRIES) {
+          this.logger.error(
+            `checkPermission FAILED after ${this.MAX_RETRIES + 1} attempts: ${resource}:${action} at ${schoolId}: ${error.message} (status ${error.response?.status})`,
+          );
           return { allowed: false, reason: 'Permission check unavailable' };
         }
         await this.sleep(BACKOFF_BASE * Math.pow(2, attempt));
@@ -1186,6 +1194,8 @@ export class IdentityClientService {
     }
 
     const directory = new Map<string, StudentDirectoryEntry>();
+    const lastNames = new Map<string, string>();
+    this.directoryLastNames.set(directory, lastNames);
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
       let cursor: string | undefined;
@@ -1219,6 +1229,7 @@ export class IdentityClientService {
             [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() ||
             undefined;
           const firstLastName = [s.firstName, s.lastName].filter(Boolean).join(' ').trim() || undefined;
+          if (s.lastName?.trim()) lastNames.set(s.studentId, s.lastName.trim());
           directory.set(s.studentId, {
             fullName,
             ...(firstLastName && firstLastName !== fullName ? { firstLastName } : {}),
@@ -1243,6 +1254,12 @@ export class IdentityClientService {
     }
     if (schoolWide) this.studentDirectoryCache.set(cacheKey, { directory, cachedAt: Date.now() });
     return directory;
+  }
+
+  /** #2673 — each student's last name, from the same roster read; empty when it cannot be read. */
+  async getStudentLastNames(schoolId: string, context: RequestContext): Promise<ReadonlyMap<string, string>> {
+    const directory = await this.getStudentDirectoryBySchool(schoolId, context);
+    return this.directoryLastNames.get(directory) ?? new Map();
   }
 
   /**
