@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 ## [Unreleased]
 
 ### Added
-- Invoices and receipts have a new layout: the school and the paper's name at the top, who it is for, one large figure with its state, and, when `data.check` is given, a square code, a typed code and a line barcode at the foot of every page.
+- Invoices, receipts and credit notes have a new layout: the school and the paper's name at the top, who it is for, one large figure with its state, and, when `data.check` is given, a square code, a typed code and a line barcode at the foot of every page.
 - `CreditNotePdf` (what was given, why, which bills it came off, what is unused) and `DaySheetPdf` (a day's payments, totals by method, the drawer count and two signatures). Served by `GET finance/schools/{schoolId}/credit-notes/{id}/pdf` and `.../payments/day-sheet?day=YYYY-MM-DD`, finance staff only. The receipt and day sheet say "Received by", as the screens do.
 - Invoices print the school's student number (`studentNumber`), the school's PAN and VAT numbers, and how to pay. Receipts print the balance after the payment (`balanceAfter`).
 - Every page after the first of an invoice, receipt, statement, class list, grade sheet or transcript names the school, the document and "Page N of M".
