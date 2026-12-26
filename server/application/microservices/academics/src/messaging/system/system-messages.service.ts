@@ -61,7 +61,7 @@ export interface SystemMessageInput {
   /** Unique per source for one logical message, e.g. `{routeId}:{date}:late`. */
   dedupeKey: string;
   category: SystemMessageCategory;
-  /** Party keys: `guardian:{userId}`, `student:{studentId}`, `staff:{staffId}`. */
+  /** Party keys: `guardian:{userId}`, `student:{studentId}`, `staff:{staffId}`, and `user:{userId}` for an admin with no staff record. */
   recipients: string[];
   /** Parties the caller already left out as "no contact"; recorded on the message with any this service drops. */
   withheld?: string[];
@@ -172,7 +172,7 @@ export class SystemMessageError extends Error {
 
 const SOURCE_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,3}$/;
 const LINK_RE = /^\/(?!\/)[A-Za-z0-9\-._~/?=&%#]{0,300}$/;
-const ALLOWED_PARTIES = /^(guardian|student|staff|family):/;
+const ALLOWED_PARTIES = /^(guardian|student|staff|family|user):/;
 const SEND_ID_RE = /^[0-9a-f]{32}$/;
 const STUDENT_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 export const SYSTEM_STUDENT_NAME_MAX = 60;
@@ -206,7 +206,7 @@ export function validateSystemMessage(input: SystemMessageInput): void {
   const recipients = input.recipients ?? [];
   if (recipients.length === 0) bad('SYSTEM_MESSAGE_NO_RECIPIENTS', 'at least one recipient');
   if (new Set(recipients).size > MAX_FANOUT_RECIPIENTS) bad('SYSTEM_MESSAGE_TOO_MANY_RECIPIENTS', `at most ${MAX_FANOUT_RECIPIENTS} recipients`);
-  if (!recipients.every((r) => isPartyKey(r) && ALLOWED_PARTIES.test(r))) bad('SYSTEM_MESSAGE_RECIPIENT_INVALID', 'recipients must be guardian:, student:, staff: or family: party keys');
+  if (!recipients.every((r) => isPartyKey(r) && ALLOWED_PARTIES.test(r))) bad('SYSTEM_MESSAGE_RECIPIENT_INVALID', 'recipients must be guardian:, student:, staff:, family: or user: party keys');
   const channels = input.channels ?? ['in_app'];
   if (channels.length === 0 || !channels.every((c) => (SYSTEM_MESSAGE_CHANNELS as readonly string[]).includes(c))) bad('SYSTEM_MESSAGE_CHANNEL_INVALID', 'channels are in_app, push or whatsapp');
   if (input.timeCritical !== undefined && typeof input.timeCritical !== 'boolean') bad('SYSTEM_MESSAGE_TIME_CRITICAL_INVALID', 'timeCritical is true or false');
