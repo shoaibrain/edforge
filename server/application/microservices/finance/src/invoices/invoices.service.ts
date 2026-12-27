@@ -2222,8 +2222,11 @@ export class InvoicesService {
     const claimed = new Map<string, string>();
     const claimPeriodKey = claimPeriodKeyOf(entity);
     if (claimPeriodKey) {
+      // A charge-only bill has nothing but its charges to claim; beside a fee,
+      // the fee's claim guards the bill.
+      const chargeOnly = (entity.lineItems ?? []).every(li => li.isCustom);
       for (const li of entity.lineItems ?? []) {
-        if (li.isCustom || li.agreementId) continue;
+        if (li.agreementId || (li.isCustom && !chargeOnly)) continue;
         const key = EntityKeyBuilder.invoicePeriodClaim(
           entity.schoolId,
           entity.studentId,
