@@ -2,6 +2,7 @@
  * `figures=open` reads only open and draft bills; every figure it returns must
  * equal the full read's, to the paisa.
  */
+import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
 
 const SCHOOL = 'school-1';
@@ -65,5 +66,37 @@ describe('DashboardService.getOpenFigures', () => {
     expect(asked.sort()).toEqual(['INVOICE#draft#', 'INVOICE#issued#', 'INVOICE#overdue#', 'INVOICE#partially_paid#']);
     expect(Object.keys(open).sort()).toEqual(['draftTotals', 'figures', 'invoicesByStatus', 'overdue', 'overdueAccounts', 'pastDuePartiallyPaid', 'truncated']);
     expect(Object.keys(open.invoicesByStatus)).not.toContain('paid');
+  });
+
+  it('never answers a full read with the partial copy an open read left behind', async () => {
+    const { service: s } = service();
+    await s.getOpenFigures(SCHOOL, ctx);
+    const full = await s.getSummary(SCHOOL, ctx);
+
+    expect(full.invoicesByStatus.paid).toBe(1);
+    expect(full.totalInvoiced).toBe((await service().service.getSummary(SCHOOL, ctx)).totalInvoiced);
+  });
+});
+
+describe('DashboardController ?figures=open', () => {
+  const ask = async (figures?: string) => {
+    const dashboard = { getSummary: jest.fn().mockResolvedValue({}), getOpenFigures: jest.fn().mockResolvedValue({ figures: 'open' }) };
+    const controller = new DashboardController(dashboard as any, {} as any);
+    const req = { headers: {} } as any;
+    const answer = await controller.getSummary(SCHOOL, '', '', '2026-27', '', '', '', '', '', { tenantId: 'tenant-1' }, req, undefined, undefined, undefined, figures);
+    return { dashboard, answer };
+  };
+
+  it('takes the open and draft read, for the year asked', async () => {
+    const { dashboard, answer } = await ask('open');
+    expect(answer).toEqual({ figures: 'open' });
+    expect(dashboard.getOpenFigures).toHaveBeenCalledWith(SCHOOL, expect.anything(), { academicYear: '2026-27', academicYearId: undefined });
+    expect(dashboard.getSummary).not.toHaveBeenCalled();
+  });
+
+  it('takes the full read otherwise', async () => {
+    const { dashboard } = await ask();
+    expect(dashboard.getSummary).toHaveBeenCalled();
+    expect(dashboard.getOpenFigures).not.toHaveBeenCalled();
   });
 });
