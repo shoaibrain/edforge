@@ -45,6 +45,7 @@ import {
   computeStandard, matchesAgreementStanding, sortAgreementRows, summarizeAgreementRows,
   type AgreementListSort, type AgreementStanding, type ListRowFacts, type SummaryRow,
 } from './agreement-reports';
+import { readBilledMonths } from '../common/services/billed-months';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import {
   AgreementActiveLockEntity,
@@ -1479,7 +1480,10 @@ export class AgreementsService {
               return terms;
             })))).flat()
           : undefined;
-        return computeStandard({ ...input, fees, families, students, billedFeeIds, calendarSystem, schoolTerms });
+        const billed = this.tenantSettings
+          ? await once('billedMonths', () => readBilledMonths(this.dynamoDBClient, this.tenantSettings!, schoolId, context))
+          : undefined;
+        return computeStandard({ ...input, fees, families, students, billedFeeIds, calendarSystem, schoolTerms, billedMonths: billed?.months });
       } catch (err) {
         this.logger.warn(`standard fees unavailable for the agreement view: ${(err as Error)?.message}`);
         return undefined;

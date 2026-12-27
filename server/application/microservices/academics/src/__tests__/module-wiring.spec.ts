@@ -773,14 +773,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('StudentsModule provides SharedContactsService, its controller and its dependencies', () => {
       const providers = getModuleProviders(StudentsModule);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(SharedContactsController);
-      for (const dep of [SharedContactsService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      for (const dep of [SharedContactsService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('design:paramtypes', SharedContactsService)).toEqual([DynamoDBClientService, ContactsService]);
-      expect(Reflect.getMetadata('design:paramtypes', ContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService]);
+      expect(Reflect.getMetadata('design:paramtypes', ContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService, IdentityClientService]);
     });
 
     it('FamiliesModule provides ContactsService and every dependency it injects (#1625)', () => {
       const providers = getModuleProviders(FamiliesModule);
-      for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService, IdentityClientService]) expect(providers).toContain(dep);
     });
   });
 

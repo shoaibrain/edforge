@@ -26,19 +26,19 @@ describe('guardian email logging (CORE-5.B16)', () => {
     expect(maskEmail(undefined)).toBe('[none]');
   });
 
-  it('inline provisioning logs the guardian and student emails masked, success or failure', async () => {
+  it('inline provisioning logs the guardian emails masked, success or failure', async () => {
     const identity = {
       createParentAccount: jest.fn().mockRejectedValueOnce(new Error('Bad Gateway')).mockResolvedValueOnce({ userId: 'u2' }),
-      createStudentAccount: jest.fn().mockRejectedValue(new Error('Bad Gateway')),
     };
-    const svc = new (StudentsService as any)({}, {}, identity, {}, {}, {}, {});
+    const ddb = { getSystemClient: () => ({}), query: async () => ({ items: [] }) };
+    const svc = new (StudentsService as any)(ddb, {}, identity, {}, {}, {}, {});
     svc.linkGuardianToUser = jest.fn().mockResolvedValue(undefined);
     const g = (id: string, email: string) => ({ guardianId: id, firstName: 'Pat', lastName: 'Rai', email, portalIntent: true, hasPortalAccess: false });
-    await svc.provisionPortalAccounts('s1', 'school-1', [g('g1', EMAIL), g('g2', 'other.parent@example.test')], 'Asha', 'Rai', 'asha.rai@example.test', ctx);
+    await svc.provisionPortalAccounts('s1', 'school-1', [g('g1', EMAIL), g('g2', 'other.parent@example.test')], ctx);
     await flush();
     const out = logged();
     expect(out).toContain('***@example.test');
-    for (const clear of [EMAIL, 'other.parent@example.test', 'asha.rai@example.test', 'Pat Rai']) expect(out).not.toContain(clear);
+    for (const clear of [EMAIL, 'other.parent@example.test', 'Pat Rai']) expect(out).not.toContain(clear);
   });
 
   it('the identity client logs a failed account creation without the email', async () => {

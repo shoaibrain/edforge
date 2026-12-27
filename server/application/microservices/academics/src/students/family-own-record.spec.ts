@@ -53,12 +53,12 @@ const reads = async (role: string) => {
 };
 
 describe("a student's own record", () => {
-  it('leaves out staff notes, programmes, the poverty flag and a restricted adult’s contacts', async () => {
+  it('leaves out staff notes, programmes, the poverty flag and every guardian’s contacts', async () => {
     const json = await reads('Student');
     for (const hidden of ['STAFF NOTE', 'PROGRAMME', 'belowPovertyLine', '555-0100', '555 0100', 'r@example.test', 'Workplace Ltd']) {
       expect(json).not.toContain(hidden);
     }
-    expect(json).toContain('555-0199');
+    expect(json).not.toContain('555-0199');
     expect(json).toContain('Restricted');
   });
 

@@ -36,6 +36,8 @@ import {
 } from '../common/entities/staff.entity';
 import { Department } from '../common/entities/department.entity';
 import { emailInUse } from '../common/errors/email-in-use';
+import { emailIsStudentLogin, isStudentOnlyLogin } from '../common/services/student-login';
+import type { User } from '../common/entities/user.entity';
 import { embeddedAssignment, type StaffAssignment } from '../common/entities/staff-assignment.entity';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
@@ -734,8 +736,9 @@ export class StaffService {
    * STAFF row that names the user without the back link).
    */
   private async assertLinkableUser(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, userId: string, context: RequestContext): Promise<void> {
-    const user = await this.dynamoDBClient.getItem<{ staffId?: string }>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
     if (!user) throw new BadRequestException({ code: 'USER_NOT_FOUND', message: 'userId is not a user of this tenant' });
+    if (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, user)) throw emailIsStudentLogin();
     const linked = user.staffId ?? (await this.dynamoDBClient.firstMatch<Staff>(client, context.tenantId, 'STAFF#', {
       filterExpression: 'entityType = :entityType AND userId = :userId',
       expressionAttributeValues: { ':entityType': 'STAFF', ':userId': userId },
@@ -847,6 +850,12 @@ export class StaffService {
     if (existing) {
       throw emailInUse();
     }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const accounts = await this.dynamoDBClient.queryGSI<User>(
+      client, 'GSI1', GSIKeyBuilder.emailLookup(email.trim().toLowerCase()), `TENANT#${context.tenantId}`, 'eq',
+    );
+    const account = accounts.items[0];
+    if (account && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, account))) throw emailIsStudentLogin();
   }
 
   private async checkStaffUniqueIdNotExists(staffUniqueId: string, context: RequestContext): Promise<void> {
