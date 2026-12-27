@@ -24,6 +24,7 @@ function setup() {
     summary as any,
     {} as any,
     {} as any,
+    {} as any,
   );
   const call = (user: any, from?: string, to?: string) =>
     h.call(
