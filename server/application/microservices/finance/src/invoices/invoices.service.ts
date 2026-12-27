@@ -1,9 +1,11 @@
 import { bsToGregorian, csvCell } from '@aibrains/shared-types';
+import { amountsFor, billedOnce, priceVaryingFees } from '../common/utils/varying-fees';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
   Injectable,
+  Optional,
   Logger,
   NotFoundException,
   BadRequestException,
@@ -56,6 +58,8 @@ import { assertStudentConfirmedInSchool, isStudentAtSchool } from '../common/uti
 import { schoolToday } from '../common/utils/school-today';
 import { billingPeriodKeyOf, billsPeriod, claimPeriodKeyOf, normaliseBillingPeriod, type PeriodRangeOf } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
+import { readBilledMonths } from '../common/services/billed-months';
+import { assertMonthlyFeesBilled } from '../common/utils/billed-months';
 import { dueDateFromFees } from '../common/utils/due-date.util';
 import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney, toPaisa } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
@@ -106,8 +110,13 @@ import type {
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import { PaperCheckService, type MoneyPaper } from '../common/services/paper-check.service';
 import { nameByCurrentYear } from '../common/utils/year-names';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
+import {
+  compareSortKeys, decodeSortCursor, encodeSortCursor, invoiceSortKey, rowsAfter,
+  type InvoiceSort, type SortedRow,
+} from './invoice-sort';
 import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
 import { draftRunDuplicates, type DraftDuplicatesSummary } from './draft-duplicates';
 import { addDays, schoolDayOfStored } from '../common/utils/school-days';
@@ -964,7 +973,7 @@ export function findAgreementPricedFee<T extends {
       (inv.lineItems ?? []).filter((li) => li.agreementId).flatMap((li) => li.suppressedFeeStructureIds ?? []),
     );
     if (suppressed.size === 0) continue;
-    const yearly = (fs: { frequency?: string }) => fs.frequency === 'annual' || fs.frequency === 'one_time';
+    const yearly = billedOnce;
     const hit = fees.filter(
       (fs) => billsFee(suppressed, fs.feeStructureId, families) &&
         (yearly(fs) ? labelled || !!bound?.(stored, fs.feeStructureId) : labelled && !!periodKey && billsPeriod(inv, requested, rangeOf)),
@@ -1060,7 +1069,7 @@ export function yearlyClaimPeriod(fee: { academicYearId?: string }, academicYear
   return year ? `YEARLY@${year}` : undefined;
 }
 
-const isYearly = (fee: { frequency?: string }) => fee.frequency === 'annual' || fee.frequency === 'one_time';
+const isYearly = billedOnce;
 
 /** What an overridden draft issue writes in its issuing transaction (FIN-AG.6/AG.12). */
 interface DraftIssueBypass {
@@ -1237,6 +1246,8 @@ export function readsGradeIndex(filters: Pick<InvoiceListFilters, 'gradeLevel' |
 /** How long a school's invoice totals are reused for the same filters. */
 const TOTALS_CACHE_TTL_MS = 60_000;
 const TOTALS_CACHE_MAX_ENTRIES = 200;
+const SORT_CACHE_TTL_MS = 60_000;
+const SORT_CACHE_MAX_ENTRIES = 20;
 
 /** The cache key of `totals`: tenant, school and the filters, in a fixed order. */
 export function invoiceTotalsCacheKey(
@@ -1279,6 +1290,9 @@ export class InvoicesService {
   /** What `totals` reads before it stops and reports `truncated`, well inside the API's 29 s. */
   totalsLimits = { pageSize: 500, maxInvoices: 10_000, maxPages: 40, timeBudgetMs: 15_000 };
   private readonly totalsCache = new Map<string, { value: InvoiceTotalsResponse; at: number }>();
+  /** Above these a sort is not offered: an order over part of the list would be wrong. */
+  sortLimits = { pageSize: 500, maxInvoices: 50_000, maxPages: 200, timeBudgetMs: 18_000 };
+  private readonly sortCache = new Map<string, { rows: SortedRow[]; at: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -1308,7 +1322,36 @@ export class InvoicesService {
     // #1589 — optional for the same spec-harness reason. Without it no opt-in
     // fee is billed (an unknown assignment never bills).
     private readonly feeAssignmentResolver?: FeeAssignmentResolver,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
+
+  /** The check address a money paper prints, or undefined while the switch is off. */
+  async printCheck(paper: MoneyPaper, context: RequestContext): Promise<string | undefined> {
+    return this.paperCheck?.mark(paper, context);
+  }
+
+  async withdrawCheck(id: string, tenantId: string): Promise<void> {
+    await this.paperCheck?.withdraw(id, tenantId);
+  }
+
+  /** A draft was never given to anyone, so it carries no code. */
+  async invoiceCheckAddress(invoice: InvoiceEntity, context: RequestContext): Promise<string | undefined> {
+    if (invoice.status === 'draft') return undefined;
+    return this.printCheck({
+      kind: 'invoice',
+      id: invoice.invoiceId,
+      schoolName: invoice.schoolName,
+      number: invoice.invoiceNumber,
+      studentName: invoice.studentName,
+      issuedOn: invoice.issuedDate,
+      content: {
+        number: invoice.invoiceNumber,
+        issuedDate: invoice.issuedDate,
+        currency: invoice.currency,
+      },
+      withdrawn: invoice.status === 'cancelled',
+    }, context);
+  }
 
   /**
    * EPIC-FB settled semantics (epic §3.3; FB-3.3/FB-3.4) — the ONE
@@ -1391,7 +1434,7 @@ export class InvoicesService {
     schoolId: string,
     studentId: string,
     billingDateOrToday: string | undefined,
-    feeStructures: Array<{ feeStructureId: string; feeType?: string; taxRate?: number }>,
+    feeStructures: Array<{ feeStructureId: string; feeType?: string; taxRate?: number; amountVaries?: boolean }>,
     overrideAgreement: boolean | undefined,
     context: RequestContext,
     memo?: AgreementResolutionMemo,
@@ -1419,7 +1462,7 @@ export class InvoicesService {
     const agreementChainId = agreement.versionParentId || agreement.agreementId;
     const coveredTypeSet = new Set<string>(agreement.coveredFeeTypes as string[]);
     const covered = feeStructures.filter(
-      (fs) => fs.feeType !== undefined && coveredTypeSet.has(fs.feeType),
+      (fs) => !fs.amountVaries && fs.feeType !== undefined && coveredTypeSet.has(fs.feeType),
     );
     const pricedFees = () =>
       this.findAgreementPricedFees(studentId, agreement.agreementId, agreementChainId, agreement.terms.agreementType, context);
@@ -1842,15 +1885,43 @@ export class InvoicesService {
     return year ? { ...dto, academicYear: year.name, academicYearId: year.yearId } : dto;
   }
 
+  /** Fees with no set price take the amount this request sends for them. */
+  async atTypedAmounts<T extends FeeStructureEntity>(
+    fees: T[],
+    request: { feeAmounts?: ReadonlyArray<{ feeStructureId: string; amount: number }>; billingPeriod?: string },
+    context: RequestContext,
+  ): Promise<T[]> {
+    if (!request.feeAmounts?.length && !fees.some((fee) => fee.amountVaries)) return fees;
+    return priceVaryingFees(fees, request, await financeFlagOn('finVaryingFees', context.tenantId));
+  }
+
+  /** The months the school bills monthly fees; undefined means every month. */
+  billedMonths(schoolId: string, context: RequestContext) {
+    return readBilledMonths(this.dynamoDBClient, this.tenantSettings, schoolId, context);
+  }
+
+  private async assertMonthsBilled(
+    schoolId: string,
+    fees: ReadonlyArray<{ name: string; frequency?: string }>,
+    billingPeriod: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    if (!billingPeriod || !fees.some((fee) => fee.frequency === 'monthly')) return;
+    const billed = await this.billedMonths(schoolId, context);
+    if (billed) assertMonthlyFeesBilled(fees, billingPeriod, billed);
+  }
+
   async assertBulkRequestBillable(
     schoolId: string,
-    dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string },
+    dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string; feeAmounts?: Array<{ feeStructureId: string; amount: number }> },
     context: RequestContext,
   ): Promise<void> {
     if (dto.feeStructureIds.length === 0) return;
     const feeStructures = await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, feeStructures, dto.billingPeriod, context);
+    await this.atTypedAmounts(feeStructures, dto, context);
   }
 
   private async boundMatch(
@@ -2462,7 +2533,8 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
-    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
+    const feeStructures = await this.atTypedAmounts(await this.pricesInForce(schoolId, loadedFees, dto, context), dto, context);
     const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
 
     // 1a. Opt-in fees (#1589) bill only a student assigned on the billing
@@ -2540,7 +2612,7 @@ export class InvoicesService {
 
     // 1c. Prevent duplicate one-time fee invoices (#553 structured blocker; #1553 runs on enrollment invoices too)
     if (checkOneTimeAndAnnual) {
-      const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time');
+      const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time' && billedOnce(fs));
       const existingInvoices = oneTimeFees.length > 0 && dto.academicYear ? await studentInvoices() : [];
       if (oneTimeFees.length > 0 && dto.academicYear && existingInvoices.length > 0) {
         // Every invoice of the student, not a page filtered by label: one
@@ -3438,7 +3510,7 @@ export class InvoicesService {
             : undefined,
         ])
       : [undefined, undefined];
-    const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
+    const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency && billedOnce(fs)).map(fs => fs.feeStructureId);
     const yearId = idsOf('one_time').length + idsOf('annual').length > 0
       ? await this.academicYearIdOf(schoolId, query.academicYear, context)
       : undefined;
@@ -4014,27 +4086,111 @@ export class InvoicesService {
     return ruled;
   }
 
+  /**
+   * One page of the staff list in the order of `sort`, resuming after the last
+   * row of the previous page, so invoices made or removed in between are
+   * neither skipped nor repeated. Undefined when the list is too large to
+   * order in full.
+   *
+   * `number` alone is read straight from the number index (GSI3). The other
+   * sorts, and any narrowed by grade, student, name or group, order the whole
+   * filtered list: the first page reads it, later pages reuse that order for
+   * SORT_CACHE_TTL_MS and re-read only their own rows.
+   */
+  async listSorted(
+    schoolId: string,
+    context: RequestContext,
+    filters: InvoiceListFilters & { studentIds?: string[] },
+    sort: InvoiceSort,
+    page: { limit?: number; cursor?: string },
+  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; sort: InvoiceSort } | undefined> {
+    const limit = clampLimit(page.limit || 50);
+    const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
+    const today = await this.schoolToday(context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const toDto = (e: InvoiceEntity) => invoiceEntityToDto(e, { currentSchoolName, today });
+
+    if (sort === 'number' && !filters.gradeLevel && !filters.studentId && !filters.studentIds && !filters.search) {
+      const labels = await this.yearLabels(schoolId, filters.academicYear, context);
+      const result = await queryGSIMatches<InvoiceEntity>(
+        this.dynamoDBClient, client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId), {
+          skPrefix: GSIKeyBuilder.invoiceNumber(filters.invoiceNumber?.trim() ?? ''),
+          ...this.schoolListQueryOptions({ ...filters, ...(labels && { academicYearLabels: labels }) }, today),
+          limit,
+          cursor: page.cursor,
+          scanIndexForward: true,
+        },
+      );
+      return { items: result.items.map(toDto), lastEvaluatedKey: result.lastEvaluatedKey, hasMore: result.hasMore, sort };
+    }
+
+    const after = page.cursor ? decodeSortCursor(page.cursor, sort) : undefined;
+    const asOf = after?.asOf ?? today;
+    const key = `${sort}:${asOf}:${invoiceTotalsCacheKey(context.tenantId, schoolId, filters, 'due')}`;
+    const cached = after ? this.sortCache.get(key) : undefined;
+    let rows = cached && Date.now() - cached.at < SORT_CACHE_TTL_MS ? cached.rows : undefined;
+    if (!rows) {
+      const read = await this.readStaffList(schoolId, context, filters, this.sortLimits);
+      if (read.truncated) {
+        this.logger.warn(`list sort=${sort}: schoolId=${schoolId} too many invoices to order; sort left out`);
+        return undefined;
+      }
+      rows = read.items
+        .map((inv) => ({ id: inv.id, key: invoiceSortKey(inv, sort, asOf) }))
+        .sort((a, b) => compareSortKeys(a.key, b.key));
+      this.sortCache.delete(key);
+      if (this.sortCache.size >= SORT_CACHE_MAX_ENTRIES) this.sortCache.delete(this.sortCache.keys().next().value!);
+      this.sortCache.set(key, { rows, at: Date.now() });
+    }
+
+    const slice = rowsAfter(rows, after?.after, limit);
+    const found = await this.dynamoDBClient.batchGetItems<InvoiceEntity>(
+      client,
+      slice.page.map((r) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.invoice(schoolId, r.id) })),
+    );
+    const byId = new Map(found.map((e) => [e.invoiceId, e]));
+    return {
+      items: slice.page.flatMap((r) => {
+        const e = byId.get(r.id);
+        return e ? [toDto(e)] : [];
+      }),
+      hasMore: slice.hasMore,
+      ...(slice.hasMore
+        ? { lastEvaluatedKey: encodeSortCursor({ sort, asOf, after: slice.page[slice.page.length - 1].key }) }
+        : {}),
+      sort,
+    };
+  }
+
+  private schoolListQueryOptions(filters: InvoiceDateRange & { status?: string | string[]; academicYear?: string; academicYearLabels?: string[]; billingSource?: 'agreement' | 'standard'; agreementChainId?: string }, today: string) {
+    const { expression, values, names } = this.buildSchoolListFilter(filters, today);
+    return { filterExpression: expression, expressionAttributeValues: values, expressionAttributeNames: names };
+  }
+
   private async readStaffList(
     schoolId: string,
     context: RequestContext,
-    filters: InvoiceListFilters,
+    filters: InvoiceListFilters & { studentIds?: string[] },
+    limits = this.totalsLimits,
   ): Promise<{ items: Invoice[]; truncated: boolean }> {
-    const { pageSize, maxInvoices, maxPages, timeBudgetMs } = this.totalsLimits;
+    const { pageSize, maxInvoices, maxPages, timeBudgetMs } = limits;
     const started = Date.now();
     const items: Invoice[] = [];
     let cursor: string | undefined;
     const labels = await this.yearLabels(schoolId, filters.academicYear, context);
     for (let page = 0; page < maxPages; page++) {
       const options = { ...filters, ...(labels && { academicYearLabels: labels }), limit: pageSize, cursor };
-      const result = readsGradeIndex(filters)
-        ? await this.listBySchoolAndGrade(schoolId, filters.gradeLevel!, context, options)
-        : await this.list(schoolId, context, options);
+      const result = filters.studentIds
+        ? await this.listForStudents(schoolId, filters.studentIds, context, options)
+        : readsGradeIndex(filters)
+          ? await this.listBySchoolAndGrade(schoolId, filters.gradeLevel!, context, options)
+          : await this.list(schoolId, context, options);
       items.push(...await this.inCurrentYearNames(schoolId, result.items, context));
       if (!result.hasMore || !result.lastEvaluatedKey) return { items, truncated: result.hasMore };
       cursor = result.lastEvaluatedKey;
       if (items.length >= maxInvoices || Date.now() - started >= timeBudgetMs) break;
     }
-    this.logger.warn(`totals: schoolId=${schoolId} stopped at ${items.length} invoices; figures are partial`);
+    this.logger.warn(`readStaffList: schoolId=${schoolId} stopped at ${items.length} invoices; the read is partial`);
     return { items, truncated: true };
   }
 
@@ -4552,8 +4708,10 @@ export class InvoicesService {
       ? { ...brandingResult.urls, logo: optimizedLogoSrc }
       : undefined;
 
+    const printed = currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice;
     const buffer = await renderInvoiceToPdfBuffer({
-      invoice: currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      verifyUrl: await this.invoiceCheckAddress(printed, context),
+      invoice: printed,
       branding: brandingResult.branding,
       urls: urlsWithOptimizedLogo,
       templateConfig,
@@ -5063,6 +5221,8 @@ export class InvoicesService {
       if (!reread) throw new NotFoundException(`Invoice ${invoiceId} not found`);
       updated = reread;
     }
+
+    if (dto.status === 'cancelled') await this.withdrawCheck(invoiceId, context.tenantId);
 
     if (dto.status) {
       this.eventsService.publishInvoiceStatusChanged(
@@ -6320,6 +6480,7 @@ export class InvoicesService {
       skipZeroTotal?: boolean;
       /** `'lines'` prices every student through the generation planner. */
       detail?: 'lines';
+      feeAmounts?: Array<{ feeStructureId: string; amount: number }>;
     },
     context: RequestContext,
   ): Promise<{
@@ -6372,11 +6533,13 @@ export class InvoicesService {
     // grade and enrollment type allow, then the duplicate check on those fees.
     // Per-student failures are best-effort: the student is left unresolved
     // (counted eligible, as before) rather than failing the preview.
-    const feeStructures = dto.feeStructureIds.length > 0
+    const loadedFees = dto.feeStructureIds.length > 0
       ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
       : [];
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
+    const feeStructures = await this.atTypedAmounts(loadedFees, dto, context);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
     let assignmentMemo: FeeAssignmentMemo = new Map();
@@ -6528,6 +6691,7 @@ export class InvoicesService {
       academicYear?: string;
       customLineItems?: CustomLineItem[];
       skipZeroTotal?: boolean;
+      feeAmounts?: Array<{ feeStructureId: string; amount: number }>;
     },
     context: RequestContext,
     gradeMemo: StudentGradeMemo,
@@ -6610,6 +6774,7 @@ export class InvoicesService {
             academicYear: dto.academicYear!,
             billingPeriod: dto.billingPeriod,
             feeStructureIds: resolution.applicableFeeIds,
+            feeAmounts: amountsFor(dto.feeAmounts, resolution.applicableFeeIds),
             dueDate,
             customLineItems: dto.customLineItems,
             gradeLevel: gradeMemo.get(studentId) ?? undefined,
@@ -6711,7 +6876,7 @@ export class InvoicesService {
 
           const { agreement, allocationForStudent } = resolved;
           const coveredSet = new Set<string>(agreement.coveredFeeTypes as string[]);
-          const covered = requested.filter((fs) => fs.feeType !== undefined && coveredSet.has(fs.feeType as string));
+          const covered = requested.filter((fs) => !fs.amountVaries && fs.feeType !== undefined && coveredSet.has(fs.feeType as string));
           if (covered.length === 0) {
             return { studentId, billingSource: 'standard' as const };
           }
@@ -6910,7 +7075,7 @@ export class InvoicesService {
       applicableFees,
       {
         ...dto,
-        academicYearId: applicableFees.some(fs => fs.frequency === 'one_time' || fs.frequency === 'annual')
+        academicYearId: applicableFees.some(billedOnce)
           ? await this.academicYearIdOf(schoolId, dto.academicYear, context)
           : undefined,
       },
@@ -6944,6 +7109,7 @@ export class InvoicesService {
       customLineItems?: Array<{ name: string; amount: number; feeType: AdHocFeeType }>;
       skipZeroTotal?: boolean;
       includeBalanceBroughtForward?: boolean;
+      feeAmounts?: Array<{ feeStructureId: string; amount: number }>;
     },
     context: RequestContext,
   ): Promise<BulkGenerateSyncResult> {
@@ -6969,16 +7135,18 @@ export class InvoicesService {
     }
 
     // Fetch fee structures once (shared across all students)
-    const feeStructures = await this.feeStructuresService.getByIds(
+    const loadedFees = await this.feeStructuresService.getByIds(
       schoolId,
       dto.feeStructureIds,
       context,
     );
-    if (feeStructures.length === 0) {
+    if (loadedFees.length === 0) {
       throw new BadRequestException('No valid fee structures found');
     }
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
+    const feeStructures = await this.atTypedAmounts(loadedFees, dto, context);
 
     // Sprint C Phase 1 — skipZeroTotal pre-filter: a batch whose projected
     // gross is 0 is skipped whole. Counted as skipped, no `generate()` call
@@ -7040,6 +7208,7 @@ export class InvoicesService {
               {
                 studentId: studentId,
                 feeStructureIds: applicableFeeIds,
+                feeAmounts: amountsFor(dto.feeAmounts, applicableFeeIds),
                 academicYear: dto.academicYear,
                 academicYearId: (dto as { academicYearId?: string }).academicYearId,
                 billingPeriod: dto.billingPeriod,
@@ -7142,7 +7311,8 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
-    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
+    const feeStructures = await this.atTypedAmounts(await this.pricesInForce(schoolId, loadedFees, dto, context), dto, context);
     const oversized = discountsExceedingLine(feeStructures, dto.discounts);
     if (oversized) throw oversized.error;
 
@@ -7809,7 +7979,7 @@ export class InvoicesService {
     rangeOf?: PeriodRangeOf,
   ): Promise<{ invoiceId: string; invoiceNumber: string; status: InvoiceStatus } | null> {
     const idsOf = (frequency: string) =>
-      applicableFees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
+      applicableFees.filter(fs => fs.frequency === frequency && billedOnce(fs)).map(fs => fs.feeStructureId);
     const oneTimeIds = idsOf('one_time');
     const annualIds = idsOf('annual');
     const yearly = dto.academicYear && oneTimeIds.length + annualIds.length > 0;

@@ -20,6 +20,8 @@ import { IdentityClientService, proRateLookupUnavailable } from '../common/servi
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import type { RequestContext } from '../common/entities/base.entity';
 import { calculateDueDate } from '../common/utils/due-date.util';
+import { financeFlagOn } from '../common/flags/finance-flags';
+import { monthNumberOf } from '../common/utils/billed-months';
 import type { Invoice } from '@aibrains/shared-types';
 
 /** The billing period every enrollment invoice carries. */
@@ -127,18 +129,19 @@ export class EnrollmentBillingService {
       params.schoolId, params.gradeLevel, context, params.enrollmentType,
     );
     const academicYear = await this.academicYearLabel(params, autoApply, context);
-    const fees = autoApply.filter((f: { academicYear?: string; academicYearId?: string }) =>
+    const yearFees = autoApply.filter((f: { academicYear?: string; academicYearId?: string }) =>
       f.academicYearId
         ? f.academicYearId === params.academicYearId
         : !f.academicYear || f.academicYear === academicYear,
     );
-    if (fees.length < autoApply.length) {
+    if (yearFees.length < autoApply.length) {
       this.logger.log({
         action: 'enrollment_billing.other_year_fees_skipped',
         studentId: params.studentId,
-        skipped: autoApply.length - fees.length,
+        skipped: autoApply.length - yearFees.length,
       });
     }
+    const fees = await this.withoutUnbilledMonthly(yearFees, params, context);
 
     if (fees.length === 0) {
       return { accountId: account.accountId, feeCount: 0 };
@@ -190,6 +193,19 @@ export class EnrollmentBillingService {
     }
 
     return this.generateAndPublish(params, account, filteredFees, academicYear, context);
+  }
+
+  /** Joining in a month the school does not bill leaves monthly fees off; the next billed month is charged in full. */
+  private async withoutUnbilledMonthly<T extends { frequency?: string }>(
+    fees: T[],
+    params: EnrollmentBillingParams,
+    context: RequestContext,
+  ): Promise<T[]> {
+    if (!(await financeFlagOn('finBilledMonths', context.tenantId))) return fees;
+    if (!fees.some((f) => f.frequency === 'monthly')) return fees;
+    const billed = await this.invoicesService.billedMonths(params.schoolId, context);
+    if (!billed || billed.months.has(monthNumberOf(params.enrollmentDate, billed.calendarSystem))) return fees;
+    return fees.filter((f) => f.frequency !== 'monthly');
   }
 
   /**

@@ -6,9 +6,9 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
  * Queries invoices and payments in the school partition and computes
  * totals, counts, and collection rates server-side.
  *
- * Includes a 5-minute in-memory cache per school to avoid repeated
- * heavy aggregation queries. Acceptable cache divergence for MVP
- * with single-instance deployment.
+ * A summary is held in memory for up to 5 minutes and answered again only while
+ * the tenant's write stamp has not moved, so a payment handled by any instance
+ * shows in the next read. Nothing is held while writes may still land.
  */
 
 import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
@@ -55,7 +55,12 @@ export interface TermWindow {
   endDate: string;
 }
 
+export type OpenFigures = { figures: 'open' } & Pick<DashboardSummary,
+  'overdue' | 'invoicesByStatus' | 'pastDuePartiallyPaid' | 'draftTotals' | 'overdueAccounts' | 'truncated'>;
+
 export interface DashboardFilters {
+  /** Set by `getOpenFigures`: read open and draft bills only. */
+  openOnly?: boolean;
   from?: string;   // ISO date YYYY-MM-DD
   to?: string;     // ISO date YYYY-MM-DD
   academicYear?: string;
@@ -335,13 +340,18 @@ export interface DashboardSummary {
 interface CacheEntry {
   data: DashboardSummary;
   expiresAt: number;
+  revision: number;
 }
 
-/** Cache TTL: 5 minutes */
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** The summary reads an index that trails a write by a moment: nothing worked out this soon after one is held. */
+const SETTLE_MS = 10_000;
+
 /** Max items per entity type to prevent runaway queries */
-const MAX_ITEMS = 10_000;
+const MAX_ITEMS = 30_000;
+
+const nothing = <T>() => ({ items: [] as T[], truncated: false });
 
 const OPEN_STATUSES = new Set(['issued', 'partially_paid', 'overdue']);
 
@@ -371,30 +381,34 @@ export class DashboardService {
     // opted back in.
     const includeDrafts = filters.excludeDrafts === false;
     filters = await this.resolvePeriod(schoolId, context, filters);
-    const bySectionOn = await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
-    const pageReadsOn = await financeFlagOn('finPageReads', context.tenantId).catch(() => false);
+    const openOnly = filters.openOnly === true;
+    const bySectionOn = !openOnly && await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
+    const pageReadsOn = !openOnly && await financeFlagOn('finPageReads', context.tenantId).catch(() => false);
     const feeType = bySectionOn && pageReadsOn ? filters.feeType : undefined;
     const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`
       // #2365: bySection is read with the caller's own academics scope, so one caller's copy is never another's.
       + (bySectionOn ? `:bySection:${context.userId}` : '')
       + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '')
-      + (filters.term ? `:term:${filters.term.termId}` : '');
-    const cached = this.cache.get(cacheKey);
+      + (filters.term ? `:term:${filters.term.termId}` : '')
+      + (openOnly ? ':open' : '');
 
-    if (cached && cached.expiresAt > Date.now()) {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // Read before the rows, so a write during the reads leaves this copy behind.
+    const stamp = await this.dynamoDBClient.writeStamp(client, context.tenantId);
+    const cached = this.cache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now() && cached.revision === stamp?.revision) {
       return cached.data;
     }
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
     // Fetch all invoices, payments, and (FB-5.5) stored-active agreement
     // rows in parallel
     const [invoiceRead, paymentRead, agreementRead, accountRead, timeZone, calendarSystem] = await Promise.all([
-      this.fetchAllEntities<InvoiceEntity>(client, gsi1pk, 'INVOICE'),
-      this.fetchAllEntities<PaymentEntity>(client, gsi1pk, 'PAYMENT'),
-      this.fetchActiveAgreements(client, gsi1pk),
-      this.fetchAllEntities<BillingAccountEntity>(client, gsi1pk, 'BILLING_ACCOUNT'),
+      openOnly ? this.fetchOpenAndDraftInvoices(client, gsi1pk) : this.fetchAllEntities<InvoiceEntity>(client, gsi1pk, 'INVOICE'),
+      openOnly ? nothing<PaymentEntity>() : this.fetchAllEntities<PaymentEntity>(client, gsi1pk, 'PAYMENT'),
+      openOnly ? nothing<BillingAgreementEntity>() : this.fetchActiveAgreements(client, gsi1pk),
+      openOnly ? nothing<BillingAccountEntity>() : this.fetchAllEntities<BillingAccountEntity>(client, gsi1pk, 'BILLING_ACCOUNT'),
       this.identityClient?.getTenantTimezone(context).catch(() => null),
       this.calendarSystem(context),
     ]);
@@ -915,13 +929,36 @@ export class DashboardService {
       recentInvoices,
     };
 
-    // Cache the result
-    this.cache.set(cacheKey, {
-      data: summary,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
+    if (stamp && Date.now() - stamp.busyUntil > SETTLE_MS) {
+      this.cache.set(cacheKey, { data: summary, expiresAt: Date.now() + CACHE_TTL_MS, revision: stamp.revision });
+    }
 
     return summary;
+  }
+
+  /**
+   * The late and draft figures, from the open and draft bills alone. Figures
+   * that need paid bills or payments are left out, never returned as zero.
+   */
+  async getOpenFigures(schoolId: string, context: RequestContext, filters: DashboardFilters = {}): Promise<OpenFigures> {
+    const s = await this.getSummary(schoolId, context, { ...filters, openOnly: true });
+    const { draft, issued, partially_paid, overdue } = s.invoicesByStatus;
+    return {
+      figures: 'open',
+      overdue: s.overdue,
+      invoicesByStatus: { draft, issued, partially_paid, overdue },
+      pastDuePartiallyPaid: s.pastDuePartiallyPaid,
+      draftTotals: s.draftTotals,
+      overdueAccounts: s.overdueAccounts,
+      truncated: s.truncated,
+    };
+  }
+
+  /** The bills that are still owed or not yet sent: the key follows every status change. */
+  private async fetchOpenAndDraftInvoices(client: any, gsi1pk: string): Promise<{ items: InvoiceEntity[]; truncated: boolean }> {
+    const reads = await Promise.all(['draft', 'issued', 'partially_paid', 'overdue']
+      .map((status) => this.fetchAllEntities<InvoiceEntity>(client, gsi1pk, `INVOICE#${status}#`)));
+    return { items: reads.flatMap((r) => r.items), truncated: reads.some((r) => r.truncated) };
   }
 
   /**

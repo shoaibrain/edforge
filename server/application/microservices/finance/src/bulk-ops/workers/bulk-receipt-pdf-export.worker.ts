@@ -93,6 +93,7 @@ import {
   prewarmInvoiceRenderer,
 } from '../../invoices/invoice-pdf.renderer';
 import { renderReceiptToPdfBuffer } from '../../payments/receipt-pdf.renderer';
+import { receiptPaper } from '../../payments/receipt-paper';
 import { balanceAfterPayment } from '../../payments/receipt-balance';
 import { receiptState } from '../../payments/receipt-state';
 import { PassThrough } from 'stream';
@@ -482,7 +483,14 @@ export class BulkReceiptPdfExportWorker {
                     : null,
                   balanceAfterPayment(this.dynamoDBClient, client, payment),
                 ]);
+                const verifyUrl = await this.invoicesService.printCheck?.(receiptPaper({
+                  payment,
+                  state: receiptState(payment),
+                  schoolName: currentSchoolName ?? invoice?.schoolName,
+                  studentName: sources.studentIds.length === 1 ? invoice?.studentName : undefined,
+                }), context);
                 const pdfBuffer = await renderReceiptToPdfBuffer({
+                  verifyUrl,
                   payment: { ...payment, paidBy: await recorderName(this.identityClient, payment.paidBy, context) },
                   state: receiptState(payment),
                   invoice: invoice && currentSchoolName

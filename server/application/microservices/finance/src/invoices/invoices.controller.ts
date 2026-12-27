@@ -17,6 +17,8 @@ import { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { InvoicesService, PreviewBillingSource, readsGradeIndex, type DraftDuplicatesResponse, type InvoiceDateRange } from './invoices.service';
 import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
+import { financeFlagOn } from '../common/flags/finance-flags';
+import { parseInvoiceSort, type InvoiceSort } from './invoice-sort';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -30,6 +32,7 @@ import { z } from 'zod';
 import {
   bulkPdfExportSchema,
   customLineItemSchema,
+  feeAmountsSchema,
   invoiceStatusEnum,
   invoiceTotalsMonthByEnum,
   STUDENT_FEE_ASSIGNMENT_GROUP_MAX,
@@ -98,6 +101,22 @@ export function parseCustomLineItemsQuery(raw: string | undefined): CustomLineIt
     throw new BadRequestException({ message: 'Invalid customLineItems', errors: result.error.issues });
   }
   return result.data;
+}
+
+/** `?feeAmounts=` on a preview: the same list a bulk run sends in its body. */
+export function parseFeeAmountsQuery(raw: string | undefined): Array<{ feeStructureId: string; amount: number }> | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new BadRequestException('feeAmounts must be a URL-encoded JSON array');
+  }
+  const result = feeAmountsSchema.safeParse(parsed);
+  if (!result.success) {
+    throw new BadRequestException({ message: 'Invalid feeAmounts', errors: result.error.issues });
+  }
+  return result.data as Array<{ feeStructureId: string; amount: number }> | undefined;
 }
 
 /**
@@ -343,7 +362,10 @@ export class InvoicesController {
     @Query('issuedTo') issuedTo?: string,
     // #1948 — only the students of this saved group (staff only; at most 500 students).
     @Query('groupId') groupIdRaw?: string,
-  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+    // late | due | owed | number: the whole filtered list in that order (staff, flag finPageReads).
+    // The answer echoes `sort` only when it is ordered.
+    @Query('sort') sortRaw?: string,
+  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean; sort?: InvoiceSort }> {
     const context = buildRequestContext(tenant, req, schoolId);
     const status = parseInvoiceStatusQuery(statusRaw);
     const dates = parseInvoiceDateRange({ dueFrom, dueTo, issuedFrom, issuedTo });
@@ -352,6 +374,7 @@ export class InvoicesController {
       | 'standard'
       | undefined;
     const agreementChainId = agreementChainIdRaw?.trim() || undefined;
+    const sort = parseInvoiceSort(sortRaw);
 
     // Parent/Student callers ONLY ever see their linked students' invoices,
     // regardless of which query params they pass. The gradeLevel/GSI14
@@ -405,6 +428,17 @@ export class InvoicesController {
       }
     }
 
+    const ordered = !!sort && (await financeFlagOn('finPageReads', tenant.tenantId).catch(() => false));
+    const sortedPage = async (filters: Parameters<InvoicesService['listSorted']>[2]) => {
+      const page = await this.invoicesService.listSorted(schoolId, context, filters, sort!, {
+        limit: limit ? parseInt(limit, 10) : 50,
+        cursor,
+      });
+      // Too large to order: a later page has no order to resume, the first falls back to the unsorted list.
+      if (page) return named(page);
+      return cursor ? { items: [], hasMore: false, partial: true } : undefined;
+    };
+
     const groupId = groupIdRaw?.trim() || undefined;
     if (groupId) {
       if (scopedStudentId) {
@@ -413,11 +447,25 @@ export class InvoicesController {
       let ids = await this.groupStudentIds(schoolId, groupId, context);
       if (nameTerm && ids.length) ids = await this.invoicesService.studentsMatchingSearch(nameTerm, ids, context);
       if (ids.length === 0) return { items: [], hasMore: false };
+      if (ordered) {
+        const page = await sortedPage({
+          studentIds: ids, status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
+        });
+        if (page) return page;
+      }
       return named(await this.invoicesService.listForStudents(schoolId, ids, context, {
         status, ...year, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       }));
+    }
+
+    if (ordered) {
+      const page = await sortedPage({
+        status, studentId: scopedStudentId, academicYear, gradeLevel, billingSource, agreementChainId,
+        invoiceNumber: numberPrefix, search: nameTerm, ...dates,
+      });
+      if (page) return page;
     }
 
     // Sprint B.1 — gradeLevel filter routes to the dedicated GSI14
@@ -592,6 +640,7 @@ export class InvoicesController {
     @Query('detail') detail: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
+    @Query('feeAmounts') feeAmountsJson?: string,
   ): Promise<{
     studentCount: number;
     eligibleCount: number;
@@ -643,6 +692,7 @@ export class InvoicesController {
       customLineItems: parseCustomLineItemsQuery(customLineItemsJson),
       skipZeroTotal: skipZeroTotal === 'true',
       detail: detail === 'lines' ? 'lines' as const : undefined,
+      feeAmounts: parseFeeAmountsQuery(feeAmountsJson),
     };
     return this.invoicesService.bulkPreview(schoolId, (await this.invoicesService.inBillingYear?.(schoolId, request, context)) ?? request, context);
   }

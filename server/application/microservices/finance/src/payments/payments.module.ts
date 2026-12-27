@@ -31,6 +31,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { FamilyPayerGuard } from './family-payer.guard';
 import { PaymentSweepService } from '../common/services/payment-sweep.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
+import { PaperCheckService } from '../common/services/paper-check.service';
 
 @Module({
   // Sprint G.3 — import BulkOperationsModule so PaymentsController can
@@ -55,6 +56,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     SchoolPaperService,
     FamilyBillingService,
     InvoicesService,
+    PaperCheckService,
     // EPIC-FB FB-3.3 — ctor dep of the locally-provided InvoicesService
     // (agreement generation hook). Pinned by module-wiring.spec.ts.
     // FB-5.3 also injects the resolver into FamilyBillingService for the

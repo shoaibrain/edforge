@@ -212,6 +212,48 @@
             {
               "Effect": "Allow",
               "Action": [
+                "dynamodb:PutItem",
+                "dynamodb:UpdateItem"
+              ],
+              "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/edforge-platform-basic",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "DOC_VERIFY#*"
+                  ]
+                },
+                "ForAllValues:StringEquals": {
+                  "dynamodb:Attributes": [
+                    "pk",
+                    "sk",
+                    "tenantId",
+                    "schoolName",
+                    "documentType",
+                    "issuedOn",
+                    "duplicateNumber",
+                    "status",
+                    "contentHash",
+                    "updatedAt",
+                    "paperNumber",
+                    "holderName",
+                    "validUntil"
+                  ]
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": "NONE"
+                }
+              }
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "ssm:GetParameter"
+              ],
+              "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/doc-verify/signing-key"
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
                 "ssmmessages:CreateControlChannel",
                 "ssmmessages:CreateDataChannel",
                 "ssmmessages:OpenControlChannel",
@@ -275,7 +317,9 @@
           "BULK_PDF_CONCURRENCY": "8",
           "BILLING_AGREEMENTS_ENABLED": "true",
           "FINANCE_CHARGE_ADJUSTMENTS_ENABLED": "true",
-          "FINANCE_COUNTER_DISCOUNTS_ENABLED": "true"
+          "FINANCE_COUNTER_DISCOUNTS_ENABLED": "true",
+          "PLATFORM_TABLE_NAME": "edforge-platform-basic",
+          "DOC_VERIFY_SIGNING_KEY_PARAM": "/edforge/doc-verify/signing-key"
         }
       }
     ]

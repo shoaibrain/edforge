@@ -54,13 +54,13 @@ describe('service-info.txt', () => {
 
   // The public check row is written under a grant that names every attribute it
   // may carry: a field added to the row and not to the grant denies the write.
-  it('academics may write every field of the public check row, and no other attribute', () => {
+  it.each(['academics', 'finance'])('%s may write every field of the public check row, and no other attribute', (service) => {
     const file = join(__dirname, '../../application/libs/common-utils/src/doc-verify.ts');
     const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
     const row = source.statements.find((st): st is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(st) && st.name.text === 'DocVerifyRow')!;
     const fields = row.members.map((m) => (m.name as ts.Identifier).text);
 
-    const statements = (info.Containers.find((c) => c.name === 'academics') as unknown as {
+    const statements = (info.Containers.find((c) => c.name === service) as unknown as {
       policy: { Statement: Array<{ Condition?: Record<string, Record<string, string[]>> }> };
     }).policy.Statement;
     const granted = statements.flatMap((st) => st.Condition?.['ForAllValues:StringEquals']?.['dynamodb:Attributes'] ?? []);

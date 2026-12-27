@@ -96,6 +96,8 @@ export interface StatementLineItem {
 
 export interface StatementDocumentData {
   accountId: string;
+  /** Printed in place of the account id, which means nothing to a family. */
+  studentNumber?: string;
   studentName: string;
   gradeLevel?: string;
   periodFrom: string;
@@ -279,8 +281,12 @@ export const StatementPdf: React.FC<
 
   const fmt = (d: string) => formatDate(d, template.dateFormat);
 
+  const reference = data.studentNumber
+    ? { label: primary('studentId', langs), value: data.studentNumber }
+    : { label: primary('accountNumber', langs), value: data.accountId };
+
   const metadataEntries: KeyValueEntry[] = [
-    { label: primary('accountNumber', langs), value: data.accountId },
+    reference,
     { label: primary('studentName', langs), value: data.studentName },
     { label: primary('gradeLevel', langs), value: data.gradeLevel },
     {
@@ -499,7 +505,7 @@ export const StatementPdf: React.FC<
   );
 
   return (
-    <Document title={`Statement ${data.accountId}`} subject="Statement of Account">
+    <Document title={`Statement ${reference.value}`} subject="Statement of Account">
       {pages.map((pageRows, pageIndex) => (
         <Page
           key={pageIndex}
@@ -511,7 +517,7 @@ export const StatementPdf: React.FC<
         >
           <ContinuationLine
             school={schoolNameIn(branding, langs[0])}
-            parts={[`${primary('accountNumber', langs)} ${data.accountId}`]}
+            parts={[`${reference.label} ${reference.value}`]}
             margins={margins}
             lang={langs[0]}
           />

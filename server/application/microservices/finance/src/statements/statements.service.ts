@@ -1,5 +1,5 @@
 import { localIsoDate } from '@app/common-utils';
-import { BadRequestException, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional, UnprocessableEntityException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
@@ -7,6 +7,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 import { resolvePrimaryLocale } from '../common/services/pdf-locale.util';
 import { renderStatementToPdfBuffer } from './statement-pdf.renderer';
+import { statementPaper } from './statement-paper';
+import { PaperCheckService } from '../common/services/paper-check.service';
 import type { StatementTemplateConfig } from '@aibrains/pdf-renderer';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
@@ -76,6 +78,7 @@ export class StatementsService {
     private readonly studentAccountsService: StudentAccountsService,
     private readonly identityClient: IdentityClientService,
     private readonly pdfLogoOptimizer: PdfLogoOptimizerService,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
 
   /** The school's day each payment on these lines was received, by payment id. */
@@ -313,7 +316,14 @@ export class StatementsService {
       ? { ...brandingResult.urls, logo: optimizedLogoSrc }
       : undefined;
 
+    const { studentNumber } = await this.resolveStudent(schoolId, statement.studentId, context);
+    const verifyUrl = schoolName
+      ? await this.paperCheck?.mark(statementPaper(statement, schoolName, context.tenantId, studentNumber), context)
+      : undefined;
+
     const buffer = await renderStatementToPdfBuffer({
+      verifyUrl,
+      studentNumber,
       statement,
       schoolName: schoolName ?? '',
       branding: brandingResult.branding,
@@ -504,7 +514,7 @@ export class StatementsService {
     schoolId: string,
     studentId: string,
     context: RequestContext,
-  ): Promise<{ fullName?: string; gradeLevel?: string }> {
+  ): Promise<{ fullName?: string; gradeLevel?: string; studentNumber?: string }> {
     try {
       const directory = await this.identityClient.getStudentDirectoryBySchool(
         schoolId,
