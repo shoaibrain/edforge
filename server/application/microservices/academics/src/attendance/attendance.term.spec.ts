@@ -9,7 +9,7 @@ function setup(rows: Array<{ date: string; status: string }>, periods = [{ termI
     getClient: jest.fn<any>().mockResolvedValue({}),
     getTableName: () => 'academics',
     queryGSI: jest.fn<any>(async (_c: unknown, index: string, pk: string, prefix: string) => ({
-      items: index === 'GSI2' && prefix === 'SCH_ATTEND#' && pk.includes('s-1') ? rows.map((r) => ({ ...r, studentId: 's-1' })) : [],
+      items: index === 'GSI2' && prefix === 'SCH_ATTEND#' && pk.includes('s-1') ? rows.map((r) => ({ schoolId: 'school-1', ...r, studentId: 's-1' })) : [],
     })),
     query: jest.fn<any>().mockResolvedValue({ items: [] }),
   };
@@ -42,6 +42,23 @@ describe('AttendanceService.termAttendance', () => {
     expect(out.get('s-1')).toMatchObject({ startDate: '2026-01-05', endDate: '2026-03-27', totalDays: 4, present: 2, absent: 1, excused: 1, late: 0, halfDay: 0 });
     expect(out.has('s-2')).toBe(false);
     expect(identity.getGradingPeriods).not.toHaveBeenCalled();
+  });
+
+  it('counts only the marks of the card’s school for a student who moved', async () => {
+    const { service, ddb } = setup([
+      { date: '2026-01-06', status: 'present' },
+      { date: '2026-01-07', status: 'absent', schoolId: 'school-2' } as never,
+    ]);
+    const classroom = (date: string, schoolId: string) => ({ studentId: 's-1', sectionId: `section-${schoolId}`, schoolId, date, status: 'absent' });
+    ddb.queryGSI.mockImplementation(async (_c: unknown, index: string, pk: string, prefix: string) => ({
+      items: !pk.includes('s-1') ? []
+        : prefix === 'SCH_ATTEND#'
+          ? [{ date: '2026-01-06', status: 'present', schoolId: 'school-1' }, { date: '2026-01-07', status: 'absent', schoolId: 'school-2' }]
+          : [classroom('2026-03-20', 'school-2')],
+    }));
+    const basis = (await service.termBasis('school-1', 'year-1', 'term-1', ctx))!;
+    const out = await service.termAttendance(basis, 'school-1', 'year-1', ['s-1'], { tenantId: 't1', jwtToken: '' } as any, ddb);
+    expect(out.get('s-1')).toMatchObject({ totalDays: 1, present: 1, absent: 0 });
   });
 
   it('runs to the day asked for, school days included, when the term ends later', async () => {

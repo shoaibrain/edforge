@@ -1144,7 +1144,10 @@ export class AttendanceService {
             }),
             drainStudentSectionAttendance(this.dynamoDBClient, client, context.tenantId, studentId, this.logger),
           ]);
-          const t = tallyStudentDays(rows.filter((r) => r.date >= startDate && r.date <= endDate), secRows, startDate, endDate);
+          const t = tallyStudentDays(
+            rows.filter((r) => r.schoolId === schoolId && r.date >= startDate && r.date <= endDate),
+            secRows.filter((r) => r.schoolId === schoolId), startDate, endDate,
+          );
           if (t.totalDays === 0) return;
           const days = [...t.countedRows.map((r) => ({ date: r.date, status: countedStatus(r) })), ...t.classroomDays];
           const member = members?.get(studentId);
