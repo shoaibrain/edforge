@@ -7,7 +7,14 @@ Two manual workflows, both on `main` only, started by the repository owner, and 
 | Feature switch (one tenant) | Preview, then turn one listed switch on, off or unset for the `test` or `pilot` tenant |
 | Faster attendance reads (stored days) | Preview, then fill, compare and switch `acadAttendanceDaySheets` on; or switch it off |
 
-For either tenant, switches that let people read something are listed, and the leave switches below. A separate list, `TEST_ONLY_SWITCHES`, is refused for the pilot. Adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
+For either tenant, switches that let people read something are listed, and the classroom and leave switches below. A separate list, `TEST_ONLY_SWITCHES`, is refused for the pilot. Adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
+
+## A teacher's own class, either tenant
+
+| Switch | What it does | Who it can message once on |
+|---|---|---|
+| `acadSectionStaffWrite` | staff on a classroom post and edit its classwork, scores, lesson log, diary and class attendance without the school-wide permission | no one |
+| `acadClassroomStream` | the classroom's posts; its families read what is meant for them in the app, and students and families can comment on homework and diary posts (a family sees only its own and staff comments) | no one |
 
 ## Leave, either tenant
 

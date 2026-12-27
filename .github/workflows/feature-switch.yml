@@ -35,6 +35,9 @@ on:
           - acadStudentClassSection
           - acadStudentEntrySource
           - acadStudentListPhone
+          # A teacher's own class, either tenant (CLASS_SWITCHES in the script).
+          - acadSectionStaffWrite
+          - acadClassroomStream
           # Student leave, either tenant (LEAVE_SWITCHES in the script).
           - acadStudentLeave
           - acadApprovalsInbox
