@@ -11,8 +11,8 @@ const PLATFORM_TABLE = () => process.env.PLATFORM_TABLE_NAME || 'edforge-platfor
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface MoneyPaper {
-  kind: 'invoice' | 'receipt' | 'credit_note';
-  /** The invoice, payment or credit note id, which is also the id the public check looks up. */
+  kind: 'invoice' | 'receipt' | 'statement' | 'credit_note';
+  /** The invoice, payment or credit note id (for a statement, one derived from what it says), which is also the id the public check looks up. */
   id: string;
   schoolName: string;
   number: string;

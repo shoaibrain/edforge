@@ -34,6 +34,8 @@ export interface RenderStatementInput {
   urls?: BrandingAssetUrls;
   templateConfig: StatementTemplateConfig;
   locale: string;
+  /** The public address that checks this paper, when it has one. */
+  verifyUrl?: string;
 }
 
 export async function renderStatementToPdfBuffer(
@@ -83,6 +85,7 @@ export async function renderStatementToPdfBuffer(
     openingBalanceRemaining: statement.openingBalanceRemaining,
     truncated: statement.truncated,
     currency: statement.currency,
+    ...(input.verifyUrl ? { check: { url: input.verifyUrl } } : {}),
   };
 
   // Branding cascade identical to the invoice renderer's: operator-customized

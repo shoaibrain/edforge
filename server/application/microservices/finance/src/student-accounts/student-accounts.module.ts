@@ -4,6 +4,7 @@ import { HttpClientModule } from '@app/http-client';
 import { StudentAccountsController } from './student-accounts.controller';
 import { StudentAccountsService } from './student-accounts.service';
 import { StatementsService } from '../statements/statements.service';
+import { PaperCheckService } from '../common/services/paper-check.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
@@ -21,6 +22,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
     // the routes hang off the student-accounts controller and the deps are
     // already in this module's provider list.
     StatementsService,
+    PaperCheckService,
     // Injected by StatementsService.getStatementPdf — an unoptimized school
     // logo turns a ~200 KB statement into ~1.8 MB.
     PdfLogoOptimizerService,
