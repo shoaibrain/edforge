@@ -227,7 +227,7 @@ export const classGradeSheetsQuerySchema = z.object({
 export type ClassGradeSheetsQueryDto = z.infer<typeof classGradeSheetsQuerySchema>;
 
 /** #2386 — the paper kinds the public check can name: issued documents plus the printed cards. */
-export const CHECKABLE_PAPER_TYPES = [...ISSUED_DOCUMENT_TYPES, 'student_id_card', 'admit_card'] as const;
+export const CHECKABLE_PAPER_TYPES = [...ISSUED_DOCUMENT_TYPES, 'student_id_card', 'admit_card', 'invoice', 'receipt'] as const;
 export type CheckablePaperType = (typeof CHECKABLE_PAPER_TYPES)[number];
 
 /**

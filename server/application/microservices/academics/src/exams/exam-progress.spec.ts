@@ -93,7 +93,7 @@ describe('listExams result-card counts', () => {
     expect(out.items[1]).not.toHaveProperty('resultCardsDraftCount');
     const reads = send.mock.calls.map((c: any) => c[0].params);
     expect(reads.map((r: any) => r.ExpressionAttributeValues[':pk'])).toEqual([`exam#${E1}`, `exam#${E3}`, `exam#${E1}`]);
-    expect(reads[0]).toMatchObject({ TableName: 'tbl', IndexName: 'GSI3', ProjectionExpression: '#status, isActive', ExpressionAttributeValues: { ':sk': 'result-card#' } });
+    expect(reads[0]).toMatchObject({ TableName: 'tbl', IndexName: 'GSI3', ProjectionExpression: '#status, isActive, publishRunId', ExpressionAttributeValues: { ':sk': 'result-card#' } });
     for (const item of out.items) expect(examResponseSchema.parse(item)).toEqual(item);
   });
 
