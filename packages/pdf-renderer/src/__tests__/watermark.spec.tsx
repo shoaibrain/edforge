@@ -15,4 +15,6 @@ it.each(['A4', 'A5'] as const)('keeps CANCELLED on one line on %s', async (size)
     </Document>,
   );
   expect(texts.map((t) => t.text)).toEqual(['CANCELLED']);
+  const [word] = texts;
+  expect(word.bottom - word.top).toBeLessThan(160);
 });
