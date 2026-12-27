@@ -141,7 +141,7 @@ const Barcode: React.FC<{ value: string }> = ({ value }) => {
 };
 
 /** Square code and typed code on the left, line barcode on the right, on every page. */
-export const CheckFooter: React.FC<{ check: PaperCheck; number: string; langs: readonly Lang[] }> = ({
+export const CheckFooter: React.FC<{ check: PaperCheck; number?: string; langs: readonly Lang[] }> = ({
   check,
   number,
   langs,
@@ -166,10 +166,12 @@ export const CheckFooter: React.FC<{ check: PaperCheck; number: string; langs: r
           )}
         </View>
       </View>
-      <View style={styles.bars}>
-        <Barcode value={number} />
-        <Line text={number} style={styles.small} />
-      </View>
+      {number && (
+        <View style={styles.bars}>
+          <Barcode value={number} />
+          <Line text={number} style={styles.small} />
+        </View>
+      )}
     </View>
   );
 };

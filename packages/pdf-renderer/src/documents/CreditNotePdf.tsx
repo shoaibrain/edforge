@@ -14,7 +14,7 @@ import { Watermark } from '../primitives/Watermark';
 import { KeyValueTable } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
 import { SignatureLine } from '../components/SignatureLine';
-import { FigureBox, PaperSubject } from '../components/PaperParts';
+import { CHECK_FOOTER_MARGIN_MM, CheckFooter, FigureBox, PaperSubject, type PaperCheck } from '../components/PaperParts';
 import { rupeesInWords } from '../core/words';
 import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { resolveLabelLanguages, t } from '../core/i18n';
@@ -41,6 +41,7 @@ export interface CreditNoteDocumentData {
   approvedBy?: string;
   currency: string;
   cancelled?: boolean;
+  check?: PaperCheck;
 }
 
 const styles = StyleSheet.create({
@@ -57,14 +58,19 @@ export const CreditNotePdf: React.FC<DocumentComponentProps<CreditNoteDocumentDa
   branding,
   settings,
 }) => {
-  const [lang, secondLang] = resolveLabelLanguages(template.labelLanguages);
+  const langs = resolveLabelLanguages(template.labelLanguages);
+  const [lang, secondLang] = langs;
   const label = (key: string) => t('creditNote', key, lang);
   const font = (text: string) => ({ fontFamily: pickFontFamily(text) });
   const titles = secondLang ? [label('title'), t('creditNote', 'title', secondLang)] : [label('title')];
   const money = (v: number) =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: template.currencyDisplay === 'symbol' });
   const day = (iso: string) => formatDate(iso, template.dateFormat);
-  const { margins, pageSize, orientation } = template;
+  const { pageSize, orientation } = template;
+  const margins = {
+    ...template.margins,
+    bottom: template.margins.bottom + (data.check ? CHECK_FOOTER_MARGIN_MM : 0),
+  };
   const bikramSambat = template.dateFormat !== 'gregorian';
 
   return (
@@ -142,6 +148,7 @@ export const CreditNotePdf: React.FC<DocumentComponentProps<CreditNoteDocumentDa
             </View>
           </View>
         </View>
+        {data.check && <CheckFooter check={data.check} number={data.reference} langs={langs} />}
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>
     </Document>

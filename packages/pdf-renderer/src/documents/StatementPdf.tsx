@@ -35,6 +35,7 @@ import { Page } from '../primitives/Page';
 import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { BrandedHeader, headerTextLines } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
+import { CHECK_FOOTER_MARGIN_MM, CheckFooter, type PaperCheck } from '../components/PaperParts';
 import { ContinuationLine } from '../primitives/ContinuationLine';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
@@ -117,6 +118,7 @@ export interface StatementDocumentData {
   /** Period activity exceeded the server's page ceiling; `lines` is incomplete. */
   truncated: boolean;
   currency: string;
+  check?: PaperCheck;
 }
 
 export interface StatementBreakdown {
@@ -295,14 +297,12 @@ export const StatementPdf: React.FC<
   // the school's header/footer chrome, so the renderer must not paint its own
   // on top of it.
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
-  const margins = hasLetterhead
-    ? {
-        top: template.margins.top + 40,
-        right: template.margins.right,
-        bottom: template.margins.bottom + 20,
-        left: template.margins.left,
-      }
-    : template.margins;
+  const margins = {
+    top: template.margins.top + (hasLetterhead ? 40 : 0),
+    right: template.margins.right,
+    bottom: template.margins.bottom + (hasLetterhead ? 20 : 0) + (data.check ? CHECK_FOOTER_MARGIN_MM : 0),
+    left: template.margins.left,
+  };
 
   const columns: LedgerColumn[] = [
     {
@@ -572,6 +572,7 @@ export const StatementPdf: React.FC<
 
           {pageIndex === lastPage && notices}
 
+          {data.check && <CheckFooter check={data.check} langs={langs} />}
           {!hasLetterhead && (
             <BrandedFooter
               text={footerTextOf(branding, template)}
