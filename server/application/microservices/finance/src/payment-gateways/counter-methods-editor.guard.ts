@@ -33,7 +33,7 @@ export class CounterMethodsEditorGuard implements CanActivate {
 
     throw new ForbiddenException({
       code: FinanceErrors.FINANCE_SETTINGS_EDITOR_REQUIRED,
-      message: 'Only an admin, the principal or an accountant can change the ways of paying',
+      message: 'Only an admin, the principal or an accountant can change this setting',
     });
   }
 }

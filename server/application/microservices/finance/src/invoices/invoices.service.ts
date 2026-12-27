@@ -58,6 +58,8 @@ import { assertStudentConfirmedInSchool, isStudentAtSchool } from '../common/uti
 import { schoolToday } from '../common/utils/school-today';
 import { billingPeriodKeyOf, billsPeriod, claimPeriodKeyOf, normaliseBillingPeriod, type PeriodRangeOf } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
+import { readBilledMonths } from '../common/services/billed-months';
+import { assertMonthlyFeesBilled } from '../common/utils/billed-months';
 import { dueDateFromFees } from '../common/utils/due-date.util';
 import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney, toPaisa } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
@@ -1893,6 +1895,22 @@ export class InvoicesService {
     return priceVaryingFees(fees, request, await financeFlagOn('finVaryingFees', context.tenantId));
   }
 
+  /** The months the school bills monthly fees; undefined means every month. */
+  billedMonths(schoolId: string, context: RequestContext) {
+    return readBilledMonths(this.dynamoDBClient, this.tenantSettings, schoolId, context);
+  }
+
+  private async assertMonthsBilled(
+    schoolId: string,
+    fees: ReadonlyArray<{ name: string; frequency?: string }>,
+    billingPeriod: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    if (!billingPeriod || !fees.some((fee) => fee.frequency === 'monthly')) return;
+    const billed = await this.billedMonths(schoolId, context);
+    if (billed) assertMonthlyFeesBilled(fees, billingPeriod, billed);
+  }
+
   async assertBulkRequestBillable(
     schoolId: string,
     dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string; feeAmounts?: Array<{ feeStructureId: string; amount: number }> },
@@ -1902,6 +1920,7 @@ export class InvoicesService {
     const feeStructures = await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, feeStructures, dto.billingPeriod, context);
     await this.atTypedAmounts(feeStructures, dto, context);
   }
 
@@ -2514,6 +2533,7 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
     const feeStructures = await this.atTypedAmounts(await this.pricesInForce(schoolId, loadedFees, dto, context), dto, context);
     const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
 
@@ -6518,6 +6538,7 @@ export class InvoicesService {
       : [];
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
     const feeStructures = await this.atTypedAmounts(loadedFees, dto, context);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
@@ -7124,6 +7145,7 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
     const feeStructures = await this.atTypedAmounts(loadedFees, dto, context);
 
     // Sprint C Phase 1 — skipZeroTotal pre-filter: a batch whose projected
@@ -7289,6 +7311,7 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
     assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    await this.assertMonthsBilled(schoolId, loadedFees, dto.billingPeriod, context);
     const feeStructures = await this.atTypedAmounts(await this.pricesInForce(schoolId, loadedFees, dto, context), dto, context);
     const oversized = discountsExceedingLine(feeStructures, dto.discounts);
     if (oversized) throw oversized.error;
