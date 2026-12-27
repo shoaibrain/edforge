@@ -10,6 +10,7 @@
  * SWITCHES, for either tenant: each only lets people read something.
  * LEAVE_SWITCHES, for either tenant: student leave, which families ask for and
  * staff decide.
+ * CLASS_SWITCHES, for either tenant: what a teacher may do in their own class.
  * TEST_ONLY_SWITCHES, for the test workspace only, whose people are made up:
  * some let a flow write and message inside the app. Only the tenant's own
  * `<switch>@tenant:<id>` key is written; every other entry is kept.
@@ -43,6 +44,12 @@ export const SWITCHES: Readonly<Record<string, readonly Service[]>> = {
   finCreditNoteHistory: ['finance'],
   finOwedBySection: ['finance'],
   finPageReads: ['finance'],
+};
+
+/** Either tenant. They let a classroom's own staff write. */
+export const CLASS_SWITCHES: Readonly<Record<string, { services: readonly Service[]; messages: string | null }>> = {
+  acadSectionStaffWrite: { services: ['academics'], messages: null },
+  acadClassroomStream: { services: ['academics'], messages: null },
 };
 
 /** Either tenant. They let people write, so each says who it can message. */
@@ -111,7 +118,8 @@ export async function featureSwitch(
   const has = (list: object) => Object.prototype.hasOwnProperty.call(list, input.name);
   const testOnly = has(TEST_ONLY_SWITCHES) ? TEST_ONLY_SWITCHES[input.name] : undefined;
   const leave = has(LEAVE_SWITCHES) ? LEAVE_SWITCHES[input.name] : undefined;
-  const services = testOnly?.services ?? leave?.services ?? (has(SWITCHES) ? SWITCHES[input.name] : undefined);
+  const classroom = has(CLASS_SWITCHES) ? CLASS_SWITCHES[input.name] : undefined;
+  const services = testOnly?.services ?? leave?.services ?? classroom?.services ?? (has(SWITCHES) ? SWITCHES[input.name] : undefined);
   if (!services) throw new Refusal(`${input.name} cannot be changed here: only the listed switches can`);
   if (input.which !== 'test' && input.which !== 'pilot') throw new Refusal('tenant must be test or pilot');
   if (testOnly && !input.pilot) {
@@ -137,7 +145,7 @@ export async function featureSwitch(
   }
   const versions = plans.map((p) => `${p.service}:${p.version}`).join(',');
 
-  const writes = testOnly ?? leave;
+  const writes = testOnly ?? leave ?? classroom;
   if (writes) log(`${input.name} can message: ${writes.messages ?? 'no one'}`);
   for (const { service, change } of plans) {
     log(`${input.name} (${service}): this tenant ${change.before} -> ${input.value}; every tenant ${change.every}; `
