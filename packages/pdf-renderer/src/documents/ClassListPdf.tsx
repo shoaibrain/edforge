@@ -15,7 +15,8 @@ import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
-import { footerTextOf, letterheadOf } from '../core/school-paper';
+import { footerTextOf, letterheadOf, schoolNameIn } from '../core/school-paper';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
@@ -83,6 +84,12 @@ export const ClassListPdf: React.FC<DocumentComponentProps<ClassListDocumentData
   return (
     <Document title={`${label('title', lang)} ${data.classroomName}`} subject="Class list">
       <Page size={template.pageSize} orientation={template.orientation} margins={template.margins} typeface={branding.typeface}>
+        <ContinuationLine
+          school={schoolNameIn(branding, lang)}
+          parts={[`${label('title', lang)}: ${data.classroomName}`]}
+          margins={template.margins}
+          lang={lang}
+        />
         <BrandedHeader {...letterheadOf(branding, template)} />
 
         <View style={styles.titleBlock}>

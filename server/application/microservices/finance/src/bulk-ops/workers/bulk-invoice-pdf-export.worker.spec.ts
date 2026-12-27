@@ -210,6 +210,7 @@ describe('BulkInvoicePdfExportWorker (F.3)', () => {
         source: 'persisted',
       }),
       getBranding: jest.fn().mockResolvedValue({ branding: null, urls: undefined }),
+      getStudentInfo: jest.fn().mockResolvedValue(null),
     };
     s3 = {
       putZip: jest.fn().mockResolvedValue(undefined),

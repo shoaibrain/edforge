@@ -114,6 +114,7 @@ describe('InvoicesService.getPdf (Sprint C.1.5)', () => {
     identityClient = {
       getBranding: jest.fn(),
       getCurrentTemplate: jest.fn(),
+      getStudentInfo: jest.fn().mockResolvedValue(null),
     };
 
     service = new InvoicesService(
@@ -403,6 +404,7 @@ describe('the paper of a bill from a renamed year', () => {
     const identityClient = {
       getBranding: jest.fn().mockResolvedValue({ branding: null }),
       getCurrentTemplate: jest.fn().mockResolvedValue({ docType: 'INVOICE', templateConfig: pabsonTemplateConfig(), source: 'default' }),
+      getStudentInfo: jest.fn().mockResolvedValue(null),
       getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-1', name: 'Year now' }]),
     };
     const service = new InvoicesService(

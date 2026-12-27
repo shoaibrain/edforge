@@ -27,5 +27,6 @@
   "gpa": "Grade point average (GPA)",
   "cumulativeGpa": "Cumulative GPA",
   "remarks": "Remarks",
-  "statement": "This grade-sheet is issued from the school's published examination records."
+  "statement": "This grade-sheet is issued from the school's published examination records.",
+  "transcriptStatement": "This transcript is issued from the school's published examination records."
 }
