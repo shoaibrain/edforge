@@ -1032,8 +1032,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IssuedDocumentsService);
-      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService, ResultPapersService]);
-      for (const dep of deps) {
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService, ResultPapersService, HttpClientService]);
+      expect(Reflect.getMetadata('imports', IssuedDocumentsModule)).toContain(HttpClientModule);
+      for (const dep of deps.filter((d) => d !== HttpClientService)) {
         if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
         else expect(providers).toContain(dep);
       }

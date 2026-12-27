@@ -38,6 +38,7 @@ import {
   type BulkReceiptPdfExportDto,
 } from '@aibrains/shared-types';
 import { DrawerClosesService } from './drawer-closes.service';
+import { DaySheetPdfService } from './day-sheet-pdf.service';
 import type { DrawerClose, Payment, PaymentsSummary, Receipt, InitiatePaymentResponse, InitiateMultiPaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
 
 function parseTargetKind(raw: string | undefined): PaymentTargetKind | undefined {
@@ -72,6 +73,7 @@ export class PaymentsController {
     private readonly paymentsSummaryService: PaymentsSummaryService,
     private readonly familyBillingService: FamilyBillingService,
     private readonly drawerCloses: DrawerClosesService,
+    private readonly daySheetPdf: DaySheetPdfService,
   ) {}
 
   // =========================================================================
@@ -270,6 +272,30 @@ export class PaymentsController {
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
     });
+  }
+
+  /** The day's money as a page to sign when the drawer is counted. */
+  @Get('schools/:schoolId/payments/day-sheet')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async getDaySheetPdf(
+    @Param('schoolId') schoolId: string,
+    @Query('day') day: string | undefined,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) {
+      throw new BadRequestException({ code: FinanceErrors.INVALID_DATE_RANGE, message: 'day (YYYY-MM-DD) is required' });
+    }
+    const buffer = await this.daySheetPdf.render(schoolId, day, buildRequestContext(tenant, req, schoolId));
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="day-sheet-${day}.pdf"`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(buffer);
   }
 
   @Get('schools/:schoolId/payments/export')

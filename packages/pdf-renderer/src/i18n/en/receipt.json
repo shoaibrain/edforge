@@ -5,13 +5,13 @@
   "paymentDate": "Payment Date",
   "paymentMethod": "Payment Method",
   "transactionId": "Transaction ID",
-  "paidBy": "Recorded By",
+  "paidBy": "Received by",
   "invoiceNumber": "Invoice No.",
   "invoiceRef": "Against Invoice",
   "academicYear": "Academic Year",
   "billingPeriod": "Billing Period",
   "studentName": "Student",
-  "studentNumber": "Student No.",
+  "studentNumber": "Student ID",
   "emisStudentId": "EMIS ID",
   "gradeLevel": "Grade",
   "lineItems": "Line items",
@@ -34,5 +34,7 @@
   "notes": "Notes",
   "thankYou": "Thank you for your payment.",
   "watermarkVoided": "VOIDED",
-  "watermarkRefunded": "REFUNDED"
+  "watermarkRefunded": "REFUNDED",
+  "balanceAfter": "Balance after this payment",
+  "creditAfter": "Credit on account"
 }

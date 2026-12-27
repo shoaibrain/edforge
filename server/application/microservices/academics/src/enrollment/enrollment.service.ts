@@ -66,6 +66,8 @@ import { checkedExitType, exitTypeEntry } from './exit-reasons';
 import { createHash } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { transferCertificateConflict, transferCertificateWrite } from './transfer-certificate';
+import { DocVerifyIndexService } from '../issued-documents/doc-verify-index.service';
+import { retireLeavingCertificate } from '../issued-documents/issued-documents.service';
 import { StudentDuesReader, transferCertificateDues } from './transfer-certificate-dues';
 import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent } from './exit-association';
 import { endStudentSectionAssociations } from '../sections/section-association-end';
@@ -328,6 +330,8 @@ export class EnrollmentService {
       { tenantId: context.tenantId, studentId: createEnrollmentDto.studentId, schoolId: createEnrollmentDto.schoolId, enrollmentId },
     );
 
+    await this.retireCertificate(createEnrollmentDto.schoolId, createEnrollmentDto.studentId, context);
+
     // Audit trail
     this.appendAuditEntry(
       client, context.tenantId, enrollment.entityKey, 'CREATED',
@@ -443,6 +447,7 @@ export class EnrollmentService {
     const { enrollmentId, studentId, schoolId, academicYearId, gradeLevel } = enrollment;
     this.eventsService.publishEnrollmentCompleted(context.tenantId, enrollmentId, studentId, schoolId, academicYearId, gradeLevel)
       .catch(err => this.logger.error(`Failed to publish EnrollmentCompleted event: ${err.message}`, err.stack));
+    await this.retireCertificate(schoolId, studentId, context);
     await this.financeWebhooks.send(
       'enrollment-completed',
       {
@@ -921,6 +926,18 @@ export class EnrollmentService {
   /**
    * Get enrollment history for a student
    */
+  private async retireCertificate(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      await retireLeavingCertificate(
+        { dynamoDb: this.dynamoDBClient, audit: this.auditService(), verify: new DocVerifyIndexService() },
+        client, context, schoolId, studentId,
+      );
+    } catch (error) {
+      this.logger.error(`Leaving certificate not revoked on re-admission: schoolId=${schoolId} (${(error as { name?: string }).name ?? 'error'})`);
+    }
+  }
+
   async getStudentEnrollmentHistory(
     studentId: string,
     context: RequestContext,

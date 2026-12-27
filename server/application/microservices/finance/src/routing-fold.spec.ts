@@ -62,7 +62,7 @@ describe('payments POST ?action=drawer-close', () => {
 describe('payments GET summary?view=drawer', () => {
   it('lists drawer closes for a day and needs a valid day', async () => {
     const drawer = { list: jest.fn().mockResolvedValue({ items: [] }) };
-    const ctrl = new PaymentsController({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, drawer as any);
+    const ctrl = new PaymentsController({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, drawer as any, {} as any);
     await expect(ctrl.getPaymentsSummary(S, undefined, undefined, 'drawer', '2026-12-14', tenant, req)).resolves.toEqual({ items: [] });
     await expect(ctrl.getPaymentsSummary(S, undefined, undefined, 'drawer', undefined, tenant, req)).rejects.toBeInstanceOf(BadRequestException);
   });
