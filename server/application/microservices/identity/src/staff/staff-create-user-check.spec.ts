@@ -70,6 +70,13 @@ describe('createStaff validates userId (CORE-7.B03)', () => {
     expect(assignments.announceCreated).not.toHaveBeenCalled();
   });
 
+  it('stores the preferred name and the subjects taught', async () => {
+    const { svc, ddb } = build();
+    await svc.createStaff({ ...(dto() as object), preferredName: 'Ramu', academicSubjects: ['mathematics'] } as never, ctx);
+    const [, [put]] = ddb.transactWrite.mock.calls[0] as unknown as [unknown, Array<Record<string, any>>];
+    expect(put.Put.Item).toMatchObject({ preferredName: 'Ramu', academicSubjects: ['mathematics'] });
+  });
+
   it('a valid user: the staff row, the user\'s back link and the primary assignment are written together, then the role is synced', async () => {
     const { svc, ddb, roleSync, assignments } = build();
     const staff = await svc.createStaff(dto(), ctx);
