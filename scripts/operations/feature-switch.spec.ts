@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ACADEMIC_FLAGS, NEVER_ALL_ON } from '../../server/application/libs/common-utils/src/academic-flags';
 import { FINANCE_TENANT_FLAGS } from '../tenant/test-switches';
-import { featureSwitch, planChange, Refusal, SWITCHES } from './feature-switch';
+import { featureSwitch, planChange, Refusal, SWITCHES, LEAVE_SWITCHES, TEST_ONLY_SWITCHES } from './feature-switch';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -24,7 +24,7 @@ function fakeSsm(values: Record<string, Record<string, string>>) {
 }
 
 const run = (table: ReturnType<typeof fakeSsm>, input: Partial<Parameters<typeof featureSwitch>[1]>, lines: string[] = []) =>
-  featureSwitch(table.ssm, { mode: 'preview', name: 'finPageReads', value: 'on', tenant: TENANT, ...input }, (l) => lines.push(l));
+  featureSwitch(table.ssm, { mode: 'preview', name: 'finPageReads', value: 'on', which: 'test', tenant: TENANT, ...input }, (l) => lines.push(l));
 
 describe('feature-switch', () => {
   const others = { finPageReads: 'off', [`finPageReads@tenant:${OTHER}`]: 'on', finCheques: 'on' };
@@ -72,6 +72,47 @@ describe('feature-switch', () => {
     await expect(run(fakeSsm({}), {})).rejects.toThrow('never creates one');
   });
 
+  describe('the test-only switches', () => {
+    const names = Object.keys(TEST_ONLY_SWITCHES);
+
+    it.each(names)('refuses %s for the pilot: every value, preview and apply', async (name) => {
+      for (const mode of ['preview', 'apply'] as const) {
+        for (const value of ['on', 'off', 'unset'] as const) {
+          const table = fakeSsm({ academics: {}, identity: {} });
+          await expect(run(table, { mode, value, name, which: 'pilot', tenant: OTHER, pilot: OTHER })).rejects.toThrow('never the pilot');
+          // The pilot's id saved under the test secret is refused too.
+          await expect(run(table, { mode, value, name, which: 'test', tenant: OTHER, pilot: OTHER })).rejects.toThrow('never the pilot');
+          expect(table.writes).toEqual([]);
+        }
+      }
+    });
+
+    it.each(names)('changes only the test tenant key for %s, and says who it can message', async (name) => {
+      const table = fakeSsm({ academics: {}, identity: {} });
+      const service = TEST_ONLY_SWITCHES[name].services[0];
+      const lines: string[] = [];
+      await run(table, { mode: 'apply', name, pilot: OTHER, expect: `${service}:1` }, lines);
+      expect(table.flags(service)).toEqual({ [`${name}@tenant:${TENANT}`]: 'on' });
+      expect(lines[0]).toBe(`${name} can message: ${TEST_ONLY_SWITCHES[name].messages ?? 'no one'}`);
+    });
+  });
+
+  it.each(Object.keys(TEST_ONLY_SWITCHES))('refuses %s under the pilot label even when the two ids differ', async (name) => {
+    const table = fakeSsm({ [TEST_ONLY_SWITCHES[name].services[0]]: {} });
+    await expect(run(table, { name, which: 'pilot', tenant: TENANT, pilot: OTHER })).rejects.toThrow('never the pilot');
+    expect(table.writes).toEqual([]);
+  });
+
+  it.each(Object.keys(TEST_ONLY_SWITCHES))('refuses %s when the pilot id is not set', async (name) => {
+    const table = fakeSsm({ [TEST_ONLY_SWITCHES[name].services[0]]: {} });
+    await expect(run(table, { mode: 'apply', name, pilot: undefined, expect: `${TEST_ONLY_SWITCHES[name].services[0]}:1` })).rejects.toThrow("the pilot's id");
+    expect(table.writes).toEqual([]);
+  });
+
+  it('refuses a run that does not say which tenant it is', async () => {
+    await expect(run(fakeSsm({ finance: {} }), { which: undefined })).rejects.toThrow('test or pilot');
+  });
+
   it('refuses to grow a parameter past its tier', () => {
     const raw = JSON.stringify({ pad: 'x'.repeat(4070) });
     expect(() => planChange(raw, 'finPageReads', TENANT, 'on')).toThrow('size limit');
@@ -90,9 +131,40 @@ describe('feature-switch', () => {
     }
   });
 
+  it('lists real test-only switches under the service that reads them, none also open to the pilot', () => {
+    for (const [name, { services }] of Object.entries(TEST_ONLY_SWITCHES)) {
+      expect(services).toEqual([ACADEMIC_FLAGS[name as keyof typeof ACADEMIC_FLAGS]]);
+      expect(SWITCHES[name]).toBeUndefined();
+    }
+  });
+
+  it('offers only the two leave switches of the writing ones to the pilot', () => {
+    expect(Object.keys(LEAVE_SWITCHES)).toEqual(['acadStudentLeave', 'acadApprovalsInbox']);
+    for (const [name, { services }] of Object.entries(LEAVE_SWITCHES)) {
+      expect(services).toEqual([ACADEMIC_FLAGS[name as keyof typeof ACADEMIC_FLAGS]]);
+      expect(SWITCHES[name]).toBeUndefined();
+      expect(TEST_ONLY_SWITCHES[name]).toBeUndefined();
+    }
+  });
+
+  it.each(Object.keys(LEAVE_SWITCHES))('changes only the pilot tenant key for %s, and says who it can message', async (name) => {
+    const table = fakeSsm({ academics: {} });
+    const lines: string[] = [];
+    await run(table, { mode: 'apply', name, which: 'pilot', tenant: OTHER, pilot: OTHER, expect: 'academics:1' }, lines);
+    expect(table.flags('academics')).toEqual({ [`${name}@tenant:${OTHER}`]: 'on' });
+    expect(lines[0]).toBe(`${name} can message: ${LEAVE_SWITCHES[name].messages ?? 'no one'}`);
+  });
+
+  it('the workflow tells the script which tenant and the pilot id in both jobs', () => {
+    const yml = readFileSync(join(__dirname, '../../.github/workflows/feature-switch.yml'), 'utf8');
+    expect(yml.match(/WHICH: \$\{\{ inputs\.tenant \}\}/g)).toHaveLength(2);
+    expect(yml.match(/PILOT_TENANT_ID: \$\{\{ secrets\.TENANT_ID_PILOT \}\}/g)).toHaveLength(2);
+    expect(yml.match(/--which "\$WHICH"/g)).toHaveLength(2);
+  });
+
   it('the workflow offers exactly the listed switches', () => {
     const yml = readFileSync(join(__dirname, '../../.github/workflows/feature-switch.yml'), 'utf8');
     const options = yml.slice(yml.indexOf('options:'), yml.indexOf('value:'));
-    expect([...options.matchAll(/- (\w+)/g)].map((m) => m[1]).sort()).toEqual(Object.keys(SWITCHES).sort());
+    expect([...options.matchAll(/- (\w+)/g)].map((m) => m[1]).sort()).toEqual([...Object.keys(SWITCHES), ...Object.keys(LEAVE_SWITCHES), ...Object.keys(TEST_ONLY_SWITCHES)].sort());
   });
 });

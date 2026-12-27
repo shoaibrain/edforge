@@ -7,7 +7,23 @@ Two manual workflows, both on `main` only, started by the repository owner, and 
 | Feature switch (one tenant) | Preview, then turn one listed switch on, off or unset for the `test` or `pilot` tenant |
 | Faster attendance reads (stored days) | Preview, then fill, compare and switch `acadAttendanceDaySheets` on; or switch it off |
 
-Only switches that let people read something are listed. A switch that can message a real person is not, and adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
+For either tenant, switches that let people read something are listed, and the student leave switches below. A separate list, `TEST_ONLY_SWITCHES`, is refused for the pilot. Adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
+
+## Student leave, either tenant
+
+| Switch | What it does | Who it can message once on |
+|---|---|---|
+| `acadStudentLeave` | families ask for a child's leave; staff decide | no one |
+| `acadApprovalsInbox` | the leader's list of what is waiting | teachers, in the app, when a leader presses Remind |
+
+## Test workspace only
+
+| Switch | Who it can message once on |
+|---|---|
+| `acadTransportTripEvents` | no one |
+| `acadStaffSelfLeave` | no one |
+
+None sends a text or an email.
 
 ## One-time setup
 
@@ -19,7 +35,7 @@ Do this **before** merging: a workflow that names a missing environment creates 
 2. Turn off "Allow administrators to bypass configured protection rules".
 3. Deployment branches and tags: Selected, add `main`.
 4. Environment variable `AWS_REGION`.
-5. Environment secrets `TENANT_ID_TEST`, `TENANT_ID_PILOT`, and (after the next step) `AWS_ROLE_ARN`. Leave the pilot id out until the pilot is meant to be changeable.
+5. Environment secrets `TENANT_ID_TEST`, `TENANT_ID_PILOT`, and (after the next step) `AWS_ROLE_ARN`. The test-only switches do not run until `TENANT_ID_PILOT` is set, because the script needs it to refuse the pilot. Each run for the pilot still needs its own approval.
 
 **AWS**, IAM, Roles, Create role, custom trust policy, name `edforge-github-oidc-feature-switches`:
 
