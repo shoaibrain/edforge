@@ -46,6 +46,8 @@ import { receiptStateNote, type ReceiptState } from './receipt-state';
 import { creditedAtReceipt } from './receipt-credits';
 
 export interface RenderReceiptInput {
+  /** The public check address the paper's code opens; absent while the switch is off. */
+  verifyUrl?: string;
   /** Source-of-truth payment: one that completed, possibly voided or refunded since (`state`). */
   payment: PaymentEntity;
   /** Voided / refunded since it was taken; absent = a plain completed receipt. */
@@ -82,6 +84,8 @@ export interface RenderReceiptInput {
   studentNumber?: string;
   /** CEHRD/IEMIS government identifier (secondary — for official reconciliation). */
   emisStudentId?: string;
+  /** Account balance just after this payment; omitted when it is not known. */
+  balanceAfter?: number;
   /**
    * EPIC-FB FB-4.5 — multi-target family payment context. REQUIRED when
    * the payment carries ≥2 invoice applications (the renderer throws
@@ -321,7 +325,9 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     // full-pay (the typical case) but distinct for partial-pay where a
     // future PR would render a separate `outstandingBalance` line.
     paidAmount: payment.amount,
+    ...(input.verifyUrl ? { check: { url: input.verifyUrl } } : {}),
     currency: payment.currency,
+    ...(input.balanceAfter !== undefined ? { balanceAfter: input.balanceAfter } : {}),
     taxableAmount: isMultiTarget ? multiAllocated : taxableAmount,
     taxAmount: isMultiTarget ? 0 : invoice.taxTotal,
     // PD.2.4 — surface split-allocation breakdown via the existing
@@ -339,7 +345,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
   const data = buildReceiptDocumentData(input);
 
   const pdfBranding: PdfBranding = {
-    schoolName: input.invoice?.schoolName ?? input.schoolName ?? '',
+    schoolName: branding?.formalName || input.invoice?.schoolName || input.schoolName || '',
     formalName: branding?.formalName,
     addressLines: branding?.addressLines,
     phone: branding?.phone,

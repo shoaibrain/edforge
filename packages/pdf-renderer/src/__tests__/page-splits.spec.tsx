@@ -110,7 +110,7 @@ it('names the student and page on every later page of a grade sheet', async () =
     const pages = Math.max(...texts.map((t) => t.page));
     longest = Math.max(longest, pages);
     for (const page of range(2, pages)) {
-      expect(onPage(texts, page)).toContain(`Maya Chen · GS-0001 · ${page} / ${pages}`);
+      expect(onPage(texts, page).some((t) => t.endsWith(`Maya Chen · GS-0001 · Page ${page} of ${pages}`))).toBe(true);
     }
     expect({ n, statement: pageOf(texts, /^Issued from/) }).toEqual({ n, statement: pageOf(texts, /^Jordan Ellis/) });
     expect(onPage(texts, 1).some((t) => t.startsWith('Maya Chen ·'))).toBe(false);

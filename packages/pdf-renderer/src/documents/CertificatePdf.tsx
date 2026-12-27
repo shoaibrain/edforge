@@ -87,9 +87,10 @@ export type CertificateField =
  */
 export function signatoriesFor(branding: PdfBranding, template: PdfTemplateConfig, signatoryName?: string): PdfSignatory[] {
   const picked = pickSignatories(branding, template.signatories);
-  if (!signatoryName) return picked;
-  if (picked.length === 0) return [{ id: 'principal', role: 'principal', name: signatoryName }];
-  return [{ ...picked[0], name: signatoryName, nameNe: undefined }, ...picked.slice(1)];
+  // Never without a line: a school with nobody on file signs by hand.
+  const lines: PdfSignatory[] = picked.length > 0 ? picked : [{ id: 'principal', role: 'principal' }];
+  if (!signatoryName) return lines;
+  return [{ ...lines[0], name: signatoryName, nameNe: undefined }, ...lines.slice(1)];
 }
 
 const label = (key: string, lang: Lang, vars?: Record<string, string | number>) => t('certificate', key, lang, vars);

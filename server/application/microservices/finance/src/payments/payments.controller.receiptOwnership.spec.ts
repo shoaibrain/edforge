@@ -69,6 +69,7 @@ function buildController(overrides: {
   {} as any,
   {} as any,
   {} as any,
+  {} as any,
 );
   return { controller, paymentsService, identityClient };
 }
