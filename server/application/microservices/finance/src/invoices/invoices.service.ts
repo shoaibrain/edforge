@@ -2222,8 +2222,11 @@ export class InvoicesService {
     const claimed = new Map<string, string>();
     const claimPeriodKey = claimPeriodKeyOf(entity);
     if (claimPeriodKey) {
+      // A charge-only bill has nothing but its charges to claim; beside a fee,
+      // the fee's claim guards the bill.
+      const chargeOnly = (entity.lineItems ?? []).every(li => li.isCustom);
       for (const li of entity.lineItems ?? []) {
-        if (li.isCustom || li.agreementId) continue;
+        if (li.agreementId || (li.isCustom && !chargeOnly)) continue;
         const key = EntityKeyBuilder.invoicePeriodClaim(
           entity.schoolId,
           entity.studentId,
@@ -6514,10 +6517,11 @@ export class InvoicesService {
     totals?: BulkPreviewTotals & { unpriceableCount?: number };
   }> {
     const detail = dto.detail === 'lines';
-    if (detail && (!dto.academicYear || dto.feeStructureIds.length === 0)) {
+    const chargeOnly = !!dto.customLineItems?.length && !!dto.billingPeriod;
+    if (detail && (!dto.academicYear || (dto.feeStructureIds.length === 0 && !chargeOnly))) {
       throw new BadRequestException(
-        'detail=lines needs academicYear and at least one feeStructureId: the preview prices each ' +
-          'student exactly as generation would, and generation needs both.',
+        'detail=lines needs academicYear and at least one feeStructureId (or customLineItems with a ' +
+          'billingPeriod): the preview prices each student exactly as generation would.',
       );
     }
     assertNoReceivableLines(dto.customLineItems);
@@ -6552,7 +6556,7 @@ export class InvoicesService {
     const families: FeeFamilies = feeStructures.length > 0
       ? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context)
       : new Map();
-    if (feeStructures.length > 0) {
+    if (feeStructures.length > 0 || chargeOnly) {
       await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
       await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
       assignmentMemo = await this.seedFeeAssignmentMemo(
@@ -7068,9 +7072,12 @@ export class InvoicesService {
     // allow. The operator selects fees for a cohort, not for one named
     // student, so a fee that does not apply is dropped rather than failing
     // the student. Nothing applicable at all means nothing to bill.
-    const applicableFeeIds = await this.resolveApplicableFeeIds(
-      schoolId, studentId, feeStructures, context, gradeMemo, enrollmentMemo, assignmentMemo,
-    );
+    // A charge-only run has no fee to apply, so it bills everyone selected.
+    const applicableFeeIds = feeStructures.length === 0 && dto.customLineItems?.length
+      ? []
+      : await this.resolveApplicableFeeIds(
+          schoolId, studentId, feeStructures, context, gradeMemo, enrollmentMemo, assignmentMemo,
+        );
     if (applicableFeeIds === null) return { status: 'no_applicable_fees' };
 
     const applicableFees = feeStructures.filter(fs => applicableFeeIds.includes(fs.feeStructureId));
@@ -7145,7 +7152,7 @@ export class InvoicesService {
       dto.feeStructureIds,
       context,
     );
-    if (loadedFees.length === 0) {
+    if (loadedFees.length === 0 && dto.feeStructureIds.length > 0) {
       throw new BadRequestException('No valid fee structures found');
     }
     await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
