@@ -175,6 +175,35 @@ describe('InvoicesService.listSorted', () => {
     expect(again!.items[0].id).toBe(e.invoiceId);
   });
 
+  it('keeps each filter its own order between pages', async () => {
+    const all = large.slice(0, 200);
+    const s = service(fakeTable(all));
+    jest.spyOn(s as any, 'readStaffList').mockImplementation(async (...args: any[]) => ({
+      items: all.filter((e) => args[2].studentIds.includes(e.studentId)).map((e) => ({ ...e, id: e.invoiceId })),
+      truncated: false,
+    }));
+    const one = { studentIds: ['student-1', 'student-2', 'student-3'] };
+    const other = { studentIds: ['student-4', 'student-5', 'student-6'] };
+    const first = await s.listSorted(SCHOOL_ID, ctx, one, 'number', { limit: 2 });
+    await s.listSorted(SCHOOL_ID, ctx, other, 'number', { limit: 2 });
+    const next = await s.listSorted(SCHOOL_ID, ctx, one, 'number', { limit: 2, cursor: first!.lastEvaluatedKey });
+    expect(next!.items.map((i) => i.id)).toEqual(['inv-000003']);
+  });
+
+  it.each([
+    ['issued', 5, '2026-12-25', true],
+    ['partially_paid', 5, '2026-12-25', true],
+    ['overdue', 5, '2026-12-25', true],
+    ['draft', 5, '2026-12-25', false],
+    ['paid', 5, '2026-12-25', false],
+    ['void', 5, '2026-12-25', false],
+    ['issued', 0, '2026-12-25', false],
+    ['issued', 5, TODAY, false],
+  ])('late order: %s owing %d due %s leads is %s', (status, amountDue, dueDate, leads) => {
+    const key = invoiceSortKey({ id: 'a', invoiceNumber: '1', status, amountDue, dueDate } as any, 'late', TODAY);
+    expect(key[0]).toBe(leads ? 0 : 1);
+  });
+
   it('offers no order when the list is too large to read in full', async () => {
     const s = service(fakeTable(large));
     s.sortLimits = { ...s.sortLimits, maxInvoices: 1_000 };
