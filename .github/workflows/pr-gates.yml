@@ -37,6 +37,7 @@ jobs:
       eslint: ${{ steps.filter.outputs.eslint }}
       authorizer_py: ${{ steps.filter.outputs.authorizer_py }}
       env_scripts: ${{ steps.filter.outputs.env_scripts }}
+      app: ${{ steps.filter.outputs.app }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -72,9 +73,10 @@ jobs:
           ESLINT="$(match '^(server/|packages/|eslint\.config\.mjs|package(-lock)?\.json|\.github/workflows/pr-gates\.yml)')"
           AUTH_PY="$(match '^(server/lib/shared-infra/layers)')"
           ENV_SC="$(match '^(scripts/(env|operations/aws-monitor-check))')"
+          APP="$(match '^(server/(application/|lib/finance-reconciliation/|package(-lock)?\.json|tsconfig)|packages/|package(-lock)?\.json|\.github/workflows/pr-gates\.yml)')"
 
           NODE_ANY="false"
-          for v in "$CDK" "$ROUTES" "$AUTHZ" "$ABAC" "$FINANCE" "$PDF" "$ESLINT"; do
+          for v in "$CDK" "$ROUTES" "$AUTHZ" "$ABAC" "$FINANCE" "$PDF" "$ESLINT" "$APP"; do
             [[ "$v" == "true" ]] && NODE_ANY="true"
           done
 
@@ -89,6 +91,7 @@ jobs:
             echo "eslint=$ESLINT"
             echo "authorizer_py=$AUTH_PY"
             echo "env_scripts=$ENV_SC"
+            echo "app=$APP"
           } >> "$GITHUB_OUTPUT"
 
   fast-guards:
@@ -170,6 +173,14 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build:shared-types
           npm --workspace=packages/pdf-renderer run build
+
+      - name: Compile identity, academics and finance
+        if: needs.detect-changes.outputs.app == 'true'
+        working-directory: server/application
+        run: |
+          npx nest build identity
+          npx nest build academics
+          npx nest build finance
 
       - name: CDK typecheck
         if: needs.detect-changes.outputs.cdk == 'true'
