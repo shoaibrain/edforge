@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Fixed (receipts and statements)
+- A statement names the student by student ID instead of the internal account id. A receipt prints a transaction ID only for a gateway or cheque reference. A date outside the Bikram Sambat tables prints as Gregorian instead of failing the paper.
+
 ### Added
 - Invoices print the school's student number (`studentNumber`), the school's PAN and VAT numbers, and how to pay. Receipts print the balance after the payment (`balanceAfter`).
 - Every page after the first of an invoice, receipt, statement, class list, grade sheet or transcript names the school, the document and "Page N of M".

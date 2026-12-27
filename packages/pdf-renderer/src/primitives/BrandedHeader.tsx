@@ -87,6 +87,9 @@ const styles = StyleSheet.create({
     color: DEFAULT_COLORS.textMuted,
     marginBottom: 4,
   },
+  addressBlock: {
+    alignItems: 'flex-end',
+  },
   address: {
     fontSize: DEFAULT_FONT_SIZE.xs,
     color: DEFAULT_COLORS.textMuted,
@@ -157,14 +160,14 @@ export const BrandedHeader: React.FC<BrandedHeaderProps> = ({
           <Text key={`line-${idx}`} style={[styles.address, { fontFamily: font(line) }]}>{line}</Text>
         ))}
         {showSchoolAddress && address.length > 0 && (
-          <View>
+          <View style={styles.addressBlock}>
             {address.map((line, idx) => (
               <Text key={idx} style={[styles.address, { fontFamily: font(line) }]}>{line}</Text>
             ))}
           </View>
         )}
         {showContact && (branding.phone || branding.email) && (
-          <Text style={face === 'serif' ? [styles.address, { fontFamily: font('') }] : styles.address}>
+          <Text style={[styles.address, { fontFamily: font('') }]}>
             {[branding.phone, branding.email].filter(Boolean).join(' · ')}
           </Text>
         )}

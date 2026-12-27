@@ -41,7 +41,13 @@ export function formatDate(
   const dateOnly = normalizeToDateOnly(isoDate);
   if (format === 'gregorian') return dateOnly;
 
-  const bs = gregorianToBs(dateOnly);
+  // A date outside the BS tables must not fail the whole paper.
+  let bs: ReturnType<typeof gregorianToBs>;
+  try {
+    bs = gregorianToBs(dateOnly);
+  } catch {
+    return dateOnly;
+  }
   const bsStr = `B.S. ${bs.year}-${pad2(bs.month)}-${pad2(bs.day)}`;
   if (format === 'bikram_sambat') return bsStr;
 

@@ -27,6 +27,7 @@ import { CardCheckService } from './card-check.service';
 /** #1858 B3 + B5 — certificates the school issues for a student; B6 — student ID cards; #1777 staff ID cards; #1782 exam admit cards, seat plans and invigilation rosters; #2387 exam routines. */
 @Module({
   imports: [AuthModule, HttpClientModule],
+  exports: [IssuedDocumentsService],
   controllers: [IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController, InvigilationRosterController, ExamRoutineController],
   providers: [
     IssuedDocumentsService,

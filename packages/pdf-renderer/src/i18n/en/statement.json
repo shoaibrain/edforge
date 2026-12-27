@@ -5,6 +5,7 @@
   "period": "Period",
   "accountNumber": "Account No.",
   "studentName": "Student",
+  "studentId": "Student ID",
   "gradeLevel": "Grade",
   "activity": "Account activity",
   "date": "Date",
