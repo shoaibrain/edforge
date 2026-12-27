@@ -16,6 +16,8 @@
  */
 
 import { UnprocessableEntityException } from '@nestjs/common';
+import { statementDescriptor } from '@aibrains/pdf-renderer';
+import { reactPdf } from '@app/common-utils/lazy-pdf';
 import { STATEMENT_PDF_MAX_LINES, StatementsService } from './statements.service';
 import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 
@@ -768,5 +770,23 @@ describe('StatementsService.getStatement', () => {
         service.getStatementPdf(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' }),
       ).rejects.toThrow('template reached');
     });
+
+    it('puts the check address on the printed statement', async () => {
+      identity.getBranding = jest.fn().mockResolvedValue({ branding: null });
+      identity.getCurrentTemplate = jest.fn().mockResolvedValue({
+        templateConfig: statementDescriptor.defaults('GENERIC', 'en-US'),
+      });
+      identity.getSchoolName = jest.fn().mockResolvedValue('Test Valley School');
+      const mark = jest.fn().mockResolvedValue('https://example.test/verify/abc');
+      (service as any).paperCheck = { mark };
+      const draw = jest.spyOn(reactPdf(), 'renderToBuffer').mockResolvedValue(Buffer.from('%PDF'));
+      mockLedger(ddb, lines(1));
+
+      await service.getStatementPdf(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+      expect((draw.mock.calls.at(-1)![0] as any).props.data.check).toEqual({ url: 'https://example.test/verify/abc' });
+      expect(mark).toHaveBeenCalledWith(expect.objectContaining({ kind: 'statement' }), ctx);
+      draw.mockRestore();
+    }, 30_000);
   });
 });
