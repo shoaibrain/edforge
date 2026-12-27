@@ -5,7 +5,7 @@
 import 'reflect-metadata';
 import { issueDocumentSchema } from '@aibrains/shared-types';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
-import {
+import { retireLeavingCertificate,
   IssuedDocumentsService, activeTransferCertificateKey, counterYear, fallbackTemplate, formatSerial, issuedDocumentKey, schoolToday, serialCounterKey, serialYear,
 } from './issued-documents.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
@@ -79,7 +79,11 @@ describe('IssuedDocumentsService', () => {
     createdAt: '2026-12-17T00:00:00.000Z', createdBy: 'u-1', ...patch,
   });
 
-  function build(opts: { role?: string; items?: Record<string, any>; rows?: any[]; inScope?: boolean; verify?: any; results?: any } = {}) {
+  const leftEnrollment = (patch: Record<string, unknown> = {}) => ({
+    schoolId: SCHOOL, studentId: STUDENT, status: 'withdrawn', entryDate: '2026-04-14', gradeLevel: '8', entityKey: 'ENROLLMENT#left', ...patch,
+  });
+
+  function build(opts: { role?: string; items?: Record<string, any>; rows?: any[]; inScope?: boolean; verify?: any; results?: any; enrollments?: any[]; http?: any } = {}) {
     const items: Record<string, any> = { 'STUDENT#': student, ...opts.items };
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
@@ -90,6 +94,7 @@ describe('IssuedDocumentsService', () => {
       }),
       query: jest.fn().mockResolvedValue({ items: opts.rows ?? [], hasMore: false }),
       updateItem: jest.fn(async (_c: unknown, _t: string, _k: string, _e: string, v: Record<string, unknown>) => ({ ...row(), status: v[':s'] })),
+      queryGSI: jest.fn().mockResolvedValue({ items: opts.enrollments ?? [leftEnrollment()], hasMore: false }),
     };
     const scope: any = {
       resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: opts.role ?? 'Principal' }),
@@ -112,7 +117,7 @@ describe('IssuedDocumentsService', () => {
       gradeSheet: jest.fn().mockResolvedValue({ format: 'see', term: { academicYear: '2083', gradeLevel: '10', subjects: [{ name: 'Science', creditHours: 4, grade: 'A', gradePoint: 3.6 }], gpa: 3.6, finalGrade: 'A' } }),
       transcript: jest.fn().mockResolvedValue({ years: [{ academicYear: '2082', subjects: [] }, { academicYear: '2083', subjects: [] }], cumulativeGpa: 3.4 }),
     };
-    return { svc: new IssuedDocumentsService(ddb, scope, storage, audit, identity, verify, results), ddb, scope, storage, audit, verify, results, identity };
+    return { svc: new IssuedDocumentsService(ddb, scope, storage, audit, identity, verify, results, (opts.http ?? {}) as never), ddb, scope, storage, audit, verify, results, identity };
   }
 
   it('is refused while acadIssuedDocuments is off, and for roles outside the school administration', async () => {
@@ -138,12 +143,57 @@ describe('IssuedDocumentsService', () => {
     const [, , items, events] = audit.commit.mock.calls[0];
     expect(items.map((i: any) => (i.Put ?? i.Update).ConditionExpression)).toEqual([
       'attribute_not_exists(entityKey)', 'attribute_not_exists(entityKey)', 'attribute_not_exists(entityKey)', 'attribute_not_exists(entityKey) OR studentId = :sid',
+      'attribute_exists(entityKey)',
     ]);
+    expect(items[4].Update).toMatchObject({ Key: { entityKey: 'ENROLLMENT#left' }, ExpressionAttributeValues: { ':n': 'TC-2083-0001', ':d': '2026-12-17' } });
     expect(items[0].Put.Item).toMatchObject({ entityKey: serialCounterKey(SCHOOL, 'transfer_certificate', 2083), last: 1 });
     expect(items[2].Put.Item).toMatchObject({ entityKey: activeTransferCertificateKey(STUDENT), issuedDocumentId: out.issuedDocumentId });
     expect(items[3].Put.Item).toMatchObject({ entityKey: `TC_NUMBER#${SCHOOL}#TC-2083-0001`, transferCertificateNumber: 'TC-2083-0001' });
     expect(events[0]).toMatchObject({ action: 'ISSUED_DOCUMENT_ISSUED', after: { serialNumber: 'TC-2083-0001', sha256: out.sha256 } });
   }, 30_000);
+
+  it('refuses a transfer certificate until the student is recorded as leaving this school', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    for (const enrollments of [[], [leftEnrollment({ status: 'enrolled' })], [leftEnrollment({ schoolId: 'other' })], [leftEnrollment(), leftEnrollment({ status: 'enrolled', entryDate: '2026-06-01' })]]) {
+      const { svc, storage } = build({ enrollments });
+      expect(await code(svc.issue(SCHOOL, STUDENT, tc, ctx))).toBe('STUDENT_NOT_LEFT');
+      expect(storage.put).not.toHaveBeenCalled();
+    }
+  });
+
+  it('prints a number typed when the student left, without moving the counter, and never a revoked paper\'s number again', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    const enrollments = [leftEnrollment({ transferCertificateNumber: '57/2083' })];
+    const first = build({ enrollments });
+    expect((await first.svc.issue(SCHOOL, STUDENT, tc, ctx)).serialNumber).toBe('57/2083');
+    const items = first.audit.commit.mock.calls[0][2];
+    expect(items.some((i: any) => i.Put?.Item?.entityType === 'ISSUED_DOCUMENT_SERIAL')).toBe(false);
+
+    const again = build({ enrollments, rows: [row({ serialNumber: '57/2083', revokedAt: '2026-12-17T00:00:00.000Z' })] });
+    expect((await again.svc.issue(SCHOOL, STUDENT, tc, ctx)).serialNumber).toBe('TC-2083-0001');
+  }, 30_000);
+
+  it('asks for a leader\'s reason when fees are owed or cannot be read, and audits it', async () => {
+    flags({ acadIssuedDocuments: 'enforce', acadTransferCertificateDues: 'enforce' });
+    const owes = { get: jest.fn().mockResolvedValue({ data: { items: [{ studentId: STUDENT, balance: 1200 }] } }) };
+    const unread = { get: jest.fn().mockRejectedValue(new Error('down')) };
+    for (const http of [owes, unread]) {
+      expect(await code(build({ http }).svc.issue(SCHOOL, STUDENT, tc, ctx))).toBe('TRANSFER_CERTIFICATE_DUES_OUTSTANDING');
+    }
+    const { svc, audit } = build({ http: owes });
+    await svc.issue(SCHOOL, STUDENT, { ...tc, duesOverrideReason: 'Payment plan agreed with the family' }, ctx);
+    expect(audit.commit.mock.calls[0][3][0].after).toMatchObject({ duesBalance: 1200, duesOverrideReason: 'Payment plan agreed with the family' });
+  }, 30_000);
+
+  it('revokes the certificate when the student is admitted to the same school again', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    const items = { [activeTransferCertificateKey(STUDENT)]: { issuedDocumentId: DOC, schoolId: SCHOOL }, [issuedDocumentKey(STUDENT, DOC)]: row() };
+    const { ddb, audit, verify } = build({ items });
+    await retireLeavingCertificate({ dynamoDb: ddb, audit, verify }, {} as never, ctx, 'another-school', STUDENT);
+    expect(audit.commit).not.toHaveBeenCalled();
+    await retireLeavingCertificate({ dynamoDb: ddb, audit, verify }, {} as never, ctx, SCHOOL, STUDENT);
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'ISSUED_DOCUMENT_REVOKED' });
+  });
 
   it('skips past a TC number another student already holds, and says so when every try is held', async () => {
     flags({ acadIssuedDocuments: 'enforce' });

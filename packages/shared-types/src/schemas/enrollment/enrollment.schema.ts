@@ -480,6 +480,8 @@ export const enrollmentResponseSchema = z.object({
   /** ACAD-8.B09 — the transfer certificate issued on leaving. */
   transferCertificateNumber: z.string().optional(),
   transferCertificateIssueDate: dateSchema.optional(),
+  /** Set on a leaving that asked for its certificate when the paper could not be made; the leaving stands. */
+  transferCertificateError: z.string().optional(),
 
   notes: z.string().optional(),
 
@@ -556,8 +558,12 @@ export type UpdateEnrollmentDto = z.infer<typeof updateEnrollmentSchema>;
  * ending StudentSchoolAssociation.
  */
 export const transferCertificateSchema = z.object({
-  transferCertificateNumber: z.string().trim().min(1).max(40),
+  /** Left out where the school issues certificates here: the server numbers and prints it. */
+  transferCertificateNumber: z.string().trim().min(1).max(40).optional(),
   issueDate: dateSchema,
+  /** Printed on a certificate the server issues. */
+  conduct: z.string().trim().min(1).max(100).optional(),
+  remarks: z.string().trim().min(1).max(500).optional(),
   /**
    * #1479 — with `acadTransferCertificateDues` on, a student whose account
    * owes money (or whose balance cannot be read) needs a school leader's

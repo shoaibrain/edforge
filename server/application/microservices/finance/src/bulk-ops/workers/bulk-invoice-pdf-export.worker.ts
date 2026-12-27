@@ -428,6 +428,10 @@ export class BulkInvoicePdfExportWorker {
                   context,
                 );
                 const invoice = (await this.invoicesService.inCurrentYearNames?.(input.schoolId, [stored], context))?.[0] ?? stored;
+                const student = await this.identityClient.getStudentInfo(invoice.studentId, {
+                  ...context,
+                  schoolId: input.schoolId,
+                });
                 const pdfBuffer = await renderInvoiceToPdfBuffer({
                   invoice: currentSchoolName
                     ? { ...invoice, schoolName: currentSchoolName }
@@ -436,6 +440,7 @@ export class BulkInvoicePdfExportWorker {
                   urls: brandingWithOptimizedLogo.urls,
                   templateConfig,
                   locale,
+                  studentNumber: student?.studentNumber,
                 });
                 if (isMerged) {
                   // Sprint H.3 — merged-PDF path: stash the buffer keyed by

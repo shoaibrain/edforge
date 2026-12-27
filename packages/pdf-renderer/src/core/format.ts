@@ -131,3 +131,13 @@ export function formatNamedAmount(
   if (display === 'symbol') return formatCurrency(value, currency, { locale });
   return `${currency}\u00A0${formatCurrency(value, currency, { locale, showSymbol: false })}`;
 }
+
+/**
+ * A Nepali school year starts in Baisakh, so one named `2026-2027` is B.S. 2083.
+ * Any other name (a B.S. year, a single year) prints as the school wrote it.
+ */
+export function academicYearLabel(name: string | undefined, bikramSambat: boolean): string | undefined {
+  const match = bikramSambat ? /^(20[0-4]\d)-(20\d\d)$/.exec(name ?? '') : null;
+  if (!match || Number(match[2]) !== Number(match[1]) + 1) return name;
+  return `${Number(match[1]) + 57} (${name})`;
+}
