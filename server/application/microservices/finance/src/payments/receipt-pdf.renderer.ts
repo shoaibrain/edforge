@@ -111,7 +111,7 @@ export interface RenderReceiptInput {
  * Maps:
  *   - `payment.receiptNumber || synthesized fallback` → ReceiptDocumentData.receiptNumber
  *   - `payment.gateway → gatewayDisplayName(...)` → paymentMethod
- *   - `payment.gatewayTransactionId ?? payment.paymentId` → transactionId
+ *   - `payment.gatewayTransactionId` → transactionId (our own payment id is never printed)
  *   - `payment.paidBy` → paidBy, the recorder's name; never the student's
  *   - `payment.metadata.payerName` → a "Paid by" note, when recorded
  *   - `invoice.lineItems` → ReceiptDocumentData.lineItems (project the
@@ -285,7 +285,7 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     receiptNumber: payment.receiptNumber ?? `RCP-${payment.paymentId.substring(0, 8)}`,
     paidDate: schoolDay(payment.paidAt ?? payment.createdAt),
     invoiceNumber: !isMultiTarget ? invoice.invoiceNumber : receiptInvoiceLabel(multiTargetBreakdown, locale),
-    transactionId: payment.gatewayTransactionId ?? payment.paymentId,
+    transactionId: payment.gatewayTransactionId,
     paymentMethod: gatewayDisplayName(payment.gateway),
     // Printed as "Recorded By": the caller passes the recorder's name. Empty leaves the line out.
     paidBy: payment.paidBy || '',

@@ -7,7 +7,12 @@ import type { MoneyPaper } from '../common/services/paper-check.service';
  * same balance reprinted keeps its code, and a later balance gets its own, which
  * leaves the earlier paper reading as genuine.
  */
-export function statementPaper(statement: AccountStatement, schoolName: string, tenantId: string): MoneyPaper {
+export function statementPaper(
+  statement: AccountStatement,
+  schoolName: string,
+  tenantId: string,
+  studentNumber?: string,
+): MoneyPaper {
   const content = {
     number: statement.accountId,
     periodFrom: statement.periodFrom,
@@ -20,7 +25,7 @@ export function statementPaper(statement: AccountStatement, schoolName: string, 
     kind: 'statement',
     id: [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join('-'),
     schoolName,
-    number: statement.accountId,
+    number: studentNumber ?? statement.accountId,
     studentName: statement.studentFullName ?? statement.studentName,
     issuedOn: statement.statementDate ?? statement.periodTo,
     content,
