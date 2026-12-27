@@ -37,6 +37,20 @@ describe('PaymentsService.listForDaySheet', () => {
   });
 });
 
+describe('a payment entered by day only', () => {
+  it('is on that day west of UTC', async () => {
+    const queryGSI = jest.fn(async (...args: any[]) => ({ items: args[11].lower.split('#')[1] === 'completed' ? [row({ paidAt: '2026-11-22' })] : [] }));
+    const self = {
+      dynamoDBClient: { getClient: async () => ({}), queryGSI },
+      resolveTargets: async (_s: string, rows: unknown[]) => rows.map(() => undefined),
+      toDtosWithTargets: (rows: any[]) => rows,
+      withCreatedByNames: async (rows: unknown[]) => rows,
+    };
+    const rows = await PaymentsService.prototype.listForDaySheet.call(self, 's1', '2026-11-22', 'America/Chicago', context);
+    expect(rows).toHaveLength(1);
+  });
+});
+
 describe('DaySheetPdfService', () => {
   it('renders a PDF, net of refunds', async () => {
     const payments = {

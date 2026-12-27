@@ -2079,7 +2079,7 @@ export class PaymentsService {
         );
         for (const p of read.items) {
           // A receipt number means the money was taken; an abandoned attempt has none.
-          if (p.receiptNumber && p.paidAt && localIsoDate(timeZone, new Date(p.paidAt)) === day) found.set(p.paymentId, p);
+          if (p.receiptNumber && p.paidAt && schoolDayOfStored(p.paidAt, timeZone) === day) found.set(p.paymentId, p);
         }
         cursor = read.lastEvaluatedKey ? JSON.parse(Buffer.from(read.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
       } while (cursor);

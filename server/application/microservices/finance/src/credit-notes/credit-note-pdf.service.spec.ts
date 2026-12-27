@@ -9,13 +9,14 @@ it('renders the note with its student, the bills it came off and a reference fro
     description: 'Second child', amount: 800, remainingAmount: 300, currency: 'NPR', approvedBy: 'u9',
     createdAt: '2026-11-22T04:00:00.000Z', appliedToInvoices: [{ invoiceId: 'i1', amount: 500, appliedAt: '2026-11-22T05:00:00.000Z' }],
   };
+  const getUserDisplayName = jest.fn(async () => 'Ram Thapa');
   const getItem = jest.fn(async () => ({ invoiceNumber: 'INV-1', academicYear: '2026-2027' }));
   const service = new CreditNotePdfService(
-    { get: async () => note } as any,
+    { get: async () => note, history: async () => ({ approvedBy: 'u-approver' }) } as any,
     { getClient: async () => ({}), getItem } as any,
     {
       getStudentInfo: jest.fn(async () => ({ firstName: 'Sita', lastName: 'Tamang', gradeLevel: '6', studentNumber: 'TV-1' })),
-      getUserDisplayName: async () => 'Ram Thapa',
+      getUserDisplayName,
       getTenantTimezone: async () => 'Asia/Kathmandu',
     } as any,
     {
@@ -32,4 +33,5 @@ it('renders the note with its student, the bills it came off and a reference fro
   expect(reference).toBe('CN-ABCDEF12');
   expect(buffer.subarray(0, 4).toString()).toBe('%PDF');
   expect(getItem).toHaveBeenCalledTimes(1);
+  expect(getUserDisplayName).toHaveBeenCalledWith('u-approver', context);
 }, 30_000);

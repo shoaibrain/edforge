@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { schoolPaperFields, type PdfBranding, type PdfLocaleSettings, type PdfTemplateConfig } from '@aibrains/pdf-renderer';
+import type { PdfBranding, PdfLocaleSettings, PdfTemplateConfig } from '@aibrains/pdf-renderer';
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { IdentityClientService } from '../services/identity-client.service';
 import { PdfLogoOptimizerService } from '../services/pdf-logo-optimizer.service';
 import { resolvePrimaryLocale } from '../services/pdf-locale.util';
@@ -52,7 +53,7 @@ export class SchoolPaperService {
         accentColor: branding?.colorPalette?.accent,
         logoSrc: logo,
         principalSignatureSrc: urls?.principalSignature,
-        ...schoolPaperFields({ branding, urls: urls && { ...urls, logo } }),
+        ...pdfRenderer().schoolPaperFields({ branding, urls: urls && { ...urls, logo } }),
       },
       settings: (currency) => ({
         defaultLocale: resolvePrimaryLocale(template.labelLanguages) as PdfLocaleSettings['defaultLocale'],
