@@ -102,3 +102,14 @@ describe('DashboardController ?figures=open', () => {
     expect(dashboard.getOpenFigures).not.toHaveBeenCalled();
   });
 });
+
+describe('DashboardService.getSummary studentsOwing', () => {
+  it('counts each student behind `outstanding` once, in the same scope', async () => {
+    const every = await service().service.getSummary(SCHOOL, ctx);
+    const lastYear = await service().service.getSummary(SCHOOL, ctx, { academicYear: '2025-26' });
+
+    expect(every.studentsOwing).toBe(4);
+    // Only one bill of that year still owes; its draft is not owed yet.
+    expect(lastYear.studentsOwing).toBe(1);
+  });
+});

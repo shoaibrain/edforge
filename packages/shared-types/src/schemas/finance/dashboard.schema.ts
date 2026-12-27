@@ -183,6 +183,9 @@ export const dashboardSummarySchema = z.object({
   // Accounts summary's `totalOutstanding` includes. Label it "Invoiced
   // outstanding". Optional: absent from a backend older than FIN-8.10.
   outstandingSource: z.literal('invoices').optional(),
+  // Students with money in `outstanding`, leavers included. Optional: absent
+  // from an older backend.
+  studentsOwing: z.number().int().optional(),
   // FIN-8.10: the server stopped reading at its row ceiling; every figure
   // is partial. Optional: absent from a backend older than FIN-8.10.
   truncated: z.boolean().optional(),
