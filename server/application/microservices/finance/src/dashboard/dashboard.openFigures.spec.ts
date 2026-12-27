@@ -30,7 +30,7 @@ const BILLS = [
   bill(13, 'issued', { amountDue: 0 }), // fully credited
 ];
 
-function service() {
+function service(bills: typeof BILLS = BILLS) {
   const asked: string[] = [];
   const dynamoDBClient = {
     getClient: jest.fn().mockResolvedValue({}),
@@ -39,8 +39,8 @@ function service() {
     batchGetItems: jest.fn().mockResolvedValue([]),
     queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => {
       asked.push(prefix);
-      const items = prefix === 'INVOICE' ? BILLS
-        : prefix.startsWith('INVOICE#') ? BILLS.filter((b) => `INVOICE#${b.status}#` === prefix) : [];
+      const items = prefix === 'INVOICE' ? bills
+        : prefix.startsWith('INVOICE#') ? bills.filter((b) => `INVOICE#${b.status}#` === prefix) : [];
       return { items, hasMore: false };
     }),
   };
@@ -100,5 +100,29 @@ describe('DashboardController ?figures=open', () => {
     const { dashboard } = await ask();
     expect(dashboard.getSummary).toHaveBeenCalled();
     expect(dashboard.getOpenFigures).not.toHaveBeenCalled();
+  });
+});
+
+describe('DashboardService.getSummary studentsOwing', () => {
+  it('counts each student behind `outstanding` once, in the same scope', async () => {
+    const every = await service().service.getSummary(SCHOOL, ctx);
+    const lastYear = await service().service.getSummary(SCHOOL, ctx, { academicYear: '2025-26' });
+
+    expect(every.studentsOwing).toBe(4);
+    // Only one bill of that year still owes; its draft is not owed yet.
+    expect(lastYear.studentsOwing).toBe(1);
+  });
+
+  it('leaves out a student whose bills are paid, and counts a draft only in the draft view', async () => {
+    const bills = [
+      ...BILLS,
+      bill(14, 'paid', { studentId: 'stu-paid', amountPaid: 1000.1, amountDue: 0 }),
+      bill(15, 'draft', { studentId: 'stu-draft' }),
+    ];
+    const issued = await service(bills).service.getSummary(SCHOOL, ctx);
+    const withDrafts = await service(bills).service.getSummary(SCHOOL, ctx, { excludeDrafts: false });
+
+    expect(issued.studentsOwing).toBe(4);
+    expect(withDrafts.studentsOwing).toBe(5);
   });
 });
