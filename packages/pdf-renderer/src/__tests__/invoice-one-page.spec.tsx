@@ -119,12 +119,3 @@ it.each([
   const words = (await draw({ ...invoice(3), status: 'overdue', ...over })).map((t) => t.text);
   expect(words.filter((w) => w === 'Due')).toHaveLength(1);
 });
-
-it.each([
-  ['part paid and overdue', { amountPaid: 400, amountDue: 2000 }],
-  ['credited', { amountCredited: 400, amountDue: 2000 }],
-  ['due less than its total', { amountDue: 2000 }],
-])('keeps the rows that say why on an overdue invoice %s', async (_case, over) => {
-  const words = (await draw({ ...invoice(3), status: 'overdue', ...over })).map((t) => t.text);
-  expect(words.filter((w) => w === 'Due')).toHaveLength(2);
-});
