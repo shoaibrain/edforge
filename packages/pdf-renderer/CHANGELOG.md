@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 ## [Unreleased]
 
 ### Added
+- Invoices, receipts and credit notes have a new layout: the school and the paper's name at the top, who it is for, one large figure with its state, and, when `data.check` is given, a square code, a typed code and a line barcode at the foot of every page.
 - A statement names the student by student ID instead of the internal account id. A receipt prints a transaction ID only for a gateway or cheque reference. A date outside the Bikram Sambat tables prints as Gregorian instead of failing the paper.
 - `CreditNotePdf` (what was given, why, which bills it came off, what is unused) and `DaySheetPdf` (a day's payments, totals by method, the drawer count and two signatures). Served by `GET finance/schools/{schoolId}/credit-notes/{id}/pdf` and `.../payments/day-sheet?day=YYYY-MM-DD`, finance staff only. The receipt and day sheet say "Received by", as the screens do.
 - Invoices print the school's student number (`studentNumber`), the school's PAN and VAT numbers, and how to pay. Receipts print the balance after the payment (`balanceAfter`).

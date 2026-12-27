@@ -34,6 +34,8 @@ import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
+import { CHECK_FOOTER_MARGIN_MM, CheckFooter, FigureBox, PaperSubject, type PaperCheck } from '../components/PaperParts';
+import { rupeesInWords } from '../core/words';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { academicYearLabel, formatDate, formatCurrency, formatNamedAmount } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
@@ -149,46 +151,12 @@ export interface ReceiptDocumentData {
    * document as no-longer-the-source-of-truth.
    */
   status: 'paid' | 'voided' | 'refunded';
+  check?: PaperCheck;
 }
 
 const styles = StyleSheet.create({
   metaBlock: {
     marginTop: DEFAULT_SPACING.md,
-    marginBottom: DEFAULT_SPACING.sm,
-  },
-  // Two columns, so the facts above the table take half the height.
-  metaColumns: {
-    flexDirection: 'row',
-  },
-  receiptFacts: {
-    flexGrow: 1.15,
-    flexBasis: 0,
-    paddingRight: DEFAULT_SPACING.md,
-  },
-  studentFacts: {
-    flexGrow: 1,
-    flexBasis: 0,
-  },
-  balanceRow: {
-    alignSelf: 'flex-end',
-    width: '60%',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 2,
-  },
-  balanceText: {
-    fontSize: DEFAULT_FONT_SIZE.sm,
-    color: DEFAULT_COLORS.text,
-  },
-  sectionTitle: {
-    fontSize: DEFAULT_FONT_SIZE.md,
-    fontWeight: 700,
-    color: DEFAULT_COLORS.text,
-    marginBottom: DEFAULT_SPACING.xs,
-  },
-  sectionTitleSecondary: {
-    fontSize: DEFAULT_FONT_SIZE.sm,
-    color: DEFAULT_COLORS.textMuted,
     marginBottom: DEFAULT_SPACING.sm,
   },
   subsectionTitle: {
@@ -281,7 +249,6 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         : undefined;
 
   const receiptEntries: KeyValueEntry[] = [
-    { label: buildPrimary('receiptNumber', langs), value: data.receiptNumber },
     { label: buildPrimary('paymentDate', langs), value: formatDate(data.paidDate, template.dateFormat) },
     { label: buildPrimary('invoiceRef', langs), value: data.invoiceNumber },
   ];
@@ -295,23 +262,33 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
     receiptEntries.push({ label: buildPrimary('paidBy', langs), value: data.paidBy });
   }
 
-  // KeyValueTable skips empty rows. The internal `studentId` is never printed.
-  const studentEntries: KeyValueEntry[] = [
-    { label: buildPrimary('studentName', langs), value: data.studentName },
-    { label: buildPrimary('studentNumber', langs), value: data.studentNumber },
-    { label: buildPrimary('emisStudentId', langs), value: data.emisStudentId },
-    { label: buildPrimary('gradeLevel', langs), value: data.gradeLevel },
+  receiptEntries.push(
     {
       label: buildPrimary('academicYear', langs),
       value: academicYearLabel(data.academicYear, template.dateFormat !== 'gregorian'),
     },
     { label: buildPrimary('billingPeriod', langs), value: data.billingPeriod },
-  ];
+  );
 
   const balanceLabel =
     data.status === 'paid' && data.balanceAfter !== undefined
       ? t('receipt', data.balanceAfter < 0 ? 'creditAfter' : 'balanceAfter', langs[0])
       : undefined;
+  const number = `${buildPrimary('receiptNumber', langs)} ${data.receiptNumber}`;
+  const titles = langs.slice(0, 2).map((lang) => t('receipt', 'title', lang));
+  const statusWord = {
+    paid: t('receipt', 'statusReceived', langs[0]),
+    voided: t('receipt', 'watermarkVoided', langs[0]),
+    refunded: t('receipt', 'watermarkRefunded', langs[0]),
+  }[data.status];
+  // KeyValueTable skips empty rows. The internal `studentId` is never printed.
+  const studentDetails = [
+    [
+      data.gradeLevel && t('receipt', 'gradeLine', langs[0], { grade: data.gradeLevel }),
+      data.studentNumber && t('receipt', 'studentNumberLine', langs[0], { number: data.studentNumber }),
+    ].filter(Boolean).join(' · '),
+    data.emisStudentId && t('receipt', 'emisLine', langs[0], { number: data.emisStudentId }),
+  ];
 
   // Tax-breakdown block — PABSON VAT-compliance requirement. PAN/VAT come from
   // branding (school-level); taxableAmount/taxAmount are receipt-level. The
@@ -365,17 +342,13 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
   // bottom). Watermark remains (semantic) so a voided / refunded receipt
   // still shows the legal-status overlay.
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
-  const margins = hasLetterhead
-    ? {
-        top: template.margins.top + 40,
-        right: template.margins.right,
-        bottom: template.margins.bottom + 20,
-        left: template.margins.left,
-      }
-    : template.margins;
-
-  // A transaction id does not fit half a narrow page, so those stack.
-  const twoColumns = contentWidthPt(template.pageSize, template.orientation, margins) >= 450;
+  const margins = {
+    top: template.margins.top + (hasLetterhead ? 40 : 0),
+    right: template.margins.right,
+    bottom: template.margins.bottom + (hasLetterhead ? 20 : 0) + (data.check ? CHECK_FOOTER_MARGIN_MM : 0),
+    left: template.margins.left,
+  };
+  const width = contentWidthPt(template.pageSize, template.orientation, margins);
 
   return (
     <Document title={`Receipt ${data.receiptNumber}`} subject="Payment Receipt">
@@ -395,33 +368,24 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         />
 
         {!hasLetterhead && (
-          <BrandedHeader branding={headerBranding} config={headerConfig} />
+          <BrandedHeader branding={headerBranding} config={headerConfig} title={{ names: titles, number }} />
         )}
 
-        {/* Title — bilingual when dual-lang. */}
-        <View style={styles.metaBlock}>
-          <Text style={[styles.sectionTitle, { fontFamily: pickFontFamily(buildPrimary('title', langs)) }]}>
-            {buildPrimary('title', langs)}
-          </Text>
-          {isDualLang && (
-            <Text
-              style={[
-                styles.sectionTitleSecondary,
-                { fontFamily: pickFontFamily(buildSecondary('title', langs) ?? '') },
-              ]}
-            >
-              {buildSecondary('title', langs)}
-            </Text>
-          )}
-          <View style={twoColumns ? styles.metaColumns : undefined}>
-            <View style={twoColumns ? styles.receiptFacts : undefined}>
-              <KeyValueTable entries={receiptEntries} columnRatios={twoColumns ? [1.2, 2] : undefined} />
-            </View>
-            <View style={twoColumns ? styles.studentFacts : undefined}>
-              <KeyValueTable entries={studentEntries} columnRatios={twoColumns ? [1, 1.4] : undefined} />
-            </View>
-          </View>
-        </View>
+        {hasLetterhead && <Text style={{ fontWeight: 700, fontFamily: pickFontFamily(titles[0]) }}>{`${titles.join(' · ')} · ${number}`}</Text>}
+
+        <PaperSubject label={buildPrimary('studentName', langs)} name={data.studentName} details={studentDetails} stacked={width < 450}>
+          <KeyValueTable entries={receiptEntries} columnRatios={[1, 1.5]} />
+        </PaperSubject>
+
+        <FigureBox
+          label={langs.slice(0, 2).map((lang) => t('receipt', 'amountReceived', lang))}
+          figure={template.currencyDisplay === 'symbol' ? renderCurrency(data.paidAmount) : `${data.currency} ${renderMoney(data.paidAmount)}`}
+          words={rupeesInWords(data.paidAmount, data.currency)}
+          status={statusWord}
+          sideLabel={balanceLabel ? [balanceLabel] : undefined}
+          side={balanceLabel ? renderCurrency(Math.abs(data.balanceAfter ?? 0)) : undefined}
+          stacked={width < 400}
+        />
 
         {/* Line items — receipt simplifies to description / amount / tax / total. */}
         <LineItemTable
@@ -471,14 +435,6 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
               }}
               renderCurrency={renderCurrency}
             />
-            {balanceLabel && (
-              <View style={styles.balanceRow} wrap={false}>
-                <Text style={[styles.balanceText, { fontFamily: pickFontFamily(balanceLabel) }]}>
-                  {balanceLabel}
-                </Text>
-                <Text style={styles.balanceText}>{renderCurrency(Math.abs(data.balanceAfter ?? 0))}</Text>
-              </View>
-            )}
             </>
           }
         />
@@ -537,6 +493,8 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
             />
           )}
         </View>
+
+        {data.check && <CheckFooter check={data.check} number={data.receiptNumber} langs={langs} />}
 
         {!hasLetterhead && (
           <BrandedFooter
