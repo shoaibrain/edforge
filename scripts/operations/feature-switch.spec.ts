@@ -138,8 +138,8 @@ describe('feature-switch', () => {
     }
   });
 
-  it('offers only the two leave switches of the writing ones to the pilot', () => {
-    expect(Object.keys(LEAVE_SWITCHES)).toEqual(['acadStudentLeave', 'acadApprovalsInbox']);
+  it('offers only the leave switches of the writing ones to the pilot', () => {
+    expect(Object.keys(LEAVE_SWITCHES)).toEqual(['acadStudentLeave', 'acadApprovalsInbox', 'acadStaffSelfLeave']);
     for (const [name, { services }] of Object.entries(LEAVE_SWITCHES)) {
       expect(services).toEqual([ACADEMIC_FLAGS[name as keyof typeof ACADEMIC_FLAGS]]);
       expect(SWITCHES[name]).toBeUndefined();
@@ -148,10 +148,11 @@ describe('feature-switch', () => {
   });
 
   it.each(Object.keys(LEAVE_SWITCHES))('changes only the pilot tenant key for %s, and says who it can message', async (name) => {
-    const table = fakeSsm({ academics: {} });
+    const table = fakeSsm({ academics: {}, identity: {} });
+    const service = LEAVE_SWITCHES[name].services[0];
     const lines: string[] = [];
-    await run(table, { mode: 'apply', name, which: 'pilot', tenant: OTHER, pilot: OTHER, expect: 'academics:1' }, lines);
-    expect(table.flags('academics')).toEqual({ [`${name}@tenant:${OTHER}`]: 'on' });
+    await run(table, { mode: 'apply', name, which: 'pilot', tenant: OTHER, pilot: OTHER, expect: `${service}:1` }, lines);
+    expect(table.flags(service)).toEqual({ [`${name}@tenant:${OTHER}`]: 'on' });
     expect(lines[0]).toBe(`${name} can message: ${LEAVE_SWITCHES[name].messages ?? 'no one'}`);
   });
 

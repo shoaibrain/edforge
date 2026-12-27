@@ -9,7 +9,7 @@
  * Only listed switches can be changed, and adding one is a reviewed change.
  * SWITCHES, for either tenant: each only lets people read something.
  * LEAVE_SWITCHES, for either tenant: student leave, which families ask for and
- * staff decide.
+ * staff decide, and staff asking for their own leave.
  * CLASS_SWITCHES, for either tenant: what a teacher may do in their own class.
  * TEST_ONLY_SWITCHES, for the test workspace only, whose people are made up:
  * some let a flow write and message inside the app. Only the tenant's own
@@ -56,12 +56,12 @@ export const CLASS_SWITCHES: Readonly<Record<string, { services: readonly Servic
 export const LEAVE_SWITCHES: Readonly<Record<string, { services: readonly Service[]; messages: string | null }>> = {
   acadStudentLeave: { services: ['academics'], messages: null },
   acadApprovalsInbox: { services: ['academics'], messages: 'teachers, in the app, when a leader presses Remind' },
+  acadStaffSelfLeave: { services: ['identity'], messages: null },
 };
 
 /** Never the pilot, and no switch that messages a family. `messages` says who it can message once on; null means no one. */
 export const TEST_ONLY_SWITCHES: Readonly<Record<string, { services: readonly Service[]; messages: string | null }>> = {
   acadTransportTripEvents: { services: ['academics'], messages: null },
-  acadStaffSelfLeave: { services: ['identity'], messages: null },
 };
 
 export type Which = 'test' | 'pilot';

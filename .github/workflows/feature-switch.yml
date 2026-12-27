@@ -41,9 +41,9 @@ on:
           # Student leave, either tenant (LEAVE_SWITCHES in the script).
           - acadStudentLeave
           - acadApprovalsInbox
+          - acadStaffSelfLeave
           # Test workspace only (TEST_ONLY_SWITCHES in the script).
           - acadTransportTripEvents
-          - acadStaffSelfLeave
       value:
         description: 'on, off, or unset (back to the default for every tenant)'
         required: true
