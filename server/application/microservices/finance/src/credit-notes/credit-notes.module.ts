@@ -13,6 +13,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { InvoicesModule } from '../invoices/invoices.module';
 
 import { CreditNotePdfService } from './credit-note-pdf.service';
+import { PaperCheckService } from '../common/services/paper-check.service';
 import { SchoolPaperService } from '../common/pdf/school-paper.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 
@@ -25,6 +26,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     CreditNoteReasonsService,
     CreditNotePdfService,
     SchoolPaperService,
+    PaperCheckService,
     PdfLogoOptimizerService,
     DynamoDBClientService,
     FinanceEventsService,

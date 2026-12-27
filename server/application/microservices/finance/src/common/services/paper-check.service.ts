@@ -11,8 +11,8 @@ const PLATFORM_TABLE = () => process.env.PLATFORM_TABLE_NAME || 'edforge-platfor
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface MoneyPaper {
-  kind: 'invoice' | 'receipt' | 'statement';
-  /** The invoice or payment id (for a statement, one derived from what it says), which is also the id the public check looks up. */
+  kind: 'invoice' | 'receipt' | 'statement' | 'credit_note';
+  /** The invoice, payment or credit note id (for a statement, one derived from what it says), which is also the id the public check looks up. */
   id: string;
   schoolName: string;
   number: string;
@@ -24,7 +24,7 @@ export interface MoneyPaper {
 }
 
 /**
- * The check code on invoices and receipts: the same signed token and public row
+ * The check code on money papers: the same signed token and public row
  * as certificates, behind `finPaperCheck`. A print never fails for want of a
  * code.
  */
