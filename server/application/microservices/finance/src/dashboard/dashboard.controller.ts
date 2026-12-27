@@ -6,7 +6,7 @@
 
 import { Controller, Get, Param, Query, UseGuards, Req } from '@nestjs/common';
 import { Request } from 'express';
-import { DashboardService, DashboardSummary } from './dashboard.service';
+import { DashboardService, DashboardSummary, OpenFigures } from './dashboard.service';
 import { OverviewListsService, type OverviewLists } from './overview-lists.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
@@ -41,8 +41,16 @@ export class DashboardController {
     @Query('include') include?: string,
     @Query('termFrom') termFrom?: string,
     @Query('termTo') termTo?: string,
-  ): Promise<DashboardSummary & { overview?: OverviewLists }> {
+    /** `open`: the late and draft figures only, read from the open and draft bills. */
+    @Query('figures') only?: string,
+  ): Promise<(DashboardSummary & { overview?: OverviewLists }) | OpenFigures> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (only === 'open') {
+      return this.dashboardService.getOpenFigures(schoolId, context, {
+        academicYear: academicYear || undefined,
+        academicYearId: academicYearId || undefined,
+      });
+    }
     const summary = this.dashboardService.getSummary(schoolId, context, {
       from: from || undefined,
       to: to || undefined,

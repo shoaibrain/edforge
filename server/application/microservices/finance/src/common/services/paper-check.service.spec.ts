@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'crypto';
 // jest.setup.js replaces the lib-dynamodb commands with { type, params }.
 import { DocVerifyKeys, verifyDocToken } from '@app/common-utils';
 import { InvoicesService } from '../../invoices/invoices.service';
+import { statementPaper } from '../../statements/statement-paper';
 import * as flags from '../flags/finance-flags';
 import { receiptPaper } from '../../payments/receipt-paper';
 import { PaperCheckService, type MoneyPaper } from './paper-check.service';
@@ -53,6 +54,16 @@ describe('PaperCheckService', () => {
 
     const claims = verifyDocToken(first!.split('/verify/')[1], new Map([[1, publicKey]]));
     expect(send.mock.calls[1][0].params.Item.contentHash.startsWith(claims!.contentHash)).toBe(true);
+  });
+
+  it('gives a reprinted statement the same id and a changed balance its own, so the earlier paper stays good', () => {
+    const statement = { accountId: 'ACC-1', studentName: 'Anisha Gurung', periodFrom: '2026-11-01', periodTo: '2026-11-30', statementDate: '2026-11-30', closingBalance: 500, currency: 'NPR' } as never as Parameters<typeof statementPaper>[0];
+    const id = statementPaper(statement, 'Test School', 't1').id;
+
+    expect(statementPaper({ ...statement, statementDate: '2026-12-02' }, 'Test School', 't1').id).toBe(id);
+    expect(statementPaper({ ...statement, closingBalance: 0 }, 'Test School', 't1').id).not.toBe(id);
+    expect(statementPaper(statement, 'Test School', 't2').id).not.toBe(id);
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   });
 
   it('writes nothing while the switch is off', async () => {
