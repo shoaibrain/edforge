@@ -88,6 +88,7 @@ import {
   createSiblingDiscountMemo,
   createStudentGradeMemo,
 } from '../../invoices/invoices.service';
+import { amountsFor } from '../../common/utils/varying-fees';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkGenerateResult } from '../../invoices/bulk-generate-result';
 
 /**
@@ -483,6 +484,7 @@ export class BulkInvoiceGenerateWorker {
                     {
                       studentId,
                       feeStructureIds: applicableFeeIds,
+                      feeAmounts: amountsFor(input.feeAmounts, applicableFeeIds),
                       academicYear: input.academicYear,
                       academicYearId: (input as { academicYearId?: string }).academicYearId,
                       billingPeriod: input.billingPeriod,

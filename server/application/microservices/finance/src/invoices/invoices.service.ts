@@ -1,5 +1,5 @@
 import { bsToGregorian, csvCell } from '@aibrains/shared-types';
-import { billedOnce, priceVaryingFees } from '../common/utils/varying-fees';
+import { amountsFor, billedOnce, priceVaryingFees } from '../common/utils/varying-fees';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
@@ -6327,6 +6327,7 @@ export class InvoicesService {
       skipZeroTotal?: boolean;
       /** `'lines'` prices every student through the generation planner. */
       detail?: 'lines';
+      feeAmounts?: Array<{ feeStructureId: string; amount: number }>;
     },
     context: RequestContext,
   ): Promise<{
@@ -6536,6 +6537,7 @@ export class InvoicesService {
       academicYear?: string;
       customLineItems?: CustomLineItem[];
       skipZeroTotal?: boolean;
+      feeAmounts?: Array<{ feeStructureId: string; amount: number }>;
     },
     context: RequestContext,
     gradeMemo: StudentGradeMemo,
@@ -6618,6 +6620,7 @@ export class InvoicesService {
             academicYear: dto.academicYear!,
             billingPeriod: dto.billingPeriod,
             feeStructureIds: resolution.applicableFeeIds,
+            feeAmounts: amountsFor(dto.feeAmounts, resolution.applicableFeeIds),
             dueDate,
             customLineItems: dto.customLineItems,
             gradeLevel: gradeMemo.get(studentId) ?? undefined,
@@ -6952,6 +6955,7 @@ export class InvoicesService {
       customLineItems?: Array<{ name: string; amount: number; feeType: AdHocFeeType }>;
       skipZeroTotal?: boolean;
       includeBalanceBroughtForward?: boolean;
+      feeAmounts?: Array<{ feeStructureId: string; amount: number }>;
     },
     context: RequestContext,
   ): Promise<BulkGenerateSyncResult> {
@@ -7049,6 +7053,7 @@ export class InvoicesService {
               {
                 studentId: studentId,
                 feeStructureIds: applicableFeeIds,
+                feeAmounts: amountsFor(dto.feeAmounts, applicableFeeIds),
                 academicYear: dto.academicYear,
                 academicYearId: (dto as { academicYearId?: string }).academicYearId,
                 billingPeriod: dto.billingPeriod,

@@ -52,3 +52,15 @@ export function priceVaryingFees<T extends PricedFee>(
     return { ...fee, amount };
   });
 }
+
+/**
+ * A bulk run's amounts for the fees one student is billed: the run names one
+ * amount per fee, and a student may not take every fee in it.
+ */
+export function amountsFor(
+  feeAmounts: ReadonlyArray<{ feeStructureId: string; amount: number }> | undefined,
+  feeStructureIds: readonly string[],
+): Array<{ feeStructureId: string; amount: number }> | undefined {
+  const own = feeAmounts?.filter((a) => feeStructureIds.includes(a.feeStructureId));
+  return own?.length ? own : undefined;
+}

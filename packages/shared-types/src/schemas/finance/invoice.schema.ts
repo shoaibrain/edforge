@@ -263,7 +263,7 @@ export const customLineItemSchema = z.object({
 export type CustomLineItem = z.infer<typeof customLineItemSchema>;
 
 /** The amount for each fee with no set price on the bill (on a bulk run, the same for every student). */
-const feeAmountsSchema = z.array(z.object({ feeStructureId: uuidSchema, amount: moneyAmount() }))
+export const feeAmountsSchema = z.array(z.object({ feeStructureId: uuidSchema, amount: moneyAmount() }))
   .max(20)
   .refine((items) => new Set(items.map((i) => i.feeStructureId)).size === items.length, 'Each fee can be given one amount')
   .optional();
