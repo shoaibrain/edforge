@@ -432,10 +432,12 @@ export class BulkInvoicePdfExportWorker {
                   ...context,
                   schoolId: input.schoolId,
                 });
+                const printed = currentSchoolName
+                  ? { ...invoice, schoolName: currentSchoolName }
+                  : invoice;
                 const pdfBuffer = await renderInvoiceToPdfBuffer({
-                  invoice: currentSchoolName
-                    ? { ...invoice, schoolName: currentSchoolName }
-                    : invoice,
+                  verifyUrl: await this.invoicesService.invoiceCheckAddress?.(printed, context),
+                  invoice: printed,
                   branding: brandingWithOptimizedLogo.branding,
                   urls: brandingWithOptimizedLogo.urls,
                   templateConfig,
