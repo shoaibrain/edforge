@@ -14,7 +14,7 @@
  * names per locale), but V1 outputs are locale-independent format strings.
  */
 
-import { gregorianToBs } from '@aibrains/shared-types';
+import { formatCurrency, gregorianToBs } from '@aibrains/shared-types';
 
 export type DateFormat = 'gregorian' | 'bikram_sambat' | 'dual';
 
@@ -116,4 +116,28 @@ function formatSouthAsian(value: number): string {
   const grouped = rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',');
   const formatted = `${grouped},${lastThree}`;
   return isNegative ? `-${formatted}` : formatted;
+}
+
+/**
+ * A figure that stands by itself on a money paper names its currency: the
+ * symbol, or the ISO code. Table rows stay bare, under totals that name it.
+ */
+export function formatNamedAmount(
+  value: number,
+  currency: string,
+  display: 'symbol' | 'iso-code' | 'name',
+  locale?: string,
+): string {
+  if (display === 'symbol') return formatCurrency(value, currency, { locale });
+  return `${currency}\u00A0${formatCurrency(value, currency, { locale, showSymbol: false })}`;
+}
+
+/**
+ * A Nepali school year starts in Baisakh, so one named `2026-2027` is B.S. 2083.
+ * Any other name (a B.S. year, a single year) prints as the school wrote it.
+ */
+export function academicYearLabel(name: string | undefined, bikramSambat: boolean): string | undefined {
+  const match = bikramSambat ? /^(20[0-4]\d)-(20\d\d)$/.exec(name ?? '') : null;
+  if (!match || Number(match[2]) !== Number(match[1]) + 1) return name;
+  return `${Number(match[1]) + 57} (${name})`;
 }

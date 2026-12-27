@@ -12,7 +12,7 @@
 import { v4 as uuid } from 'uuid';
 import { BaseEntity, GSIKeyBuilder } from './base.entity';
 
-export type RefundStatus = 'requested' | 'pending_approval' | 'approved' | 'processing' | 'completed' | 'rejected' | 'withdrawn';
+export type RefundStatus = 'requested' | 'pending_approval' | 'approved' | 'processing' | 'completed' | 'rejected' | 'withdrawn' | 'closed';
 
 export interface RefundRequestEntity extends BaseEntity {
   entityType: 'REFUND_REQUEST';
@@ -35,6 +35,9 @@ export interface RefundRequestEntity extends BaseEntity {
   approvedAt?: string;
   rejectedReason?: string;
   withdrawnAt?: string;
+  closedBy?: string;
+  closedAt?: string;
+  closedReason?: string;
   processedAt?: string;
   gatewayRefundId?: string;
   gsi1pk: string;

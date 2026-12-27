@@ -1,4 +1,4 @@
-import { daysBetween } from '../common/utils/school-days';
+import { daysBetween, schoolDayOfStored } from '../common/utils/school-days';
 import type { AccountFacts } from './account-report';
 import { REMINDER_QUIET_DAYS } from './follow-up';
 import type { StudentCollection } from '../collection-notes/promise-state';
@@ -18,10 +18,11 @@ export function reminderOf(
   today: string,
   collection?: StudentCollection,
   plan?: InstalmentPlanView,
+  timeZone?: string | null,
 ): ReminderSuggestion | undefined {
   if (!(f.balance > 0)) return undefined;
   if (collection?.lastNotice) {
-    const since = daysBetween(collection.lastNotice.sentAt.slice(0, 10), today);
+    const since = daysBetween(schoolDayOfStored(collection.lastNotice.sentAt, timeZone), today);
     if (since >= 0 && since < REMINDER_QUIET_DAYS) return undefined;
   }
   const live = plan && (plan.state === 'active' || plan.state === 'broken') ? plan : undefined;

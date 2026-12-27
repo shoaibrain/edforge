@@ -285,6 +285,9 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
 
   it('parks events that outlive their retries in a DLQ (no alarm of its own), and lets the role put only its refusal event', () => {
     const t = synthWithSignup(true);
+    t.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
+      DestinationConfig: { OnFailure: { Destination: { 'Fn::GetAtt': [Match.stringLikeRegexp('SignupProvisionerDlq'), 'Arn'] } } },
+    });
     t.hasResourceProperties('AWS::SQS::Queue', { QueueName: 'edforge-signup-provisioner-dlq' });
     t.resourceCountIs('AWS::CloudWatch::Alarm', 0);
     t.hasResourceProperties('AWS::Events::Rule', {

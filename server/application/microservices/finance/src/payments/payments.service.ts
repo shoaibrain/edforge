@@ -1,3 +1,4 @@
+import { recorderName } from './recorder-name';
 import { csvCell } from '@aibrains/shared-types';
 import { financeSwitchOn } from '../common/flags/finance-flags';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -13,6 +14,8 @@ import { SequenceService } from '../common/services/sequence.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { renderReceiptToPdfBuffer } from './receipt-pdf.renderer';
+import { balanceAfterPayment } from './receipt-balance';
+import { receiptPaper } from './receipt-paper';
 import { creditedAtReceipt } from './receipt-credits';
 import { receiptState, type ReceiptState } from './receipt-state';
 import type {
@@ -45,6 +48,7 @@ import {
   RefundData,
   createPaymentEntity,
   createPaymentIdempotencySentinel,
+  PAYMENT_IDEMPOTENCY_TTL_HOURS,
 } from '../common/entities/payment.entity';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
@@ -84,6 +88,7 @@ import { assertSplitStillFits, planMultiBillSplit, type SplitApplication } from 
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
 import { schoolToday } from '../common/utils/school-today';
+import { schoolDayOfStored } from '../common/utils/school-days';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -306,6 +311,32 @@ export function manualPaymentRequestHash(dto: RecordManualPaymentDto): string {
   });
 }
 
+/** How long the same payment from the same cashier counts as the first one sent again. */
+export const SAME_PAYMENT_MS = 5 * 60 * 1000;
+
+/**
+ * Who sent it and everything they sent but the key: the web makes a new key when
+ * the payment form is reopened, so only the content says it is the same payment.
+ * Anything different is another payment.
+ */
+function manualPaymentSendHash(dto: RecordManualPaymentDto, userId: string): string {
+  return requestHash({
+    userId,
+    request: manualPaymentRequestHash(dto),
+    referenceNumber: dto.referenceNumber?.trim() || null,
+    notes: dto.notes?.trim() || null,
+    payerName: dto.payerName ?? null,
+    paidWith: dto.paidWith ?? null,
+  });
+}
+
+/** The send record for this content: what was last recorded from it, and whether that still answers. */
+interface SameSend {
+  hash: string;
+  seenPaymentId?: string;
+  first?: PaymentEntity;
+}
+
 function normaliseDiscounts(discounts: ReadonlyArray<{ lineItemId: string; amount: number }>) {
   return discounts
     .map((d) => ({ lineItemId: d.lineItemId, amount: d.amount }))
@@ -421,8 +452,12 @@ export class PaymentsService {
     }
     await this.assertCounterDiscountsAllowed(schoolId, dto, context);
 
+    // Before the bill is checked: a payment sent again may have paid it off.
+    const send = await this.findSameSend(schoolId, manualPaymentSendHash(dto, context.userId), context);
+    if (send.first) return this.answerWithFirst(schoolId, send.first, dto, context);
+
     if (dto.applications) {
-      return this.recordMultiTargetManualPayment(schoolId, dto, dto.applications, context);
+      return this.recordMultiTargetManualPayment(schoolId, dto, dto.applications, context, send);
     }
 
     // Schema superRefine guarantees exactly-one-of; defensive re-check so a
@@ -757,6 +792,7 @@ export class PaymentsService {
           },
         }, context),
         ...discountAuditItems,
+        this.sendRecordPut(schoolId, send, paymentEntity.paymentId, context),
         ...sentinelItems,
       ]);
     } catch (err: any) {
@@ -774,12 +810,15 @@ export class PaymentsService {
         ];
         const labels = ['payment_put', 'invoice_apply', ...ledgerLabels, 'account_update', 'audit_put'];
         if (discountAuditItems.length > 0) labels.push('discount_audit_put');
+        labels.push('payment_send');
         if (sentinelItems.length > 0) labels.push('idempotency_sentinel');
 
         const replayed = await this.replayOnSentinelConflict(
           schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
+        const { first } = await this.findSameSend(schoolId, send.hash, context);
+        if (first) return this.answerWithFirst(schoolId, first, dto, context);
 
         const detail = reasons.map((r, i) => `${labels[i] ?? `op_${i}`}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
@@ -863,6 +902,7 @@ export class PaymentsService {
     dto: RecordManualPaymentDto,
     applicationsInput: NonNullable<RecordManualPaymentDto['applications']>,
     context: RequestContext,
+    send: SameSend,
   ): Promise<Payment> {
     type Input = (typeof applicationsInput)[number];
     const invoiceInputs = applicationsInput.filter(
@@ -1319,6 +1359,9 @@ export class PaymentsService {
       });
     }
 
+    transactItems.push(this.sendRecordPut(schoolId, send, paymentEntity.paymentId, context));
+    labels.push('payment_send');
+
     // LILI-BUG #501 — idempotency sentinel, LAST item (see the single-target
     // path for the rationale).
     if (dto.idempotencyKey) {
@@ -1339,7 +1382,7 @@ export class PaymentsService {
       labels.push('idempotency_sentinel');
     }
 
-    // DDB hard ceiling — the schema's cap of 20 entries keeps us ≤ 62; assert
+    // DDB hard ceiling — the schema's cap of 20 entries keeps us ≤ 63; assert
     // anyway so a future widening can't silently split the atomicity guarantee.
     this.assertTransactItemLimit(transactItems.length, 'This payment');
 
@@ -1353,6 +1396,8 @@ export class PaymentsService {
           schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
+        const { first } = await this.findSameSend(schoolId, send.hash, context);
+        if (first) return this.answerWithFirst(schoolId, first, dto, context);
 
         const detail = reasons.map((r, i) => `${labels[i] ?? `op_${i}`}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
@@ -1528,7 +1573,7 @@ export class PaymentsService {
     if (!entity) throw new NotFoundException(`Payment ${paymentId} not found`);
 
     const [targets] = await this.resolveTargets(schoolId, [entity], context);
-    const [payment] = this.toDtosWithTargets([entity], [targets]);
+    const [payment] = await this.withCreatedByNames(this.toDtosWithTargets([entity], [targets]), context);
     const owners = (ids: string[]) => [...new Set([...ids, ...(targets ?? []).map(t => t.studentId)])];
 
     const invoiceApps = (entity.applications ?? []).filter(
@@ -1595,7 +1640,7 @@ export class PaymentsService {
       cursor = read.lastEvaluatedKey ? JSON.parse(Buffer.from(read.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
     } while (cursor);
     const newest = rows
-      .filter((p) => (p.status === 'completed' || p.status === 'partially_refunded') && localIsoDate(timeZone, new Date(p.paidAt || p.createdAt)) === day)
+      .filter((p) => (p.status === 'completed' || p.status === 'partially_refunded') && schoolDayOfStored(p.paidAt || p.createdAt, timeZone) === day)
       .sort((a, b) => (b.paidAt || b.createdAt).localeCompare(a.paidAt || a.createdAt))
       .slice(0, limit);
     const targets = await this.resolveTargets(schoolId, newest, context);
@@ -2005,6 +2050,46 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * Every payment taken on `day` (the school's), oldest first: completed ones,
+   * refunded ones, and ones voided since, which the day sheet prints uncounted.
+   */
+  async listForDaySheet(
+    schoolId: string,
+    day: string,
+    timeZone: string | null,
+    context: RequestContext,
+  ): Promise<Payment[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const around = (by: number) => {
+      const d = new Date(`${day}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + by);
+      return d.toISOString().slice(0, 10);
+    };
+    const found = new Map<string, PaymentEntity>();
+    // A void re-keys the row to the day it was voided, which can be any later day.
+    const ranges = [
+      ...['completed', 'partially_refunded', 'refunded'].map((s) => ({ lower: `PAYMENT#${s}#${around(-1)}`, upper: `PAYMENT#${s}#${around(1)}~` })),
+      { lower: `PAYMENT#cancelled#${around(-1)}`, upper: 'PAYMENT#cancelled#~' },
+    ];
+    for (const range of ranges) {
+      let cursor: Record<string, unknown> | undefined;
+      do {
+        const read = await this.dynamoDBClient.queryGSI<PaymentEntity>(
+          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), undefined, 'eq', undefined, undefined, undefined, 500, true, cursor, range,
+        );
+        for (const p of read.items) {
+          // A receipt number means the money was taken; an abandoned attempt has none.
+          if (p.receiptNumber && p.paidAt && schoolDayOfStored(p.paidAt, timeZone) === day) found.set(p.paymentId, p);
+        }
+        cursor = read.lastEvaluatedKey ? JSON.parse(Buffer.from(read.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
+      } while (cursor);
+    }
+    const rows = [...found.values()].sort((a, b) => (a.paidAt as string).localeCompare(b.paidAt as string));
+    const targets = await this.resolveTargets(schoolId, rows, context);
+    return this.withCreatedByNames(this.toDtosWithTargets(rows, targets), context);
+  }
+
   /** #1507: the display name of each payment's recorder, best-effort, one lookup per distinct user. */
   private async withCreatedByNames(payments: Payment[], context: RequestContext): Promise<Payment[]> {
     const ids = [...new Set(payments.map(p => p.paidBy).filter((id): id is string => !!id))];
@@ -2091,7 +2176,7 @@ export class PaymentsService {
     // `payment.paidBy` is the *recorder* — the staff user who entered the
     // payment — stored as a userId UUID. Resolve it to a display name so
     // the receipt's "Recorded By" line carries a human name, not a UUID.
-    const recordedBy = await this.resolveRecordedBy(payment.paidBy, invoice.studentName, context);
+    const recordedBy = await recorderName(this.identityClient, payment.paidBy, context);
 
     const credited = creditedAtReceipt(invoice, payment);
     const receipt: Receipt = {
@@ -2161,7 +2246,7 @@ export class PaymentsService {
     }
     const studentNames = sources.studentNames.join(', ');
     const [recordedBy, schoolName] = await Promise.all([
-      this.resolveRecordedBy(payment.paidBy, studentNames, context),
+      recorderName(this.identityClient, payment.paidBy, context),
       this.receiptSchoolName(schoolId, sources.invoice?.schoolName, context),
     ]);
     const lineItems = [
@@ -2287,40 +2372,6 @@ export class PaymentsService {
   }
 
   /**
-   * Resolve the `paidBy` value stored on a payment to a human-readable
-   * "Recorded By" string for receipt rendering. Today `payment.paidBy`
-   * is set to `context.userId` (a UUID) at record time — see
-   * `recordManualPayment`. To surface a real name on the receipt:
-   *   1. If it looks like a UUID → look up the user's display name.
-   *   2. If lookup fails OR the value was never UUID-shaped (legacy
-   *      records where some operators may have stored a free-form
-   *      name directly) → trust the stored value.
-   *   3. If still empty → fall back to the student name (mirrors the
-   *      pdf-renderer fallback in `receipt-pdf.renderer.ts`).
-   *
-   * This is a read-time projection. The product follow-up is to capture
-   * either an actual payer name (parent/guardian) OR a denormalized
-   * recordedByName at payment record time; until then this resolver
-   * keeps the UUID out of customer-facing documents.
-   */
-  private async resolveRecordedBy(
-    paidByValue: string | null | undefined,
-    studentNameFallback: string,
-    context: RequestContext,
-  ): Promise<string> {
-    const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (paidByValue && uuidShape.test(paidByValue)) {
-      const displayName = await this.identityClient.getUserDisplayName(paidByValue, context);
-      if (displayName && displayName.trim().length > 0) {
-        return displayName;
-      }
-    } else if (paidByValue && paidByValue.trim().length > 0) {
-      return paidByValue;
-    }
-    return studentNameFallback;
-  }
-
-  /**
    * Render the payment receipt as a PDF buffer. Sprint C.1.6 — the
    * second user-visible PDF endpoint in EdForge (closes C.1 phase).
    *
@@ -2406,6 +2457,7 @@ export class PaymentsService {
       .then((result) => ({ result, ms: Date.now() - templateStart }));
 
     const schoolNamePromise = this.currentSchoolName(schoolId, context);
+    const timeZonePromise = Promise.resolve(this.identityClient.getTenantTimezone?.(context)).catch(() => null);
 
     const [invoiceTimed, brandingTimed, templateTimed, currentSchoolName] = await Promise.all([
       invoicePromise,
@@ -2424,9 +2476,8 @@ export class PaymentsService {
     // `invoice` (resolved above) and are best-effort — lookup failure
     // degrades the receipt rather than 5xx. Each call individually timed
     // so the spike can attribute fan-out-2 cost. FB-4.5: a multi-target
-    // payment has no single student — the roll-number/IEMIS block is
-    // skipped and recordedBy falls back to the joined sibling names.
-    const multiStudentNames = sources.kind === 'allocation' ? sources.studentNames.join(', ') : '';
+    // payment has no single student, so the roll-number/IEMIS block is
+    // skipped.
     const studentInfoStart = Date.now();
     const studentInfoPromise = (
       // Roll and IEMIS numbers identify ONE student; a receipt spanning
@@ -2437,15 +2488,16 @@ export class PaymentsService {
     ).then((result) => ({ result, ms: Date.now() - studentInfoStart }));
 
     const recordedByStart = Date.now();
-    const recordedByPromise = this.resolveRecordedBy(
+    const recordedByPromise = recorderName(
+      this.identityClient,
       payment.paidBy,
-      sources.kind === 'allocation' ? multiStudentNames : sources.invoice.studentName,
       context,
     ).then((result) => ({ result, ms: Date.now() - recordedByStart }));
 
-    const [studentTimed, recordedByTimed] = await Promise.all([
+    const [studentTimed, recordedByTimed, balanceAfter] = await Promise.all([
       studentInfoPromise,
       recordedByPromise,
+      balanceAfterPayment(this.dynamoDBClient, client, payment),
     ]);
     const student = studentTimed.result;
     const recordedBy = recordedByTimed.result;
@@ -2468,9 +2520,14 @@ export class PaymentsService {
 
     // Override `payment.paidBy` for the renderer with the resolved name
     // so the receipt's "Recorded By" line shows a human, not a UUID.
-    // The renderer's existing `payment.paidBy ?? invoice.studentName`
-    // fallback continues to work for callers that don't resolve.
+    const verifyUrl = await this.invoicesService.printCheck?.(receiptPaper({
+      payment,
+      state,
+      schoolName: currentSchoolName ?? invoice?.schoolName,
+      studentName: sources.studentIds.length === 1 ? invoice?.studentName : undefined,
+    }), context);
     const buffer = await renderReceiptToPdfBuffer({
+      verifyUrl,
       payment: { ...payment, paidBy: recordedBy },
       state,
       invoice: invoice && currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
@@ -2479,8 +2536,10 @@ export class PaymentsService {
       urls: urlsWithOptimizedLogo,
       templateConfig,
       locale: resolvePrimaryLocale(templateConfig.labelLanguages),
+      timeZone: await timeZonePromise,
       studentNumber: student?.studentNumber,
       emisStudentId: student?.emisStudentId,
+      balanceAfter,
       ...(sources.kind === 'allocation'
         ? {
             multiTargetBreakdown: sources.invoiceRows,
@@ -3430,9 +3489,9 @@ export class PaymentsService {
    */
   async isPastDayClose(client: any, schoolId: string, payment: PaymentEntity, context: RequestContext): Promise<boolean> {
     const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
-    const at = new Date(payment.paidAt || payment.createdAt);
-    if (Number.isNaN(at.getTime())) return true;
-    const day = localIsoDate(timeZone, at);
+    const taken = payment.paidAt || payment.createdAt;
+    if (Number.isNaN(Date.parse(taken))) return true;
+    const day = schoolDayOfStored(taken, timeZone);
     if (day < localIsoDate(timeZone)) return true;
     if (!payment.createdBy) return false;
     const close = await this.dynamoDBClient.getItem(client, context.tenantId, drawerCloseKey(schoolId, day, payment.createdBy));
@@ -3691,6 +3750,7 @@ export class PaymentsService {
       accounts: orderedStudentIds,
       amount: existing.amount,
     });
+    await this.invoicesService.withdrawCheck?.(existing.paymentId, context.tenantId);
 
     return paymentEntityToDto({
       ...existing,
@@ -4477,6 +4537,7 @@ export class PaymentsService {
       refund.id,
       refund.amount,
     ).catch(err => this.logger.error(`Failed to publish RefundProcessed: ${err.message}`));
+    if (newStatus === 'refunded') await this.invoicesService.withdrawCheck?.(existing.paymentId, context.tenantId);
 
     return paymentEntityToDto({
       ...existing,
@@ -4710,6 +4771,85 @@ export class PaymentsService {
     } catch {
       return payment;
     }
+  }
+
+  private async findSameSend(schoolId: string, hash: string, context: RequestContext): Promise<SameSend> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const row = await this.dynamoDBClient.getItem<{ paymentId: string; sentAtMs: number }>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.paymentSend(schoolId, hash),
+      { consistentRead: true },
+    );
+    if (!row) return { hash };
+    const seen: SameSend = { hash, seenPaymentId: row.paymentId };
+    if (Date.now() - row.sentAtMs >= SAME_PAYMENT_MS) return seen;
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, row.paymentId),
+      { consistentRead: true },
+    );
+    // A voided, refunded or bounced payment is no longer the money: record it anew.
+    const stands = payment?.status === 'completed' && payment.clearance !== 'bounced';
+    return stands ? { ...seen, first: payment } : seen;
+  }
+
+  /** Written with the payment, so of two sends at the same moment only one commits. */
+  private sendRecordPut(schoolId: string, send: SameSend, paymentId: string, context: RequestContext): TransactItem {
+    const now = Date.now();
+    return {
+      Put: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Item: {
+          tenantId: context.tenantId,
+          entityKey: EntityKeyBuilder.paymentSend(schoolId, send.hash),
+          entityType: 'PAYMENT_SEND',
+          schoolId,
+          paymentId,
+          sentAtMs: now,
+          ttl: Math.floor(now / 1000) + PAYMENT_IDEMPOTENCY_TTL_HOURS * 3600,
+        },
+        ...(send.seenPaymentId
+          ? { ConditionExpression: 'paymentId = :seen', ExpressionAttributeValues: { ':seen': send.seenPaymentId } }
+          : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
+      },
+    };
+  }
+
+  /**
+   * Answers a payment sent again with the one already recorded. A new key is
+   * tied to it too, so a later retry with that key cannot record it twice.
+   */
+  private async answerWithFirst(
+    schoolId: string,
+    first: PaymentEntity,
+    dto: RecordManualPaymentDto,
+    context: RequestContext,
+  ): Promise<Payment> {
+    if (dto.idempotencyKey) {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      try {
+        await this.dynamoDBClient.transactWrite(client, [{
+          Put: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Item: createPaymentIdempotencySentinel(
+              context.tenantId,
+              schoolId,
+              dto.idempotencyKey,
+              first.paymentId,
+              context.userId,
+              manualPaymentRequestHash(dto),
+            ),
+            ConditionExpression: 'attribute_not_exists(entityKey)',
+          },
+        }]);
+      } catch (err: any) {
+        if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
+      }
+    }
+    this.logger.log({ action: 'payment.resend_answered', schoolId, paymentId: first.paymentId });
+    return this.withCurrentAmountDue(schoolId, paymentEntityToDto(first), context);
   }
 
   /**

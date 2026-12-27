@@ -23,13 +23,14 @@ import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TOTALS_FOOTER_HEIGHT_PT } from '../components/ledger-layout';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency } from '../core/format';
+import { academicYearLabel, formatDate, formatCurrency, formatNamedAmount } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { keepWordsWhole, toPrintable } from '../core/text';
@@ -81,6 +82,8 @@ export interface InvoiceDocumentData {
   billingPeriod?: string;
   studentName: string;
   studentId?: string;
+  /** The school's own number for the student. `studentId` is internal and never printed. */
+  studentNumber?: string;
   gradeLevel?: string;
   lineItems: LineItem[];
   subtotal: number;
@@ -175,6 +178,20 @@ const styles = StyleSheet.create({
     marginBottom: DEFAULT_SPACING.xs,
   },
   notesText: {
+    fontSize: DEFAULT_FONT_SIZE.sm,
+    color: DEFAULT_COLORS.text,
+  },
+  closingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  howToPay: {
+    flexGrow: 1,
+    flexBasis: 0,
+    alignSelf: 'flex-end',
+    paddingRight: DEFAULT_SPACING.md,
+  },
+  howToPayText: {
     fontSize: DEFAULT_FONT_SIZE.sm,
     color: DEFAULT_COLORS.text,
   },
@@ -344,15 +361,8 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
 }) => {
   const langs = resolveLabelLanguages(template.labelLanguages);
   const isDualLang = langs.length >= 2;
-  // Currency display: shared-types `formatCurrency` exposes `showSymbol` only;
-  // map V1 `'symbol'` → showSymbol:true and `'iso-code'`/`'name'` → false (the
-  // ISO code prefix is added by the shared-types implementation as the
-  // fallback shape). When showSymbol is true the symbol/native symbol is used.
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   // Rows use the totals' formatter without the symbol, so they add up to the
   // subtotal printed under them (and carry paisa, which formatNumber drops).
   const renderMoney = (v: number): string =>
@@ -378,11 +388,17 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
     { label: buildPrimary('invoiceNumber', langs), value: data.invoiceNumber },
     { label: buildPrimary('issuedDate', langs), value: formatDate(data.issuedDate, template.dateFormat) },
     { label: buildPrimary('dueDate', langs), value: formatDate(data.dueDate, template.dateFormat) },
+    { label: buildPrimary('panNumber', langs), value: branding.panNumber },
+    { label: buildPrimary('vatNumber', langs), value: branding.vatNumber },
   ];
   const studentEntries: KeyValueEntry[] = [
     { label: buildPrimary('studentName', langs), value: data.studentName },
+    { label: buildPrimary('studentId', langs), value: data.studentNumber },
     { label: buildPrimary('gradeLevel', langs), value: data.gradeLevel },
-    { label: buildPrimary('academicYear', langs), value: data.academicYear },
+    {
+      label: buildPrimary('academicYear', langs),
+      value: academicYearLabel(data.academicYear, template.dateFormat !== 'gregorian'),
+    },
     { label: buildPrimary('billingPeriod', langs), value: data.billingPeriod },
   ];
 
@@ -414,7 +430,16 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   // With nothing paid or credited, "Paid 0.00", "Due" and "This invoice" all repeat
   // the grand total, and "Due" reads as a second answer beside "Total due".
   const restatesGrandTotal =
-    !!totalDue && !(data.amountPaid > 0) && !(data.amountCredited && data.amountCredited > 0);
+    !!totalDue &&
+    !(data.amountPaid > 0) &&
+    !(data.amountCredited && data.amountCredited > 0) &&
+    data.amountDue === data.grandTotal;
+
+  const owing = data.status === 'issued' || data.status === 'partially_paid' || data.status === 'overdue';
+  const howToPay =
+    owing && data.amountDue > 0
+      ? langs.slice(0, 2).map((lang) => t('invoice', 'howToPay', lang, { number: data.invoiceNumber }))
+      : [];
 
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
   const margins = hasLetterhead
@@ -436,6 +461,12 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
         typeface={branding.typeface}
       >
         {watermarkLabel && <Watermark text={watermarkLabel} />}
+        <ContinuationLine
+          school={schoolNameIn(branding, langs[0])}
+          parts={[`${buildPrimary('invoiceNumber', langs)} ${data.invoiceNumber}`]}
+          margins={margins}
+          lang={langs[0]}
+        />
 
         {!hasLetterhead && (
           <BrandedHeader branding={headerBranding} config={headerConfig} />
@@ -561,19 +592,34 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
                   </View>
                 )}
 
-                {template.footer.showSignatureLine && (
-                  <SignatureLine
-                    caption={schoolNameIn(branding, langs[0])}
-                    signatureSrc={principalSignatureOf(branding)}
-                    align="right"
-                  />
-                )}
+                {/* Side by side, so telling the parent how to pay adds no height. */}
+                <View style={styles.closingRow}>
+                  <View style={styles.howToPay}>
+                    {howToPay.map((line) => (
+                      <Text
+                        key={line}
+                        hyphenationCallback={keepWordsWhole}
+                        style={[styles.howToPayText, { fontFamily: pickFontFamily(line) }]}
+                      >
+                        {line}
+                      </Text>
+                    ))}
+                  </View>
+                  {template.footer.showSignatureLine && (
+                    <SignatureLine
+                      caption={schoolNameIn(branding, langs[0])}
+                      signatureSrc={principalSignatureOf(branding)}
+                      align="right"
+                    />
+                  )}
+                </View>
               </View>
             </>
           }
           footerHeight={
             TOTALS_FOOTER_HEIGHT_PT +
             (totalDueLabels ? totalDueFiguresHeightPt(totalDueLabels) : 0) +
+            (template.footer.showSignatureLine ? 0 : howToPay.length * 16) +
             closingHeightPt(!!totalDue, data.notes, template.footer.showSignatureLine)
           }
         />

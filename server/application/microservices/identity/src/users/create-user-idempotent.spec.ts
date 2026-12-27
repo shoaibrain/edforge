@@ -24,6 +24,7 @@ function build(opts: { existsIn?: string; failPut?: string; failInvite?: boolean
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+    query: jest.fn().mockResolvedValue({ items: [] }),
     getItem: jest.fn().mockResolvedValue({ tier: 'basic', name: 'Test School Group' }),
     putItem: jest.fn(async (_c: unknown, item: Record<string, unknown>) => {
       if (item.entityType === opts.failPut) throw new Error('throttled');

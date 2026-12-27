@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { localIsoDate } from '@app/common-utils';
+import { schoolDayOfStored } from '../common/utils/school-days';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
@@ -178,7 +178,7 @@ export class BillingMessagesService {
       sentAt, sentBy: context.userId, number: figures.number, amountPaisa: figures.amountPaisa,
       ...(figures.currency ? { currency: figures.currency } : {}),
       ...(figures.dueDate ? { dueDate: figures.dueDate } : {}),
-      ...(figures.paidAt ? { paidOn: localIsoDate(timeZone, new Date(figures.paidAt)) } : {}),
+      ...(figures.paidAt ? { paidOn: schoolDayOfStored(figures.paidAt, timeZone) } : {}),
       delivery: 'pending', createdAt: sentAt, updatedAt: sentAt,
     };
     try {

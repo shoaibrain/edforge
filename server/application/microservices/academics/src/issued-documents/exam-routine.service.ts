@@ -3,8 +3,9 @@
  * the subject each grade sits, on the school's letterhead. Printed by the
  * school administration; nothing is stored, one audit row records the print.
  */
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { renderExamRoutinePdf, type ExamRoutineRow } from '@aibrains/pdf-renderer';
+import type { ExamRoutineRow } from '@aibrains/pdf-renderer';
 import type { ExamRoutineQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -90,7 +91,7 @@ export class ExamRoutineService {
     await this.audit.commit(client, context, [], [{ schoolId, action: 'EXAM_ROUTINE_PRINTED', target: { type: 'exam', id: examId }, after: { sittings: rows.length } }]);
 
     const look = await this.documents.look(schoolId, context, 'EXAM_ROUTINE');
-    const buffer = await renderExamRoutinePdf({
+    const buffer = await pdfRenderer().renderExamRoutinePdf({
       data: { examName: exam.examName, grades, rows },
       template: look.template,
       branding: look.branding,

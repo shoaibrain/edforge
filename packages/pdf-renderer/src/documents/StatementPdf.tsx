@@ -35,6 +35,7 @@ import { Page } from '../primitives/Page';
 import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { BrandedHeader, headerTextLines } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
 import {
@@ -47,7 +48,7 @@ import {
 } from '../components/ledger-layout';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency, type DateFormat } from '../core/format';
+import { formatDate, formatCurrency, formatNamedAmount, type DateFormat } from '../core/format';
 import { contentHeightPt, contentWidthPt, textWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
@@ -83,6 +84,8 @@ export interface StatementLineItem {
   date: string;
   /** The day the amount belongs to when it is not `date`, e.g. a previous balance's as-of date. */
   effectiveDate?: string;
+  /** The day a payment was received, when it was recorded on a later day (`date`). */
+  receivedDate?: string;
   description: string;
   debit: number;
   credit: number;
@@ -266,10 +269,7 @@ export const StatementPdf: React.FC<
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   const renderMoney = (v: number): string =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
@@ -324,7 +324,9 @@ export const StatementPdf: React.FC<
       primary: line.description,
       ...(line.effectiveDate && line.effectiveDate !== line.date
         ? { secondary: t('statement', 'effectiveAsOf', langs[0], { date: fmt(line.effectiveDate) }) }
-        : {}),
+        : line.receivedDate
+          ? { secondary: t('statement', 'receivedRecorded', langs[0], { received: fmt(line.receivedDate), recorded: fmt(line.date) }) }
+          : {}),
     },
     charges: line.debit ? { primary: renderMoney(line.debit) } : undefined,
     payments: line.credit ? { primary: renderMoney(line.credit) } : undefined,
@@ -507,6 +509,12 @@ export const StatementPdf: React.FC<
           letterheadBackgroundSrc={branding.letterheadBackgroundSrc}
           typeface={branding.typeface}
         >
+          <ContinuationLine
+            school={schoolNameIn(branding, langs[0])}
+            parts={[`${primary('accountNumber', langs)} ${data.accountId}`]}
+            margins={margins}
+            lang={langs[0]}
+          />
           {pageIndex === 0 && (
             <>
               {!hasLetterhead && <BrandedHeader branding={headerBranding} config={headerConfig} />}

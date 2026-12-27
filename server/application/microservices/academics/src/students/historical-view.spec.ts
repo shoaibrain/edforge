@@ -28,6 +28,7 @@ const enrollments = [
 
 function build(stored = student(), atSchool = enrollments) {
   const ddb = {
+    getSystemClient: () => ({}),
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn().mockResolvedValue(stored),
     queryGSI: jest.fn().mockResolvedValue({ items: atSchool }),

@@ -275,7 +275,8 @@ export class CalendarDateService {
     if (params.academicYearId) {
       // ───── Fast path — GSI1 lookup scoped to the AY ─────
       const ayPk = `ACADYEAR#${params.academicYearId}`;
-      const filterParts: string[] = [];
+      // The year's key names no tenant or school, so the read has to.
+      const filterParts: string[] = ['tenantId = :tenantId', 'schoolId = :schoolId'];
       const filterValues: Record<string, any> = {};
 
       if (effectiveStart) {
@@ -287,8 +288,8 @@ export class CalendarDateService {
         filterValues[':endDate'] = effectiveEnd;
       }
 
-      const filterExpr = filterParts.length > 0 ? filterParts.join(' AND ') : undefined;
-      const filterNames = filterParts.length > 0 ? { '#dt': 'date' } : undefined;
+      const filterExpr = filterParts.join(' AND ');
+      const filterNames = effectiveStart || effectiveEnd ? { '#dt': 'date' } : undefined;
 
       const collected: CalendarDate[] = [];
       let ddbCursor: any | undefined = undefined;
@@ -303,12 +304,12 @@ export class CalendarDateService {
           undefined,
           'eq',
           filterExpr,
-          filterValues,
+          { ...filterValues, ':tenantId': context.tenantId, ':schoolId': schoolId },
           filterNames,
           PAGE_SIZE,
           ddbCursor,
         );
-        collected.push(...result.items);
+        collected.push(...result.items.filter((d) => d.tenantId === context.tenantId && d.schoolId === schoolId));
         if (!result.hasMore || !result.lastEvaluatedKey) break;
         try {
           ddbCursor = JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString());

@@ -56,19 +56,18 @@ import {
   transferDtoToTransferData,
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
-import {
-  clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
-  matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm,
-  versionConflictOr, versionGuard, versionGuardIfOn, withGuard,
-} from '@app/common-utils';
+import { clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames, matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm, versionConflictOr, versionGuard, versionGuardIfOn, withGuard, asked } from '@app/common-utils';
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import type { AcademicAuditEvent } from '@app/common-utils';
 import { checkedExitType, exitTypeEntry } from './exit-reasons';
 import { createHash } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { transferCertificateConflict, transferCertificateWrite } from './transfer-certificate';
+import { DocVerifyIndexService } from '../issued-documents/doc-verify-index.service';
+import { retireLeavingCertificate } from '../issued-documents/issued-documents.service';
 import { StudentDuesReader, transferCertificateDues } from './transfer-certificate-dues';
 import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent } from './exit-association';
 import { endStudentSectionAssociations } from '../sections/section-association-end';
@@ -132,6 +131,8 @@ export interface CloseYearResult {
   yearCloseStampWarning?: string;
 }
 
+const MAIN_SCHOOL_LIVE_STATUSES: ReadonlySet<string> = new Set(['enrolled', 'active', 'suspended']);
+
 @Injectable()
 export class EnrollmentService {
   private readonly logger = new Logger(EnrollmentService.name);
@@ -147,6 +148,7 @@ export class EnrollmentService {
     private readonly eventsService: AcademicsEventsService,
     httpClient: HttpClientService,
     @Optional() private readonly audit?: AcademicAuditService,
+    @Optional() private readonly identityRows?: TenantMetadataReaderService,
   ) {
     this.financeWebhooks = new FinanceWebhooks(httpClient);
     this.duesReader = new StudentDuesReader(httpClient);
@@ -170,6 +172,19 @@ export class EnrollmentService {
   /**
    * Create a new enrollment
    */
+  /**
+   * Enrolling moves the student to the school, so a student who is at another
+   * school needs the caller to hold the same right there. A returning leaver
+   * of this school is allowed, as on re-enrolment.
+   */
+  private async assertMayTakeStudent(student: Student, schoolId: string, scope: DataScope, context: RequestContext): Promise<void> {
+    const home = student.primarySchoolId;
+    if (!home || home === schoolId || context.role === 'TenantAdmin') return;
+    if ((RE_ENROLLABLE_STUDENT_STATUSES as readonly string[]).includes(student.status) && await this.dataScopeService.checkStudentInScope(scope, student.studentId, context)) return;
+    const atHome = asked(await this.identityClient.checkPermission(context.userId, 'enrollment', 'create', home, context));
+    if (!atHome.allowed) throw new NotFoundException('Student not found');
+  }
+
   async createEnrollment(
     createEnrollmentDto: CreateEnrollmentDto,
     context: RequestContext
@@ -194,6 +209,7 @@ export class EnrollmentService {
     if (!student) {
       throw new NotFoundException('Student not found');
     }
+    await this.assertMayTakeStudent(student, createEnrollmentDto.schoolId, scope, context);
 
     // Check for existing active enrollment in the same year
     const existingEnrollment = await this.dynamoDBClient.getItem<Enrollment>(
@@ -314,6 +330,8 @@ export class EnrollmentService {
       { tenantId: context.tenantId, studentId: createEnrollmentDto.studentId, schoolId: createEnrollmentDto.schoolId, enrollmentId },
     );
 
+    await this.retireCertificate(createEnrollmentDto.schoolId, createEnrollmentDto.studentId, context);
+
     // Audit trail
     this.appendAuditEntry(
       client, context.tenantId, enrollment.entityKey, 'CREATED',
@@ -429,6 +447,7 @@ export class EnrollmentService {
     const { enrollmentId, studentId, schoolId, academicYearId, gradeLevel } = enrollment;
     this.eventsService.publishEnrollmentCompleted(context.tenantId, enrollmentId, studentId, schoolId, academicYearId, gradeLevel)
       .catch(err => this.logger.error(`Failed to publish EnrollmentCompleted event: ${err.message}`, err.stack));
+    await this.retireCertificate(schoolId, studentId, context);
     await this.financeWebhooks.send(
       'enrollment-completed',
       {
@@ -471,7 +490,7 @@ export class EnrollmentService {
   /**
    * The checks every new StudentSchoolAssociation passes, and its row: the
    * academic year exists and is active, the entry date falls inside it, and
-   * no other school holds the student's primary enrollment for the year.
+   * no other school is still the student's main school on that date.
    */
   async buildEnrollment(
     dto: CreateEnrollmentDto,
@@ -515,15 +534,9 @@ export class EnrollmentService {
       );
     }
 
-    // Prevent overlapping primary enrollment at another school
     if (dto.primarySchool !== false) {
-      await this.checkOverlappingPrimaryEnrollment(
-        client, context.tenantId, dto.studentId,
-        dto.schoolId, dto.academicYearId, opts.leavingSchoolId,
-      );
+      await this.refuseSecondMainSchool(client, context, dto.studentId, dto.schoolId, entryDate, year.endDate, opts.leavingSchoolId);
     }
-
-    
 
     const enrollment = createEnrollmentEntity(
       context.tenantId,
@@ -572,7 +585,7 @@ export class EnrollmentService {
   /**
    * Bulk-import fast path for enrollment creation.
    *
-   * Skips three N×O(1) costs that the full createEnrollment incurs and that
+   * Skips two N×O(1) costs that the full createEnrollment incurs and that
    * are unsafe at 779-row scale:
    *   1. `getAcademicYears` HTTP call to identity (worker pre-validates ONCE
    *      at the start of the import; year is passed in here).
@@ -580,9 +593,6 @@ export class EnrollmentService {
    *      `students:create` permission already; data-scope is row-level
    *      defense-in-depth aimed at non-admin actors which don't reach
    *      this code path.
-   *   3. `checkOverlappingPrimaryEnrollment` — students hitting this path
-   *      were just created milliseconds earlier in the same job; they
-   *      cannot have any pre-existing enrollment.
    *
    * Caller must:
    *   - Pre-fetch & pre-validate `year` (status === 'active' + bounds).
@@ -631,6 +641,8 @@ export class EnrollmentService {
         `Enrollment already exists for student ${studentId} in year ${year.yearId}`,
       );
     }
+
+    await this.refuseSecondMainSchool(sharedClient, context, studentId, schoolId, entryDate, year.endDate);
 
     const enrollmentId = uuid();
     const enrollment = createEnrollmentEntity(
@@ -914,6 +926,18 @@ export class EnrollmentService {
   /**
    * Get enrollment history for a student
    */
+  private async retireCertificate(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      await retireLeavingCertificate(
+        { dynamoDb: this.dynamoDBClient, audit: this.auditService(), verify: new DocVerifyIndexService() },
+        client, context, schoolId, studentId,
+      );
+    } catch (error) {
+      this.logger.error(`Leaving certificate not revoked on re-admission: schoolId=${schoolId} (${(error as { name?: string }).name ?? 'error'})`);
+    }
+  }
+
   async getStudentEnrollmentHistory(
     studentId: string,
     context: RequestContext,
@@ -1460,42 +1484,59 @@ export class EnrollmentService {
   }
 
   /**
-   * Check for overlapping primary enrollment at another school for the same academic year.
-   * A student can only have one primary school enrollment per year.
+   * A student has one main school at a time. Each school has its own academic
+   * years, so another school's association is judged by its dates: it runs to
+   * its exit date, else to the end of its year. A year that cannot be read
+   * counts as still running.
    */
-  private async checkOverlappingPrimaryEnrollment(
-    client: any,
-    tenantId: string,
+  private async refuseSecondMainSchool(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
     studentId: string,
     schoolId: string,
-    academicYearId: string,
+    entryDate: string,
+    yearEndDate: string,
     leavingSchoolId?: string,
   ): Promise<void> {
-    // Query student's enrollments via GSI2
     const result = await this.dynamoDBClient.queryGSI<Enrollment>(
       client,
       'GSI2',
       studentId,
-      `ENROLLMENT#${academicYearId}`,
+      'ENROLLMENT#',
       'begins_with',
       'tenantId = :tenantId',
-      { ':tenantId': tenantId },
+      { ':tenantId': context.tenantId },
       undefined,
       100,
     );
 
-    const overlapping = result.items.find(
-      e =>
+    const elsewhere = result.items.filter(
+      (e) =>
         e.schoolId !== schoolId &&
         e.schoolId !== leavingSchoolId &&
-        (e.status === 'enrolled' || e.status === 'active') &&
-        e.primarySchool === true,
+        MAIN_SCHOOL_LIVE_STATUSES.has(e.status) &&
+        e.primarySchool !== false,
     );
 
-    if (overlapping) {
-      throw new ConflictException(
-        `Student already has an active primary enrollment at another school for this academic year`,
-      );
+    for (const other of elsewhere) {
+      if ((other.entryDate ?? other.enrollmentDate) > yearEndDate) continue;
+      const until = other.exitWithdrawDate ?? (await this.yearEndDate(other, context));
+      if (until === undefined || until >= entryDate) {
+        throw new ConflictException({
+          code: 'ENROLLED_AT_ANOTHER_SCHOOL',
+          message: 'This student is still enrolled at another school. Transfer or withdraw them there first.',
+          meta: { studentId },
+        });
+      }
+    }
+  }
+
+  private async yearEndDate(enrollment: Enrollment, context: RequestContext): Promise<string | undefined> {
+    try {
+      return await this.identityRows?.getAcademicYearEndDate(context.tenantId, enrollment.schoolId, enrollment.academicYearId);
+    } catch (error) {
+      this.logger.warn(`year end unavailable schoolId=${enrollment.schoolId}: ${(error as Error).message}`);
+      return undefined;
     }
   }
 

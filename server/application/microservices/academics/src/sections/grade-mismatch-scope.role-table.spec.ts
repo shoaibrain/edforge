@@ -57,6 +57,7 @@ async function reportTable(): Promise<Record<Persona, string[] | number>> {
     guards: new Map([[AcademicAggregatesStaffOnlyGuard, (_r, identity) => new AcademicAggregatesStaffOnlyGuard(identity)]]),
   });
   jest.spyOn(h.identityClient, 'getOwnStaffId').mockImplementation(async (userId: unknown) => ({ staffId: STAFF_ID[userId as string], failed: false }));
+  jest.spyOn(h.identityClient, 'getCurrentAcademicYear').mockResolvedValue({ yearId: 'year-1' } as never);
   const service = new SectionEnrollmentService(table as never, {} as never, new DataScopeService(h.identityClient, table as never), {} as never, {} as never);
   const controller = new SectionsController({} as never, service, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
   const seen = new Map<string, string[]>();

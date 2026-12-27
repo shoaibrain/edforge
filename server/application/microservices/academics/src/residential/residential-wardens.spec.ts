@@ -70,9 +70,35 @@ describe('wardens', () => {
     expect((await t.leaves.markOut(SCHOOL, t.mineLeave.leaveId, {}, ctx)).status).toBe('out');
     expect((await t.leaves.markReturned(SCHOOL, t.mineLeave.leaveId, {}, ctx)).status).toBe('returned');
     expect(await code(t.leaves.markOut(SCHOOL, t.otherLeave.leaveId, {}, ctx))).toBe('NOT_YOUR_RESIDENCE');
+    expect(await code(t.leaves.extend(SCHOOL, t.otherLeave.leaveId, { expectedReturn: '2099-01-01T00:00:00.000Z' }, ctx))).toBe('NOT_YOUR_RESIDENCE');
     expect(await code(t.leaves.decide(SCHOOL, t.otherLeave.leaveId, { decision: 'reject' }, ctx))).toBe('RESIDENTIAL_FORBIDDEN');
     expect(await code(t.svc.createResidence(SCHOOL, { name: 'Annex' }, ctx))).toBe('RESIDENTIAL_FORBIDDEN');
     expect(await code(t.svc.end(SCHOOL, (await t.svc.listResidencies(SCHOOL, { status: 'active' } as any, ctx))[0].residencyId, { endDate: t.today } as any, ctx))).toBe('RESIDENTIAL_FORBIDDEN');
+  });
+
+  it('with acadWardenDecides on, a residence head decides passes and gives beds in their own residences only', async () => {
+    const t = await hostels({ acadWardens: 'on', acadWardenDecides: 'on' });
+    const allowed = () => Promise.resolve({ allowed: false });
+    t.identity.checkPermission = jest.fn(allowed);
+    const ask = async (leaveId: string) => {
+      const key = [...t.ddb.rows.keys()].find((k) => k.endsWith(leaveId) && k.startsWith('RES_LEAVE#'))!;
+      t.ddb.rows.set(key, { ...t.ddb.rows.get(key), status: 'requested' });
+    };
+    await ask(t.mineLeave.leaveId);
+    await ask(t.otherLeave.leaveId);
+    expect((await t.leaves.decide(SCHOOL, t.mineLeave.leaveId, { decision: 'approve' }, ctx)).status).toBe('approved');
+    expect(await code(t.leaves.decide(SCHOOL, t.otherLeave.leaveId, { decision: 'approve' }, ctx))).toBe('NOT_YOUR_RESIDENCE');
+    const bed = { studentId: 'student-3', roomId: ROOM_A, bed: 'B', startDate: '2026-04-02' };
+    expect(await code(t.svc.start(SCHOOL, { ...bed, residenceId: t.other }, ctx))).toBe('NOT_YOUR_RESIDENCE');
+    expect(await code(t.svc.start(SCHOOL, { ...bed, residenceId: t.mine }, ctx))).toBe('STUDENT_NOT_FOUND');
+    const child = `STUDENT#${S1}`;
+    t.ddb.rows.set(child, { ...t.ddb.rows.get(child), guardians: [{ userId: ctx.userId }] });
+    await ask(t.mineLeave.leaveId);
+    expect(await code(t.leaves.decide(SCHOOL, t.mineLeave.leaveId, { decision: 'approve' }, ctx))).toBe('RESIDENTIAL_OWN_CHILD');
+    expect(await code(t.svc.start(SCHOOL, { ...bed, studentId: S1, residenceId: t.mine }, ctx))).toBe('RESIDENTIAL_OWN_CHILD');
+    expect(await code(t.leaves.extend(SCHOOL, t.mineLeave.leaveId, { expectedReturn: '2099-01-01T00:00:00.000Z' }, ctx))).toBe('RESIDENTIAL_OWN_CHILD');
+    t.identity.checkPermission = jest.fn(() => Promise.resolve({ allowed: false, reason: 'SCHOOL_ARCHIVED' }));
+    expect(await code(t.svc.start(SCHOOL, { ...bed, residenceId: t.mine }, ctx))).toBe('SCHOOL_ARCHIVED');
   });
 
   it('a parent acting role or a removed assignment makes no warden', async () => {
@@ -103,6 +129,6 @@ describe('wardens', () => {
     expect(['sheet', 'save', 'alerts'].every((h) => marked(rc, h))).toBe(true);
     const r = ResidentialController.prototype;
     const granted = Object.getOwnPropertyNames(r).filter((h) => h !== 'constructor' && marked(r, h)).sort();
-    expect(granted).toEqual(['hostelFeePreview', 'leaveOut', 'leaveReturn', 'listLeaves', 'listResidences', 'listResidencies', 'occupancy'].sort());
+    expect(granted).toEqual(['decideLeave', 'extendLeave', 'start', 'hostelFeePreview', 'leaveOut', 'leaveReturn', 'listLeaves', 'listResidences', 'listResidencies', 'occupancy'].sort());
   });
 });

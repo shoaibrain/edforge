@@ -61,7 +61,7 @@ describe('guardian gathering (CORE-11.B05)', () => {
 });
 
 function service(roster: Student[], scope: DataScope) {
-  const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: roster }) };
+  const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: roster }), getSystemClient: () => ({}), query: async () => ({ items: [] }) };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue(scope) };
   return new GuardianDirectoryService(ddb as never, dataScope as never);
 }
@@ -104,7 +104,7 @@ describe('GuardianDirectoryService (CORE-11.B05)', () => {
 describe('guardian directory role table (CORE-11.B05)', () => {
   it('staff with a school or section scope may list; guardians, students and no role may not', async () => {
     const h = createAccessHarness({ service: 'academics' });
-    const ddb = { getClient: async () => ({}), queryGSI: async () => ({ items: [] }), query: async () => ({ items: [] }), getItem: async () => null };
+    const ddb = { getSystemClient: () => ({}), getClient: async () => ({}), queryGSI: async () => ({ items: [] }), query: async () => ({ items: [] }), getItem: async () => null };
     const route = { controller: GuardianDirectoryController, handler: GuardianDirectoryController.prototype.listGuardians, params: { schoolId: SCHOOL } };
     const out = await roleTable(h, route, async (user) => {
       const svc = new GuardianDirectoryService(ddb as never, new DataScopeService(h.identityClient as never, ddb as never));
@@ -122,7 +122,7 @@ describe('guardian directory by tag and saved group (#1948)', () => {
   const principal = { type: 'school', schoolId: SCHOOL, role: 'Principal' } as DataScope;
 
   function withPeople(tagHolders: string[], groupMembers: string[]) {
-    const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: [a, b, c] }) };
+    const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: [a, b, c] }), getSystemClient: () => ({}), query: async () => ({ items: [] }) };
     const dataScope = { resolveScope: jest.fn().mockResolvedValue(principal) };
     const tags = { tagStudentIds: jest.fn().mockResolvedValue(new Set(tagHolders)) };
     const groups = { resolveGroupStudentIds: jest.fn().mockResolvedValue(groupMembers) };
