@@ -46,7 +46,7 @@ export async function transferCertificateDues(
   reader: StudentDuesReader,
   schoolId: string,
   studentId: string,
-  tc: TransferCertificateDto | undefined,
+  tc: TransferCertificateDto | { duesOverrideReason?: string } | undefined,
   actingRole: string | undefined,
   context: RequestContext,
 ): Promise<TransferCertificateDuesNote | undefined> {
