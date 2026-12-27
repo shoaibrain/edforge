@@ -316,12 +316,14 @@ export class StatementsService {
       ? { ...brandingResult.urls, logo: optimizedLogoSrc }
       : undefined;
 
+    const { studentNumber } = await this.resolveStudent(schoolId, statement.studentId, context);
     const verifyUrl = schoolName
-      ? await this.paperCheck?.mark(statementPaper(statement, schoolName, context.tenantId), context)
+      ? await this.paperCheck?.mark(statementPaper(statement, schoolName, context.tenantId, studentNumber), context)
       : undefined;
 
     const buffer = await renderStatementToPdfBuffer({
       verifyUrl,
+      studentNumber,
       statement,
       schoolName: schoolName ?? '',
       branding: brandingResult.branding,
@@ -512,7 +514,7 @@ export class StatementsService {
     schoolId: string,
     studentId: string,
     context: RequestContext,
-  ): Promise<{ fullName?: string; gradeLevel?: string }> {
+  ): Promise<{ fullName?: string; gradeLevel?: string; studentNumber?: string }> {
     try {
       const directory = await this.identityClient.getStudentDirectoryBySchool(
         schoolId,
