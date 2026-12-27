@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { Injectable } from '@nestjs/common';
-import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
-import { CreditNotePdf, type CreditNoteDocumentData } from '@aibrains/pdf-renderer';
+import type { DocumentProps } from '@react-pdf/renderer';
+import type { CreditNoteDocumentData } from '@aibrains/pdf-renderer';
+import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import { localIsoDate } from '@app/common-utils';
 import { CreditNotesService } from './credit-notes.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -20,12 +21,15 @@ export class CreditNotePdfService {
   ) {}
 
   async render(schoolId: string, creditNoteId: string, context: RequestContext): Promise<{ buffer: Buffer; reference: string }> {
-    const note = await this.creditNotes.get(schoolId, creditNoteId, context);
+    const [note, history] = await Promise.all([
+      this.creditNotes.get(schoolId, creditNoteId, context),
+      this.creditNotes.history(schoolId, creditNoteId, context),
+    ]);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const [paper, student, approvedBy, timeZone, invoices] = await Promise.all([
       this.schoolPaper.load(schoolId, context),
       this.identityClient.getStudentInfo(note.studentId, context, { strict: true }),
-      note.approvedBy ? this.identityClient.getUserDisplayName(note.approvedBy, context).catch(() => null) : null,
+      history.approvedBy ? this.identityClient.getUserDisplayName(history.approvedBy, context).catch(() => null) : null,
       this.identityClient.getTenantTimezone(context).catch(() => null),
       Promise.all(
         (note.appliedToInvoices ?? []).map((a) =>
@@ -58,12 +62,17 @@ export class CreditNotePdfService {
       cancelled: note.status === 'cancelled',
     };
 
-    const element = React.createElement(CreditNotePdf, {
+    const element = React.createElement(pdfRenderer().CreditNotePdf, {
       data,
       template: paper.template,
-      branding: paper.branding,
+      // The principal may not be the approver, so the line is left to sign by hand.
+      branding: {
+        ...paper.branding,
+        principalSignatureSrc: undefined,
+        signatories: paper.branding.signatories?.map((s) => ({ ...s, signatureSrc: undefined })),
+      },
       settings: paper.settings(note.currency),
     });
-    return { buffer: await renderToBuffer(element as unknown as React.ReactElement<DocumentProps>), reference };
+    return { buffer: await reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>), reference };
   }
 }

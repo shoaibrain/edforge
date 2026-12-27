@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { Injectable } from '@nestjs/common';
-import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
-import { DaySheetPdf, type DaySheetPayment } from '@aibrains/pdf-renderer';
+import type { DocumentProps } from '@react-pdf/renderer';
+import type { DaySheetPayment } from '@aibrains/pdf-renderer';
+import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import { PaymentsService } from './payments.service';
 import { gatewayDisplayName } from './gateway-display';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -30,7 +31,8 @@ export class DaySheetPdfService {
       const voided = p.status === 'cancelled';
       return {
         receiptNumber: p.receiptNumber ?? `RCP-${p.id.substring(0, 8)}`,
-        time: clock.format(new Date(p.paidAt ?? p.createdAt)),
+        // A payment entered by day only has no time of day.
+        time: p.paidAt?.length === 10 ? '' : clock.format(new Date(p.paidAt ?? p.createdAt)),
         studentName: p.studentName ?? '',
         method: gatewayDisplayName(p.gateway),
         isCash: p.gateway === 'cash',
@@ -43,12 +45,12 @@ export class DaySheetPdfService {
     });
 
     const currency = payments[0]?.currency ?? 'NPR';
-    const element = React.createElement(DaySheetPdf, {
+    const element = React.createElement(pdfRenderer().DaySheetPdf, {
       data: { date: day, payments: rows, currency },
       template: paper.template,
       branding: paper.branding,
       settings: paper.settings(currency),
     });
-    return renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
+    return reactPdf().renderToBuffer(element as unknown as React.ReactElement<DocumentProps>);
   }
 }

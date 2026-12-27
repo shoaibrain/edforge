@@ -1,3 +1,4 @@
+import { IssuedDocumentsModule } from '../issued-documents/issued-documents.module';
 /**
  * Enrollment Module
  */
@@ -18,7 +19,7 @@ import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, IssuedDocumentsModule],
   controllers: [EnrollmentController, StudentSchoolAssociationController],
   providers: [EnrollmentService, TenantMetadataReaderService, AcademicAuditService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicsEventsService, PermissionGuard, EnrollmentExportGuard],
   exports: [EnrollmentService],

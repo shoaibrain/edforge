@@ -1,5 +1,6 @@
 import { DaySheetPdfService } from './day-sheet-pdf.service';
 import { PaymentsService } from './payments.service';
+import { reactPdf } from '@app/common-utils/lazy-pdf';
 
 const context = { tenantId: 't1', userId: 'u1', jwtToken: 'j', schoolId: 's1' } as any;
 const row = (over: Record<string, unknown>) => ({
@@ -37,6 +38,20 @@ describe('PaymentsService.listForDaySheet', () => {
   });
 });
 
+describe('a payment entered by day only', () => {
+  it('is on that day west of UTC', async () => {
+    const queryGSI = jest.fn(async (...args: any[]) => ({ items: args[11].lower.split('#')[1] === 'completed' ? [row({ paidAt: '2026-11-22' })] : [] }));
+    const self = {
+      dynamoDBClient: { getClient: async () => ({}), queryGSI },
+      resolveTargets: async (_s: string, rows: unknown[]) => rows.map(() => undefined),
+      toDtosWithTargets: (rows: any[]) => rows,
+      withCreatedByNames: async (rows: unknown[]) => rows,
+    };
+    const rows = await PaymentsService.prototype.listForDaySheet.call(self, 's1', '2026-11-22', 'America/Chicago', context);
+    expect(rows).toHaveLength(1);
+  });
+});
+
 describe('DaySheetPdfService', () => {
   it('renders a PDF, net of refunds', async () => {
     const payments = {
@@ -59,4 +74,16 @@ describe('DaySheetPdfService', () => {
     expect(buffer.subarray(0, 4).toString()).toBe('%PDF');
     expect(payments.listForDaySheet).toHaveBeenCalledWith('s1', '2026-11-22', 'Asia/Kathmandu', context);
   }, 30_000);
+
+  it('shows no time for a payment entered by day only', async () => {
+    const draw = jest.spyOn(reactPdf(), 'renderToBuffer').mockResolvedValue(Buffer.from('%PDF'));
+    const payments = { listForDaySheet: async () => [{ ...row({ paidAt: '2026-11-22' }), id: 'p1' }] };
+    const paper = { load: async () => ({ branding: {}, template: {}, settings: () => ({}) }) };
+    const identity = { getTenantTimezone: async () => 'America/Chicago' };
+
+    await new DaySheetPdfService(payments as any, identity as any, paper as any).render('s1', '2026-11-22', context);
+
+    expect((draw.mock.calls[0][0] as any).props.data.payments[0].time).toBe('');
+    draw.mockRestore();
+  });
 });
