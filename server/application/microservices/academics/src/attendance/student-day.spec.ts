@@ -1,3 +1,4 @@
+import { AbsenceRegister } from '../messaging/absence-register';
 import * as planChanges from '../transport/plan-changes.service';
 import { StudentDayService, dayAttendance } from './student-day.service';
 
@@ -59,6 +60,31 @@ describe('StudentDayService', () => {
       date: DATE,
       items: [{ studentId: 'c1', attendance: null, bus: null }, { studentId: 'c2', attendance: null, bus: null }],
     });
+  });
+
+  it('is left out without permission to view attendance, reading nothing', async () => {
+    const { service, db, identity } = make(family);
+    identity.checkPermission.mockResolvedValue({ allowed: false });
+    expect(await service.read('s', DATE, ctx)).toBeUndefined();
+    expect(db.getClient).not.toHaveBeenCalled();
+  });
+
+  it('shows the school-day row of this school only', async () => {
+    const one = { type: 'student', schoolId: 's', studentIds: ['c1'] };
+    const readWith = async (schoolId: string) => {
+      const { service, db } = make(one);
+      db.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key.startsWith('STUDENT') ? null : ({ studentId: 'c1', schoolId, status: 'present' } as never)));
+      return (await service.read('s', DATE, ctx))!.items![0].attendance;
+    };
+    expect(await readWith('s')).toEqual({ status: 'present' });
+    expect(await readWith('other-school')).toBeNull();
+  });
+
+  it('keeps one child’s classroom mark from a sibling', async () => {
+    const dayFor = jest.spyOn(AbsenceRegister.prototype, 'dayFor').mockResolvedValue({ final: new Set(), marks: [mark('present') as never] });
+    const { service } = make(family);
+    expect((await service.read('s', DATE, ctx))!.items!.map((i) => i.attendance)).toEqual([{ status: 'present' }, null]);
+    dayFor.mockRestore();
   });
 
   it('gives a rider the bus and the planned stop times, and nothing to a restricted guardian', async () => {
