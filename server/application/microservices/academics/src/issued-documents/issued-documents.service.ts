@@ -17,6 +17,9 @@ import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../commo
 import type { Student } from '../common/entities/student.entity';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
 import { DocVerifyIndexService } from './doc-verify-index.service';
+import { HttpClientService } from '@app/http-client';
+import type { Enrollment } from '../common/entities/enrollment.entity';
+import { StudentDuesReader, transferCertificateDues, type TransferCertificateDuesNote } from '../enrollment/transfer-certificate-dues';
 import { GRADE_SHEET_DOC_TYPE, ResultPapersService } from './result-papers.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -65,6 +68,7 @@ export type IssuedPaperContent = CertificateDocumentData | GradeSheetDocumentDat
 
 /** The school roles that issue, reissue, revoke and read certificates. */
 const ISSUERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+const LEFT: ReadonlySet<string> = new Set(['withdrawn', 'transferred', 'graduated']);
 
 /** The school's own template for each certificate. */
 export const CERTIFICATE_DOC_TYPE: Record<IssuedDocumentType, DocType> = {
@@ -151,6 +155,87 @@ const cancelledAt = (error: unknown, index: number) => {
   return e?.name === 'TransactionCanceledException' && e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed';
 };
 
+type RevokeDeps = { dynamoDb: DynamoDBClientService; audit: AcademicAuditService; verify: DocVerifyIndexService };
+
+async function studentDocuments(dynamoDb: DynamoDBClientService, client: DynamoDBDocumentClient, tenantId: string, studentId: string): Promise<IssuedDocumentEntity[]> {
+  const rows = await queryEveryPage<IssuedDocumentEntity>(async (startKey, pageSize) => {
+    const r = await dynamoDb.query<IssuedDocumentEntity>(client, tenantId, issuedDocumentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey);
+    return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+  });
+  return rows.filter((d) => d.isActive !== false);
+}
+
+/** Revokes the original and every duplicate together; a revoked TC frees the student for a new one. */
+async function revokeWithCopies(
+  { dynamoDb, audit, verify }: RevokeDeps,
+  client: DynamoDBDocumentClient,
+  context: RequestContext,
+  schoolId: string,
+  studentId: string,
+  original: IssuedDocumentEntity,
+  reason: string,
+): Promise<string> {
+  const copies = (await studentDocuments(dynamoDb, client, context.tenantId, studentId))
+    .filter((d) => d.duplicateOf === original.issuedDocumentId && !d.revokedAt);
+  if (copies.length > 20) throw new ConflictException({ code: 'TOO_MANY_DUPLICATES', message: 'Too many duplicates to revoke in one step' });
+  const now = new Date().toISOString();
+  const table = dynamoDb.getTableName();
+  const revokeOne = (entityKey: string, version?: number): TransactItem => ({
+    Update: {
+      TableName: table,
+      Key: { tenantId: context.tenantId, entityKey },
+      UpdateExpression: 'SET revokedAt = :now, revokedBy = :by, revokeReason = :reason, updatedAt = :now, updatedBy = :by, #version = #version + :one',
+      ConditionExpression: version === undefined ? 'attribute_not_exists(revokedAt)' : '#version = :v AND attribute_not_exists(revokedAt)',
+      ExpressionAttributeNames: { '#version': 'version' },
+      ExpressionAttributeValues: { ':now': now, ':by': context.userId, ':reason': reason, ':one': 1, ...(version !== undefined && { ':v': version }) },
+    },
+  });
+  const items: TransactItem[] = [
+    revokeOne(original.entityKey, original.version),
+    ...copies.map((c) => revokeOne(issuedDocumentKey(studentId, c.issuedDocumentId))),
+    ...(original.documentType === 'transfer_certificate' ? [{
+      Delete: {
+        TableName: table,
+        Key: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId) },
+        ConditionExpression: 'issuedDocumentId = :id',
+        ExpressionAttributeValues: { ':id': original.issuedDocumentId },
+      },
+    } as TransactItem] : []),
+  ];
+  // Marked revoked before the commit, so a revoked paper never verifies as valid; a failed revoke restores it.
+  const verifyIds = [original.issuedDocumentId, ...copies.map((c) => c.issuedDocumentId)];
+  await verify.setStatus(verifyIds, context.tenantId, 'revoked');
+  try {
+    await audit.commit(client, context, items, [{
+      schoolId, action: 'ISSUED_DOCUMENT_REVOKED', target: { type: 'issued_document', id: original.issuedDocumentId },
+      before: { studentId, serialNumber: original.serialNumber }, after: { reason, duplicatesRevoked: copies.length },
+    }]);
+  } catch (error) {
+    await verify.setStatus(verifyIds, context.tenantId, 'valid').catch(() => undefined);
+    if ((error as { name?: string }).name === 'TransactionCanceledException') {
+      throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The certificate changed meanwhile; read it again and retry', meta: { issuedDocumentId: original.issuedDocumentId } });
+    }
+    throw error;
+  }
+  return now;
+}
+
+/** A student admitted again to the school that gave the leaving certificate no longer holds it. */
+export async function retireLeavingCertificate(
+  deps: RevokeDeps,
+  client: DynamoDBDocumentClient,
+  context: RequestContext,
+  schoolId: string,
+  studentId: string,
+): Promise<void> {
+  if (!(await academicFlagOn('acadIssuedDocuments', context.tenantId))) return;
+  const active = await deps.dynamoDb.getItem<{ issuedDocumentId: string; schoolId?: string }>(client, context.tenantId, activeTransferCertificateKey(studentId), true);
+  if (!active || active.schoolId !== schoolId) return;
+  const original = await deps.dynamoDb.getItem<IssuedDocumentEntity>(client, context.tenantId, issuedDocumentKey(studentId, active.issuedDocumentId), true);
+  if (!original || original.revokedAt) return;
+  await revokeWithCopies(deps, client, context, schoolId, studentId, original, 'The student was admitted to the school again');
+}
+
 /**
  * #1858 B3 + B5 — certificates the school issues for a student. Issuing
  * renders the PDF on the school letterhead, stores it once in the documents
@@ -164,6 +249,7 @@ const cancelledAt = (error: unknown, index: number) => {
 @Injectable()
 export class IssuedDocumentsService {
   private readonly logger = new Logger(IssuedDocumentsService.name);
+  private readonly duesReader: StudentDuesReader;
 
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
@@ -173,10 +259,13 @@ export class IssuedDocumentsService {
     private readonly identity: IdentityClientService,
     private readonly verify: DocVerifyIndexService,
     private readonly results: ResultPapersService,
-  ) {}
+    http: HttpClientService,
+  ) {
+    this.duesReader = new StudentDuesReader(http);
+  }
 
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<IssuedDocumentListDto> {
-    const client = await this.allowed(schoolId, studentId, context);
+    const { client } = await this.allowed(schoolId, studentId, context);
     const rows = (await queryEveryPage<IssuedDocumentEntity>(async (startKey, pageSize) => {
       const r = await this.dynamoDb.query<IssuedDocumentEntity>(client, context.tenantId, issuedDocumentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
@@ -188,14 +277,43 @@ export class IssuedDocumentsService {
   }
 
   async issue(schoolId: string, studentId: string, body: IssueDocumentDto, context: RequestContext): Promise<IssuedDocumentResponseDto> {
-    const client = await this.writable(schoolId, studentId, context);
+    const { client, role } = await this.writable(schoolId, studentId, context);
+    return this.issueFor(client, role, schoolId, studentId, body, context);
+  }
+
+  /**
+   * Before a leaving that asks for its certificate is recorded: the caller
+   * must be able to issue it. The scope check happens here because a
+   * transferred student has left the caller's scope by the time it prints.
+   */
+  async beforeLeaving(schoolId: string, studentId: string, leavingDate: string, issueDate: string, context: RequestContext) {
+    if (!(await academicFlagOn('acadIssuedDocuments', context.tenantId))) {
+      throw new BadRequestException({ code: 'TRANSFER_CERTIFICATE_NUMBER_REQUIRED', message: 'Enter the transfer certificate number' });
+    }
+    if (leavingDate > issueDate) {
+      throw new BadRequestException({ code: 'LEAVING_DATE_AFTER_ISSUE', message: 'The leaving date cannot be after the issue date', meta: { leavingDate, issuedOn: issueDate } });
+    }
+    return this.allowed(schoolId, studentId, context);
+  }
+
+  async issueFor(
+    client: DynamoDBDocumentClient, role: string, schoolId: string, studentId: string, body: IssueDocumentDto, context: RequestContext,
+  ): Promise<IssuedDocumentResponseDto> {
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student) throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No such student', meta: { studentId } });
+    let leaving: Enrollment | undefined;
+    let recorded: string | undefined;
+    let dues: TransferCertificateDuesNote | undefined;
     if (body.documentType === 'transfer_certificate') {
       const active = await this.dynamoDb.getItem<{ issuedDocumentId: string }>(client, context.tenantId, activeTransferCertificateKey(studentId), true);
       if (active) {
         throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first', meta: { issuedDocumentId: active.issuedDocumentId } });
       }
+      leaving = await this.endedEnrollment(client, context.tenantId, schoolId, studentId);
+      // A number typed in when the student left is printed once; a revoked paper's number is never used again.
+      const typed = leaving.transferCertificateNumber;
+      if (typed && !(await studentDocuments(this.dynamoDb, client, context.tenantId, studentId)).some((d) => d.serialNumber === typed)) recorded = typed;
+      dues = await transferCertificateDues(this.duesReader, schoolId, studentId, { duesOverrideReason: body.duesOverrideReason }, role, context);
     }
     const printed = await this.printedResults(client, schoolId, studentId, body, context);
     const look = await this.look(schoolId, context, printed?.kind === 'grade_sheet' ? GRADE_SHEET_DOC_TYPE[printed.format] : CERTIFICATE_DOC_TYPE[body.documentType]);
@@ -223,8 +341,8 @@ export class IssuedDocumentsService {
       const counter = await this.dynamoDb.getItem<{ last: number }>(client, context.tenantId, counterKey, true);
       const last = counter?.last ?? 0;
       const next = last + 1 + skip;
-      const serialNumber = formatSerial(body.documentType, year, next, look.template.numbering);
-      const content = this.content(student, body, serialNumber, issuedOn, printed);
+      const serialNumber = recorded ?? formatSerial(body.documentType, year, next, look.template.numbering);
+      const content = this.content(student, leaving ? { ...body, lastGradeLevel: body.lastGradeLevel ?? leaving.gradeLevel } : body, serialNumber, issuedOn, printed);
       const mark = verifiable ? await this.verify.mark(issuedDocumentId, content) : undefined;
       const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn, ...(body.documentType === 'grade_sheet' && body.resultCardId && { resultCardId: body.resultCardId }) }, issuedDocumentId, mark);
       if (mark) {
@@ -233,26 +351,32 @@ export class IssuedDocumentsService {
         indexed = true;
       }
       const isTc = body.documentType === 'transfer_certificate';
-      const items: TransactItem[] = [
-        counter
-          ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: counterKey }, UpdateExpression: 'SET #last = :next, updatedAt = :now', ConditionExpression: '#last = :last', ExpressionAttributeNames: { '#last': 'last' }, ExpressionAttributeValues: { ':next': next, ':last': last, ':now': doc.createdAt } } }
-          : { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: counterKey, entityType: 'ISSUED_DOCUMENT_SERIAL', schoolId, documentType: body.documentType, year, last: next, createdAt: doc.createdAt, updatedAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-        { Put: { TableName: table, Item: doc, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-        ...(isTc ? [
-          { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId), entityType: 'ISSUED_DOCUMENT_ACTIVE', schoolId, studentId, issuedDocumentId: doc.issuedDocumentId, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-          { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: transferCertificateClaimKey(schoolId, serialNumber), entityType: 'TRANSFER_CERTIFICATE_NUMBER', schoolId, studentId, transferCertificateNumber: serialNumber, issueDate: issuedOn, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey) OR studentId = :sid', ExpressionAttributeValues: { ':sid': studentId } } },
-        ] as TransactItem[] : []),
-      ];
+      const counterWrite: TransactItem | undefined = recorded ? undefined : counter
+        ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: counterKey }, UpdateExpression: 'SET #last = :next, updatedAt = :now', ConditionExpression: '#last = :last', ExpressionAttributeNames: { '#last': 'last' }, ExpressionAttributeValues: { ':next': next, ':last': last, ':now': doc.createdAt } } }
+        : { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: counterKey, entityType: 'ISSUED_DOCUMENT_SERIAL', schoolId, documentType: body.documentType, year, last: next, createdAt: doc.createdAt, updatedAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } };
+      const guard: TransactItem | undefined = isTc
+        ? { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId), entityType: 'ISSUED_DOCUMENT_ACTIVE', schoolId, studentId, issuedDocumentId: doc.issuedDocumentId, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } }
+        : undefined;
+      const claim: TransactItem | undefined = isTc
+        ? { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: transferCertificateClaimKey(schoolId, serialNumber), entityType: 'TRANSFER_CERTIFICATE_NUMBER', schoolId, studentId, transferCertificateNumber: serialNumber, issueDate: issuedOn, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey) OR studentId = :sid', ExpressionAttributeValues: { ':sid': studentId } } }
+        : undefined;
+      const onLeaving: TransactItem | undefined = leaving
+        ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: leaving.entityKey }, UpdateExpression: 'SET transferCertificateNumber = :n, transferCertificateIssueDate = :d, updatedAt = :now, updatedBy = :by', ConditionExpression: 'attribute_exists(entityKey)', ExpressionAttributeValues: { ':n': serialNumber, ':d': issuedOn, ':now': doc.createdAt, ':by': context.userId } } }
+        : undefined;
+      const items = [counterWrite, { Put: { TableName: table, Item: doc, ConditionExpression: 'attribute_not_exists(entityKey)' } }, guard, claim, onLeaving]
+        .filter((item): item is TransactItem => !!item);
+      const failed = (error: unknown, item: TransactItem | undefined) => !!item && cancelledAt(error, items.indexOf(item));
       try {
         await this.audit.commit(client, context, items, [{
           schoolId, action: 'ISSUED_DOCUMENT_ISSUED', target: { type: 'issued_document', id: doc.issuedDocumentId },
-          after: { studentId, documentType: body.documentType, serialNumber, issuedOn, sha256: doc.sha256 },
+          after: { studentId, documentType: body.documentType, serialNumber, issuedOn, sha256: doc.sha256, ...dues },
         }]);
       } catch (error) {
-        if (cancelledAt(error, 0)) continue;
-        if (isTc && cancelledAt(error, 3)) { skip++; taken = serialNumber; continue; }
+        if (failed(error, counterWrite)) continue;
+        if (!recorded && failed(error, claim)) { skip++; taken = serialNumber; continue; }
         if (indexed) await this.verify.discard(issuedDocumentId, context.tenantId);
-        if (isTc && cancelledAt(error, 2)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first' });
+        if (recorded && failed(error, claim)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_TAKEN', message: 'Another student at this school holds this transfer certificate number', meta: { transferCertificateNumber: recorded } });
+        if (failed(error, guard)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first' });
         throw error;
       }
       this.logger.log(`issued document: type=${body.documentType} schoolId=${schoolId} serial=${serialNumber}`);
@@ -265,8 +389,20 @@ export class IssuedDocumentsService {
     throw new ConflictException({ code: 'SERIAL_BUSY', message: 'Another certificate was being issued at the same time; try again' });
   }
 
+  /** The student's latest association with this school, which must have ended. */
+  private async endedEnrollment(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, studentId: string): Promise<Enrollment> {
+    const r = await this.dynamoDb.queryGSI<Enrollment>(client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': tenantId }, undefined, 100, false);
+    const latest = r.items
+      .filter((e) => e.schoolId === schoolId)
+      .sort((a, b) => (b.entryDate ?? b.enrollmentDate).localeCompare(a.entryDate ?? a.enrollmentDate))[0];
+    if (!latest || !LEFT.has(latest.status)) {
+      throw new ConflictException({ code: 'STUDENT_NOT_LEFT', message: 'Record the student as leaving before issuing the transfer certificate', meta: { studentId } });
+    }
+    return latest;
+  }
+
   async reissue(schoolId: string, studentId: string, issuedDocumentId: string, body: ReissueDocumentDto, context: RequestContext): Promise<IssuedDocumentResponseDto> {
-    const client = await this.writable(schoolId, studentId, context);
+    const { client } = await this.writable(schoolId, studentId, context);
     const loaded = await this.load(client, schoolId, studentId, issuedDocumentId, context);
     const original = loaded.duplicateOf ? await this.load(client, schoolId, studentId, loaded.duplicateOf, context) : loaded;
     if (original.revokedAt) {
@@ -333,57 +469,20 @@ export class IssuedDocumentsService {
 
   /** Revokes the original and every duplicate together; a revoked TC frees the student for a new one. */
   async revoke(schoolId: string, studentId: string, issuedDocumentId: string, body: RevokeDocumentDto, context: RequestContext): Promise<IssuedDocumentResponseDto> {
-    const client = await this.writable(schoolId, studentId, context);
+    const { client } = await this.writable(schoolId, studentId, context);
     const loaded = await this.load(client, schoolId, studentId, issuedDocumentId, context);
     const original = loaded.duplicateOf ? await this.load(client, schoolId, studentId, loaded.duplicateOf, context) : loaded;
     if (original.revokedAt) return dto(original);
-    const all = (await this.list(schoolId, studentId, context)).items;
-    const copies = all.filter((d) => d.duplicateOf === original.issuedDocumentId && !d.revoked);
-    if (copies.length > 20) throw new ConflictException({ code: 'TOO_MANY_DUPLICATES', message: 'Too many duplicates to revoke in one step' });
-    const now = new Date().toISOString();
-    const table = this.dynamoDb.getTableName();
-    const revokeOne = (entityKey: string, version?: number): TransactItem => ({
-      Update: {
-        TableName: table,
-        Key: { tenantId: context.tenantId, entityKey },
-        UpdateExpression: 'SET revokedAt = :now, revokedBy = :by, revokeReason = :reason, updatedAt = :now, updatedBy = :by, #version = #version + :one',
-        ConditionExpression: version === undefined ? 'attribute_not_exists(revokedAt)' : '#version = :v AND attribute_not_exists(revokedAt)',
-        ExpressionAttributeNames: { '#version': 'version' },
-        ExpressionAttributeValues: { ':now': now, ':by': context.userId, ':reason': body.reason, ':one': 1, ...(version !== undefined && { ':v': version }) },
-      },
-    });
-    const items: TransactItem[] = [
-      revokeOne(original.entityKey, original.version),
-      ...copies.map((c) => revokeOne(issuedDocumentKey(studentId, c.issuedDocumentId))),
-      ...(original.documentType === 'transfer_certificate' ? [{
-        Delete: {
-          TableName: table,
-          Key: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId) },
-          ConditionExpression: 'issuedDocumentId = :id',
-          ExpressionAttributeValues: { ':id': original.issuedDocumentId },
-        },
-      } as TransactItem] : []),
-    ];
-    // Marked revoked before the commit, so a revoked paper never verifies as valid; a failed revoke restores it.
-    const verifyIds = [original.issuedDocumentId, ...copies.map((c) => c.issuedDocumentId)];
-    await this.verify.setStatus(verifyIds, context.tenantId, 'revoked');
-    try {
-      await this.audit.commit(client, context, items, [{
-        schoolId, action: 'ISSUED_DOCUMENT_REVOKED', target: { type: 'issued_document', id: original.issuedDocumentId },
-        before: { studentId, serialNumber: original.serialNumber }, after: { reason: body.reason, duplicatesRevoked: copies.length },
-      }]);
-    } catch (error) {
-      await this.verify.setStatus(verifyIds, context.tenantId, 'valid').catch(() => undefined);
-      if ((error as { name?: string }).name === 'TransactionCanceledException') {
-        throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The certificate changed meanwhile; read it again and retry', meta: { issuedDocumentId: original.issuedDocumentId } });
-      }
-      throw error;
-    }
+    const now = await revokeWithCopies(this.revokeDeps(), client, context, schoolId, studentId, original, body.reason);
     return dto({ ...original, revokedAt: now, revokedBy: context.userId, revokeReason: body.reason });
   }
 
+  private revokeDeps(): RevokeDeps {
+    return { dynamoDb: this.dynamoDb, audit: this.audit, verify: this.verify };
+  }
+
   async download(schoolId: string, studentId: string, issuedDocumentId: string, context: RequestContext): Promise<IssuedDocumentDownloadDto> {
-    const client = await this.allowed(schoolId, studentId, context);
+    const { client } = await this.allowed(schoolId, studentId, context);
     let doc = await this.load(client, schoolId, studentId, issuedDocumentId, context);
     if (doc.status === 'scanning') doc = await this.settle(client, doc, context);
     if (doc.status !== 'ready') {
@@ -528,7 +627,7 @@ export class IssuedDocumentsService {
     return scope.role;
   }
 
-  private async allowed(schoolId: string, studentId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
+  private async allowed(schoolId: string, studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; role: string }> {
     if (!(await academicFlagOn('acadIssuedDocuments', context.tenantId))) {
       throw new ConflictException({ code: 'ISSUED_DOCUMENTS_DISABLED', message: 'Issued certificates are not turned on for this tenant', meta: { flag: 'acadIssuedDocuments' } });
     }
@@ -536,10 +635,10 @@ export class IssuedDocumentsService {
     if (!role || !ISSUERS.has(role)) {
       throw new ForbiddenException({ code: 'ISSUED_DOCUMENTS_FORBIDDEN', message: 'Only the school administration issues and reads certificates' });
     }
-    return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    return { client: await this.dynamoDb.getClient(context.tenantId, context.jwtToken), role };
   }
 
-  private writable(schoolId: string, studentId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
+  private writable(schoolId: string, studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; role: string }> {
     return this.allowed(schoolId, studentId, context);
   }
 

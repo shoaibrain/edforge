@@ -50,7 +50,7 @@ describe('ExamRoutineService', () => {
       getSchool: jest.fn().mockResolvedValue({ name: 'Sample School' }),
       getTenantTimezone: jest.fn().mockResolvedValue('UTC'),
     };
-    const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity, { docVerifyOn: async () => false } as any, {} as any);
+    const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity, { docVerifyOn: async () => false } as any, {} as any, {} as never);
     const exams: any = { timetable: jest.fn().mockResolvedValue(opts.timetable ?? TIMETABLE) };
     return { svc: new ExamRoutineService(ddb, scope, audit, issued, exams), audit };
   }
