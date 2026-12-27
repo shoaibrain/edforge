@@ -563,6 +563,11 @@ describe('who the printed receipt names', () => {
       templateConfig: pabsonReceiptTemplate(), locale: 'en-US',
     });
 
+  it('prints a gateway or cheque reference, never our own payment id', () => {
+    expect(data({ gatewayTransactionId: undefined }).transactionId).toBeUndefined();
+    expect(data({ gatewayTransactionId: 'CHQ-004512' }).transactionId).toBe('CHQ-004512');
+  });
+
   it('leaves "Recorded By" empty, so the line is not printed, when no recorder is known', () => {
     expect(data({ paidBy: '' }).paidBy).toBe('');
     expect(data({ paidBy: null }).paidBy).toBe('');

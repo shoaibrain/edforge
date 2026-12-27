@@ -34,6 +34,9 @@ export interface RenderStatementInput {
   urls?: BrandingAssetUrls;
   templateConfig: StatementTemplateConfig;
   locale: string;
+  studentNumber?: string;
+  /** The public address that checks this paper, when it has one. */
+  verifyUrl?: string;
 }
 
 export async function renderStatementToPdfBuffer(
@@ -45,6 +48,7 @@ export async function renderStatementToPdfBuffer(
 
   const data: StatementDocumentData = {
     accountId: statement.accountId,
+    studentNumber: input.studentNumber,
     // Prefer the authoritative full name resolved from academics; the
     // account's denormalized `studentName` drops middle names and does not
     // follow a later edit of the student record.
@@ -83,6 +87,7 @@ export async function renderStatementToPdfBuffer(
     openingBalanceRemaining: statement.openingBalanceRemaining,
     truncated: statement.truncated,
     currency: statement.currency,
+    ...(input.verifyUrl ? { check: { url: input.verifyUrl } } : {}),
   };
 
   // Branding cascade identical to the invoice renderer's: operator-customized
