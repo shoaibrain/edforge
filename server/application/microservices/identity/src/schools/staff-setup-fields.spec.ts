@@ -26,3 +26,46 @@ describe('department subjects and staff email domain', () => {
     }
   });
 });
+
+describe('department subjects and staff email domain are stored', () => {
+  const ctx = { tenantId: 'tenant-1', userId: 'admin-1', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
+
+  function build(stored: Record<string, unknown> = {}) {
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue(stored),
+      query: jest.fn().mockResolvedValue({ items: [] }),
+      putItem: jest.fn(),
+      updateItem: jest.fn(async (..._args: unknown[]) => stored),
+    };
+    const service = Object.assign(Object.create(SchoolsService.prototype), {
+      dynamoDBClient: ddb,
+      auditedWrite: { emit: jest.fn() },
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    }) as SchoolsService;
+    return { service, ddb };
+  }
+  const written = (ddb: ReturnType<typeof build>['ddb']) => ddb.updateItem.mock.calls[0].slice(3, 5) as [string, Record<string, unknown>];
+
+  it('a new department keeps its subjects', async () => {
+    const { service, ddb } = build();
+    await service.createDepartment('school-1', { name: 'Maths', code: 'MAT', academicSubjects: ['mathematics'] } as never, ctx);
+    expect(ddb.putItem.mock.calls[0][1]).toMatchObject({ academicSubjects: ['mathematics'] });
+  });
+
+  it('a department update writes the subjects', async () => {
+    const { service, ddb } = build();
+    await service.updateDepartment('school-1', 'dept-1', { academicSubjects: ['science'] } as never, ctx);
+    const [expression, values] = written(ddb);
+    expect(expression).toContain('academicSubjects = :academicSubjects');
+    expect(values[':academicSubjects']).toEqual(['science']);
+  });
+
+  it('a school configuration update writes the staff email domain', async () => {
+    const { service, ddb } = build();
+    await service.updateConfiguration('school-1', { staffEmailDomain: 'school.example' }, ctx);
+    const [expression, values] = written(ddb);
+    expect(expression).toContain('#staffEmailDomain = :staffEmailDomain');
+    expect(values[':staffEmailDomain']).toBe('school.example');
+  });
+});
