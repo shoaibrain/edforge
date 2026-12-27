@@ -143,7 +143,7 @@ function Back({ card, data, template, branding, lang, fill }: { card: IdCardData
         <View style={styles.spacer} />
         {card.verifyUrl && (
           <View style={styles.check}>
-            <VerifyQr url={card.verifyUrl} size={40} lang={lang} />
+            <VerifyQr url={card.verifyUrl} size={68} lang={lang} />
             {card.cardNumber && <Text style={[styles.backText, font(label('cardNumber', lang))]}>{`${label('cardNumber', lang)} ${card.cardNumber}`}</Text>}
           </View>
         )}

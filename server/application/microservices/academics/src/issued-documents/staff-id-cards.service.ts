@@ -17,19 +17,28 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { IdentityClientService, type StaffResponse } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
-import { IssuedDocumentsService } from './issued-documents.service';
-import type { IdCardsPdf } from './id-cards.service';
+import { CardCheckService } from './card-check.service';
+import { IssuedDocumentsService, schoolToday } from './issued-documents.service';
+import { assertReplaceChosen, type IdCardsPdf } from './id-cards.service';
 
 const PRINTERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 const PHOTO_READS_AT_ONCE = 5;
 const LIST_PAGES_MAX = 20;
 
 /** `vice_principal` -> `Vice principal`; the staff member's own title wins. */
+const INTERNAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function designationOf(staff: Pick<StaffResponse, 'role' | 'title'>): string | undefined {
   if (staff.title?.trim()) return staff.title.trim();
   if (!staff.role) return undefined;
   const words = staff.role.replace(/_/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** The school's own staff number. A login created without one carries an internal id there, which is never printed. */
+export function printedStaffNumber(staff: Pick<StaffResponse, 'staffUniqueId'>): string | undefined {
+  const value = staff.staffUniqueId?.trim();
+  return value && !INTERNAL_ID.test(value) ? value : undefined;
 }
 
 @Injectable()
@@ -42,6 +51,7 @@ export class StaffIdCardsService {
     private readonly audit: AcademicAuditService,
     private readonly identity: IdentityClientService,
     private readonly documents: IssuedDocumentsService,
+    private readonly checks: CardCheckService,
   ) {}
 
   async render(query: StaffIdCardsQueryDto, context: RequestContext): Promise<IdCardsPdf> {
@@ -67,6 +77,7 @@ export class StaffIdCardsService {
     }
     staff.sort((a, b) => `${a.firstName} ${a.lastSurname}`.localeCompare(`${b.firstName} ${b.lastSurname}`));
 
+    assertReplaceChosen(query.replace, query.staff);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     await this.audit.commit(client, context, [], [{
       schoolId, action: 'STAFF_ID_CARDS_PRINTED', target: { type: 'school', id: schoolId },
@@ -78,14 +89,21 @@ export class StaffIdCardsService {
       this.documents.look(schoolId, context, 'STAFF_ID_CARD'),
       this.identity.getAcademicYears(schoolId, context).catch(() => []),
     ]);
-    const cards: IdCardData[] = staff.map((s) => ({
-      name: [s.firstName, s.lastSurname].map((p) => p?.trim()).filter(Boolean).join(' '),
-      staffNumber: s.staffUniqueId,
-      designation: designationOf(s),
-      department: s.department,
-      photoSrc: photos.get(s.staffId),
-    }));
     const validUntil = query.validUntil ?? years.find((y) => y.isCurrent)?.endDate;
+    const checks = await this.checks.issue(client, staff.map((s) => ({ holderId: s.staffId, firstName: s.firstName, lastName: s.lastSurname })), {
+      kind: 'staff_id_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }), replace: query.replace,
+    }, context);
+    const cards: IdCardData[] = staff.map((s) => {
+      const check = checks.get(s.staffId);
+      return {
+        name: [s.firstName, s.lastSurname].map((p) => p?.trim()).filter(Boolean).join(' '),
+        staffNumber: printedStaffNumber(s),
+        designation: designationOf(s),
+        department: s.department,
+        photoSrc: photos.get(s.staffId),
+        ...(check && { verifyUrl: check.verifyUrl, cardNumber: check.cardNumber }),
+      };
+    });
     const buffer = await pdfRenderer().renderIdCardPdf({
       data: { kind: 'staff', cards, layout: query.layout, validUntil },
       template: look.template,

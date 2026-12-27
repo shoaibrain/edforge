@@ -17,6 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 - Receipts set their facts in two columns and fold the payment details into them, so an ordinary receipt is one page. Narrow pages stack them.
 
 ### Fixed
+- The square check code prints large enough for a phone camera (about 0.35 mm a square or more) with a full quiet border, on ID cards, admit cards and the foot of money papers.
 - A certificate, grade sheet or transcript from a school with no signatory on file still has a principal's line to sign, and a transcript no longer calls itself a grade-sheet.
 - Nepali words ending in ई or ऐ lost their last glyph or two on every paper (राई printed as राइ). The build fixes the fault in `@react-pdf/textkit` (`scripts/patch-text-layout.js`); an install from npm does not carry the fix, which only the renderer's own build and the service bundles apply.
 - An ordinary invoice fits one page: the invoice and student facts sit in two columns, and a signature image no longer leaves a blank gap above the line. On a longer one the last fee line, totals and signature move to the next page together. While nothing is paid on an invoice with a balance brought forward, it no longer repeats the grand total as "Paid", "Due" and "This invoice".

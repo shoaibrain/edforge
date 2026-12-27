@@ -145,7 +145,7 @@ describe('IdCardsService', () => {
     const out = await build({ checks }).svc.render(SECTION, q(), ctx);
     expect(out.buffer.subarray(0, 5).toString()).toBe('%PDF-');
     const [, holders, batch] = checks.issue.mock.calls[0];
-    expect(holders.map((h: { studentId: string }) => h.studentId)).toEqual([S1, S2]);
+    expect(holders.map((h: { holderId: string }) => h.holderId)).toEqual([S1, S2]);
     expect(batch).toMatchObject({ kind: 'student_id_card', schoolId: SCHOOL, validUntil: '2027-04-13' });
     expect(batch.issuedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   }, 30_000);

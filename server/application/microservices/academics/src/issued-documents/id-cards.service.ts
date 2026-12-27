@@ -8,7 +8,7 @@
  * students' cards, written before any photo is read.
  */
 import { pdfRenderer } from '@app/common-utils/lazy-pdf';
-import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { IdCardData } from '@aibrains/pdf-renderer';
 import { ID_CARDS_MAX, type IdCardsQueryDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage, sniffContentType, DocumentObjectStorage } from '@app/common-utils';
@@ -58,6 +58,13 @@ export function studentName(s: Pick<Student, 'firstName' | 'middleName' | 'lastN
   return [s.firstName, s.middleName, s.lastName].map((p) => p?.trim()).filter(Boolean).join(' ');
 }
 
+/** Replacing cancels the card before, so the lost cards are named; never a whole class at once. */
+export function assertReplaceChosen(replace: boolean | undefined, chosen: string[] | undefined): void {
+  if (replace && !chosen?.length) {
+    throw new BadRequestException({ code: 'REPLACE_NEEDS_CHOICE', message: 'Choose whose lost cards to replace' });
+  }
+}
+
 @Injectable()
 export class IdCardsService {
   private readonly logger = new Logger(IdCardsService.name);
@@ -81,6 +88,7 @@ export class IdCardsService {
     if (!scope.role || !PRINTERS.has(scope.role)) {
       throw new ForbiddenException({ code: 'ID_CARDS_FORBIDDEN', message: 'Only the school administration prints ID cards' });
     }
+    assertReplaceChosen(query.replace, query.students);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const section = await this.dynamoDb.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
     if (!section || section.isActive === false) {
@@ -107,8 +115,8 @@ export class IdCardsService {
     ]);
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
     const validUntil = query.validUntil ?? years.find((y) => y.yearId === section.academicYearId)?.endDate;
-    const checks = await this.checks.issue(client, members.map((m) => ({ studentId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
-      kind: 'student_id_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }),
+    const checks = await this.checks.issue(client, members.map((m) => ({ holderId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
+      kind: 'student_id_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }), replace: query.replace,
     }, context);
     const block = await loadContactBlock(this.dynamoDb, context.tenantId);
     const cards: IdCardData[] = members.map((m) => {

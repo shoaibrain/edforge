@@ -7,10 +7,11 @@ import type { RequestContext } from '../common/entities/base.entity';
 import { DocVerifyIndexService } from './doc-verify-index.service';
 
 type DdbClient = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
-type CardKind = Extract<CheckablePaperType, 'student_id_card' | 'admit_card'>;
+type CardKind = Extract<CheckablePaperType, 'student_id_card' | 'staff_id_card' | 'admit_card'>;
 
 export interface CardHolder {
-  studentId: string;
+  /** The student's id, or the staff member's for a staff card. */
+  holderId: string;
   firstName?: string;
   lastName?: string;
 }
@@ -29,30 +30,41 @@ export interface CardBatch {
   scope?: string;
   /** Last valid day (YYYY-MM-DD), when the card has one. */
   validUntil?: string;
+  /** A card was lost: print a new one and cancel the one before it. */
+  replace?: boolean;
 }
 
 interface ActiveCard {
   paperId: string;
+  contentHash?: string;
 }
 
 const WRITES_AT_ONCE = 10;
 
-/** The card that currently stands for this student, so printing a new one withdraws the old. */
-export const activeCardKey = (kind: CardKind, studentId: string, scope?: string) =>
-  `PAPER_CHECK_ACTIVE#${kind}#${scope ? `${scope}#` : ''}${studentId}`;
+type Written = CardCheck & { holderId: string; paperId: string; contentHash: string; before?: ActiveCard };
+
+const cardContent = (h: CardHolder, batch: CardBatch, cardNumber: string) => ({
+  kind: batch.kind, schoolId: batch.schoolId, holderId: h.holderId, holderName: shortHolderName(h.firstName, h.lastName),
+  cardNumber, scope: batch.scope, validUntil: batch.validUntil,
+});
+
+/** The card that currently stands for this holder, so it can be reprinted or cancelled. */
+export const activeCardKey = (kind: CardKind, holderId: string, scope?: string) =>
+  `PAPER_CHECK_ACTIVE#${kind}#${scope ? `${scope}#` : ''}${holderId}`;
 
 /** The number printed beside the code: the first eight hex digits of the card's id. */
 export const cardNumberOf = (paperId: string) => paperId.replace(/-/g, '').slice(0, 8).toUpperCase();
 
 /**
- * #2386 — a check code on each printed ID card and admit card. Each print
- * gets a new card id and a public lookup row holding only the school, the
- * kind, the card number, the shortened name and the last valid day; the
- * student's previous card of the same kind (and exam) then reads as revoked.
- * Behind `acadPaperCheckCodes` and the verify settings (`acadDocVerify`).
- * A card never prints without its code while codes are on: if one cannot be
- * written the whole print is refused (503 CHECK_CODE_UNAVAILABLE), and no
- * earlier card is withdrawn.
+ * #2386 — a check code on each printed ID card and admit card. The public row
+ * holds only the school, the kind, the card number, the shortened name and
+ * the last valid day. Printing the same card again (or opening it to look)
+ * gives the same number and code; a new number is issued only when what the
+ * card says changes or it is replaced as lost, and the one before then reads
+ * as revoked. Behind `acadPaperCheckCodes` and the verify settings
+ * (`acadDocVerify`). A card never prints without its code while codes are on:
+ * if one cannot be written the whole print is refused (503
+ * CHECK_CODE_UNAVAILABLE), and no earlier card is withdrawn.
  */
 @Injectable()
 export class CardCheckService {
@@ -63,19 +75,23 @@ export class CardCheckService {
     private readonly verify: DocVerifyIndexService,
   ) {}
 
+  /** Each holder's code and card number, keyed by holder id; empty while codes are off. */
   async issue(client: DdbClient, holders: readonly CardHolder[], batch: CardBatch, context: RequestContext): Promise<Map<string, CardCheck>> {
     const out = new Map<string, CardCheck>();
     if (!holders.length) return out;
     if (!(await academicFlagOn('acadPaperCheckCodes', context.tenantId)) || !(await this.verify.docVerifyOn(context.tenantId))) return out;
     const previous = new Map((await this.dynamoDb.batchGetItems<ActiveCard & { entityKey: string }>(
-      client, holders.map((h) => ({ tenantId: context.tenantId, entityKey: activeCardKey(batch.kind, h.studentId, batch.scope) })),
-    )).map((r) => [r.entityKey, r.paperId]));
-    const written: Array<CardCheck & { studentId: string; paperId: string }> = [];
+      client, holders.map((h) => ({ tenantId: context.tenantId, entityKey: activeCardKey(batch.kind, h.holderId, batch.scope) })),
+    )).map((r) => [r.entityKey, r]));
+    const written: Written[] = [];
     let failure: string | undefined;
     for (let i = 0; i < holders.length && !failure; i += WRITES_AT_ONCE) {
       await Promise.all(holders.slice(i, i + WRITES_AT_ONCE).map(async (h) => {
         try {
-          written.push(await this.index(h, batch, context));
+          const before = previous.get(activeCardKey(batch.kind, h.holderId, batch.scope));
+          const standing = before && !batch.replace ? await this.standing(h, batch, before) : undefined;
+          if (standing) out.set(h.holderId, standing);
+          else written.push(await this.index(client, h, batch, before, context));
         } catch (error) {
           failure = (error as { name?: string }).name ?? 'error';
         }
@@ -86,26 +102,43 @@ export class CardCheckService {
       await Promise.all(written.map((w) => this.verify.discard(w.paperId, context.tenantId)));
       throw new ServiceUnavailableException({ code: 'CHECK_CODE_UNAVAILABLE', message: 'The cards could not be given their check codes, so none were printed. Try again.' });
     }
-    // Every code exists: now this print stands for each student and the earlier cards are withdrawn.
+    // Every code exists: now these prints stand and the cards before them are cancelled.
+    let notCancelled = 0;
     for (let i = 0; i < written.length; i += WRITES_AT_ONCE) {
       await Promise.all(written.slice(i, i + WRITES_AT_ONCE).map(async (w) => {
         try {
-          await this.replace(client, w.studentId, w.paperId, batch, previous.get(activeCardKey(batch.kind, w.studentId, batch.scope)), context);
+          await this.supersede(client, w, batch, context);
         } catch (error) {
+          notCancelled++;
           this.logger.warn(`card check: an earlier card may still check as valid (${(error as { name?: string }).name ?? 'error'})`);
         }
       }));
     }
-    for (const w of written) out.set(w.studentId, { verifyUrl: w.verifyUrl, cardNumber: w.cardNumber });
+    if (batch.replace && notCancelled) {
+      throw new ServiceUnavailableException({ code: 'CARD_NOT_CANCELLED', message: 'The lost card could not be cancelled, so no new card was printed. Try again.' });
+    }
+    for (const w of written) out.set(w.holderId, { verifyUrl: w.verifyUrl, cardNumber: w.cardNumber });
     return out;
   }
 
-  private async index(h: CardHolder, batch: CardBatch, context: RequestContext): Promise<CardCheck & { studentId: string; paperId: string }> {
+  /** The card already issued, if it still says what this print would say. */
+  private async standing(h: CardHolder, batch: CardBatch, before: ActiveCard): Promise<CardCheck | undefined> {
+    const cardNumber = cardNumberOf(before.paperId);
+    const mark = await this.verify.mark(before.paperId, cardContent(h, batch, cardNumber));
+    return mark.contentHash === before.contentHash ? { verifyUrl: mark.url, cardNumber } : undefined;
+  }
+
+  private async index(client: DdbClient, h: CardHolder, batch: CardBatch, before: ActiveCard | undefined, context: RequestContext): Promise<Written> {
     const paperId = randomUUID();
     const cardNumber = cardNumberOf(paperId);
     const holderName = shortHolderName(h.firstName, h.lastName);
-    const content = { kind: batch.kind, schoolId: batch.schoolId, studentId: h.studentId, cardNumber, scope: batch.scope, validUntil: batch.validUntil };
-    const mark = await this.verify.mark(paperId, content);
+    const mark = await this.verify.mark(paperId, cardContent(h, batch, cardNumber));
+    // Offboarding finds the public row through this marker, so it is written first.
+    await this.dynamoDb.putItem(client, {
+      tenantId: context.tenantId,
+      entityKey: `ISSUED_DOCUMENT#${batch.kind}#${paperId}`,
+      entityType: 'ISSUED_DOCUMENT',
+    });
     await this.verify.put(paperId, context.tenantId, {
       schoolName: batch.schoolName,
       documentType: batch.kind,
@@ -115,22 +148,36 @@ export class CardCheckService {
       ...(holderName && { holderName }),
       ...(batch.validUntil && { validUntil: batch.validUntil }),
     });
-    return { studentId: h.studentId, paperId, verifyUrl: mark.url, cardNumber };
+    return { holderId: h.holderId, paperId, contentHash: mark.contentHash, before, verifyUrl: mark.url, cardNumber };
   }
 
-  private async replace(client: DdbClient, studentId: string, paperId: string, batch: CardBatch, previousId: string | undefined, context: RequestContext): Promise<void> {
-    await this.dynamoDb.putItem(client, {
+  /**
+   * Points the holder at the new card, then cancels the one before. If the
+   * cancel fails for a lost card, the pointer goes back so a retry finds it.
+   */
+  private async supersede(client: DdbClient, w: Written, batch: CardBatch, context: RequestContext): Promise<void> {
+    const point = (card: ActiveCard) => this.dynamoDb.putItem(client, {
       tenantId: context.tenantId,
-      entityKey: activeCardKey(batch.kind, studentId, batch.scope),
+      entityKey: activeCardKey(batch.kind, w.holderId, batch.scope),
       entityType: 'PAPER_CHECK_ACTIVE',
       schoolId: batch.schoolId,
-      studentId,
+      holderId: w.holderId,
       kind: batch.kind,
-      paperId,
+      paperId: card.paperId,
+      contentHash: card.contentHash,
       updatedAt: new Date().toISOString(),
       updatedBy: context.userId,
     });
-    if (previousId && previousId !== paperId) await this.verify.setStatus([previousId], context.tenantId, 'revoked');
+    await point(w);
+    if (!w.before) return;
+    try {
+      await this.verify.setStatus([w.before.paperId], context.tenantId, 'revoked');
+    } catch (error) {
+      if (batch.replace) {
+        await point(w.before);
+        await this.verify.discard(w.paperId, context.tenantId);
+      }
+      throw error;
+    }
   }
-
 }
