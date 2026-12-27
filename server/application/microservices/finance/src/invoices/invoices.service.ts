@@ -4,6 +4,7 @@ import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
   Injectable,
+  Optional,
   Logger,
   NotFoundException,
   BadRequestException,
@@ -106,8 +107,13 @@ import type {
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import { PaperCheckService, type MoneyPaper } from '../common/services/paper-check.service';
 import { nameByCurrentYear } from '../common/utils/year-names';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
+import {
+  compareSortKeys, decodeSortCursor, encodeSortCursor, invoiceSortKey, rowsAfter,
+  type InvoiceSort, type SortedRow,
+} from './invoice-sort';
 import { feeRuleFromCatalog, findBilledTwice } from './billed-twice';
 import { draftRunDuplicates, type DraftDuplicatesSummary } from './draft-duplicates';
 import { addDays, schoolDayOfStored } from '../common/utils/school-days';
@@ -1237,6 +1243,8 @@ export function readsGradeIndex(filters: Pick<InvoiceListFilters, 'gradeLevel' |
 /** How long a school's invoice totals are reused for the same filters. */
 const TOTALS_CACHE_TTL_MS = 60_000;
 const TOTALS_CACHE_MAX_ENTRIES = 200;
+const SORT_CACHE_TTL_MS = 60_000;
+const SORT_CACHE_MAX_ENTRIES = 20;
 
 /** The cache key of `totals`: tenant, school and the filters, in a fixed order. */
 export function invoiceTotalsCacheKey(
@@ -1279,6 +1287,9 @@ export class InvoicesService {
   /** What `totals` reads before it stops and reports `truncated`, well inside the API's 29 s. */
   totalsLimits = { pageSize: 500, maxInvoices: 10_000, maxPages: 40, timeBudgetMs: 15_000 };
   private readonly totalsCache = new Map<string, { value: InvoiceTotalsResponse; at: number }>();
+  /** Above these a sort is not offered: an order over part of the list would be wrong. */
+  sortLimits = { pageSize: 500, maxInvoices: 50_000, maxPages: 200, timeBudgetMs: 18_000 };
+  private readonly sortCache = new Map<string, { rows: SortedRow[]; at: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -1308,7 +1319,36 @@ export class InvoicesService {
     // #1589 — optional for the same spec-harness reason. Without it no opt-in
     // fee is billed (an unknown assignment never bills).
     private readonly feeAssignmentResolver?: FeeAssignmentResolver,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
+
+  /** The check address a money paper prints, or undefined while the switch is off. */
+  async printCheck(paper: MoneyPaper, context: RequestContext): Promise<string | undefined> {
+    return this.paperCheck?.mark(paper, context);
+  }
+
+  async withdrawCheck(id: string, tenantId: string): Promise<void> {
+    await this.paperCheck?.withdraw(id, tenantId);
+  }
+
+  /** A draft was never given to anyone, so it carries no code. */
+  async invoiceCheckAddress(invoice: InvoiceEntity, context: RequestContext): Promise<string | undefined> {
+    if (invoice.status === 'draft') return undefined;
+    return this.printCheck({
+      kind: 'invoice',
+      id: invoice.invoiceId,
+      schoolName: invoice.schoolName,
+      number: invoice.invoiceNumber,
+      studentName: invoice.studentName,
+      issuedOn: invoice.issuedDate,
+      content: {
+        number: invoice.invoiceNumber,
+        issuedDate: invoice.issuedDate,
+        currency: invoice.currency,
+      },
+      withdrawn: invoice.status === 'cancelled',
+    }, context);
+  }
 
   /**
    * EPIC-FB settled semantics (epic §3.3; FB-3.3/FB-3.4) — the ONE
@@ -4014,27 +4054,111 @@ export class InvoicesService {
     return ruled;
   }
 
+  /**
+   * One page of the staff list in the order of `sort`, resuming after the last
+   * row of the previous page, so invoices made or removed in between are
+   * neither skipped nor repeated. Undefined when the list is too large to
+   * order in full.
+   *
+   * `number` alone is read straight from the number index (GSI3). The other
+   * sorts, and any narrowed by grade, student, name or group, order the whole
+   * filtered list: the first page reads it, later pages reuse that order for
+   * SORT_CACHE_TTL_MS and re-read only their own rows.
+   */
+  async listSorted(
+    schoolId: string,
+    context: RequestContext,
+    filters: InvoiceListFilters & { studentIds?: string[] },
+    sort: InvoiceSort,
+    page: { limit?: number; cursor?: string },
+  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; sort: InvoiceSort } | undefined> {
+    const limit = clampLimit(page.limit || 50);
+    const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
+    const today = await this.schoolToday(context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const toDto = (e: InvoiceEntity) => invoiceEntityToDto(e, { currentSchoolName, today });
+
+    if (sort === 'number' && !filters.gradeLevel && !filters.studentId && !filters.studentIds && !filters.search) {
+      const labels = await this.yearLabels(schoolId, filters.academicYear, context);
+      const result = await queryGSIMatches<InvoiceEntity>(
+        this.dynamoDBClient, client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId), {
+          skPrefix: GSIKeyBuilder.invoiceNumber(filters.invoiceNumber?.trim() ?? ''),
+          ...this.schoolListQueryOptions({ ...filters, ...(labels && { academicYearLabels: labels }) }, today),
+          limit,
+          cursor: page.cursor,
+          scanIndexForward: true,
+        },
+      );
+      return { items: result.items.map(toDto), lastEvaluatedKey: result.lastEvaluatedKey, hasMore: result.hasMore, sort };
+    }
+
+    const after = page.cursor ? decodeSortCursor(page.cursor, sort) : undefined;
+    const asOf = after?.asOf ?? today;
+    const key = `${sort}:${asOf}:${invoiceTotalsCacheKey(context.tenantId, schoolId, filters, 'due')}`;
+    const cached = after ? this.sortCache.get(key) : undefined;
+    let rows = cached && Date.now() - cached.at < SORT_CACHE_TTL_MS ? cached.rows : undefined;
+    if (!rows) {
+      const read = await this.readStaffList(schoolId, context, filters, this.sortLimits);
+      if (read.truncated) {
+        this.logger.warn(`list sort=${sort}: schoolId=${schoolId} too many invoices to order; sort left out`);
+        return undefined;
+      }
+      rows = read.items
+        .map((inv) => ({ id: inv.id, key: invoiceSortKey(inv, sort, asOf) }))
+        .sort((a, b) => compareSortKeys(a.key, b.key));
+      this.sortCache.delete(key);
+      if (this.sortCache.size >= SORT_CACHE_MAX_ENTRIES) this.sortCache.delete(this.sortCache.keys().next().value!);
+      this.sortCache.set(key, { rows, at: Date.now() });
+    }
+
+    const slice = rowsAfter(rows, after?.after, limit);
+    const found = await this.dynamoDBClient.batchGetItems<InvoiceEntity>(
+      client,
+      slice.page.map((r) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.invoice(schoolId, r.id) })),
+    );
+    const byId = new Map(found.map((e) => [e.invoiceId, e]));
+    return {
+      items: slice.page.flatMap((r) => {
+        const e = byId.get(r.id);
+        return e ? [toDto(e)] : [];
+      }),
+      hasMore: slice.hasMore,
+      ...(slice.hasMore
+        ? { lastEvaluatedKey: encodeSortCursor({ sort, asOf, after: slice.page[slice.page.length - 1].key }) }
+        : {}),
+      sort,
+    };
+  }
+
+  private schoolListQueryOptions(filters: InvoiceDateRange & { status?: string | string[]; academicYear?: string; academicYearLabels?: string[]; billingSource?: 'agreement' | 'standard'; agreementChainId?: string }, today: string) {
+    const { expression, values, names } = this.buildSchoolListFilter(filters, today);
+    return { filterExpression: expression, expressionAttributeValues: values, expressionAttributeNames: names };
+  }
+
   private async readStaffList(
     schoolId: string,
     context: RequestContext,
-    filters: InvoiceListFilters,
+    filters: InvoiceListFilters & { studentIds?: string[] },
+    limits = this.totalsLimits,
   ): Promise<{ items: Invoice[]; truncated: boolean }> {
-    const { pageSize, maxInvoices, maxPages, timeBudgetMs } = this.totalsLimits;
+    const { pageSize, maxInvoices, maxPages, timeBudgetMs } = limits;
     const started = Date.now();
     const items: Invoice[] = [];
     let cursor: string | undefined;
     const labels = await this.yearLabels(schoolId, filters.academicYear, context);
     for (let page = 0; page < maxPages; page++) {
       const options = { ...filters, ...(labels && { academicYearLabels: labels }), limit: pageSize, cursor };
-      const result = readsGradeIndex(filters)
-        ? await this.listBySchoolAndGrade(schoolId, filters.gradeLevel!, context, options)
-        : await this.list(schoolId, context, options);
+      const result = filters.studentIds
+        ? await this.listForStudents(schoolId, filters.studentIds, context, options)
+        : readsGradeIndex(filters)
+          ? await this.listBySchoolAndGrade(schoolId, filters.gradeLevel!, context, options)
+          : await this.list(schoolId, context, options);
       items.push(...await this.inCurrentYearNames(schoolId, result.items, context));
       if (!result.hasMore || !result.lastEvaluatedKey) return { items, truncated: result.hasMore };
       cursor = result.lastEvaluatedKey;
       if (items.length >= maxInvoices || Date.now() - started >= timeBudgetMs) break;
     }
-    this.logger.warn(`totals: schoolId=${schoolId} stopped at ${items.length} invoices; figures are partial`);
+    this.logger.warn(`readStaffList: schoolId=${schoolId} stopped at ${items.length} invoices; the read is partial`);
     return { items, truncated: true };
   }
 
@@ -4517,10 +4641,14 @@ export class InvoicesService {
     // the fallback). Joins the identity fan-out so it adds no wall-clock.
     const schoolNamePromise = this.resolveCurrentSchoolName(schoolId, context);
 
-    const [brandingTimed, templateTimed, currentSchoolName] = await Promise.all([
+    // Best effort, like branding: the invoice prints without the number.
+    const studentPromise = this.identityClient.getStudentInfo(invoice.studentId, { ...context, schoolId });
+
+    const [brandingTimed, templateTimed, currentSchoolName, student] = await Promise.all([
       brandingPromise,
       templatePromise,
       schoolNamePromise,
+      studentPromise,
     ]);
     const brandingResult = brandingTimed.result;
     const templateResponse = templateTimed.result;
@@ -4548,8 +4676,10 @@ export class InvoicesService {
       ? { ...brandingResult.urls, logo: optimizedLogoSrc }
       : undefined;
 
+    const printed = currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice;
     const buffer = await renderInvoiceToPdfBuffer({
-      invoice: currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      verifyUrl: await this.invoiceCheckAddress(printed, context),
+      invoice: printed,
       branding: brandingResult.branding,
       urls: urlsWithOptimizedLogo,
       templateConfig,
@@ -4558,6 +4688,7 @@ export class InvoicesService {
       // the format-locale used by formatCurrency for NPR). Future PR can
       // resolve to the tenant's WorkspaceSettings.defaultLocale.
       locale: resolvePrimaryLocale(templateConfig.labelLanguages),
+      studentNumber: student?.studentNumber,
     });
     const tAfterRender = Date.now();
 
@@ -5058,6 +5189,8 @@ export class InvoicesService {
       if (!reread) throw new NotFoundException(`Invoice ${invoiceId} not found`);
       updated = reread;
     }
+
+    if (dto.status === 'cancelled') await this.withdrawCheck(invoiceId, context.tenantId);
 
     if (dto.status) {
       this.eventsService.publishInvoiceStatusChanged(

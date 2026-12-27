@@ -33,5 +33,8 @@
   "notes": "टिप्पणी",
   "footerThankYou": "तपाईंको भुक्तानीको लागि धन्यवाद।",
   "watermarkDraft": "मस्यौदा",
-  "watermarkCancelled": "रद्द"
+  "watermarkCancelled": "रद्द",
+  "panNumber": "विद्यालयको प्यान",
+  "vatNumber": "विद्यालयको मू.अ.कर नं.",
+  "howToPay": "विद्यालयको कार्यालयमा भुक्तानी गर्नुहोस्। बिल नं. {number} उल्लेख गर्नुहोस्।"
 }

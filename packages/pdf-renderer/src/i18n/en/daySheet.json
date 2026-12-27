@@ -1,0 +1,23 @@
+{
+  "title": "Day sheet",
+  "date": "Date",
+  "time": "Time",
+  "receipt": "Receipt No.",
+  "student": "Student",
+  "method": "Method",
+  "takenBy": "Received by",
+  "amount": "Amount",
+  "voided": "Voided",
+  "byMethod": "Totals by method",
+  "total": "Total received",
+  "payments": "Payments",
+  "none": "No payments were recorded on this day.",
+  "cashExpected": "Cash that should be in the drawer",
+  "cashCounted": "Cash counted",
+  "difference": "Difference",
+  "countedBy": "Counted by",
+  "checkedBy": "Checked by",
+  "printed": "Printed",
+  "notCounted": "Not counted",
+  "refunded": "{amount} refunded"
+}

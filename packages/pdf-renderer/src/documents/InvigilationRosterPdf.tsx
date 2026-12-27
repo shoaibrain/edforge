@@ -9,7 +9,8 @@ import * as React from 'react';
 import { Page as RpdfPage, View, Text, StyleSheet, renderToBuffer } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { schoolNameIn } from '../core/school-paper';
+import { letterheadOf } from '../core/school-paper';
+import { BrandedHeader } from '../primitives/BrandedHeader';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -34,7 +35,6 @@ export interface InvigilationRosterDocumentData {
 
 const styles = StyleSheet.create({
   page: { paddingVertical: 28, paddingHorizontal: 32 },
-  school: { fontSize: 13, fontWeight: 'bold', color: DEFAULT_COLORS.text },
   heading: { fontSize: 11, fontWeight: 'bold', marginTop: 4, color: DEFAULT_COLORS.text },
   sub: { fontSize: 9, color: DEFAULT_COLORS.textMuted, marginTop: 2, marginBottom: 10 },
   section: { fontSize: 10, fontWeight: 'bold', marginTop: 14, marginBottom: 4, color: DEFAULT_COLORS.text },
@@ -73,11 +73,10 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
   const lang = resolveLabelLanguages(template.labelLanguages)[0];
   const dateFormat = template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat';
   const title = `${label('title', lang)} – ${data.examName}`;
-  const school = schoolNameIn(branding, lang);
   return (
     <Document title={title} subject={title}>
       <RpdfPage size="A4" style={styles.page} wrap>
-        {school && <Text style={[styles.school, font(school)]}>{toPrintable(school)}</Text>}
+        <BrandedHeader {...letterheadOf(branding, { ...template, header: { ...template.header, showSchoolName: true } })} />
         <Text style={[styles.heading, font(label('title', lang))]}>{label('title', lang)}</Text>
         <Text style={[styles.sub, font(data.examName)]}>{toPrintable(data.examName)}</Text>
         {/* The heading repeats only while this table runs, not over the duty counts. */}
@@ -96,8 +95,8 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
                 const names = d.invigilators.join(', ');
                 return (
                   <View key={d.room} style={styles.tr} wrap={false}>
-                    <Text style={[styles.td, styles.colDate]}>{i === 0 ? formatDate(d.date, dateFormat) : ''}</Text>
-                    <Text style={[styles.td, styles.colTime]}>{i === 0 ? time : ''}</Text>
+                    <Text style={[styles.td, styles.colDate, font(formatDate(d.date, dateFormat))]}>{i === 0 ? formatDate(d.date, dateFormat) : ''}</Text>
+                    <Text style={[styles.td, styles.colTime, font(time)]}>{i === 0 ? time : ''}</Text>
                     <Text style={[styles.td, styles.colRoom, font(d.room)]}>{toPrintable(d.room)}</Text>
                     <Text style={[styles.td, styles.colNames, font(names)]}>{toPrintable(names)}</Text>
                   </View>
@@ -114,7 +113,7 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
         {data.load.map((l) => (
           <View key={l.name} style={styles.tr} wrap={false}>
             <Text style={[styles.td, styles.colName, font(l.name)]}>{toPrintable(l.name)}</Text>
-            <Text style={[styles.td, styles.colCount]}>{String(l.duties)}</Text>
+            <Text style={[styles.td, styles.colCount, font(String(l.duties))]}>{String(l.duties)}</Text>
           </View>
         ))}
         <Text style={styles.footer} fixed render={({ pageNumber, totalPages }) => `${pageNumber} / ${totalPages}`} />

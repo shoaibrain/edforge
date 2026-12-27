@@ -36,7 +36,7 @@ async function call(roles: SchoolRole[] | 'TenantAdmin', children = ['stu-mine',
     getInvoiceForOwnershipCheck: jest.fn(async (_s: string, id: string) => ({ studentId: STUDENT_OF[id] })),
     initiateMultiPayment: jest.fn(async () => ({ paymentSessionId: 'sess-1' })),
   };
-  const controller = new PaymentsController(payments, h.identityClient, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+  const controller = new PaymentsController(payments, h.identityClient, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
   const outcome = await h.call(
     user,
     { controller: PaymentsController, handler: route.handler, params: { schoolId: SCHOOL } },
