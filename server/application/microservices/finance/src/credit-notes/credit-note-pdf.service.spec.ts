@@ -55,4 +55,10 @@ it('renders the note with its student, the bills it came off and a reference fro
   expect(buffer.subarray(0, 4).toString()).toBe('%PDF');
   expect(getItem).toHaveBeenCalledTimes(1);
   expect(getUserDisplayName).toHaveBeenCalledWith('u-approver', context);
+
+  // A reprint after the note is cancelled must not turn its public answer back to valid.
+  note.status = 'cancelled';
+  jest.spyOn(reactPdf(), 'renderToBuffer').mockResolvedValueOnce(Buffer.from('%PDF'));
+  await service.render('s1', note.id, context);
+  expect(mark).toHaveBeenLastCalledWith(expect.objectContaining({ withdrawn: true }), context);
 }, 30_000);
