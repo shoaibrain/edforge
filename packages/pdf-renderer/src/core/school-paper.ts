@@ -131,7 +131,7 @@ export function letterheadOf(
 ): { branding: BrandedHeaderBranding; config: BrandedHeaderConfig } {
   const o = template.brandingOverrides;
   const script = scriptOf(template.labelLanguages);
-  const tagline = template.header.tagline ?? (script === 'ne' ? branding.taglineNe : undefined);
+  const tagline = template.header.tagline ?? (script === 'ne' ? branding.taglineNe : branding.tagline);
   return {
     branding: {
       logoSrc: o?.logoSrc ?? branding.logoSrc,

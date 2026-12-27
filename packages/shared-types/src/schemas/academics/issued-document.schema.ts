@@ -48,6 +48,8 @@ export const issueDocumentSchema = z.object({
   /** Replaces the default statement with the school's own wording. */
   statement: line(1000).optional(),
   remarks: line(500).optional(),
+  /** TC: a school leader's reason for issuing over unpaid or unreadable fees. */
+  duesOverrideReason: z.string().trim().min(10).max(300).optional(),
   /** Grade-sheet: the published terminal result card it prints. */
   resultCardId: z.string().uuid().optional(),
 }).strict()
@@ -55,6 +57,8 @@ export const issueDocumentSchema = z.object({
     { message: 'A transfer certificate needs the leaving date and reason', path: ['leavingDate'] })
   .refine((v) => v.documentType === 'transfer_certificate' || (v.leavingDate === undefined && v.leavingReason === undefined),
     { message: 'Only a transfer certificate has a leaving date and reason', path: ['leavingDate'] })
+  .refine((v) => v.documentType === 'transfer_certificate' || v.duesOverrideReason === undefined,
+    { message: 'Only a transfer certificate checks fees', path: ['duesOverrideReason'] })
   .refine((v) => v.documentType !== 'bonafide_certificate' || v.conduct === undefined,
     { message: 'A bonafide certificate has no conduct line', path: ['conduct'] })
   .refine((v) => v.documentType === 'bonafide_certificate' || v.purpose === undefined,
@@ -227,7 +231,7 @@ export const classGradeSheetsQuerySchema = z.object({
 export type ClassGradeSheetsQueryDto = z.infer<typeof classGradeSheetsQuerySchema>;
 
 /** #2386 — the paper kinds the public check can name: issued documents plus the printed cards. */
-export const CHECKABLE_PAPER_TYPES = [...ISSUED_DOCUMENT_TYPES, 'student_id_card', 'admit_card'] as const;
+export const CHECKABLE_PAPER_TYPES = [...ISSUED_DOCUMENT_TYPES, 'student_id_card', 'admit_card', 'invoice', 'receipt'] as const;
 export type CheckablePaperType = (typeof CHECKABLE_PAPER_TYPES)[number];
 
 /**
