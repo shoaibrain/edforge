@@ -27,6 +27,11 @@ describe.each([...getRegisteredDocTypes()])('the %s paper', (id) => {
     expect(letterheadOf(branding, template).config.tagline).toBeUndefined();
   });
 
+  it('prints the tagline the school gave on an English paper', () => {
+    const english = { ...template, labelLanguages: ['en'] };
+    expect(letterheadOf({ ...branding, tagline: 'Learn and lead' }, english).config.tagline).toBe('Learn and lead');
+  });
+
   it('prints no English tagline on a Nepali paper', () => {
     const nepali = { ...template, labelLanguages: ['ne'] };
     expect(letterheadOf({ ...branding, tagline: 'Education for All' }, nepali).config.tagline).toBeUndefined();
