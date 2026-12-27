@@ -32,6 +32,7 @@ import { z } from 'zod';
 import {
   bulkPdfExportSchema,
   customLineItemSchema,
+  feeAmountsSchema,
   invoiceStatusEnum,
   invoiceTotalsMonthByEnum,
   STUDENT_FEE_ASSIGNMENT_GROUP_MAX,
@@ -100,6 +101,22 @@ export function parseCustomLineItemsQuery(raw: string | undefined): CustomLineIt
     throw new BadRequestException({ message: 'Invalid customLineItems', errors: result.error.issues });
   }
   return result.data;
+}
+
+/** `?feeAmounts=` on a preview: the same list a bulk run sends in its body. */
+export function parseFeeAmountsQuery(raw: string | undefined): Array<{ feeStructureId: string; amount: number }> | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new BadRequestException('feeAmounts must be a URL-encoded JSON array');
+  }
+  const result = feeAmountsSchema.safeParse(parsed);
+  if (!result.success) {
+    throw new BadRequestException({ message: 'Invalid feeAmounts', errors: result.error.issues });
+  }
+  return result.data as Array<{ feeStructureId: string; amount: number }> | undefined;
 }
 
 /**
@@ -623,6 +640,7 @@ export class InvoicesController {
     @Query('detail') detail: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
+    @Query('feeAmounts') feeAmountsJson?: string,
   ): Promise<{
     studentCount: number;
     eligibleCount: number;
@@ -674,6 +692,7 @@ export class InvoicesController {
       customLineItems: parseCustomLineItemsQuery(customLineItemsJson),
       skipZeroTotal: skipZeroTotal === 'true',
       detail: detail === 'lines' ? 'lines' as const : undefined,
+      feeAmounts: parseFeeAmountsQuery(feeAmountsJson),
     };
     return this.invoicesService.bulkPreview(schoolId, (await this.invoicesService.inBillingYear?.(schoolId, request, context)) ?? request, context);
   }

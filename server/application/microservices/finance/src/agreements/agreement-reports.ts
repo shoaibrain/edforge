@@ -66,7 +66,7 @@ function termsTouched(from: string, to: string, terms: StandardInput['schoolTerm
 export function computeStandard(input: StandardInput): AgreementStandard {
   const covered = new Set(input.coveredFeeTypes);
   const candidates = input.fees.filter((fee) =>
-    covered.has(fee.feeType) && !fee.deletedAt && fee.isActive && !fee.isOverride
+    covered.has(fee.feeType) && !fee.amountVaries && !fee.deletedAt && fee.isActive && !fee.isOverride
     && !(fee.taxRate > 0) && (fee.taxType ?? 'none') === 'none'
     && fee.effectiveFrom.slice(0, 10) <= input.effectiveTo
     && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= input.effectiveFrom));

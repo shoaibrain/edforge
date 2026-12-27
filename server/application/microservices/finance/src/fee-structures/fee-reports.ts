@@ -1,4 +1,5 @@
 import type { FeeStructureEntity } from '../common/entities/fee-structure.entity';
+import { billedOnce } from '../common/utils/varying-fees';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { fromPaisa, toPaisa } from '../common/utils/money';
 import { billingPeriodKeyOf } from '../common/utils/billing-period';
@@ -39,7 +40,7 @@ export function findPossibleDuplicates(
   const infoOf = new Map<string, { name: string; once: boolean }>();
   for (const fs of catalog) {
     const root = rootOf(fs.feeStructureId);
-    const once = fs.frequency === 'one_time' || fs.frequency === 'annual';
+    const once = billedOnce(fs);
     const known = infoOf.get(root);
     if (!known || (!fs.deletedAt && fs.isActive)) infoOf.set(root, { name: fs.name, once });
   }
