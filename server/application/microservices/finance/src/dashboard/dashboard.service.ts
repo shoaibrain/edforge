@@ -6,9 +6,9 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
  * Queries invoices and payments in the school partition and computes
  * totals, counts, and collection rates server-side.
  *
- * Includes a 5-minute in-memory cache per school to avoid repeated
- * heavy aggregation queries. Acceptable cache divergence for MVP
- * with single-instance deployment.
+ * A summary is held in memory for up to 5 minutes and answered again only while
+ * the tenant's write stamp has not moved, so a payment handled by any instance
+ * shows in the next read. Nothing is held while writes may still land.
  */
 
 import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
@@ -340,13 +340,16 @@ export interface DashboardSummary {
 interface CacheEntry {
   data: DashboardSummary;
   expiresAt: number;
+  revision: number;
 }
 
-/** Cache TTL: 5 minutes */
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** The summary reads an index that trails a write by a moment: nothing worked out this soon after one is held. */
+const SETTLE_MS = 10_000;
+
 /** Max items per entity type to prevent runaway queries */
-const MAX_ITEMS = 10_000;
+const MAX_ITEMS = 30_000;
 
 const nothing = <T>() => ({ items: [] as T[], truncated: false });
 
@@ -388,13 +391,15 @@ export class DashboardService {
       + (pageReadsOn ? `:pageReads:${feeType ?? ''}` : '')
       + (filters.term ? `:term:${filters.term.termId}` : '')
       + (openOnly ? ':open' : '');
-    const cached = this.cache.get(cacheKey);
 
-    if (cached && cached.expiresAt > Date.now()) {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // Read before the rows, so a write during the reads leaves this copy behind.
+    const stamp = await this.dynamoDBClient.writeStamp(client, context.tenantId);
+    const cached = this.cache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now() && cached.revision === stamp?.revision) {
       return cached.data;
     }
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
     // Fetch all invoices, payments, and (FB-5.5) stored-active agreement
@@ -924,11 +929,9 @@ export class DashboardService {
       recentInvoices,
     };
 
-    // Cache the result
-    this.cache.set(cacheKey, {
-      data: summary,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
+    if (stamp && Date.now() - stamp.busyUntil > SETTLE_MS) {
+      this.cache.set(cacheKey, { data: summary, expiresAt: Date.now() + CACHE_TTL_MS, revision: stamp.revision });
+    }
 
     return summary;
   }

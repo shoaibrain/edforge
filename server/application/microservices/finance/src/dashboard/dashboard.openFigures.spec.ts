@@ -34,6 +34,8 @@ function service() {
   const asked: string[] = [];
   const dynamoDBClient = {
     getClient: jest.fn().mockResolvedValue({}),
+    // Settled, so copies are held and the open key is put to the test.
+    writeStamp: jest.fn().mockResolvedValue({ revision: 1, busyUntil: 0 }),
     batchGetItems: jest.fn().mockResolvedValue([]),
     queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => {
       asked.push(prefix);
