@@ -10,6 +10,8 @@ import { join } from 'path';
 import { AdmitCardPdf } from '../documents/AdmitCardPdf';
 import { CertificatePdf } from '../documents/CertificatePdf';
 import { ClassListPdf } from '../documents/ClassListPdf';
+import { CreditNotePdf } from '../documents/CreditNotePdf';
+import { DaySheetPdf } from '../documents/DaySheetPdf';
 import { ExamRoutinePdf } from '../documents/ExamRoutinePdf';
 import { GradeSheetPdf, TranscriptPdf } from '../documents/GradeSheetPdf';
 import { IdCardPdf } from '../documents/IdCardPdf';
@@ -70,6 +72,8 @@ const papers: Record<string, Paper> = {
   invoice: { source: 'InvoicePdf', money: true, make: (l) => <InvoicePdf {...money(invoiceDescriptor, l)} branding={branding} settings={settings} /> },
   receipt: { source: 'ReceiptPdf', money: true, make: (l) => <ReceiptPdf {...money(receiptDescriptor, l)} branding={branding} settings={settings} /> },
   statement: { source: 'StatementPdf', money: true, make: (l) => <StatementPdf {...money(statementDescriptor, l)} branding={branding} settings={settings} /> },
+  'credit note': { source: 'CreditNotePdf', money: true, make: (l) => <CreditNotePdf data={{ reference: 'CN-0001', date: '2026-06-12', studentName: student(l).name, reason: 'scholarship', amount: 500, remainingAmount: 0, applications: [{ invoiceNumber: 'INV-0001', date: '2026-06-12', amount: 500 }], approvedBy: student(l).name, currency: 'NPR' }} {...shared(l)} /> },
+  'day sheet': { source: 'DaySheetPdf', money: true, make: (l) => <DaySheetPdf data={{ date: '2026-06-12', currency: 'NPR', payments: [{ receiptNumber: 'RCP-0001', time: '10:42', studentName: student(l).name, method: 'Cash', isCash: true, takenBy: student(l).name, amount: 500 }] }} {...shared(l)} /> },
   certificate: { source: 'CertificatePdf', make: (l) => <CertificatePdf data={{ ...paper, kind: 'transfer_certificate', student: student(l), gradeLevel: '10', leavingDate: '2026-06-01', leavingReason: 'Family moved', conduct: 'Good' }} {...shared(l)} /> },
   'grade sheet': { source: 'GradeSheetPdf', make: (l) => <GradeSheetPdf data={{ ...paper, ...year, kind: 'grade_sheet', format: 'school', student: student(l) }} {...shared(l)} /> },
   transcript: { source: 'GradeSheetPdf', make: (l) => <TranscriptPdf data={{ ...paper, kind: 'transcript', student: student(l), years: [year, year, year] }} {...shared(l)} /> },
