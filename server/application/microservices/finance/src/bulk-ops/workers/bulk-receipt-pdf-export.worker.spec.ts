@@ -5,7 +5,7 @@ import { renderReceiptToPdfBuffer } from '../../payments/receipt-pdf.renderer';
 jest.mock('../../payments/receipt-pdf.renderer', () => ({ renderReceiptToPdfBuffer: jest.fn() }));
 jest.mock('../../invoices/invoice-pdf.renderer', () => ({ prewarmInvoiceRenderer: jest.fn() }));
 jest.mock('../../payments/receipt-sources', () => ({
-  loadReceiptSources: jest.fn().mockResolvedValue({ kind: 'invoice', invoice: undefined }),
+  loadReceiptSources: jest.fn().mockResolvedValue({ kind: 'invoice', invoice: undefined, studentIds: [] }),
 }));
 jest.mock('@aibrains/pdf-renderer', () => ({
   ...jest.requireActual('@aibrains/pdf-renderer'),
@@ -29,6 +29,7 @@ describe('BulkReceiptPdfExportWorker', () => {
       {
         getCurrentTemplate: jest.fn().mockResolvedValue({ templateConfig: {} }),
         getBranding: jest.fn().mockResolvedValue({ branding: null }),
+        getStudentInfo: jest.fn().mockResolvedValue(null),
         getSchoolName: jest.fn().mockResolvedValue(null),
       } as any,
       { putPdf: jest.fn(), presignedDownloadUrl: jest.fn().mockResolvedValue('url') } as any,

@@ -40,7 +40,7 @@ function invoiceDefaults(archetype: Archetype, _locale: string): InvoiceTemplate
       showSchoolName: true,
       showSchoolAddress: true,
       showContact: true,
-      tagline: isPabson ? 'Education for All' : undefined,
+      tagline: undefined,
     },
     footer: {
       text: undefined,

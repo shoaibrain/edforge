@@ -7,6 +7,8 @@ import { PaymentsService } from './payments.service';
 import { PaymentsSummaryService } from './payments-summary.service';
 import { DrawerClosesController } from './drawer-closes.controller';
 import { DrawerClosesService } from './drawer-closes.service';
+import { DaySheetPdfService } from './day-sheet-pdf.service';
+import { SchoolPaperService } from '../common/pdf/school-paper.service';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { FamilyBillingService } from '../family-billing/family-billing.service';
 import { PaymentGatewaysModule } from '../payment-gateways/payment-gateways.module';
@@ -49,6 +51,8 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     PaymentsService,
     PaymentsSummaryService,
     DrawerClosesService,
+    DaySheetPdfService,
+    SchoolPaperService,
     FamilyBillingService,
     InvoicesService,
     // EPIC-FB FB-3.3 — ctor dep of the locally-provided InvoicesService
