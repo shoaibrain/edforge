@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { DocumentProps } from '@react-pdf/renderer';
 import type { CreditNoteDocumentData } from '@aibrains/pdf-renderer';
 import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
@@ -7,6 +7,7 @@ import { localIsoDate } from '@app/common-utils';
 import { CreditNotesService } from './credit-notes.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { PaperCheckService } from '../common/services/paper-check.service';
 import { SchoolPaperService } from '../common/pdf/school-paper.service';
 import { EntityKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -18,6 +19,7 @@ export class CreditNotePdfService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
     private readonly schoolPaper: SchoolPaperService,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
 
   async render(schoolId: string, creditNoteId: string, context: RequestContext): Promise<{ buffer: Buffer; reference: string }> {
@@ -61,6 +63,21 @@ export class CreditNotePdfService {
       currency: note.currency,
       cancelled: note.status === 'cancelled',
     };
+
+    // The amount and date are fixed once the note is issued; what is left of it is not.
+    const verifyUrl = paper.branding.schoolName
+      ? await this.paperCheck?.mark({
+          kind: 'credit_note',
+          id: note.id,
+          schoolName: paper.branding.schoolName,
+          number: reference,
+          studentName: data.studentName,
+          issuedOn: note.createdAt,
+          content: { number: reference, issuedDate: note.createdAt.slice(0, 10), amount: note.amount, currency: note.currency },
+          withdrawn: note.status === 'cancelled',
+        }, context)
+      : undefined;
+    if (verifyUrl) Object.assign(data, { check: { url: verifyUrl } });
 
     const element = React.createElement(pdfRenderer().CreditNotePdf, {
       data,

@@ -33,11 +33,19 @@ it('renders the note with its student, the bills it came off and a reference fro
     } as any,
   );
 
+  const mark = jest.fn(async () => 'https://example.test/verify/abc');
+  (service as any).paperCheck = { mark };
+  
   const draw = jest.spyOn(reactPdf(), 'renderToBuffer').mockResolvedValue(Buffer.from('%PDF'));
 
   const { buffer, reference } = await service.render('s1', note.id, context);
 
   // The principal may not be the approver: no signature image goes on the line.
+  expect((draw.mock.calls[0][0] as any).props.data.check).toEqual({ url: 'https://example.test/verify/abc' });
+  expect(mark).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'credit_note', id: note.id, number: 'CN-ABCDEF12', withdrawn: false,
+    content: { number: 'CN-ABCDEF12', issuedDate: '2026-11-22', amount: 800, currency: 'NPR' },
+  }), context);
   const { branding } = (draw.mock.calls[0][0] as any).props;
   expect(branding.principalSignatureSrc).toBeUndefined();
   expect(branding.signatories[0].signatureSrc).toBeUndefined();
