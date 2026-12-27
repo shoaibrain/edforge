@@ -7,21 +7,21 @@ Two manual workflows, both on `main` only, started by the repository owner, and 
 | Feature switch (one tenant) | Preview, then turn one listed switch on, off or unset for the `test` or `pilot` tenant |
 | Faster attendance reads (stored days) | Preview, then fill, compare and switch `acadAttendanceDaySheets` on; or switch it off |
 
-For either tenant, switches that let people read something are listed, and the student leave switches below. A separate list, `TEST_ONLY_SWITCHES`, is refused for the pilot. Adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
+For either tenant, switches that let people read something are listed, and the leave switches below. A separate list, `TEST_ONLY_SWITCHES`, is refused for the pilot. Adding a switch is a reviewed change to `scripts/operations/feature-switch.ts` and the workflow. The logs are public: they carry no tenant ids, names or parameter values, and the attendance workflow prints only pass or fail, never how many schools or days there are.
 
-## Student leave, either tenant
+## Leave, either tenant
 
 | Switch | What it does | Who it can message once on |
 |---|---|---|
 | `acadStudentLeave` | families ask for a child's leave; staff decide | no one |
 | `acadApprovalsInbox` | the leader's list of what is waiting | teachers, in the app, when a leader presses Remind |
+| `acadStaffSelfLeave` | staff ask for their own leave and withdraw it while it waits | no one |
 
 ## Test workspace only
 
 | Switch | Who it can message once on |
 |---|---|
 | `acadTransportTripEvents` | no one |
-| `acadStaffSelfLeave` | no one |
 
 None sends a text or an email.
 
