@@ -48,19 +48,12 @@ describe('leaving with a certificate', () => {
 });
 
 describe('a typed certificate number', () => {
-  const write = (transferCertificateNumber?: string) =>
-    transferCertificateWrite('tbl', 't', 'sch', 's', { issueDate: '2026-12-17', ...(transferCertificateNumber && { transferCertificateNumber }) }, '2026-12-17T00:00:00.000Z');
-  const flags = (on: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: on }); };
   afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 
-  it('is refused where the server issues certificates, and nothing is claimed for a leaving without one', async () => {
-    flags({ acadTransferCertificate: 'enforce', acadIssuedDocuments: 'enforce' });
-    await expect(write('57')).rejects.toMatchObject({ response: { code: 'TRANSFER_CERTIFICATE_NUMBER_ASSIGNED' } });
-    await expect(write()).resolves.toBeUndefined();
-  });
-
-  it('is still recorded where certificates are not issued here', async () => {
-    flags({ acadTransferCertificate: 'enforce' });
-    await expect(write('57')).resolves.toMatchObject({ values: { ':tcNumber': '57' } });
+  // The live web still sends one while certificates are also issued here.
+  it('is still recorded where the server issues certificates too', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadTransferCertificate: 'enforce', acadIssuedDocuments: 'enforce' } });
+    await expect(transferCertificateWrite('tbl', 't', 'sch', 's', { issueDate: '2026-12-17', transferCertificateNumber: '57' }, '2026-12-17T00:00:00.000Z'))
+      .resolves.toMatchObject({ values: { ':tcNumber': '57' } });
   });
 });
