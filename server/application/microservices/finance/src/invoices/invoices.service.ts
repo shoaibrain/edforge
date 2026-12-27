@@ -17,7 +17,7 @@ import {
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import { AuditLoggerService, AuditAction } from '@app/logger';
-import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { DynamoDBClientService, WRITE_SETTLE_MS } from '../common/services/dynamodb-client.service';
 import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
@@ -1289,7 +1289,7 @@ export class InvoicesService {
   private readonly auditLogger = new AuditLoggerService('finance-service');
   /** What `totals` reads before it stops and reports `truncated`, well inside the API's 29 s. */
   totalsLimits = { pageSize: 500, maxInvoices: 10_000, maxPages: 40, timeBudgetMs: 15_000 };
-  private readonly totalsCache = new Map<string, { value: InvoiceTotalsResponse; at: number }>();
+  private readonly totalsCache = new Map<string, { value: InvoiceTotalsResponse; at: number; revision: number }>();
   /** Above these a sort is not offered: an order over part of the list would be wrong. */
   sortLimits = { pageSize: 500, maxInvoices: 50_000, maxPages: 200, timeBudgetMs: 18_000 };
   private readonly sortCache = new Map<string, { rows: SortedRow[]; at: number }>();
@@ -3850,7 +3850,7 @@ export class InvoicesService {
   /**
    * Totals of every invoice the staff list returns for `filters`: the list's
    * own reads, paged to the end or to `totalsLimits` (`truncated`). Reused
-   * for TOTALS_CACHE_TTL_MS per tenant, school and filters.
+   * for TOTALS_CACHE_TTL_MS per tenant, school and filters, until anything is written.
    */
   async totals(
     schoolId: string,
@@ -3859,8 +3859,11 @@ export class InvoicesService {
     monthBy: InvoiceTotalsMonthBy = 'due',
   ): Promise<InvoiceTotalsResponse> {
     const key = invoiceTotalsCacheKey(context.tenantId, schoolId, filters, monthBy);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // Read before the rows, so a write during the reads leaves this copy behind.
+    const stamp = await this.dynamoDBClient.writeStamp(client, context.tenantId);
     const cached = this.totalsCache.get(key);
-    if (cached && Date.now() - cached.at < TOTALS_CACHE_TTL_MS) return cached.value;
+    if (cached && Date.now() - cached.at < TOTALS_CACHE_TTL_MS && cached.revision === stamp?.revision) return cached.value;
 
     const [read, asOf, calendarSystem] = await Promise.all([
       this.readStaffList(schoolId, context, filters),
@@ -3875,10 +3878,12 @@ export class InvoicesService {
       ...summarizeInvoiceTotals(read.items, { asOf, calendarSystem, monthBy }),
       truncated: read.truncated,
     };
-    if (this.totalsCache.size >= TOTALS_CACHE_MAX_ENTRIES) {
-      this.totalsCache.delete(this.totalsCache.keys().next().value!);
+    if (stamp && Date.now() - stamp.busyUntil > WRITE_SETTLE_MS) {
+      if (this.totalsCache.size >= TOTALS_CACHE_MAX_ENTRIES) {
+        this.totalsCache.delete(this.totalsCache.keys().next().value!);
+      }
+      this.totalsCache.set(key, { value, at: Date.now(), revision: stamp.revision });
     }
-    this.totalsCache.set(key, { value, at: Date.now() });
     return value;
   }
 

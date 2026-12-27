@@ -44,6 +44,9 @@ const WRITE_STAMP_KEY = 'FINANCE_WRITE_STAMP';
 const STAMP_LEASE_MS = 20_000;
 const STAMP_REUSE_MS = 10_000;
 
+/** A figure is read from an index that trails a write by a moment: nothing worked out this soon after one is held. */
+export const WRITE_SETTLE_MS = 10_000;
+
 @Injectable()
 export class DynamoDBClientService implements OnApplicationShutdown {
   private readonly logger = new Logger(DynamoDBClientService.name);

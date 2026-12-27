@@ -14,7 +14,7 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
 import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
 import { bsToGregorian } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
-import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { DynamoDBClientService, WRITE_SETTLE_MS } from '../common/services/dynamodb-client.service';
 import { IdentityClientService, type AcademicYearRow } from '../common/services/identity-client.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -344,9 +344,6 @@ interface CacheEntry {
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
-
-/** The summary reads an index that trails a write by a moment: nothing worked out this soon after one is held. */
-const SETTLE_MS = 10_000;
 
 /** Max items per entity type to prevent runaway queries */
 const MAX_ITEMS = 30_000;
@@ -929,7 +926,7 @@ export class DashboardService {
       recentInvoices,
     };
 
-    if (stamp && Date.now() - stamp.busyUntil > SETTLE_MS) {
+    if (stamp && Date.now() - stamp.busyUntil > WRITE_SETTLE_MS) {
       this.cache.set(cacheKey, { data: summary, expiresAt: Date.now() + CACHE_TTL_MS, revision: stamp.revision });
     }
 
