@@ -113,28 +113,56 @@ export class StaffAccountService {
     return found ? this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(found.userId)) : null;
   }
 
-  /** Both links in one write; a link to someone else on either side is 409 STAFF_USER_LINK_CONFLICT. */
+  /**
+   * Both links in one write; a link to someone else on either side is 409 STAFF_USER_LINK_CONFLICT.
+   * #2842 — if exactly one side already has a profile photo, mirror its `(photoKey, photoVersion)`
+   * pointer to the other side atomically inside the same link transaction.
+   */
   async link(client: DynamoDBDocumentClient, staffId: string, userId: string, context: RequestContext): Promise<void> {
     const table = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
+    const [staff, user] = await Promise.all([
+      this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId)),
+      this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId)),
+    ]);
+
+    const copyUserPhotoToStaff = !!(user?.photoKey && user.photoVersion && !staff?.photoKey);
+    const copyStaffPhotoToUser = !!(staff?.photoKey && staff.photoVersion && !user?.photoKey);
+
+    const staffValues: Record<string, unknown> = { ':userId': userId, ':now': now, ':by': context.userId };
+    let staffExpr = 'SET userId = :userId, updatedAt = :now, updatedBy = :by';
+    if (copyUserPhotoToStaff) {
+      staffExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
+      staffValues[':photoKey'] = user!.photoKey;
+      staffValues[':photoVersion'] = user!.photoVersion;
+    }
+
+    const userValues: Record<string, unknown> = { ':staffId': staffId, ':now': now, ':by': context.userId };
+    let userExpr = 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by';
+    if (copyStaffPhotoToUser) {
+      userExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
+      userValues[':photoKey'] = staff!.photoKey;
+      userValues[':photoVersion'] = staff!.photoVersion;
+    }
+
     try {
       await this.dynamoDBClient.transactWrite(client, [
         {
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
-            UpdateExpression: 'SET userId = :userId, updatedAt = :now, updatedBy = :by',
+            UpdateExpression: staffExpr,
             ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(userId) OR userId = :userId)',
-            ExpressionAttributeValues: { ':userId': userId, ':now': now, ':by': context.userId },
+            ExpressionAttributeValues: staffValues,
           },
         },
         {
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
-            UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
+            UpdateExpression: userExpr,
             ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
-            ExpressionAttributeValues: { ':staffId': staffId, ':now': now, ':by': context.userId },
+            ExpressionAttributeValues: userValues,
           },
         },
       ]);

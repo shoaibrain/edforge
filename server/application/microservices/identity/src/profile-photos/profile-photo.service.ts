@@ -42,8 +42,17 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
  * #1777 — on complete the bytes must sniff as the named type; the photo is
  * saved under a fresh key (rewritten without location-capable metadata when it
  * has any), never the key the upload URL signs (that one lives under
- * `photo-upload/` and expires in a day), and a 96px copy is written beside it (`<uuid>.w96.jpg`), served at `?size=96` with the same
- * access check, falling back to the full photo.
+ * `photo-upload/` and expires in a day), and a 96px copy is written beside it
+ * (`<uuid>.w96.jpg`), served at `?size=96` with the same access check, falling
+ * back to the full photo.
+ *
+ * #2842 (Phase 1) — served objects are written once under the persona-neutral
+ * tenant prefix `tenants/<tenantId>/media/photos/<version>.<ext>` (+ `.w96.jpg`).
+ * When a User and Staff record are bidirectionally linked (`USER.staffId` ↔
+ * `STAFF.userId`), `complete` and `remove` update both pointers atomically in a
+ * single DynamoDB `TransactWriteItems` while preserving persona-scoped read
+ * authorization (`/users/:id/photo` vs `/staff/:id/photo`). Legacy keys stored
+ * under `tenants/<tenantId>/users|staff/...` remain readable without migration.
  */
 @Injectable()
 export class ProfilePhotoService {
@@ -52,6 +61,12 @@ export class ProfilePhotoService {
     private readonly storage: TenantObjectStorageService,
   ) {}
 
+  /** Persona-neutral canonical photo storage prefix for a tenant (#2842). */
+  static mediaPrefix(tenantId: string): string {
+    return `tenants/${tenantId}/media/photos/`;
+  }
+
+  /** @deprecated Legacy per-subject prefix; kept for backward-compat reference. */
   static prefix(tenantId: string, subject: PhotoSubject): string {
     return `tenants/${tenantId}/${subject.kind}/${subject.id}/photo/`;
   }
@@ -98,10 +113,12 @@ export class ProfilePhotoService {
       throw new PayloadTooLargeException({ code: 'PHOTO_TOO_LARGE', message: `A photo may be at most ${PROFILE_PHOTO_MAX_BYTES} bytes` });
     }
 
-    const served = await this.process(subject, dto.key, ext, contentType as PhotoType, context);
+    const served = await this.process(dto.key, ext, contentType as PhotoType, context);
+    const linked = await this.loadLinkedCounterpart(subject, record, context);
+    const targets = linked ? [subject, linked.subject] : [subject];
 
-    await this.update(
-      subject,
+    await this.writeTargets(
+      targets,
       'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by',
       { ':photoKey': served.key, ':photoVersion': served.version, ':now': new Date().toISOString(), ':by': context.userId },
       context,
@@ -113,9 +130,11 @@ export class ProfilePhotoService {
   async remove(subject: PhotoSubject, context: RequestContext): Promise<void> {
     const record = await this.load(subject, context);
     this.assertCanManage(subject, record, context);
-    if (!record.photoKey) return;
-    await this.update(
-      subject,
+    const linked = await this.loadLinkedCounterpart(subject, record, context);
+    if (!record.photoKey && !linked?.record.photoKey) return;
+    const targets = linked ? [subject, linked.subject] : [subject];
+    await this.writeTargets(
+      targets,
       'REMOVE photoKey, photoVersion SET updatedAt = :now, updatedBy = :by',
       { ':now': new Date().toISOString(), ':by': context.userId },
       context,
@@ -152,7 +171,7 @@ export class ProfilePhotoService {
    * must not stay); a 96px copy that fails to save is only logged (reads fall
    * back).
    */
-  private async process(subject: PhotoSubject, uploadKey: string, ext: string, type: PhotoType, context: RequestContext): Promise<{ key: string; version: string }> {
+  private async process(uploadKey: string, ext: string, type: PhotoType, context: RequestContext): Promise<{ key: string; version: string }> {
     const object = await this.storage.get(context.jwtToken, uploadKey);
     if (!object) {
       throw new BadRequestException({ code: 'PHOTO_NOT_UPLOADED', message: 'Nothing was uploaded under this key' });
@@ -170,7 +189,7 @@ export class ProfilePhotoService {
       throw error;
     }
     const version = uuid();
-    const key = `${ProfilePhotoService.prefix(context.tenantId, subject)}${version}.${ext}`;
+    const key = `${ProfilePhotoService.mediaPrefix(context.tenantId)}${version}.${ext}`;
     await this.storage.put(context.jwtToken, key, prepared.rewritten ?? object.bytes, type);
     if (prepared.thumbnail) {
       await this.storage.put(context.jwtToken, thumbnailKeyOf(key), prepared.thumbnail, 'image/jpeg').catch((error: Error) => {
@@ -228,9 +247,54 @@ export class ProfilePhotoService {
     return record;
   }
 
-  private async update(subject: PhotoSubject, expression: string, values: Record<string, unknown>, context: RequestContext): Promise<void> {
+  /**
+   * Returns the bidirectionally linked counterpart (`USER.staffId` ↔ `STAFF.userId`)
+   * when both sides agree on the link. Broken or one-sided links return null so the
+   * caller never writes to an unrelated record.
+   */
+  private async loadLinkedCounterpart(
+    subject: PhotoSubject,
+    record: SubjectRecord,
+    context: RequestContext,
+  ): Promise<{ subject: PhotoSubject; record: SubjectRecord } | null> {
+    const counterpart: PhotoSubject | null = subject.kind === 'users'
+      ? ((record as User).staffId ? { kind: 'staff', id: (record as User).staffId! } : null)
+      : ((record as Staff).userId ? { kind: 'users', id: (record as Staff).userId! } : null);
+    if (!counterpart) return null;
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    await this.dynamoDBClient.updateItem(client, context.tenantId, this.entityKey(subject), expression, values, 'attribute_exists(entityKey)');
+    const linked = await this.dynamoDBClient.getItem<SubjectRecord>(client, context.tenantId, this.entityKey(counterpart));
+    if (!linked) return null;
+
+    const backRef = counterpart.kind === 'staff' ? (linked as Staff).userId : (linked as User).staffId;
+    if (backRef !== subject.id) return null;
+    return { subject: counterpart, record: linked };
+  }
+
+  private async writeTargets(
+    targets: PhotoSubject[],
+    expression: string,
+    values: Record<string, unknown>,
+    context: RequestContext,
+  ): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    if (targets.length === 1) {
+      await this.dynamoDBClient.updateItem(client, context.tenantId, this.entityKey(targets[0]), expression, values, 'attribute_exists(entityKey)');
+      return;
+    }
+    const table = this.dynamoDBClient.getTableName();
+    await this.dynamoDBClient.transactWrite(
+      client,
+      targets.map((target) => ({
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: this.entityKey(target) },
+          UpdateExpression: expression,
+          ConditionExpression: 'attribute_exists(entityKey)',
+          ExpressionAttributeValues: values,
+        },
+      })),
+    );
   }
 }
 

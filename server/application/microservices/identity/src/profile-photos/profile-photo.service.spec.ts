@@ -31,11 +31,16 @@ beforeAll(async () => {
     .toBuffer();
 });
 
-function setup(record: Record<string, unknown> | null = { userId: 'user-1' }) {
+function setup(
+  record: Record<string, unknown> | null = { userId: 'user-1' },
+  counterparts: Record<string, Record<string, unknown> | null> = {},
+) {
   const db = {
     getClient: jest.fn().mockResolvedValue({}),
-    getItem: jest.fn().mockResolvedValue(record),
+    getTableName: jest.fn().mockReturnValue('edforge-identity-basic'),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key in counterparts ? counterparts[key] : record)),
     updateItem: jest.fn().mockResolvedValue({}),
+    transactWrite: jest.fn().mockResolvedValue({}),
   };
   const storage = {
     presignPut: jest.fn().mockResolvedValue('https://s3.test/put'),
@@ -101,8 +106,52 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     const [, tenantId, entityKey, expr, values, cond] = db.updateItem.mock.calls[0];
     expect([tenantId, entityKey, cond]).toEqual([T, 'USER#user-1', 'attribute_exists(entityKey)']);
     expect(expr).toContain('SET photoKey = :photoKey, photoVersion = :photoVersion');
-    expect(values[':photoKey']).toBe(`tenants/${T}/users/user-1/photo/${out.photoVersion}.png`);
+    expect(values[':photoKey']).toBe(`tenants/${T}/media/photos/${out.photoVersion}.png`);
     expect(values[':photoVersion']).toBe(out.photoVersion);
+  });
+
+  it('#2842: completing a linked user photo writes one neutral S3 object and updates USER + STAFF atomically', async () => {
+    const { service, storage, db } = setup(
+      { userId: 'user-1', staffId: 'staff-1' },
+      { 'USER#user-1': { userId: 'user-1', staffId: 'staff-1' }, 'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1' } },
+    );
+    const out = await service.complete(user, { key: userKey }, self);
+    expect(storage.put).toHaveBeenCalledTimes(2); // 1 full + 1 96px thumbnail under media/photos/
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items).toHaveLength(2);
+    expect(items.map((i: { Update: { Key: { entityKey: string } } }) => i.Update.Key.entityKey)).toEqual(['USER#user-1', 'STAFF#staff-1']);
+    const expectedKey = `tenants/${T}/media/photos/${out.photoVersion}.png`;
+    for (const item of items) {
+      expect(item.Update.ConditionExpression).toBe('attribute_exists(entityKey)');
+      expect(item.Update.ExpressionAttributeValues[':photoKey']).toBe(expectedKey);
+      expect(item.Update.ExpressionAttributeValues[':photoVersion']).toBe(out.photoVersion);
+    }
+  });
+
+  it('#2842: completing a linked staff photo updates STAFF + USER atomically in one transaction', async () => {
+    const staffUploadKey = `photo-upload/${T}/staff/staff-1/${V}.png`;
+    const { service, db } = setup(
+      { staffId: 'staff-1', userId: 'user-1' },
+      { 'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1' }, 'USER#user-1': { userId: 'user-1', staffId: 'staff-1' } },
+    );
+    const out = await service.complete(staff, { key: staffUploadKey }, self);
+    expect(out.photoUrl).toBe(`/staff/staff-1/photo?v=${out.photoVersion}`);
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items.map((i: { Update: { Key: { entityKey: string } } }) => i.Update.Key.entityKey)).toEqual(['STAFF#staff-1', 'USER#user-1']);
+  });
+
+  it('#2842: a one-sided or mismatched link never writes to an unrelated record', async () => {
+    const { service, db } = setup(
+      { userId: 'user-1', staffId: 'staff-1' },
+      { 'USER#user-1': { userId: 'user-1', staffId: 'staff-1' }, 'STAFF#staff-1': { staffId: 'staff-1', userId: 'someone-else' } },
+    );
+    await service.complete(user, { key: userKey }, self);
+    expect(db.transactWrite).not.toHaveBeenCalled();
+    expect(db.updateItem).toHaveBeenCalledTimes(1);
+    expect(db.updateItem.mock.calls[0][2]).toBe('USER#user-1');
   });
 
   it('the key the upload URL signs is never stored or served: the checked bytes go to a new key', async () => {
@@ -223,6 +272,25 @@ describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
     const { service, db } = setup();
     await service.remove(user, self);
     expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('#2842: remove on a linked user/staff pair clears both records atomically even if only one side held photoKey', async () => {
+    const { service, db } = setup(
+      { staffId: 'staff-1', userId: 'user-1' },
+      {
+        'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1' },
+        'USER#user-1': { userId: 'user-1', staffId: 'staff-1', photoKey: servedKey, photoVersion: V },
+      },
+    );
+    await service.remove(staff, self);
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items.map((i: { Update: { Key: { entityKey: string } } }) => i.Update.Key.entityKey)).toEqual(['STAFF#staff-1', 'USER#user-1']);
+    for (const item of items) {
+      expect(item.Update.UpdateExpression).toContain('REMOVE photoKey, photoVersion');
+    }
   });
 
   it('read returns the bytes and the current version', async () => {
