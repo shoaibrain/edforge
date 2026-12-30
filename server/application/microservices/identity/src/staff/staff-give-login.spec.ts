@@ -62,6 +62,26 @@ describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
     expect(s.table.rows.get(`${T}|USER#parent-1`)?.staffId).toBe('s1');
   });
 
+  it('#2842: linking mirrors an existing user photo onto staff (and vice versa) inside the same transaction', async () => {
+    const fromUser = setup();
+    fromUser.user('parent-1', { photoKey: `tenants/${T}/media/photos/v-user.png`, photoVersion: 'v-user' });
+    await fromUser.svc.giveLogin('s1', {}, ctx);
+    expect(fromUser.table.rows.get(`${T}|STAFF#s1`)).toMatchObject({
+      userId: 'parent-1',
+      photoKey: `tenants/${T}/media/photos/v-user.png`,
+      photoVersion: 'v-user',
+    });
+
+    const fromStaff = setup({ photoKey: `tenants/${T}/media/photos/v-staff.png`, photoVersion: 'v-staff' });
+    fromStaff.user('parent-2', {});
+    await fromStaff.svc.giveLogin('s1', {}, ctx);
+    expect(fromStaff.table.rows.get(`${T}|USER#parent-2`)).toMatchObject({
+      staffId: 's1',
+      photoKey: `tenants/${T}/media/photos/v-staff.png`,
+      photoVersion: 'v-staff',
+    });
+  });
+
   it('a linked user that is disabled reads disabled', async () => {
     const s = setup();
     s.user('u-off', { status: 'inactive' });
