@@ -107,6 +107,19 @@ describe('sectionCompletion presentCount (#1612)', () => {
     expect(out.sections[0].studentCount).toBe(2);
   });
 
+  it('meets today follows the date\'s calendar row, not the week as it is now', async () => {
+    const daily = (row: { isInstructionalDay: boolean } | null, week: number[]) => {
+      const svc = build([{ sectionId: 'a', courseId: 'c1', isActive: true, classPeriodId: 'p1' }], [], {});
+      svc.schoolCalendar = { schoolWeek: async () => week };
+      svc.identityClient = { getCalendarDate: async () => row };
+      return svc.sectionCompletion({}, ctx, 'sch', 'ay', DATE, { type: 'school' }).then((out: any) => out.sections[0].meetsToday);
+    };
+    // DATE is a Tuesday.
+    await expect(daily({ isInstructionalDay: false }, [1, 2, 3, 4, 5])).resolves.toBe(false);
+    await expect(daily({ isInstructionalDay: true }, [3, 4])).resolves.toBe(true);
+    await expect(daily(null, [3, 4])).resolves.toBe(false);
+  });
+
   it('an empty school: no classrooms, zero totals, no error', async () => {
     const out = await build([], [], {}).sectionCompletion({}, ctx, 'sch', 'ay', DATE, { type: 'school' });
     expect(out).toEqual({ totalSections: 0, sectionsWithAttendance: 0, sections: [] });

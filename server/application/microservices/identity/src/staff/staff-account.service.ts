@@ -14,6 +14,7 @@ import { UsersService } from '../users/users.service';
 import { StaffService } from './staff.service';
 import { assertAssignable } from './staff-assignment.service';
 import { accessStatusOf } from './staff-access-status';
+import { emailIsStudentLogin, isStudentOnlyLogin } from '../common/services/student-login';
 
 interface AssignmentRow {
   schoolId: string;
@@ -52,6 +53,8 @@ export class StaffAccountService {
     // A user with the email is in use unless an earlier attempt of this request made it.
     if (existingUser && (!existingStaff || (existingUser.staffId && existingUser.staffId !== existingStaff.staffId))) throw emailInUse();
 
+    if (existingUser && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, existingUser))) throw emailIsStudentLogin();
+
     const staff = existingStaff ?? await this.staffService.createStaff({ ...dto, email, userId: undefined }, context);
     const userId = existingUser?.userId ?? await this.createUser(dto, email, context);
     await this.link(client, staff.staffId, userId, context);
@@ -81,6 +84,7 @@ export class StaffAccountService {
     if (existing?.staffId && existing.staffId !== staffId) {
       throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(email)} already signs in as another staff member` });
     }
+    if (existing && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, existing))) throw emailIsStudentLogin();
     const userId = existing?.userId
       ?? await this.createUser({ firstName: staff.firstName, lastSurname: staff.lastSurname, globalRole: 'TenantUser', temporaryPassword: dto.temporaryPassword }, email, context);
     await this.link(client, staffId, userId, context);

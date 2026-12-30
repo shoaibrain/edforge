@@ -559,6 +559,14 @@ describe('ExamsService.transitionStatus close and publish guards (EXM-1, EXM-2)'
     expect(updateItem).not.toHaveBeenCalled();
   });
 
+  it.each([['open', 'RESULT_RUN_OPEN'], ['held', 'RESULTS_HELD']])('refuses to publish the exam while its report card run is %s', async (state, errorCode) => {
+    const updateItem = jest.fn();
+    const getItem = jest.fn(async (_c: unknown, _t: unknown, key: string) => (key.startsWith('RESULT_PUBLISH_RUN#') ? { state } : CLOSED));
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem, updateItem, queryGSI: jest.fn() });
+    await expect(service.transitionStatus('e1', 's1', { targetStatus: 'published', acknowledgeIncompleteRemarks: true } as any, ctx)).rejects.toMatchObject({ response: { errorCode } });
+    expect(updateItem).not.toHaveBeenCalled();
+  });
+
   it('publishes with acknowledgeIncompleteRemarks without counting cards', async () => {
     const updateItem = jest.fn(async () => ({ ...CLOSED, status: 'published' }));
     const queryGSI = jest.fn();

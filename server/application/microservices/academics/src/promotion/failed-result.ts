@@ -1,4 +1,5 @@
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { asReleased } from '../results/publish-run';
 import { subjectPassed } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { ResultCard } from '../common/entities/result-card.entity';
@@ -20,5 +21,6 @@ export async function finalCards(
     client, tenantId, `RESULT_CARD#${enrollmentId}#`, 'isTerminalExam = :terminal', { ':terminal': true },
     undefined, 100, undefined, true,
   );
-  return page.items.filter((card) => card.isActive !== false);
+  // A card of an unreleased publish run is not a result that is out.
+  return asReleased(dynamoDBClient, client, tenantId, page.items.filter((card) => card.isActive !== false));
 }

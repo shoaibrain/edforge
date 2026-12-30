@@ -184,6 +184,7 @@ export const bulkPublishResultCardsSchema = z.object({
   schoolId: z.string().uuid(),
   examId: z.string().uuid(),
   notes: z.string().max(500).optional(),
+  excludeStudentIds: z.array(z.string()).max(2000).optional(),
 });
 export type BulkPublishResultCardsDto = z.infer<typeof bulkPublishResultCardsSchema>;
 
@@ -191,7 +192,9 @@ export const bulkPublishResultCardsResponseSchema = z.object({
   examId: z.string().uuid(),
   published: z.number().int().min(0),
   alreadyPublished: z.number().int().min(0),
-  failed: z.array(z.object({ cardId: z.string(), errorCode: z.string() })),
+  held: z.boolean(),
+  leftOut: z.number().int().min(0),
+  failed: z.array(z.object({ cardId: z.string(), studentId: z.string(), errorCode: z.string(), courseName: z.string().optional() })),
 });
 export type BulkPublishResultCardsResponseDto = z.infer<typeof bulkPublishResultCardsResponseSchema>;
 
@@ -261,6 +264,9 @@ export const resultCardResponseSchema = z.object({
   status: resultCardStatusSchema,
   publishedAt: isoDateSchema.nullable().optional(),
   publishedBy: z.string().nullable().optional(),
+  publishError: z.object({ code: z.string(), courseName: z.string().optional(), at: z.string() }).optional(),
+  leftOutAt: z.string().optional(),
+  gradingKey: z.object({ schemeType: z.string(), letterGrades: z.array(z.record(z.unknown())).optional(), divisions: z.array(z.record(z.unknown())).optional() }).optional(),
 
   // Drives C.9.5 cross-year handoff (`result.published.isTerminal`)
   isTerminalExam: z.boolean(),
