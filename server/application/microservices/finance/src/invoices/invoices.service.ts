@@ -5082,25 +5082,32 @@ export class InvoicesService {
     };
     const exprNames: Record<string, string> = { '#v': 'version' };
 
-    if (dto.status) {
-      setParts.push('#status = :newStatus');
-      exprValues[':newStatus'] = dto.status;
-      exprNames['#status'] = 'status';
+    // An overdue bill given a later date is not late any more; the sweep marks it again once that date passes.
+    const revived = !dto.status && !!dto.dueDate && existing.status === 'overdue' && dto.dueDate >= await this.schoolToday(context)
+      ? ((existing.amountPaid ?? 0) > 0 ? 'partially_paid' : 'issued')
+      : undefined;
+    const newStatus = dto.status ?? revived;
 
-      // Update GSI1SK with new status
-      setParts.push('gsi1sk = :gsi1sk');
-      exprValues[':gsi1sk'] = GSIKeyBuilder.entitySort('INVOICE', `${dto.status}#${existing.dueDate}`);
+    if (newStatus) {
+      setParts.push('#status = :newStatus');
+      exprValues[':newStatus'] = newStatus;
+      exprNames['#status'] = 'status';
 
       // Append to statusHistory (backward-compatible with existing invoices lacking the field)
       setParts.push('statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)');
       exprValues[':emptyList'] = [];
       exprValues[':historyEntry'] = [{
         from: existing.status,
-        to: dto.status,
+        to: newStatus,
         changedAt: new Date().toISOString(),
         changedBy: context.userId,
         ...(dto.reason ? { reason: dto.reason } : {}),
       }];
+    }
+    // GSI1SK is INVOICE#{status}#{dueDate}: it moves when either does.
+    if (newStatus || dto.dueDate) {
+      setParts.push('gsi1sk = :gsi1sk');
+      exprValues[':gsi1sk'] = GSIKeyBuilder.entitySort('INVOICE', `${newStatus ?? existing.status}#${dto.dueDate ?? existing.dueDate}`);
     }
     if (dto.status && this.isDeadStatus(dto.status)) {
       setParts.push('amountDue = :zero');
