@@ -22,7 +22,7 @@ export function recordedContextFor(
 ): RecordedContext | undefined {
   const teacher = staffOnDate(section, date).find((s) => s.classroomPosition === 'TeacherOfRecord');
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
-  const meetings = schoolWeek ? meetingsOn(section, date, schoolWeek) : undefined;
+  const meetings = schoolWeek ? meetingsOn(section, date, schoolWeek, true) : undefined;
   const periodIds = meetings
     ? [...new Set(meetings.filter((m) => m.dayOfWeek === weekday).map((m) => m.classPeriodId))]
     : section.classPeriodId ? [section.classPeriodId] : [];

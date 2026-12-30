@@ -39,6 +39,7 @@ import { accountStatusOf, recordPresence, setPresenceHidden, type CognitoAccount
 import { activityBand, presenceBand, visibleUsers, type PresenceItem, type SchoolMember } from './presence';
 import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import { emailInUse } from '../common/errors/email-in-use';
+import { emailIsStudentLogin, isStudentOnlyLogin } from '../common/services/student-login';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
@@ -64,7 +65,7 @@ import {
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
 import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
-import { RoleSyncService } from '../roles/role-sync.service';
+import { liveGrants, RoleSyncService } from '../roles/role-sync.service';
 import {
   academicFlagOn, clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
@@ -141,7 +142,8 @@ export class UsersService {
    */
   async createUser(
     createUserDto: CreateUserDto,
-    context: RequestContext
+    context: RequestContext,
+    marks: Pick<User, 'studentLoginFor'> = {},
   ): Promise<UserResponseDto> {
     const { tenantId } = context;
     const email = normaliseEmail(createUserDto.email);
@@ -220,6 +222,7 @@ export class UsersService {
         globalRole: createUserDto.globalRole || 'TenantUser',
         status: 'pending',
         lastInvitedAt: now,
+        ...marks,
         gsi1pk: GSIKeyBuilder.emailLookup(email),
         gsi1sk: `TENANT#${tenantId}`,
         createdAt: now,
@@ -1582,6 +1585,11 @@ export class UsersService {
         if (!existingUser) {
           throw emailInUse();
         }
+        const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+        if (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, existingUser)) {
+          this.logger.warn({ action: 'parent_account.refused', reason: 'STUDENT_LOGIN', schoolId: dto.schoolId, studentId: dto.studentId });
+          throw emailIsStudentLogin();
+        }
         userResponse = this.toUserResponse(existingUser);
         reused = true;
       } else {
@@ -1630,10 +1638,9 @@ export class UsersService {
   /**
    * Create a student portal account with 'Student' school role.
    *
-   * If the user already exists (409), looks up the existing user and
-   * assigns the Student role anyway — this handles the case where a
-   * Cognito account was previously created (e.g., as a teacher or
-   * from a different enrollment) but never got the Student role.
+   * An email that already has an account is accepted only when that account is
+   * this student's own login (a retry, or their login at another school).
+   * A parent's, a teacher's or another student's account is refused unchanged.
    */
   async createStudentAccount(
     dto: CreateStudentAccountDto,
@@ -1651,24 +1658,18 @@ export class UsersService {
           temporaryPassword: dto.temporaryPassword,
         },
         context,
+        { studentLoginFor: dto.studentId },
       );
     } catch (error: any) {
-      if (error instanceof ConflictException) {
-        // User already exists — look up and assign Student role
-        this.logger.log(
-          `Student account already exists for ${maskEmail(dto.email)} — assigning Student role`,
-        );
-        const existingUser = await this.findUserByEmail(dto.email, context);
-        if (!existingUser) {
-          throw emailInUse();
-        }
-        userResponse = this.toUserResponse(existingUser);
-      } else {
-        throw error;
+      if (!(error instanceof ConflictException)) throw error;
+      const existingUser = await this.findUserByEmail(dto.email, context);
+      if (!existingUser || !(await this.isLoginOfStudent(existingUser, dto.studentId, context))) {
+        this.logger.warn({ action: 'student_account.refused', reason: 'EMAIL_IN_USE', schoolId: dto.schoolId, studentId: dto.studentId });
+        throw emailInUse();
       }
+      userResponse = this.toUserResponse(existingUser);
     }
 
-    // Assign Student role (idempotent — assignSchoolRole handles duplicates)
     try {
       await this.roleSyncService.assignSchoolRole(
         userResponse.userId,
@@ -1683,6 +1684,10 @@ export class UsersService {
         `Failed to assign Student role for user ${userResponse.userId}: ${error.message}`,
         error.stack,
       );
+      throw new InternalServerErrorException({
+        code: 'STUDENT_ROLE_WRITE_FAILED',
+        message: 'The login was made but its student access could not be saved; try again to finish',
+      });
     }
 
     this.eventsService.publishUserCreated(
@@ -1700,13 +1705,27 @@ export class UsersService {
     };
   }
 
+  /** True when the account was made for this student and holds no access but theirs. */
+  private async isLoginOfStudent(user: User, studentId: string, context: RequestContext): Promise<boolean> {
+    if ((user.globalRole && user.globalRole !== 'TenantUser') || user.staffId) return false;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const rows = await this.dynamoDBClient.query<RoleAssignment>(client, context.tenantId, `USER#${user.userId}#ROLE#`);
+    const grants = rows.items.flatMap(liveGrants);
+    const own = grants.filter((g) => g.role === 'Student' && g.sourceId === studentId);
+    if (grants.some((g) => g.role !== 'Student' || (!!g.sourceId && g.sourceId !== studentId))) return false;
+    return own.length > 0 || user.studentLoginFor === studentId;
+  }
+
   /**
    * Look up an existing user by email within the current tenant.
    */
   /** CORE-5.B10 — the tenant user with this email: its id and account status only. */
-  async lookupByEmail(email: string, context: RequestContext): Promise<SchoolUserLookupResponseDto | null> {
+  async lookupByEmail(email: string, context: RequestContext): Promise<(SchoolUserLookupResponseDto & { studentLogin?: true }) | null> {
     const user = await this.findUserByEmail(email, context);
-    return user ? { userId: user.userId, accountStatus: user.status } : null;
+    if (!user) return null;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const studentLogin = await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, user);
+    return { userId: user.userId, accountStatus: user.status, ...(studentLogin && { studentLogin }) };
   }
 
   private async findUserByEmail(
