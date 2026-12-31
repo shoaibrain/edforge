@@ -223,20 +223,15 @@ export async function runBackfill(options: {
     const srcLinkField = source.entityType === 'USER' ? 'staffId' : 'userId';
     const srcLinkVal = source.entityType === 'USER' ? dest.staffId : dest.userId;
     const dstLinkField = dest.entityType === 'USER' ? 'staffId' : 'userId';
-    const dstLinkVal = dest.entityType === 'USER' ? source.userId : source.staffId;
+    const dstLinkVal = dest.entityType === 'USER' ? source.staffId : source.userId;
 
     const srcVer = versionFence(source.version, 's');
     const dstVer = versionFence(dest.version, 'd');
 
-    const srcEligibility =
-      source.entityType === 'STAFF'
-        ? ' AND employmentStatus = :active AND attribute_not_exists(archivedAt)'
-        : '';
-    const dstEligibility =
-      dest.entityType === 'STAFF'
-        ? ' AND employmentStatus = :active AND attribute_not_exists(archivedAt)'
-        : '';
-    const needsActive = source.entityType === 'STAFF' || dest.entityType === 'STAFF';
+    const srcIsStaff = source.entityType === 'STAFF';
+    const dstIsStaff = dest.entityType === 'STAFF';
+    const srcEligibility = srcIsStaff ? ' AND employmentStatus = :active AND attribute_not_exists(archivedAt)' : '';
+    const dstEligibility = dstIsStaff ? ' AND employmentStatus = :active AND attribute_not_exists(archivedAt)' : '';
 
     try {
       await withBackoff(() =>
@@ -253,7 +248,7 @@ export async function runBackfill(options: {
                     ':srcLinkVal': srcLinkVal,
                     ':photoKey': source.photoKey,
                     ':photoVersion': source.photoVersion,
-                    ...(needsActive ? { ':active': 'active' } : {}),
+                    ...(srcIsStaff ? { ':active': 'active' } : {}),
                     ...srcVer.values,
                   }),
                 },
@@ -274,7 +269,7 @@ export async function runBackfill(options: {
                     ':zero': 0,
                     ':one': 1,
                     ':dstLinkVal': dstLinkVal,
-                    ...(needsActive ? { ':active': 'active' } : {}),
+                    ...(dstIsStaff ? { ':active': 'active' } : {}),
                     ...dstVer.values,
                   }),
                 },

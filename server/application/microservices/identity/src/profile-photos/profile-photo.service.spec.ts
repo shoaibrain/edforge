@@ -67,9 +67,24 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   });
 
   it('staff keys live under the staff prefix', async () => {
-    const { service } = setup({ staffId: 'staff-1' });
+    const { service } = setup({ staffId: 'staff-1', employmentStatus: 'active' });
     const out = await service.presign(staff, { contentType: 'image/webp', size: 10 }, admin);
     expect(out.key).toMatch(new RegExp(`^photo-upload/${T}/staff/staff-1/[0-9a-f-]{36}\\.webp$`));
+  });
+
+  it('#2842: presign and complete refuse ended or archived staff with 409 STAFF_NOT_ACTIVE', async () => {
+    const archived = setup({ staffId: 'staff-1', userId: 'user-1', employmentStatus: 'terminated', archivedAt: '2026-12-01T00:00:00Z' });
+    await expect(archived.service.presign(staff, { contentType: 'image/png', size: 10 }, admin)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'STAFF_NOT_ACTIVE' },
+    });
+    await expect(archived.service.complete(staff, { key: `photo-upload/${T}/staff/staff-1/${V}.png` }, self)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'STAFF_NOT_ACTIVE' },
+    });
+    expect(archived.storage.presignPut).not.toHaveBeenCalled();
+    expect(archived.db.updateItem).not.toHaveBeenCalled();
+    expect(archived.db.transactWrite).not.toHaveBeenCalled();
   });
 
   it('refuses another type and an oversized photo', async () => {
@@ -92,7 +107,7 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   });
 
   it('a staff member manages their own photo through the linked login; others need TenantAdmin', async () => {
-    const linked = setup({ staffId: 'staff-1', userId: 'user-1' });
+    const linked = setup({ staffId: 'staff-1', userId: 'user-1', employmentStatus: 'active' });
     await expect(linked.service.presign(staff, { contentType: 'image/png', size: 10 }, self)).resolves.toBeDefined();
     await expect(linked.service.presign(staff, { contentType: 'image/png', size: 10 }, other)).rejects.toBeInstanceOf(ForbiddenException);
   });

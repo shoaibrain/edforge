@@ -97,6 +97,7 @@ export class ProfilePhotoService {
     this.assertSize(dto.size);
     const record = await this.load(subject, context);
     this.assertCanManage(subject, record, context);
+    this.assertEligibleForUpload(subject, record);
 
     const key = `${ProfilePhotoService.uploadPrefix(context.tenantId, subject)}${uuid()}.${ext}`;
     const uploadUrl = await this.storage.presignPut(context.jwtToken, key, dto.contentType, dto.size, PHOTO_UPLOAD_SECONDS);
@@ -106,6 +107,7 @@ export class ProfilePhotoService {
   async complete(subject: PhotoSubject, dto: ProfilePhotoCompleteRequestDto, context: RequestContext): Promise<ProfilePhotoResponseDto> {
     const record = await this.load(subject, context);
     this.assertCanManage(subject, record, context);
+    this.assertEligibleForUpload(subject, record);
 
     const match = new RegExp(`^${escapeRegExp(ProfilePhotoService.uploadPrefix(context.tenantId, subject))}(${UUID})\\.(jpg|png|webp)$`).exec(dto.key);
     if (!match) {
@@ -233,6 +235,15 @@ export class ProfilePhotoService {
    * /staff/:staffId` is TenantAdmin-only, and a staff member may also manage
    * their own photo through their linked login.
    */
+  private assertEligibleForUpload(subject: PhotoSubject, record: SubjectRecord): void {
+    if (subject.kind === 'staff' && !isEligibleStaffForPhotoMirror(record as Staff)) {
+      throw new ConflictException({
+        code: 'STAFF_NOT_ACTIVE',
+        message: 'Cannot upload a photo for an ended or archived staff member',
+      });
+    }
+  }
+
   private assertCanManage(subject: PhotoSubject, record: SubjectRecord, context: RequestContext): void {
     if (context.globalRole === 'TenantAdmin') return;
     const selfUserId = subject.kind === 'users' ? subject.id : (record as Staff).userId;
