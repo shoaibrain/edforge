@@ -37,6 +37,13 @@ type SubjectRecord = (User | Staff) & PhotoFields & { version?: number };
 interface ResolvedTargets {
   primary: { subject: PhotoSubject; record: SubjectRecord; requireUnlinked?: boolean };
   counterpart?: { subject: PhotoSubject; record: SubjectRecord };
+  /**
+   * Linked STAFF record that is currently inactive/archived when publishing to USER.
+   * Fenced via a `ConditionCheck` inside `transactWrite` so a mid-flight reactivation
+   * (e.g., returning from leave) aborts with 409 instead of leaving an active STAFF
+   * row missing the new photo.
+   */
+  ineligibleStaffFence?: { subject: PhotoSubject; record: Staff };
 }
 
 export const PHOTO_UPLOAD_SECONDS = 300;
@@ -304,7 +311,10 @@ export class ProfilePhotoService {
     }
 
     if (mode === 'publish' && counterpartSubject.kind === 'staff' && !isEligibleStaffForPhotoMirror(linked as Staff)) {
-      return { primary: { subject, record, requireUnlinked: false } };
+      return {
+        primary: { subject, record, requireUnlinked: false },
+        ineligibleStaffFence: { subject: counterpartSubject, record: linked as Staff },
+      };
     }
 
     return {
@@ -350,18 +360,20 @@ export class ProfilePhotoService {
     context: RequestContext,
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const { primary, counterpart } = resolved;
+    const { primary, counterpart, ineligibleStaffFence } = resolved;
     const primaryCond = this.targetCondition(
       primary.subject,
       primary.record,
       primary.requireUnlinked,
-      counterpart?.subject.id ?? (primary.subject.kind === 'users' ? (primary.record as User).staffId : (primary.record as Staff).userId),
+      counterpart?.subject.id
+        ?? ineligibleStaffFence?.subject.id
+        ?? (primary.subject.kind === 'users' ? (primary.record as User).staffId : (primary.record as Staff).userId),
       'p',
     );
 
     try {
       await withTransientRetry(async () => {
-        if (!counterpart) {
+        if (!counterpart && !ineligibleStaffFence) {
           await this.dynamoDBClient.updateItem(
             client,
             context.tenantId,
@@ -373,23 +385,48 @@ export class ProfilePhotoService {
           );
           return;
         }
-        const counterpartCond = this.targetCondition(counterpart.subject, counterpart.record, false, primary.subject.id, 'c');
         const table = this.dynamoDBClient.getTableName();
-        await this.dynamoDBClient.transactWrite(client, [
-          {
-            Update: {
-              TableName: table,
-              Key: { tenantId: context.tenantId, entityKey: this.entityKey(primary.subject) },
-              UpdateExpression: expression,
-              ConditionExpression: primaryCond.ConditionExpression,
-              ExpressionAttributeNames: { ...names, ...primaryCond.ExpressionAttributeNames },
-              ExpressionAttributeValues: { ...values, ...primaryCond.ExpressionAttributeValues },
-            },
+        const primaryUpdate = {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: this.entityKey(primary.subject) },
+            UpdateExpression: expression,
+            ConditionExpression: primaryCond.ConditionExpression,
+            ExpressionAttributeNames: { ...names, ...primaryCond.ExpressionAttributeNames },
+            ExpressionAttributeValues: { ...values, ...primaryCond.ExpressionAttributeValues },
           },
+        };
+
+        if (ineligibleStaffFence) {
+          const fenceCond = this.targetCondition(
+            ineligibleStaffFence.subject,
+            ineligibleStaffFence.record,
+            false,
+            primary.subject.id,
+            'f',
+          );
+          await this.dynamoDBClient.transactWrite(client, [
+            primaryUpdate,
+            {
+              ConditionCheck: {
+                TableName: table,
+                Key: { tenantId: context.tenantId, entityKey: this.entityKey(ineligibleStaffFence.subject) },
+                ConditionExpression: `${fenceCond.ConditionExpression} AND (attribute_not_exists(employmentStatus) OR employmentStatus <> :active_f OR attribute_exists(archivedAt))`,
+                ExpressionAttributeNames: fenceCond.ExpressionAttributeNames,
+                ExpressionAttributeValues: { ...fenceCond.ExpressionAttributeValues, ':active_f': 'active' },
+              },
+            },
+          ]);
+          return;
+        }
+
+        const counterpartCond = this.targetCondition(counterpart!.subject, counterpart!.record, false, primary.subject.id, 'c');
+        await this.dynamoDBClient.transactWrite(client, [
+          primaryUpdate,
           {
             Update: {
               TableName: table,
-              Key: { tenantId: context.tenantId, entityKey: this.entityKey(counterpart.subject) },
+              Key: { tenantId: context.tenantId, entityKey: this.entityKey(counterpart!.subject) },
               UpdateExpression: expression,
               ConditionExpression: counterpartCond.ConditionExpression,
               ExpressionAttributeNames: { ...names, ...counterpartCond.ExpressionAttributeNames },
