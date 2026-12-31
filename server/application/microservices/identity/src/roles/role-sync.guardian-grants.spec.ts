@@ -112,4 +112,27 @@ describe('guardian and student grants (CORE-4.B04)', () => {
     await expect(sync.revokeGuardianGrant(U, S, 'student-2', ctx)).resolves.toBe('removed');
     expect(row().isActive).toBe(false);
   });
+
+  it('GUARDIAN_END marker is monotonic (an older out-of-order unlink never rolls back a newer one) and read strongly consistently', async () => {
+    const table = new MemoryRoleTable();
+    const getSpy = jest.spyOn(table, 'getItem');
+    const updateSpy = jest.spyOn(table, 'updateItem');
+    const sync = new RoleSyncService(table as never);
+    const t1 = '2026-01-01T00:00:01.000Z';
+    const t2 = '2026-01-01T00:00:05.000Z';
+    const t3 = '2026-01-01T00:00:10.000Z';
+
+    await sync.endGuardianGrant(U, S, 'student-1', 0, t3, ctx);
+    // Out-of-order older unlink arrives after t3: must NOT move unlinkedAt back to t1.
+    await sync.endGuardianGrant(U, S, 'student-1', 0, t1, ctx);
+
+    await expect(sync.guardianEndedSince(U, S, 'student-1', t2, ctx)).resolves.toBe(true);
+    expect(getSpy).toHaveBeenLastCalledWith(expect.anything(), T, `GUARDIAN_END#${U}#${S}#student-1`, true);
+    expect(updateSpy.mock.calls[0][5]).toBe('attribute_not_exists(unlinkedAt) OR unlinkedAt < :unlinkedAt');
+
+    // Concurrent ConditionalCheckFailedException from a racing newer unlink is treated as a no-op.
+    const cfe = Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' });
+    updateSpy.mockRejectedValueOnce(cfe);
+    await expect(sync.endGuardianGrant(U, S, 'student-1', 0, '2026-01-01T00:00:20.000Z', ctx)).resolves.toBe('none');
+  });
 });
