@@ -170,7 +170,7 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     };
     const scopes: (string | undefined)[] = [];
     const reissue = {
-      followUp: jest.fn(async () => undefined),
+      followUp: jest.fn(async () => { scopes.push(jobTenant()); }),
       moveStragglers: jest.fn(async () => { scopes.push(jobTenant()); }),
     };
     const app = { get: (token: unknown) => (token === DynamoDBClientService ? ddb : token === LoginReissueService ? reissue : {}) };
@@ -178,7 +178,7 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     await expect(handler({ outboxSweep: true })).resolves.toMatchObject({ delivered: 2 });
     expect(reissue.followUp).toHaveBeenCalledWith(expect.objectContaining({ kind: LOGIN_REISSUE_FOLLOW_UP }));
     expect(reissue.moveStragglers).toHaveBeenCalledWith(expect.objectContaining({ kind: LOGIN_REISSUE_STRAGGLERS }));
-    expect(scopes).toEqual([T]);
+    expect(scopes).toEqual([T, T]);
   });
 });
 

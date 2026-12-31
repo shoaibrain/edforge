@@ -114,6 +114,17 @@ describe('PortalAccessChanged consumer (CORE-11.B01)', () => {
     expect(roleSync.revokeGuardianGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
   });
 
+  it('a cross-school transfer also guards against an unlink older/newer at toSchoolId before granting', async () => {
+    const roleSync = roleSyncMock();
+    roleSync.guardianEndedSince.mockResolvedValueOnce(true);
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    const linkedAt = '2026-12-17T10:00:00.000Z';
+    await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-2', linkedAt })))).resolves.toEqual({ granted: false, ended: 'removed' });
+    expect(roleSync.guardianEndedSince).toHaveBeenCalledWith('u1', 'school-2', 's1', linkedAt, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+    expect(roleSync.assignSchoolRole).not.toHaveBeenCalled();
+    expect(roleSync.endGuardianGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', 0, expect.any(String), expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+  });
+
   it('a malformed linkedAt is refused', () => {
     expect(verifyPortalAccessChanged(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt: 'soon' }), KEY)).toEqual({ ok: false, reason: 'malformed' });
   });

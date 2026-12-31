@@ -84,7 +84,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
       // CORE-13.B08 — a Cognito email change, on to academics' guardian copies.
       [USER_EMAIL_CHANGED]: async (item) => { await emailChanged.handle(item); },
       // A login moved to a new email: the old Cognito user goes, the invitation goes out.
-      [LOGIN_REISSUE_FOLLOW_UP]: (item) => app.get(LoginReissueService, { strict: false }).followUp(item),
+      [LOGIN_REISSUE_FOLLOW_UP]: (item) => runAsJob(item.tenantId, () => app.get(LoginReissueService, { strict: false }).followUp(item)),
       // Ten minutes later: rows a concurrent writer put under the old user id move to the new one.
       [LOGIN_REISSUE_STRAGGLERS]: (item) => runAsJob(item.tenantId, () => app.get(LoginReissueService, { strict: false }).moveStragglers(item)),
     });

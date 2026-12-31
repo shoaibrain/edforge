@@ -4,6 +4,8 @@
  * or re-enable), a failure stays pending for the sweep, and nobody runs
  * them on their own record.
  */
+import { IdentityOutbox } from '../common/services/identity-outbox';
+import { staffLifecycleOutboxHandlers } from './staff-lifecycle-outbox';
 import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { STAFF_ACCOUNT_EFFECTS, StaffAccountEffects, accountEffectsItem, type StaffAccountEffectsPayload } from './staff-account-effects';
 import { StaffLifecycleService } from './staff-lifecycle.service';
@@ -119,13 +121,13 @@ describe('staff account effects (CORE-6.B04)', () => {
     });
 
     it('repeating it is safe: an already-demoted, already-disabled user only has sessions ended again', async () => {
-      const { table, calls, users, auth } = setup({ userStatus: 'inactive' });
+      const { table, calls, users, auth } = setup({ status: 'terminated', userStatus: 'inactive' });
       await new StaffAccountEffects(table as never, users, auth).apply(T, payload(), admin);
       expect(calls).toEqual(['sessions']);
     });
 
     it('a user that no longer exists is a no-op; any failure is thrown for a retry', async () => {
-      const { table, users, auth } = setup();
+      const { table, users, auth } = setup({ status: 'terminated' });
       await new StaffAccountEffects(table as never, users, auth).apply(T, payload({ userId: 'gone' }), admin);
       expect(auth.invalidateAllUserSessions).not.toHaveBeenCalled();
       auth.invalidateAllUserSessions.mockRejectedValueOnce(new Error('boom'));
@@ -137,6 +139,112 @@ describe('staff account effects (CORE-6.B04)', () => {
       expect(accountEffectsItem(T, plan, U, 'admin-1')!.payload).toMatchObject({ effects: ['end_sessions', 'disable_login'], disabledStatus: 'suspended' });
       const none = { ...(plan as object), effects: [{ kind: 'end_assignment', schoolId: 'A', role: 'Teacher', endDate: '2026-11-17' }] } as never;
       expect(accountEffectsItem(T, none, U, 'admin-1')).toBeUndefined();
+    });
+
+    it('stale suspend account-effects retry must NOT suspend a reinstated active user login', async () => {
+      const s = setup();
+      // 1. Suspend commits, but inline delivery fails on disable_login -> outbox item stays pending.
+      s.users.updateUser.mockRejectedValueOnce(new Error('Cognito throttled during suspend'));
+      await s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      const staleItem = s.outbox().find((o) => o.status === 'pending')!;
+      expect(staleItem).toBeDefined();
+
+      // 2. Admin reinstates staff back to active before the outbox sweep runs.
+      await s.svc.execute(STAFF, dto('active'), admin, NOW);
+      expect(s.staff().employmentStatus).toBe('active');
+      expect(s.user().status).toBe('active');
+      const callsBeforeSweep = s.calls.length;
+
+      // 3. Outbox sweep retries the stale suspend item -> must be skipped safely without touching the active login.
+      const handlers = staffLifecycleOutboxHandlers({
+        effects: () => s.svc.accountEffects(),
+        lifecycle: () => s.svc,
+        events: { publish: jest.fn().mockResolvedValue(undefined) } as never,
+        run: (_t, fn) => fn(),
+        contextFor: () => admin,
+      });
+      await new IdentityOutbox(s.table as never).deliver(staleItem as never, handlers);
+
+      expect(s.calls.slice(callsBeforeSweep)).toEqual([]);
+      expect(s.user().status).toBe('active');
+      expect(s.table.rows.get(`${T}|${staleItem.entityKey}`)?.status).toBe('delivered');
+    });
+
+    it('stale reinstate enable_login retry must NOT re-enable a subsequently suspended user login', async () => {
+      const s = setup({ status: 'suspended', userStatus: 'suspended' });
+      // 1. Reinstate fails inline -> enable_login outbox stays pending.
+      s.users.updateUser.mockRejectedValueOnce(new Error('Cognito throttled during reinstate'));
+      await s.svc.execute(STAFF, dto('active'), admin, NOW);
+      const staleEnable = s.outbox().find((o) => o.status === 'pending')!;
+      expect(staleEnable).toBeDefined();
+
+      // 2. Staff is suspended again cleanly.
+      await s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      expect(s.staff().employmentStatus).toBe('suspended');
+      expect(s.user().status).toBe('suspended');
+      const callsBeforeSweep = s.calls.length;
+
+      // 3. Stale enable_login item retries -> must NOT re-enable the suspended user!
+      const handlers = staffLifecycleOutboxHandlers({
+        effects: () => s.svc.accountEffects(),
+        lifecycle: () => s.svc,
+        events: { publish: jest.fn().mockResolvedValue(undefined) } as never,
+        run: (_t, fn) => fn(),
+        contextFor: () => admin,
+      });
+      await new IdentityOutbox(s.table as never).deliver(staleEnable as never, handlers);
+
+      expect(s.calls.slice(callsBeforeSweep)).toEqual([]);
+      expect(s.user().status).toBe('suspended');
+    });
+
+    it('A-B-A race (suspend #1 -> reinstate -> suspend #2) skips stale suspend #1 by transitionId', async () => {
+      const s = setup();
+      s.users.updateUser.mockRejectedValueOnce(new Error('Cognito throttled during suspend #1'));
+      await s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      const staleSuspend1 = s.outbox().find((o) => o.status === 'pending')!;
+      expect(staleSuspend1).toBeDefined();
+
+      // Admin reinstates, then suspends again cleanly.
+      await s.svc.execute(STAFF, dto('active'), admin, NOW);
+      await s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      expect(s.staff().employmentStatus).toBe('suspended');
+      const callsBeforeSweep = s.calls.length;
+
+      // Retrying staleSuspend1 must see superseded transitionId and NOT revoke sessions or re-apply.
+      const handlers = staffLifecycleOutboxHandlers({
+        effects: () => s.svc.accountEffects(),
+        lifecycle: () => s.svc,
+        events: { publish: jest.fn().mockResolvedValue(undefined) } as never,
+        run: (_t, fn) => fn(),
+        contextFor: () => admin,
+      });
+      await new IdentityOutbox(s.table as never).deliver(staleSuspend1 as never, handlers);
+
+      expect(s.calls.slice(callsBeforeSweep)).toEqual([]);
+      expect(s.table.rows.get(`${T}|${staleSuspend1.entityKey}`)?.status).toBe('delivered');
+    });
+
+    it('still applies pending suspend if staff phone/metadata is edited without an employment transition', async () => {
+      const s = setup();
+      s.users.updateUser.mockRejectedValueOnce(new Error('Cognito throttled'));
+      await s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      const pendingSuspend = s.outbox().find((o) => o.status === 'pending')!;
+      // Simulate non-lifecycle metadata edit incrementing STAFF version while preserving employmentTransitionId.
+      const cur = s.staff();
+      s.table.rows.set(`${T}|STAFF#${STAFF}`, { ...cur, version: (cur.version as number) + 1, phone: '+9779800000000' });
+
+      const handlers = staffLifecycleOutboxHandlers({
+        effects: () => s.svc.accountEffects(),
+        lifecycle: () => s.svc,
+        events: { publish: jest.fn().mockResolvedValue(undefined) } as never,
+        run: (_t, fn) => fn(),
+        contextFor: () => admin,
+      });
+      await new IdentityOutbox(s.table as never).deliver(pendingSuspend as never, handlers);
+
+      expect(s.user().status).toBe('suspended');
+      expect(s.table.rows.get(`${T}|${pendingSuspend.entityKey}`)?.status).toBe('delivered');
     });
   });
 });
