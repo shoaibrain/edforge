@@ -264,6 +264,7 @@ export class RoleSyncService {
   private async markGuardianEnded(client: any, userId: string, schoolId: string, studentId: string, unlinkedAt: string, context: RequestContext): Promise<void> {
     const key = `GUARDIAN_END#${userId}#${schoolId}#${studentId}`;
     const at = Date.parse(unlinkedAt);
+    const canonical = Number.isFinite(at) ? new Date(at).toISOString() : unlinkedAt;
     const existing = await this.dynamoDBClient.getItem<{ unlinkedAt?: string }>(client, context.tenantId, key, true);
     if (existing?.unlinkedAt && Number.isFinite(at) && Date.parse(existing.unlinkedAt) >= at) {
       return;
@@ -279,7 +280,7 @@ export class RoleSyncService {
           ':userId': userId,
           ':schoolId': schoolId,
           ':studentId': studentId,
-          ':unlinkedAt': unlinkedAt,
+          ':unlinkedAt': canonical,
           ':ttl': Math.floor((Number.isFinite(at) ? at : Date.now()) / 1000) + 7 * 86_400,
         },
         'attribute_not_exists(unlinkedAt) OR unlinkedAt < :unlinkedAt',

@@ -134,5 +134,12 @@ describe('guardian and student grants (CORE-4.B04)', () => {
     const cfe = Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' });
     updateSpy.mockRejectedValueOnce(cfe);
     await expect(sync.endGuardianGrant(U, S, 'student-1', 0, '2026-01-01T00:00:20.000Z', ctx)).resolves.toBe('none');
+
+    // Non-canonical timestamps (missing ms or non-UTC offset) are canonicalized to fixed-width UTC ISO-8601
+    // so DynamoDB UTF-8 string `<` matches chronological order.
+    await sync.endGuardianGrant(U, S, 'student-2', 0, '2026-01-01T05:45:10+05:45', ctx);
+    expect(updateSpy.mock.calls[updateSpy.mock.calls.length - 1][4][':unlinkedAt']).toBe('2026-01-01T00:00:10.000Z');
+    await sync.endGuardianGrant(U, S, 'student-2', 0, '2026-01-01T00:00:10.500Z', ctx);
+    expect(updateSpy.mock.calls[updateSpy.mock.calls.length - 1][4][':unlinkedAt']).toBe('2026-01-01T00:00:10.500Z');
   });
 });
