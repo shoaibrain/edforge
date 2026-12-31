@@ -428,7 +428,14 @@ export class InvoicesController {
       }
     }
 
-    const ordered = !!sort && (await financeFlagOn('finPageReads', tenant.tenantId).catch(() => false));
+    // Isolated for the #2845 release freeze: server-side sorted invoice pagination stays
+    // disabled until cursor revisioning and GSI3 consistency are hardened in a dedicated PR.
+    // Callers with ?sort=... fall back cleanly to the proven unsorted list() path (matching
+    // the current frontend, which sorts client-side).
+    const ordered =
+      process.env.FINANCE_INVOICE_SERVER_SORT_ENABLED === 'true' &&
+      !!sort &&
+      (await financeFlagOn('finPageReads', tenant.tenantId).catch(() => false));
     const sortedPage = async (filters: Parameters<InvoicesService['listSorted']>[2]) => {
       const page = await this.invoicesService.listSorted(schoolId, context, filters, sort!, {
         limit: limit ? parseInt(limit, 10) : 50,
