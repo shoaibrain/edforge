@@ -258,23 +258,44 @@ export class RoleSyncService {
 
   /**
    * Left behind by every guardian unlink, even when there was no grant to end, so link
-   * and unlink events handled out of order settle to the later one.
+   * and unlink events handled out of order settle to the later one. Monotonic: an older
+   * unlink arriving late never overwrites a newer `unlinkedAt`.
    */
   private async markGuardianEnded(client: any, userId: string, schoolId: string, studentId: string, unlinkedAt: string, context: RequestContext): Promise<void> {
+    const key = `GUARDIAN_END#${userId}#${schoolId}#${studentId}`;
     const at = Date.parse(unlinkedAt);
-    await this.dynamoDBClient.putItem(client, {
-      tenantId: context.tenantId,
-      entityKey: `GUARDIAN_END#${userId}#${schoolId}#${studentId}`,
-      entityType: 'GUARDIAN_END',
-      userId, schoolId, studentId, unlinkedAt,
-      ttl: Math.floor((Number.isFinite(at) ? at : Date.now()) / 1000) + 7 * 86_400,
-    });
+    const canonical = Number.isFinite(at) ? new Date(at).toISOString() : unlinkedAt;
+    const existing = await this.dynamoDBClient.getItem<{ unlinkedAt?: string }>(client, context.tenantId, key, true);
+    if (existing?.unlinkedAt && Number.isFinite(at) && Date.parse(existing.unlinkedAt) >= at) {
+      return;
+    }
+    try {
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        key,
+        'SET entityType = :entityType, userId = :userId, schoolId = :schoolId, studentId = :studentId, unlinkedAt = :unlinkedAt, #ttl = :ttl',
+        {
+          ':entityType': 'GUARDIAN_END',
+          ':userId': userId,
+          ':schoolId': schoolId,
+          ':studentId': studentId,
+          ':unlinkedAt': canonical,
+          ':ttl': Math.floor((Number.isFinite(at) ? at : Date.now()) / 1000) + 7 * 86_400,
+        },
+        'attribute_not_exists(unlinkedAt) OR unlinkedAt < :unlinkedAt',
+        { '#ttl': 'ttl' },
+      );
+    } catch (error: unknown) {
+      if ((error as { name?: string })?.name === 'ConditionalCheckFailedException') return;
+      throw error;
+    }
   }
 
   /** True when an unlink of this child was processed at or after `linkedAt`. */
   async guardianEndedSince(userId: string, schoolId: string, studentId: string, linkedAt: string, context: RequestContext): Promise<boolean> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const row = await this.dynamoDBClient.getItem<{ unlinkedAt?: string }>(client, context.tenantId, `GUARDIAN_END#${userId}#${schoolId}#${studentId}`);
+    const row = await this.dynamoDBClient.getItem<{ unlinkedAt?: string }>(client, context.tenantId, `GUARDIAN_END#${userId}#${schoolId}#${studentId}`, true);
     return !!row?.unlinkedAt && Date.parse(row.unlinkedAt) >= Date.parse(linkedAt);
   }
 

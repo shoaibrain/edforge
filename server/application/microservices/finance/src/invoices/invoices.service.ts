@@ -5239,13 +5239,13 @@ export class InvoicesService {
 
     if (dto.status === 'cancelled') await this.withdrawCheck(invoiceId, context.tenantId);
 
-    if (dto.status) {
+    if (newStatus && newStatus !== existing.status) {
       this.eventsService.publishInvoiceStatusChanged(
         context.tenantId,
         schoolId,
         invoiceId,
         existing.status,
-        dto.status,
+        newStatus,
       ).catch(err => this.logger.error(`Failed to publish InvoiceStatusChanged: ${err.message}`));
     }
 
