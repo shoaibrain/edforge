@@ -122,7 +122,25 @@ describe('PortalAccessChanged consumer (CORE-11.B01)', () => {
     await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-2', linkedAt })))).resolves.toEqual({ granted: false, ended: 'removed' });
     expect(roleSync.guardianEndedSince).toHaveBeenCalledWith('u1', 'school-2', 's1', linkedAt, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
     expect(roleSync.assignSchoolRole).not.toHaveBeenCalled();
-    expect(roleSync.endGuardianGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', 0, expect.any(String), expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+    expect(roleSync.endGuardianGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', 0, linkedAt, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+  });
+
+  it('a cross-school Parent transfer without linkedAt falls back to timestamp for guardianEndedSince; a Student transfer skips guardian checks', async () => {
+    const parentSync = roleSyncMock();
+    parentSync.guardianEndedSince.mockResolvedValueOnce(true);
+    const parentConsumer = new PortalAccessChangedConsumer(async () => ({ get: () => parentSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    const parentDetail = detail({ fromSchoolId: 'school-1', toSchoolId: 'school-2' });
+    await expect(parentConsumer.handle(envelope(parentDetail))).resolves.toEqual({ granted: false, ended: 'removed' });
+    expect(parentSync.guardianEndedSince).toHaveBeenCalledWith('u1', 'school-2', 's1', parentDetail.timestamp, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+    expect(parentSync.assignSchoolRole).not.toHaveBeenCalled();
+
+    const studentSync = roleSyncMock();
+    const studentConsumer = new PortalAccessChangedConsumer(async () => ({ get: () => studentSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    const studentDetail = detail({ role: 'Student', fromSchoolId: 'school-1', toSchoolId: 'school-2', linkedAt: '2026-12-17T10:00:00.000Z' });
+    await expect(studentConsumer.handle(envelope(studentDetail))).resolves.toEqual({ granted: true, ended: 'removed' });
+    expect(studentSync.guardianEndedSince).not.toHaveBeenCalled();
+    expect(studentSync.assignSchoolRole).toHaveBeenCalledWith('u1', 'school-2', 'Student', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }), 's1');
+    expect(studentSync.endStudentGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', '2026-12-17T10:00:00.000Z', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
   });
 
   it('a malformed linkedAt is refused', () => {

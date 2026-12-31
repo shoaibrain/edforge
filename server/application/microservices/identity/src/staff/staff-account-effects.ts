@@ -94,7 +94,7 @@ export class StaffAccountEffects {
         ? { ok: false, reason: 'staff_missing' }
         : { ok: true };
     }
-    if (staff.userId && staff.userId !== payload.userId) {
+    if (staff.userId !== payload.userId) {
       return { ok: false, reason: 'user_unlinked_or_reassigned', currentStatus: staff.employmentStatus };
     }
     if (payload.transitionId && staff.employmentTransitionId !== payload.transitionId) {
@@ -151,6 +151,8 @@ export class StaffAccountEffects {
         recordCoreMetric('StaffAccountEffectsSkipped', { service: 'identity', reason: recheck.reason });
         return;
       }
+      const previousUserStatus = user.status;
+      let mutatedStatus = false;
       try {
         if (effect === 'demote_tenant_admin' && user.globalRole === 'TenantAdmin') {
           await this.users.changeGlobalRole(payload.userId, 'TenantUser', ctx);
@@ -158,16 +160,90 @@ export class StaffAccountEffects {
           await this.auth.invalidateAllUserSessions(tenantId, payload.userId, user.cognitoUsername, payload.reason);
         } else if (effect === 'disable_login' && (payload.force || user.status !== payload.disabledStatus)) {
           await this.users.updateUser(payload.userId, { status: payload.disabledStatus } as never, ctx);
-        } else if (effect === 'enable_login' && (payload.force || (user.status !== 'active' && user.status !== 'pending'))) {
+          mutatedStatus = true;
+        } else if (effect === 'enable_login' && (payload.force || user.status !== 'pending')) {
           await this.users.updateUser(payload.userId, { status: 'active' } as never, ctx);
+          mutatedStatus = true;
         }
       } catch (err: unknown) {
         recordIamFailure('LifecycleEffectFailed', 'identity', { effect, reason: payload.reason });
         throw err;
       }
+      if (mutatedStatus) {
+        const postCheck = await this.verifyCurrentTransition(client, tenantId, payload);
+        if (postCheck.ok === false) {
+          await this.reconcileStatusAfterRace(client, tenantId, payload, effect, previousUserStatus, ctx, readUser);
+          this.logger.warn({
+            action: 'staff_account_effects.stale_reconciled',
+            staffId: payload.staffId,
+            effect,
+            reason: payload.reason,
+            skipReason: postCheck.reason,
+            currentStatus: postCheck.currentStatus,
+          });
+          recordCoreMetric('StaffAccountEffectsSkipped', { service: 'identity', reason: postCheck.reason });
+          return;
+        }
+      }
       user = (await readUser()) ?? user;
     }
     recordCoreMetric('StaffAccountEffectsApplied', { service: 'identity', reason: payload.reason });
     this.logger.log({ action: 'staff_account_effects.applied', staffId: payload.staffId, effects: payload.effects });
+  }
+
+  /**
+   * When a concurrent transition or unlink supersedes this effect while `updateUser`
+   * was in flight, converge USER status to match the authoritative STAFF state.
+   */
+  private async reconcileStatusAfterRace(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    payload: StaffAccountEffectsPayload,
+    effect: AccountEffect,
+    previousUserStatus: User['status'] | undefined,
+    ctx: RequestContext,
+    readUser: () => Promise<User | null>,
+  ): Promise<void> {
+    for (let round = 0; round < 3; round++) {
+      const currentStaff = await this.ddb.getItem<Staff>(client, tenantId, StaffKeyBuilder.staff(payload.staffId), true);
+      const currentUser = await readUser();
+      if (!currentUser) return;
+
+      if (!currentStaff || currentStaff.userId !== payload.userId) {
+        if (effect === 'disable_login' && previousUserStatus === 'active' && currentUser.status !== 'active' && currentUser.status !== 'pending') {
+          await this.users.updateUser(payload.userId, { status: 'active' } as never, ctx);
+        } else if (effect === 'enable_login' && (previousUserStatus === 'suspended' || previousUserStatus === 'inactive') && currentUser.status !== previousUserStatus) {
+          await this.users.updateUser(payload.userId, { status: previousUserStatus } as never, ctx);
+        }
+        return;
+      }
+
+      if (currentStaff.employmentStatus === 'active' || currentStaff.employmentStatus === 'on_leave') {
+        if (currentUser.status !== 'active' && currentUser.status !== 'pending') {
+          await this.users.updateUser(payload.userId, { status: 'active' } as never, ctx);
+        }
+      } else if (currentStaff.employmentStatus === 'suspended') {
+        if (currentUser.status !== 'suspended') {
+          await this.auth.invalidateAllUserSessions(tenantId, payload.userId, currentUser.cognitoUsername, 'employment_suspended');
+          await this.users.updateUser(payload.userId, { status: 'suspended' } as never, ctx);
+        }
+      } else if (ENDED_EMPLOYMENT_STATUSES.has(currentStaff.employmentStatus)) {
+        if (effect === 'enable_login' && previousUserStatus === 'inactive' && currentUser.status !== 'inactive') {
+          await this.auth.invalidateAllUserSessions(tenantId, payload.userId, currentUser.cognitoUsername, `employment_${currentStaff.employmentStatus}`);
+          await this.users.updateUser(payload.userId, { status: 'inactive' } as never, ctx);
+        }
+        return;
+      }
+
+      const settledStaff = await this.ddb.getItem<Staff>(client, tenantId, StaffKeyBuilder.staff(payload.staffId), true);
+      if (
+        settledStaff
+        && settledStaff.userId === currentStaff.userId
+        && settledStaff.employmentStatus === currentStaff.employmentStatus
+        && settledStaff.employmentTransitionId === currentStaff.employmentTransitionId
+      ) {
+        return;
+      }
+    }
   }
 }

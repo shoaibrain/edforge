@@ -246,5 +246,99 @@ describe('staff account effects (CORE-6.B04)', () => {
       expect(s.user().status).toBe('suspended');
       expect(s.table.rows.get(`${T}|${pendingSuspend.entityKey}`)?.status).toBe('delivered');
     });
+
+    it('detached staff login (staff.userId cleared) skips pending account effects without touching the former user', async () => {
+      const s = setup();
+      s.users.updateUser.mockRejectedValueOnce(new Error('Cognito throttled'));
+      await s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      const pendingSuspend = s.outbox().find((o) => o.status === 'pending')!;
+      // Detach userId from the STAFF record before retry runs.
+      const detached = { ...s.staff() };
+      delete detached.userId;
+      s.table.rows.set(`${T}|STAFF#${STAFF}`, detached);
+      const callsBefore = s.calls.length;
+
+      const handlers = staffLifecycleOutboxHandlers({
+        effects: () => s.svc.accountEffects(),
+        lifecycle: () => s.svc,
+        events: { publish: jest.fn().mockResolvedValue(undefined) } as never,
+        run: (_t, fn) => fn(),
+        contextFor: () => admin,
+      });
+      await new IdentityOutbox(s.table as never).deliver(pendingSuspend as never, handlers);
+
+      expect(s.calls.slice(callsBefore)).toEqual([]);
+      expect(s.user().status).toBe('active');
+      expect(s.table.rows.get(`${T}|${pendingSuspend.entityKey}`)?.status).toBe('delivered');
+    });
+
+    it('concurrent suspend + reinstate: in-flight disable_login completing after reinstate converges USER back to active', async () => {
+      const s = setup();
+      let releaseSuspendUpdate!: () => void;
+      let suspendUpdateStarted!: () => void;
+      const started = new Promise<void>((r) => { suspendUpdateStarted = r; });
+      const gate = new Promise<void>((r) => { releaseSuspendUpdate = r; });
+
+      const originalUpdate = s.users.updateUser.getMockImplementation()!;
+      let intercepted = false;
+      s.users.updateUser.mockImplementation(async (u: string, patch: { status?: string }) => {
+        if (!intercepted && patch.status === 'suspended') {
+          intercepted = true;
+          suspendUpdateStarted();
+          await gate;
+        }
+        return originalUpdate(u, patch);
+      });
+
+      // Start suspend (pauses inside updateUser({ status: 'suspended' }) AFTER pre-effect recheck).
+      const suspendPromise = s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      await started;
+
+      // Concurrently reinstate to active while suspend's updateUser is in flight (USER is still 'active' in DDB).
+      await s.svc.execute(STAFF, dto('active'), admin, NOW);
+      expect(s.staff().employmentStatus).toBe('active');
+
+      // Release suspend's in-flight updateUser -> writes 'suspended', then post-effect reconciliation must restore 'active'.
+      releaseSuspendUpdate();
+      await suspendPromise;
+
+      expect(s.staff().employmentStatus).toBe('active');
+      expect(s.user().status).toBe('active');
+    });
+
+    it('concurrent reinstate + suspend: in-flight enable_login completing after re-suspension converges USER back to suspended', async () => {
+      const s = setup({ status: 'suspended', userStatus: 'suspended' });
+      let releaseEnableUpdate!: () => void;
+      let enableUpdateStarted!: () => void;
+      const started = new Promise<void>((r) => { enableUpdateStarted = r; });
+      const gate = new Promise<void>((r) => { releaseEnableUpdate = r; });
+
+      const originalUpdate = s.users.updateUser.getMockImplementation()!;
+      let intercepted = false;
+      s.users.updateUser.mockImplementation(async (u: string, patch: { status?: string }) => {
+        if (!intercepted && patch.status === 'active') {
+          intercepted = true;
+          enableUpdateStarted();
+          await gate;
+        }
+        return originalUpdate(u, patch);
+      });
+
+      // Start reinstate (pauses inside updateUser({ status: 'active' })).
+      const reinstatePromise = s.svc.execute(STAFF, dto('active'), admin, NOW);
+      await started;
+
+      // Concurrently suspend again while enable_login is in flight.
+      await s.svc.execute(STAFF, dto('suspended'), admin, NOW);
+      expect(s.staff().employmentStatus).toBe('suspended');
+      expect(s.user().status).toBe('suspended');
+
+      // Release reinstate's in-flight updateUser -> writes 'active', then post-effect reconciliation must restore 'suspended'.
+      releaseEnableUpdate();
+      await reinstatePromise;
+
+      expect(s.staff().employmentStatus).toBe('suspended');
+      expect(s.user().status).toBe('suspended');
+    });
   });
 });
