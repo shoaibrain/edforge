@@ -178,7 +178,7 @@ export function isConditionalBackfillConflict(err: unknown): boolean {
   };
   if (e?.name === 'ConditionalCheckFailedException') return true;
   if (e?.name === 'TransactionCanceledException') {
-    if (!Array.isArray(e.CancellationReasons)) return true;
+    if (!Array.isArray(e.CancellationReasons)) return false;
     return e.CancellationReasons.some((r) => r.Code === 'ConditionalCheckFailed');
   }
   return false;

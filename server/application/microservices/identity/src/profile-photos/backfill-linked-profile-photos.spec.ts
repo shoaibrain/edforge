@@ -82,6 +82,12 @@ describe('backfill-linked-profile-photos (#2842)', () => {
     });
     expect(isTransientBackfillError(conflict)).toBe(false);
     expect(isConditionalBackfillConflict(conflict)).toBe(true);
+
+    const unknownCancel = Object.assign(new Error('unknown cancel'), {
+      name: 'TransactionCanceledException',
+    });
+    expect(isTransientBackfillError(unknownCancel)).toBe(false);
+    expect(isConditionalBackfillConflict(unknownCancel)).toBe(false);
   });
 
   it('counts exhausted throttling TransactionCanceledException as errors (not concurrentConflict)', async () => {
