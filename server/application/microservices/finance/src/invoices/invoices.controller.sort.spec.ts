@@ -32,10 +32,26 @@ function build(role = 'Accountant', ordered: unknown = { items: [], hasMore: fal
 
 describe('invoice list sort', () => {
   let flag: jest.SpyInstance;
-  beforeEach(() => { flag = jest.spyOn(flags, 'financeFlagOn').mockResolvedValue(true); });
-  afterEach(() => flag.mockRestore());
+  const prevSortEnv = process.env.FINANCE_INVOICE_SERVER_SORT_ENABLED;
+  beforeEach(() => {
+    flag = jest.spyOn(flags, 'financeFlagOn').mockResolvedValue(true);
+    process.env.FINANCE_INVOICE_SERVER_SORT_ENABLED = 'true';
+  });
+  afterEach(() => {
+    flag.mockRestore();
+    if (prevSortEnv === undefined) delete process.env.FINANCE_INVOICE_SERVER_SORT_ENABLED;
+    else process.env.FINANCE_INVOICE_SERVER_SORT_ENABLED = prevSortEnv;
+  });
 
-  it('orders the filtered list, grade and group included', async () => {
+  it('stays isolated by default even when finPageReads is on, falling back to the unsorted list', async () => {
+    delete process.env.FINANCE_INVOICE_SERVER_SORT_ENABLED;
+    const { call, invoicesService } = build();
+    expect(await call({ sort: 'owed' })).toEqual({ items: [], hasMore: false });
+    expect(invoicesService.listSorted).not.toHaveBeenCalled();
+    expect(invoicesService.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('orders the filtered list when explicitly opted in, grade and group included', async () => {
     const { call, invoicesService } = build();
     expect(await call({ sort: 'owed', gradeLevel: '8' })).toMatchObject({ sort: 'owed' });
     expect(invoicesService.listSorted).toHaveBeenLastCalledWith(SCHOOL, expect.anything(), expect.objectContaining({ gradeLevel: '8' }), 'owed', { limit: 50, cursor: undefined });
