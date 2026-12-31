@@ -1,176 +1,417 @@
 /**
- * Backfill Script: Mirror profile photo pointers between bidirectionally linked USER ↔ STAFF rows
+ * Backfill Script: Reconcile profile photo pointers between bidirectionally linked USER <-> STAFF rows
  *
- * Context (#2842 Phase 1):
- * Before atomic USER ↔ STAFF photo syncing in ProfilePhotoService, profile photos uploaded
- * in Settings were written only to `USER#{userId}` (or only to `STAFF#{staffId}` when uploaded
- * by an admin on a staff record). This one-time idempotent migration copies `(photoKey, photoVersion)`
- * to whichever side is missing it, whenever both rows exist and agree on the link
- * (`USER.staffId === staffId` and `STAFF.userId === userId`).
+ * Context (#2842 Phase 1, hardened per independent review):
+ * Mirrors a sole complete `(photoKey, photoVersion)` onto an empty linked counterpart inside a
+ * conditional `TransactWriteItemsCommand` (`ConditionCheck` on source + `Update` on destination)
+ * with version fences and `#version` increment.
  *
  * Usage:
- *   # Dry run (default — writes nothing):
- *   TABLE_NAME=edforge-identity-basic npx tsx scripts/backfill-linked-profile-photos.ts
+ *   # Dry run on one tenant (required explicit TABLE_NAME & AWS_REGION):
+ *   TABLE_NAME=edforge-identity-basic AWS_REGION=ap-south-1 TENANT_ID=<uuid> \
+ *     npx tsx scripts/backfill-linked-profile-photos.ts
  *
- *   # Single tenant dry run:
- *   TABLE_NAME=edforge-identity-basic TENANT_ID=<uuid> npx tsx scripts/backfill-linked-profile-photos.ts
+ *   # Apply on one tenant:
+ *   DRY_RUN=false TABLE_NAME=edforge-identity-basic AWS_REGION=ap-south-1 TENANT_ID=<uuid> \
+ *     npx tsx scripts/backfill-linked-profile-photos.ts
  *
- *   # Apply writes:
- *   DRY_RUN=false TABLE_NAME=edforge-identity-basic npx tsx scripts/backfill-linked-profile-photos.ts
- *
- * Safety:
- *   - Dry-run by default (`DRY_RUN !== 'false'`).
- *   - Idempotent: rows that already have `photoKey` are skipped; writes are guarded with
- *     `attribute_exists(entityKey) AND attribute_not_exists(photoKey)` so concurrent uploads
- *     are never clobbered.
- *   - Read-only S3 impact: no S3 objects are copied or moved; both records point to the
- *     existing S3 object key, authorized independently at each persona endpoint.
+ *   # Apply across all tenants (must be opted in explicitly):
+ *   DRY_RUN=false ALL_TENANTS=true TABLE_NAME=edforge-identity-basic AWS_REGION=ap-south-1 \
+ *     npx tsx scripts/backfill-linked-profile-photos.ts
  */
 
-import { DynamoDBClient, GetItemCommand, QueryCommand, ScanCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBClient,
+  GetItemCommand,
+  QueryCommand,
+  ScanCommand,
+  TransactWriteItemsCommand,
+} from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
-const TABLE_NAME = process.env.TABLE_NAME || 'edforge-identity-basic';
-const REGION = process.env.AWS_REGION || 'ap-south-1';
-const TENANT_ID = process.env.TENANT_ID?.trim() || undefined;
-const DRY_RUN = process.env.DRY_RUN !== 'false';
-
-const client = new DynamoDBClient({ region: REGION });
-
-interface IdentityPhotoRow {
+export interface IdentityPhotoRow {
   tenantId: string;
   entityKey: string;
   entityType: 'USER' | 'STAFF';
   userId?: string;
   staffId?: string;
+  employmentStatus?: string;
+  archivedAt?: string;
   photoKey?: string;
   photoVersion?: string;
+  version?: number;
 }
 
-async function getRow(tenantId: string, entityKey: string): Promise<IdentityPhotoRow | null> {
-  const out = await client.send(new GetItemCommand({
-    TableName: TABLE_NAME,
-    Key: marshall({ tenantId, entityKey }),
-  }));
-  return out.Item ? (unmarshall(out.Item) as IdentityPhotoRow) : null;
+export type PairClassification =
+  | { kind: 'mirror_to_staff'; user: IdentityPhotoRow; staff: IdentityPhotoRow }
+  | { kind: 'mirror_to_user'; user: IdentityPhotoRow; staff: IdentityPhotoRow }
+  | { kind: 'identical_in_sync' }
+  | { kind: 'both_empty' }
+  | { kind: 'partial_pointer' }
+  | { kind: 'divergent_pointers' }
+  | { kind: 'broken_link' }
+  | { kind: 'ineligible_staff' }
+  | { kind: 'invalid_photo_key' };
+
+export interface BackfillSummary {
+  scanned: number;
+  mirroredToStaff: number;
+  mirroredToUser: number;
+  identicalInSync: number;
+  bothEmpty: number;
+  partialPointer: number;
+  divergentPointers: number;
+  brokenLink: number;
+  ineligibleStaff: number;
+  invalidPhotoKey: number;
+  staffOnlyBrokenLinks: number;
+  concurrentConflict: number;
+  errors: number;
 }
 
-async function mirrorPhoto(
-  target: IdentityPhotoRow,
-  source: Required<Pick<IdentityPhotoRow, 'photoKey' | 'photoVersion'>>,
-): Promise<'updated' | 'skipped'> {
-  if (DRY_RUN) {
-    console.log(`  DRY RUN: would mirror photoVersion=${source.photoVersion} onto ${target.entityKey}`);
-    return 'updated';
+export function isValidTenantPhotoKey(tenantId: string, key: string | undefined): boolean {
+  if (!key) return false;
+  return (
+    key.startsWith(`tenants/${tenantId}/media/photos/`) ||
+    key.startsWith(`tenants/${tenantId}/users/`) ||
+    key.startsWith(`tenants/${tenantId}/staff/`)
+  );
+}
+
+export function isEligibleStaff(staff: IdentityPhotoRow): boolean {
+  return staff.employmentStatus === 'active' && !staff.archivedAt;
+}
+
+/**
+ * Single classifier shared by dry-run and apply (#2842 review #3, #4, #6).
+ */
+export function classifyLinkedPair(
+  user: IdentityPhotoRow,
+  staff: IdentityPhotoRow | null,
+): PairClassification {
+  if (!user.userId || !user.staffId || !staff || staff.userId !== user.userId) {
+    return { kind: 'broken_link' };
   }
-  try {
-    await client.send(new UpdateItemCommand({
-      TableName: TABLE_NAME,
-      Key: marshall({ tenantId: target.tenantId, entityKey: target.entityKey }),
-      UpdateExpression: 'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by',
-      ConditionExpression: 'attribute_exists(entityKey) AND attribute_not_exists(photoKey)',
-      ExpressionAttributeValues: marshall({
-        ':photoKey': source.photoKey,
-        ':photoVersion': source.photoVersion,
-        ':now': new Date().toISOString(),
-        ':by': 'backfill:linked-profile-photos',
-      }),
-    }));
-    console.log(`  Updated ${target.entityKey} with photoVersion=${source.photoVersion}`);
-    return 'updated';
-  } catch (err: unknown) {
-    if ((err as { name?: string }).name === 'ConditionalCheckFailedException') {
-      return 'skipped';
+
+  const userHasKey = Boolean(user.photoKey);
+  const userHasVer = Boolean(user.photoVersion);
+  const staffHasKey = Boolean(staff.photoKey);
+  const staffHasVer = Boolean(staff.photoVersion);
+
+  // Partial pointers on either side must never be overwritten or reported as in-sync.
+  if (userHasKey !== userHasVer || staffHasKey !== staffHasVer) {
+    return { kind: 'partial_pointer' };
+  }
+
+  const userComplete = userHasKey && userHasVer;
+  const staffComplete = staffHasKey && staffHasVer;
+
+  if (!userComplete && !staffComplete) return { kind: 'both_empty' };
+
+  if (userComplete && staffComplete) {
+    if (user.photoKey === staff.photoKey && user.photoVersion === staff.photoVersion) {
+      return { kind: 'identical_in_sync' };
     }
-    throw err;
+    return { kind: 'divergent_pointers' };
+  }
+
+  if (userComplete && !staffComplete) {
+    if (!isValidTenantPhotoKey(user.tenantId, user.photoKey)) return { kind: 'invalid_photo_key' };
+    if (!isEligibleStaff(staff)) return { kind: 'ineligible_staff' };
+    return { kind: 'mirror_to_staff', user, staff };
+  }
+
+  // staffComplete && !userComplete
+  if (!isValidTenantPhotoKey(staff.tenantId, staff.photoKey)) return { kind: 'invalid_photo_key' };
+  return { kind: 'mirror_to_user', user, staff };
+}
+
+function versionFence(
+  version: number | undefined,
+  suffix: string,
+): { expr: string; names: Record<string, string>; values: Record<string, unknown> } {
+  if (typeof version === 'number') {
+    return {
+      expr: `#ver_${suffix} = :ver_${suffix}`,
+      names: { [`#ver_${suffix}`]: 'version' },
+      values: { [`:ver_${suffix}`]: version },
+    };
+  }
+  return {
+    expr: `attribute_not_exists(#ver_${suffix})`,
+    names: { [`#ver_${suffix}`]: 'version' },
+    values: {},
+  };
+}
+
+const TRANSIENT_NAMES = new Set([
+  'ProvisionedThroughputExceededException',
+  'ThrottlingException',
+  'TransactionInProgressException',
+  'RequestLimitExceeded',
+]);
+
+async function withBackoff<T>(op: () => Promise<T>, maxRetries = 4): Promise<T> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await op();
+    } catch (err: unknown) {
+      const name = (err as { name?: string })?.name ?? '';
+      if (!TRANSIENT_NAMES.has(name) || attempt >= maxRetries) throw err;
+      const delayMs = 100 * 2 ** attempt + Math.floor(Math.random() * 50);
+      attempt++;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
   }
 }
 
-async function* iterateUsers(): AsyncGenerator<IdentityPhotoRow> {
-  let lastKey: Record<string, unknown> | undefined;
-  do {
-    if (TENANT_ID) {
-      const res = await client.send(new QueryCommand({
-        TableName: TABLE_NAME,
-        KeyConditionExpression: 'tenantId = :tid AND begins_with(entityKey, :prefix)',
-        FilterExpression: 'entityType = :type AND attribute_exists(staffId)',
-        ExpressionAttributeValues: marshall({ ':tid': TENANT_ID, ':prefix': 'USER#', ':type': 'USER' }),
-        ExclusiveStartKey: lastKey ? marshall(lastKey) : undefined,
-      }));
+export async function runBackfill(options: {
+  client: DynamoDBClient;
+  tableName: string;
+  tenantId?: string;
+  allTenants: boolean;
+  dryRun: boolean;
+  paceMs?: number;
+}): Promise<BackfillSummary> {
+  const { client, tableName, tenantId, allTenants, dryRun, paceMs = 0 } = options;
+
+  if (!tableName) throw new Error('TABLE_NAME is required');
+  if (!dryRun && !tenantId && !allTenants) {
+    throw new Error('Apply mode requires TENANT_ID=<uuid> or explicit ALL_TENANTS=true');
+  }
+
+  const summary: BackfillSummary = {
+    scanned: 0,
+    mirroredToStaff: 0,
+    mirroredToUser: 0,
+    identicalInSync: 0,
+    bothEmpty: 0,
+    partialPointer: 0,
+    divergentPointers: 0,
+    brokenLink: 0,
+    ineligibleStaff: 0,
+    invalidPhotoKey: 0,
+    staffOnlyBrokenLinks: 0,
+    concurrentConflict: 0,
+    errors: 0,
+  };
+
+  async function getRow(tid: string, entityKey: string): Promise<IdentityPhotoRow | null> {
+    const out = await withBackoff(() =>
+      client.send(
+        new GetItemCommand({
+          TableName: tableName,
+          Key: marshall({ tenantId: tid, entityKey }),
+          ConsistentRead: true,
+        }),
+      ),
+    );
+    return out.Item ? (unmarshall(out.Item) as IdentityPhotoRow) : null;
+  }
+
+  async function commitMirror(
+    direction: 'mirror_to_staff' | 'mirror_to_user',
+    source: IdentityPhotoRow,
+    dest: IdentityPhotoRow,
+  ): Promise<'updated' | 'conflict'> {
+    if (dryRun) {
+      console.log(`  DRY RUN: ${direction} photoVersion=${source.photoVersion} (${source.entityKey} -> ${dest.entityKey})`);
+      return 'updated';
+    }
+
+    const srcLinkField = source.entityType === 'USER' ? 'staffId' : 'userId';
+    const srcLinkVal = source.entityType === 'USER' ? dest.staffId : dest.userId;
+    const dstLinkField = dest.entityType === 'USER' ? 'staffId' : 'userId';
+    const dstLinkVal = dest.entityType === 'USER' ? source.userId : source.staffId;
+
+    const srcVer = versionFence(source.version, 's');
+    const dstVer = versionFence(dest.version, 'd');
+
+    const srcEligibility =
+      source.entityType === 'STAFF'
+        ? ' AND employmentStatus = :active AND attribute_not_exists(archivedAt)'
+        : '';
+    const dstEligibility =
+      dest.entityType === 'STAFF'
+        ? ' AND employmentStatus = :active AND attribute_not_exists(archivedAt)'
+        : '';
+    const needsActive = source.entityType === 'STAFF' || dest.entityType === 'STAFF';
+
+    try {
+      await withBackoff(() =>
+        client.send(
+          new TransactWriteItemsCommand({
+            TransactItems: [
+              {
+                ConditionCheck: {
+                  TableName: tableName,
+                  Key: marshall({ tenantId: source.tenantId, entityKey: source.entityKey }),
+                  ConditionExpression: `attribute_exists(entityKey) AND #srcLink = :srcLinkVal AND photoKey = :photoKey AND photoVersion = :photoVersion AND ${srcVer.expr}${srcEligibility}`,
+                  ExpressionAttributeNames: { '#srcLink': srcLinkField, ...srcVer.names },
+                  ExpressionAttributeValues: marshall({
+                    ':srcLinkVal': srcLinkVal,
+                    ':photoKey': source.photoKey,
+                    ':photoVersion': source.photoVersion,
+                    ...(needsActive ? { ':active': 'active' } : {}),
+                    ...srcVer.values,
+                  }),
+                },
+              },
+              {
+                Update: {
+                  TableName: tableName,
+                  Key: marshall({ tenantId: dest.tenantId, entityKey: dest.entityKey }),
+                  UpdateExpression:
+                    'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by, #ver_d = if_not_exists(#ver_d, :zero) + :one',
+                  ConditionExpression: `attribute_exists(entityKey) AND #dstLink = :dstLinkVal AND attribute_not_exists(photoKey) AND attribute_not_exists(photoVersion) AND ${dstVer.expr}${dstEligibility}`,
+                  ExpressionAttributeNames: { '#dstLink': dstLinkField, ...dstVer.names },
+                  ExpressionAttributeValues: marshall({
+                    ':photoKey': source.photoKey,
+                    ':photoVersion': source.photoVersion,
+                    ':now': new Date().toISOString(),
+                    ':by': 'backfill:linked-profile-photos',
+                    ':zero': 0,
+                    ':one': 1,
+                    ':dstLinkVal': dstLinkVal,
+                    ...(needsActive ? { ':active': 'active' } : {}),
+                    ...dstVer.values,
+                  }),
+                },
+              },
+            ],
+          }),
+        ),
+      );
+      console.log(`  Updated ${dest.entityKey} (${direction}) photoVersion=${source.photoVersion}`);
+      return 'updated';
+    } catch (err: unknown) {
+      const name = (err as { name?: string })?.name;
+      if (name === 'TransactionCanceledException' || name === 'ConditionalCheckFailedException') {
+        return 'conflict';
+      }
+      throw err;
+    }
+  }
+
+  async function* iterateByType(entityType: 'USER' | 'STAFF', prefix: string, requiredAttr: string) {
+    let lastKey: Record<string, unknown> | undefined;
+    do {
+      const res = await withBackoff(() =>
+        tenantId
+          ? client.send(
+              new QueryCommand({
+                TableName: tableName,
+                KeyConditionExpression: 'tenantId = :tid AND begins_with(entityKey, :prefix)',
+                FilterExpression: `entityType = :type AND attribute_exists(${requiredAttr})`,
+                ExpressionAttributeValues: marshall({ ':tid': tenantId, ':prefix': prefix, ':type': entityType }),
+                ExclusiveStartKey: lastKey ? marshall(lastKey) : undefined,
+              }),
+            )
+          : client.send(
+              new ScanCommand({
+                TableName: tableName,
+                FilterExpression: `entityType = :type AND attribute_exists(${requiredAttr})`,
+                ExpressionAttributeValues: marshall({ ':type': entityType }),
+                ExclusiveStartKey: lastKey ? marshall(lastKey) : undefined,
+              }),
+            ),
+      );
       for (const item of res.Items ?? []) yield unmarshall(item) as IdentityPhotoRow;
       lastKey = res.LastEvaluatedKey ? unmarshall(res.LastEvaluatedKey) : undefined;
-    } else {
-      const res = await client.send(new ScanCommand({
-        TableName: TABLE_NAME,
-        FilterExpression: 'entityType = :type AND attribute_exists(staffId)',
-        ExpressionAttributeValues: marshall({ ':type': 'USER' }),
-        ExclusiveStartKey: lastKey ? marshall(lastKey) : undefined,
-      }));
-      for (const item of res.Items ?? []) yield unmarshall(item) as IdentityPhotoRow;
-      lastKey = res.LastEvaluatedKey ? unmarshall(res.LastEvaluatedKey) : undefined;
+      if (paceMs > 0 && lastKey) await new Promise((r) => setTimeout(r, paceMs));
+    } while (lastKey);
+  }
+
+  for await (const user of iterateByType('USER', 'USER#', 'staffId')) {
+    summary.scanned++;
+    try {
+      const staff = user.staffId ? await getRow(user.tenantId, `STAFF#${user.staffId}`) : null;
+      const classification = classifyLinkedPair(user, staff);
+
+      switch (classification.kind) {
+        case 'mirror_to_staff': {
+          const outcome = await commitMirror('mirror_to_staff', classification.user, classification.staff);
+          if (outcome === 'updated') summary.mirroredToStaff++;
+          else summary.concurrentConflict++;
+          break;
+        }
+        case 'mirror_to_user': {
+          const outcome = await commitMirror('mirror_to_user', classification.staff, classification.user);
+          if (outcome === 'updated') summary.mirroredToUser++;
+          else summary.concurrentConflict++;
+          break;
+        }
+        case 'identical_in_sync':
+          summary.identicalInSync++;
+          break;
+        case 'both_empty':
+          summary.bothEmpty++;
+          break;
+        case 'partial_pointer':
+          summary.partialPointer++;
+          break;
+        case 'divergent_pointers':
+          summary.divergentPointers++;
+          break;
+        case 'broken_link':
+          summary.brokenLink++;
+          break;
+        case 'ineligible_staff':
+          summary.ineligibleStaff++;
+          break;
+        case 'invalid_photo_key':
+          summary.invalidPhotoKey++;
+          break;
+      }
+    } catch (err) {
+      console.error(`  ERROR processing ${user.entityKey}:`, (err as Error).name);
+      summary.errors++;
     }
-  } while (lastKey);
+  }
+
+  // Audit STAFF rows with userId whose USER lacks the reciprocal link.
+  for await (const staff of iterateByType('STAFF', 'STAFF#', 'userId')) {
+    try {
+      const user = staff.userId ? await getRow(staff.tenantId, `USER#${staff.userId}`) : null;
+      if (!user || user.staffId !== staff.staffId) summary.staffOnlyBrokenLinks++;
+    } catch {
+      summary.errors++;
+    }
+  }
+
+  return summary;
 }
 
 async function main() {
-  console.log('\n=== Backfill linked USER <-> STAFF profile photos (#2842) ===');
-  console.log(`Table:   ${TABLE_NAME}`);
-  console.log(`Region:  ${REGION}`);
-  console.log(`Tenant:  ${TENANT_ID ?? '(all)'}`);
-  console.log(`Dry Run: ${DRY_RUN}\n`);
+  const tableName = process.env.TABLE_NAME?.trim() ?? '';
+  const region = process.env.AWS_REGION?.trim() ?? '';
+  const tenantId = process.env.TENANT_ID?.trim() || undefined;
+  const allTenants = process.env.ALL_TENANTS === 'true';
+  const dryRun = process.env.DRY_RUN !== 'false';
 
-  let scanned = 0;
-  let mirroredToStaff = 0;
-  let mirroredToUser = 0;
-  let skippedInSync = 0;
-  let skippedBrokenLink = 0;
-  let errors = 0;
-
-  for await (const user of iterateUsers()) {
-    scanned++;
-    if (!user.userId || !user.staffId) {
-      skippedBrokenLink++;
-      continue;
-    }
-    try {
-      const staff = await getRow(user.tenantId, `STAFF#${user.staffId}`);
-      if (!staff || staff.userId !== user.userId) {
-        skippedBrokenLink++;
-        continue;
-      }
-
-      const userHasPhoto = Boolean(user.photoKey && user.photoVersion);
-      const staffHasPhoto = Boolean(staff.photoKey && staff.photoVersion);
-
-      if (userHasPhoto && !staffHasPhoto) {
-        const res = await mirrorPhoto(staff, { photoKey: user.photoKey!, photoVersion: user.photoVersion! });
-        if (res === 'updated') mirroredToStaff++;
-        else skippedInSync++;
-      } else if (staffHasPhoto && !userHasPhoto) {
-        const res = await mirrorPhoto(user, { photoKey: staff.photoKey!, photoVersion: staff.photoVersion! });
-        if (res === 'updated') mirroredToUser++;
-        else skippedInSync++;
-      } else {
-        skippedInSync++;
-      }
-    } catch (err) {
-      console.error(`  ERROR processing linked pair USER#${user.userId} <-> STAFF#${user.staffId}:`, err);
-      errors++;
-    }
+  if (!tableName || !region) {
+    console.error('ERROR: TABLE_NAME and AWS_REGION must be set explicitly.');
+    process.exit(2);
   }
 
-  console.log('\n=== Summary ===');
-  console.log(`Linked users scanned:     ${scanned}`);
-  console.log(`Mirrored USER -> STAFF:   ${mirroredToStaff}`);
-  console.log(`Mirrored STAFF -> USER:   ${mirroredToUser}`);
-  console.log(`Skipped (already in sync):${skippedInSync}`);
-  console.log(`Skipped (broken link):    ${skippedBrokenLink}`);
-  console.log(`Errors:                   ${errors}\n`);
+  console.log('\n=== Backfill linked USER <-> STAFF profile photos (#2842) ===');
+  console.log(`Table:       ${tableName}`);
+  console.log(`Region:      ${region}`);
+  console.log(`Tenant:      ${tenantId ?? '(all — ALL_TENANTS=' + allTenants + ')'}`);
+  console.log(`Dry Run:     ${dryRun}\n`);
 
-  if (errors > 0) process.exit(1);
+  const client = new DynamoDBClient({ region });
+  const summary = await runBackfill({ client, tableName, tenantId, allTenants, dryRun });
+
+  console.log('\n=== Summary ===');
+  console.log(JSON.stringify(summary, null, 2));
+  if (summary.errors > 0) process.exit(1);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
