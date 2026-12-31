@@ -1,5 +1,5 @@
 {
-  "title": "बिल",
+  "title": "शुल्क बिल",
   "invoiceNumber": "बिल नं.",
   "issuedDate": "जारी मिति",
   "dueDate": "भुक्तानी मिति",
@@ -36,5 +36,19 @@
   "watermarkCancelled": "रद्द",
   "panNumber": "विद्यालयको प्यान",
   "vatNumber": "विद्यालयको मू.अ.कर नं.",
-  "howToPay": "विद्यालयको कार्यालयमा भुक्तानी गर्नुहोस्। बिल नं. {number} उल्लेख गर्नुहोस्।"
+  "howToPay": "विद्यालयको कार्यालयमा भुक्तानी गर्नुहोस्। बिल नं. {number} उल्लेख गर्नुहोस्।",
+  "amountToPay": "तिर्नुपर्ने रकम",
+  "payBy": "अन्तिम मिति",
+  "invoiceTotal": "बिलको जम्मा",
+  "amountReceived": "भुक्तानी भएको रकम",
+  "statusPaid": "भुक्तानी भयो",
+  "statusPartPaid": "आंशिक भुक्तानी",
+  "statusOverdue": "म्याद नाघेको",
+  "statusCancelled": "रद्द",
+  "statusDraft": "मस्यौदा",
+  "statusWrittenOff": "मिनाहा",
+  "statusNothingToPay": "तिर्नुपर्ने छैन",
+  "inWords": "अक्षरेपी: {words}",
+  "studentNumberLine": "विद्यार्थी आईडी {number}",
+  "gradeLine": "कक्षा {grade}"
 }

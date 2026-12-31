@@ -43,6 +43,10 @@ import enSeatPlan from '../i18n/en/seatPlan.json';
 import neSeatPlan from '../i18n/ne/seatPlan.json';
 import enInvigilation from '../i18n/en/invigilation.json';
 import neInvigilation from '../i18n/ne/invigilation.json';
+import enCreditNote from '../i18n/en/creditNote.json';
+import neCreditNote from '../i18n/ne/creditNote.json';
+import enDaySheet from '../i18n/en/daySheet.json';
+import neDaySheet from '../i18n/ne/daySheet.json';
 import enExamRoutine from '../i18n/en/examRoutine.json';
 import neExamRoutine from '../i18n/ne/examRoutine.json';
 
@@ -65,14 +69,14 @@ export function resolveLabelLanguages(langs: readonly Lang[] | undefined): reado
  * Supported translation namespaces in V1. New doc types append here AND
  * add a bundle entry to BUNDLES below; the loader is otherwise additive.
  */
-export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate' | 'gradeSheet' | 'idCard' | 'admitCard' | 'seatPlan' | 'invigilation' | 'examRoutine';
+export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate' | 'gradeSheet' | 'idCard' | 'admitCard' | 'seatPlan' | 'invigilation' | 'examRoutine' | 'creditNote' | 'daySheet';
 
 type Bundle = Record<string, string>;
 type LangBundles = Record<Namespace, Bundle>;
 
 const BUNDLES: Record<Lang, LangBundles> = {
-  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate, gradeSheet: enGradeSheet, idCard: enIdCard, admitCard: enAdmitCard, seatPlan: enSeatPlan, invigilation: enInvigilation, examRoutine: enExamRoutine },
-  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate, gradeSheet: neGradeSheet, idCard: neIdCard, admitCard: neAdmitCard, seatPlan: neSeatPlan, invigilation: neInvigilation, examRoutine: neExamRoutine },
+  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate, gradeSheet: enGradeSheet, idCard: enIdCard, admitCard: enAdmitCard, seatPlan: enSeatPlan, invigilation: enInvigilation, examRoutine: enExamRoutine, daySheet: enDaySheet, creditNote: enCreditNote },
+  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate, gradeSheet: neGradeSheet, idCard: neIdCard, admitCard: neAdmitCard, seatPlan: neSeatPlan, invigilation: neInvigilation, examRoutine: neExamRoutine, daySheet: neDaySheet, creditNote: neCreditNote },
 };
 
 /** Default fallback language when target language is missing a key. */

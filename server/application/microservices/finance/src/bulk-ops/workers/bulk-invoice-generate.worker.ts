@@ -258,7 +258,7 @@ export class BulkInvoiceGenerateWorker {
         input.feeStructureIds,
         context,
       );
-      if (loadedFees.length === 0) {
+      if (loadedFees.length === 0 && input.feeStructureIds.length > 0) {
         throw new Error(
           `No valid fee structures resolved for schoolId=${input.schoolId} ` +
             `feeStructureIds=[${input.feeStructureIds.join(',')}]`,

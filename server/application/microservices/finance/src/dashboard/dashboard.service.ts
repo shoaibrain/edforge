@@ -14,7 +14,7 @@ import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, is
 import { BadRequestException, ServiceUnavailableException, Injectable, Logger, Optional } from '@nestjs/common';
 import { bsToGregorian } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
-import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { DynamoDBClientService, WRITE_SETTLE_MS } from '../common/services/dynamodb-client.service';
 import { IdentityClientService, type AcademicYearRow } from '../common/services/identity-client.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -210,6 +210,8 @@ export interface DashboardSummary {
   previousBalanceOutstanding: number;
   /** FIN-2: students who still owe a previous balance. */
   previousBalanceAccounts: number;
+  /** Students with money in `outstanding`, leavers included. */
+  studentsOwing: number;
   /**
    * FIN-8.10 (F-14): a read stopped at `MAX_ITEMS` with rows left, so every
    * figure is partial. The walk is newest sort key first, so the oldest rows
@@ -345,9 +347,6 @@ interface CacheEntry {
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
-/** The summary reads an index that trails a write by a moment: nothing worked out this soon after one is held. */
-const SETTLE_MS = 10_000;
-
 /** Max items per entity type to prevent runaway queries */
 const MAX_ITEMS = 30_000;
 
@@ -475,6 +474,8 @@ export class DashboardService {
     let invoicedPaisa = 0;
     let invoiceCollectedPaisa = 0;
     let outstandingPaisa = 0;
+    // The students behind `outstanding`, so a count and that amount never cover different people.
+    const owingStudents = new Set<string>();
     let overdue = 0;
     let pastDuePartialCount = 0;
     let pastDuePartialAmount = 0;
@@ -544,6 +545,7 @@ export class DashboardService {
         if (includeDrafts) {
           invoicedPaisa += this.paisaOrZero(inv.grandTotal, inv);
           outstandingPaisa += this.paisaOrZero(inv.amountDue, inv);
+          if (inv.amountDue > 0) owingStudents.add(inv.studentId);
         }
       }
 
@@ -573,6 +575,7 @@ export class DashboardService {
         invoicedPaisa += billedPaisa;
         invoiceCollectedPaisa += paidPaisa;
         outstandingPaisa += owedPaisa;
+        if (owedPaisa > 0) owingStudents.add(inv.studentId);
 
         if (isOverdueOn(inv, todayLocal)) {
           overdue += inv.amountDue;
@@ -827,6 +830,7 @@ export class DashboardService {
       previousBalanceCollected: roundMoney(previousBalanceCollected),
       outstanding: roundMoney(outstanding),
       outstandingSource: 'invoices',
+      studentsOwing: owingStudents.size,
       previousBalanceOutstanding: roundMoney(previousBalanceOutstanding),
       previousBalanceAccounts,
       truncated,
@@ -929,7 +933,7 @@ export class DashboardService {
       recentInvoices,
     };
 
-    if (stamp && Date.now() - stamp.busyUntil > SETTLE_MS) {
+    if (stamp && Date.now() - stamp.busyUntil > WRITE_SETTLE_MS) {
       this.cache.set(cacheKey, { data: summary, expiresAt: Date.now() + CACHE_TTL_MS, revision: stamp.revision });
     }
 

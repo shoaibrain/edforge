@@ -73,7 +73,11 @@ function fakeQueryGSI(rows: InvoiceEntity[]) {
 }
 
 function build(rows: InvoiceEntity[], calendarSystem = 'gregorian') {
-  const dynamoDBClient = { getClient: jest.fn().mockResolvedValue({}), queryGSI: fakeQueryGSI(rows) };
+  const dynamoDBClient = {
+    getClient: jest.fn().mockResolvedValue({}),
+    writeStamp: jest.fn().mockResolvedValue({ revision: 1, busyUntil: 0 }),
+    queryGSI: fakeQueryGSI(rows),
+  };
   const identityClient = {
     getSchoolName: jest.fn().mockResolvedValue('Test School'),
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
@@ -203,6 +207,25 @@ describe('InvoicesService.totals', () => {
     expect(dynamoDBClient.queryGSI.mock.calls.length).toBe(reads);
 
     await service.totals(SCHOOL, ctx, { status: ['issued', 'overdue'], academicYear: '2083' }, 'issued');
+    expect(dynamoDBClient.queryGSI.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it('reads again once anything has been written, so an issued draft leaves its count', async () => {
+    const { service, dynamoDBClient } = build(rows);
+    await service.totals(SCHOOL, ctx, {});
+    const reads = dynamoDBClient.queryGSI.mock.calls.length;
+
+    dynamoDBClient.writeStamp.mockResolvedValue({ revision: 2, busyUntil: 0 });
+    await service.totals(SCHOOL, ctx, {});
+    expect(dynamoDBClient.queryGSI.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it('holds nothing while writes may still be landing', async () => {
+    const { service, dynamoDBClient } = build(rows);
+    dynamoDBClient.writeStamp.mockResolvedValue({ revision: 1, busyUntil: Date.now() + 20_000 });
+    await service.totals(SCHOOL, ctx, {});
+    const reads = dynamoDBClient.queryGSI.mock.calls.length;
+    await service.totals(SCHOOL, ctx, {});
     expect(dynamoDBClient.queryGSI.mock.calls.length).toBeGreaterThan(reads);
   });
 });

@@ -470,7 +470,13 @@ describe('CreditNotesService — the rest is untouched', () => {
     const { service, ddb } = build();
     ddb.getItem.mockResolvedValue(note());
 
+    const withdraw = jest.fn();
+    (service as any).paperCheck = { withdraw };
+
     await service.cancel(SCHOOL, NOTE_ID, ctx);
+
+    // A printed copy's check code has to answer "withdrawn" from now on.
+    expect(withdraw).toHaveBeenCalledWith(NOTE_ID, ctx.tenantId);
 
     expect(ddb.updateItemWithAudit).toHaveBeenCalledTimes(1);
     expect(ddb.updateItemWithAudit.mock.calls[0][4]).toMatchObject({ ':status': 'cancelled' });

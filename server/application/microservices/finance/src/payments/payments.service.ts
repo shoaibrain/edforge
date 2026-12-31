@@ -2050,6 +2050,46 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * Every payment taken on `day` (the school's), oldest first: completed ones,
+   * refunded ones, and ones voided since, which the day sheet prints uncounted.
+   */
+  async listForDaySheet(
+    schoolId: string,
+    day: string,
+    timeZone: string | null,
+    context: RequestContext,
+  ): Promise<Payment[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const around = (by: number) => {
+      const d = new Date(`${day}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + by);
+      return d.toISOString().slice(0, 10);
+    };
+    const found = new Map<string, PaymentEntity>();
+    // A void re-keys the row to the day it was voided, which can be any later day.
+    const ranges = [
+      ...['completed', 'partially_refunded', 'refunded'].map((s) => ({ lower: `PAYMENT#${s}#${around(-1)}`, upper: `PAYMENT#${s}#${around(1)}~` })),
+      { lower: `PAYMENT#cancelled#${around(-1)}`, upper: 'PAYMENT#cancelled#~' },
+    ];
+    for (const range of ranges) {
+      let cursor: Record<string, unknown> | undefined;
+      do {
+        const read = await this.dynamoDBClient.queryGSI<PaymentEntity>(
+          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), undefined, 'eq', undefined, undefined, undefined, 500, true, cursor, range,
+        );
+        for (const p of read.items) {
+          // A receipt number means the money was taken; an abandoned attempt has none.
+          if (p.receiptNumber && p.paidAt && schoolDayOfStored(p.paidAt, timeZone) === day) found.set(p.paymentId, p);
+        }
+        cursor = read.lastEvaluatedKey ? JSON.parse(Buffer.from(read.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
+      } while (cursor);
+    }
+    const rows = [...found.values()].sort((a, b) => (a.paidAt as string).localeCompare(b.paidAt as string));
+    const targets = await this.resolveTargets(schoolId, rows, context);
+    return this.withCreatedByNames(this.toDtosWithTargets(rows, targets), context);
+  }
+
   /** #1507: the display name of each payment's recorder, best-effort, one lookup per distinct user. */
   private async withCreatedByNames(payments: Payment[], context: RequestContext): Promise<Payment[]> {
     const ids = [...new Set(payments.map(p => p.paidBy).filter((id): id is string => !!id))];

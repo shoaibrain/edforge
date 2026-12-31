@@ -5,10 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
-### Fixed (receipts and statements)
-- A statement names the student by student ID instead of the internal account id. A receipt prints a transaction ID only for a gateway or cheque reference. A date outside the Bikram Sambat tables prints as Gregorian instead of failing the paper.
-
 ### Added
+- Invoices, receipts and credit notes have a new layout: the school and the paper's name at the top, who it is for, one large figure with its state, and, when `data.check` is given, a square code, a typed code and a line barcode at the foot of every page.
+- A statement names the student by student ID instead of the internal account id. A receipt prints a transaction ID only for a gateway or cheque reference. A date outside the Bikram Sambat tables prints as Gregorian instead of failing the paper.
+- `CreditNotePdf` (what was given, why, which bills it came off, what is unused) and `DaySheetPdf` (a day's payments, totals by method, the drawer count and two signatures). Served by `GET finance/schools/{schoolId}/credit-notes/{id}/pdf` and `.../payments/day-sheet?day=YYYY-MM-DD`, finance staff only. The receipt and day sheet say "Received by", as the screens do.
 - Invoices print the school's student number (`studentNumber`), the school's PAN and VAT numbers, and how to pay. Receipts print the balance after the payment (`balanceAfter`).
 - Every page after the first of an invoice, receipt, statement, class list, grade sheet or transcript names the school, the document and "Page N of M".
 - Templates with Bikram Sambat dates show the B.S. academic year beside an `AD-AD` year name on invoices and receipts.
@@ -17,8 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 - Receipts set their facts in two columns and fold the payment details into them, so an ordinary receipt is one page. Narrow pages stack them.
 
 ### Fixed
-- Nepali words ending in ई or ऐ lost their last glyph or two on every paper (राई printed as राइ). The build fixes the fault in `@react-pdf/textkit` (`scripts/patch-text-layout.js`); an install from npm does not carry the fix, which only the renderer's own build and the service bundles apply.
 - A certificate, grade sheet or transcript from a school with no signatory on file still has a principal's line to sign, and a transcript no longer calls itself a grade-sheet.
+- Nepali words ending in ई or ऐ lost their last glyph or two on every paper (राई printed as राइ). The build fixes the fault in `@react-pdf/textkit` (`scripts/patch-text-layout.js`); an install from npm does not carry the fix, which only the renderer's own build and the service bundles apply.
 - An ordinary invoice fits one page: the invoice and student facts sit in two columns, and a signature image no longer leaves a blank gap above the line. On a longer one the last fee line, totals and signature move to the next page together. While nothing is paid on an invoice with a balance brought forward, it no longer repeats the grand total as "Paid", "Due" and "This invoice".
 - Nepali ID cards, exam cards, seat plans, invigilation rosters and the invoice, receipt and statement signature captions print the school's Nepali name when the school has given one.
 - Page breaks: invoice and receipt closing blocks (notes, thank-you, signature) move together; certificate, grade sheet and transcript signatures and check code stay with the statement; grade sheet and transcript later pages name the student, serial and page; the invigilation roster heading no longer repeats over the duty counts, and a sitting stays under its date and time.

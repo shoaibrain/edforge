@@ -275,16 +275,8 @@ export class UsersService {
             context
           );
 
-          // Persist staffId back on User entity
+          // putStaffWithPrimary already wrote staffId onto the User row atomically.
           user.staffId = staffResponse.staffId;
-          await this.dynamoDBClient.updateItem(
-            client,
-            tenantId,
-            EntityKeyBuilder.user(userId),
-            'SET staffId = :staffId',
-            { ':staffId': staffResponse.staffId }
-          );
-
           this.logger.log(`Staff auto-created for user ${userId}: staffId=${staffResponse.staffId}`);
 
           // Sync ABAC role assignment so the user can see the school in Shell

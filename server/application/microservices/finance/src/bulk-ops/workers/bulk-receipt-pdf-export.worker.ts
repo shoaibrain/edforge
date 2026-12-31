@@ -93,8 +93,8 @@ import {
   prewarmInvoiceRenderer,
 } from '../../invoices/invoice-pdf.renderer';
 import { renderReceiptToPdfBuffer } from '../../payments/receipt-pdf.renderer';
-import { balanceAfterPayment } from '../../payments/receipt-balance';
 import { receiptPaper } from '../../payments/receipt-paper';
+import { balanceAfterPayment } from '../../payments/receipt-balance';
 import { receiptState } from '../../payments/receipt-state';
 import { PassThrough } from 'stream';
 import type { ReceiptTemplateConfig } from '@aibrains/pdf-renderer';

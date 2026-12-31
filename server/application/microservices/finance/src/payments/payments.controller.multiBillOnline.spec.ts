@@ -39,7 +39,7 @@ function build(owned: string[]) {
       if (!owned.includes(studentId)) throw new ForbiddenException('Access denied to this resource');
     }),
   };
-  const controller = new PaymentsController(paymentsService, identityClient, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+  const controller = new PaymentsController(paymentsService, identityClient, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
   return { controller, paymentsService, identityClient };
 }
 

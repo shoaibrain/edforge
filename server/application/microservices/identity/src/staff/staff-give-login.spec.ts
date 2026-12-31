@@ -62,6 +62,35 @@ describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
     expect(s.table.rows.get(`${T}|USER#parent-1`)?.staffId).toBe('s1');
   });
 
+  it('#2842: linking mirrors a sole complete eligible user photo onto staff (and vice versa), without overwriting divergent/partial pointers', async () => {
+    const fromUser = setup();
+    fromUser.user('parent-1', { photoKey: `tenants/${T}/media/photos/v-user.png`, photoVersion: 'v-user', version: 2 });
+    await fromUser.svc.giveLogin('s1', {}, ctx);
+    expect(fromUser.table.rows.get(`${T}|STAFF#s1`)).toMatchObject({
+      userId: 'parent-1',
+      photoKey: `tenants/${T}/media/photos/v-user.png`,
+      photoVersion: 'v-user',
+    });
+    expect(fromUser.table.rows.get(`${T}|USER#parent-1`)?.version).toBe(3);
+
+    const fromStaff = setup({ photoKey: `tenants/${T}/media/photos/v-staff.png`, photoVersion: 'v-staff', version: 4 });
+    fromStaff.user('parent-2', { version: 1 });
+    await fromStaff.svc.giveLogin('s1', {}, ctx);
+    expect(fromStaff.table.rows.get(`${T}|USER#parent-2`)).toMatchObject({
+      staffId: 's1',
+      photoKey: `tenants/${T}/media/photos/v-staff.png`,
+      photoVersion: 'v-staff',
+      version: 2,
+    });
+    expect(fromStaff.table.rows.get(`${T}|STAFF#s1`)?.version).toBe(5);
+
+    const divergent = setup({ photoKey: `tenants/${T}/media/photos/v-staff.png`, photoVersion: 'v-staff' });
+    divergent.user('parent-3', { photoKey: `tenants/${T}/media/photos/v-user.png`, photoVersion: 'v-user' });
+    await divergent.svc.giveLogin('s1', {}, ctx);
+    expect(divergent.table.rows.get(`${T}|STAFF#s1`)?.photoVersion).toBe('v-staff');
+    expect(divergent.table.rows.get(`${T}|USER#parent-3`)?.photoVersion).toBe('v-user');
+  });
+
   it('a linked user that is disabled reads disabled', async () => {
     const s = setup();
     s.user('u-off', { status: 'inactive' });

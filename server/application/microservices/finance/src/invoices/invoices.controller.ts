@@ -17,6 +17,8 @@ import { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { InvoicesService, PreviewBillingSource, readsGradeIndex, type DraftDuplicatesResponse, type InvoiceDateRange } from './invoices.service';
 import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
+import { financeFlagOn } from '../common/flags/finance-flags';
+import { parseInvoiceSort, type InvoiceSort } from './invoice-sort';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -360,7 +362,10 @@ export class InvoicesController {
     @Query('issuedTo') issuedTo?: string,
     // #1948 — only the students of this saved group (staff only; at most 500 students).
     @Query('groupId') groupIdRaw?: string,
-  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+    // late | due | owed | number: the whole filtered list in that order (staff, flag finPageReads).
+    // The answer echoes `sort` only when it is ordered.
+    @Query('sort') sortRaw?: string,
+  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean; sort?: InvoiceSort }> {
     const context = buildRequestContext(tenant, req, schoolId);
     const status = parseInvoiceStatusQuery(statusRaw);
     const dates = parseInvoiceDateRange({ dueFrom, dueTo, issuedFrom, issuedTo });
@@ -369,6 +374,7 @@ export class InvoicesController {
       | 'standard'
       | undefined;
     const agreementChainId = agreementChainIdRaw?.trim() || undefined;
+    const sort = parseInvoiceSort(sortRaw);
 
     // Parent/Student callers ONLY ever see their linked students' invoices,
     // regardless of which query params they pass. The gradeLevel/GSI14
@@ -422,6 +428,24 @@ export class InvoicesController {
       }
     }
 
+    // Isolated for the #2845 release freeze: server-side sorted invoice pagination stays
+    // disabled until cursor revisioning and GSI3 consistency are hardened in a dedicated PR.
+    // Callers with ?sort=... fall back cleanly to the proven unsorted list() path (matching
+    // the current frontend, which sorts client-side).
+    const ordered =
+      process.env.FINANCE_INVOICE_SERVER_SORT_ENABLED === 'true' &&
+      !!sort &&
+      (await financeFlagOn('finPageReads', tenant.tenantId).catch(() => false));
+    const sortedPage = async (filters: Parameters<InvoicesService['listSorted']>[2]) => {
+      const page = await this.invoicesService.listSorted(schoolId, context, filters, sort!, {
+        limit: limit ? parseInt(limit, 10) : 50,
+        cursor,
+      });
+      // Too large to order: a later page has no order to resume, the first falls back to the unsorted list.
+      if (page) return named(page);
+      return cursor ? { items: [], hasMore: false, partial: true } : undefined;
+    };
+
     const groupId = groupIdRaw?.trim() || undefined;
     if (groupId) {
       if (scopedStudentId) {
@@ -430,11 +454,25 @@ export class InvoicesController {
       let ids = await this.groupStudentIds(schoolId, groupId, context);
       if (nameTerm && ids.length) ids = await this.invoicesService.studentsMatchingSearch(nameTerm, ids, context);
       if (ids.length === 0) return { items: [], hasMore: false };
+      if (ordered) {
+        const page = await sortedPage({
+          studentIds: ids, status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
+        });
+        if (page) return page;
+      }
       return named(await this.invoicesService.listForStudents(schoolId, ids, context, {
         status, ...year, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       }));
+    }
+
+    if (ordered) {
+      const page = await sortedPage({
+        status, studentId: scopedStudentId, academicYear, gradeLevel, billingSource, agreementChainId,
+        invoiceNumber: numberPrefix, search: nameTerm, ...dates,
+      });
+      if (page) return page;
     }
 
     // Sprint B.1 — gradeLevel filter routes to the dedicated GSI14

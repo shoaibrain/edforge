@@ -1,11 +1,11 @@
 {
-  "title": "Payment Receipt",
+  "title": "Payment receipt",
   "subtitle": "Official Receipt",
   "receiptNumber": "Receipt No.",
   "paymentDate": "Payment Date",
   "paymentMethod": "Payment Method",
   "transactionId": "Transaction ID",
-  "paidBy": "Recorded By",
+  "paidBy": "Received by",
   "invoiceNumber": "Invoice No.",
   "invoiceRef": "Against Invoice",
   "academicYear": "Academic Year",
@@ -36,5 +36,10 @@
   "watermarkVoided": "VOIDED",
   "watermarkRefunded": "REFUNDED",
   "balanceAfter": "Balance after this payment",
-  "creditAfter": "Credit on account"
+  "creditAfter": "Credit on account",
+  "amountReceived": "Amount received",
+  "statusReceived": "RECEIVED",
+  "studentNumberLine": "Student ID {number}",
+  "gradeLine": "Grade {grade}",
+  "emisLine": "EMIS ID {number}"
 }
