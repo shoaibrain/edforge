@@ -14,6 +14,13 @@ import { UsersService } from '../users/users.service';
 import { StaffService } from './staff.service';
 import { assertAssignable } from './staff-assignment.service';
 import { accessStatusOf } from './staff-access-status';
+import {
+  photoSnapshotCondition,
+  reconcilePhotoForLink,
+  throwMappedDdbWriteError,
+  versionCondition,
+  withTransientRetry,
+} from '../profile-photos/photo-link-policy';
 import { emailIsStudentLogin, isStudentOnlyLogin } from '../common/services/student-login';
 
 interface AssignmentRow {
@@ -119,62 +126,88 @@ export class StaffAccountService {
 
   /**
    * Both links in one write; a link to someone else on either side is 409 STAFF_USER_LINK_CONFLICT.
-   * #2842 — if exactly one side already has a profile photo, mirror its `(photoKey, photoVersion)`
-   * pointer to the other side atomically inside the same link transaction.
+   * #2842 — uses consistent reads, reconciles a sole complete eligible photo via `reconcilePhotoForLink`,
+   * fences both rows on their observed version and photo snapshots, and increments `version`.
    */
   async link(client: DynamoDBDocumentClient, staffId: string, userId: string, context: RequestContext): Promise<void> {
     const table = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
     const [staff, user] = await Promise.all([
-      this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId)),
-      this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId)),
+      this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId), true),
+      this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId), true),
     ]);
+    if (!staff) throw new NotFoundException('Staff member not found');
+    if (!user) throw new NotFoundException('User not found');
 
-    const copyUserPhotoToStaff = !!(user?.photoKey && user.photoVersion && !staff?.photoKey);
-    const copyStaffPhotoToUser = !!(staff?.photoKey && staff.photoVersion && !user?.photoKey);
+    const reconciliation = reconcilePhotoForLink(staff, user);
+    const staffVer = versionCondition(staff.version, 's');
+    const userVer = versionCondition(user.version, 'u');
+    const staffPhotoCond = photoSnapshotCondition(staff, 's');
+    const userPhotoCond = photoSnapshotCondition(user, 'u');
 
-    const staffValues: Record<string, unknown> = { ':userId': userId, ':now': now, ':by': context.userId };
-    let staffExpr = 'SET userId = :userId, updatedAt = :now, updatedBy = :by';
-    if (copyUserPhotoToStaff) {
+    const staffValues: Record<string, unknown> = {
+      ':userId': userId,
+      ':now': now,
+      ':by': context.userId,
+      ':zero': 0,
+      ':one': 1,
+      ...staffVer.ExpressionAttributeValues,
+      ...staffPhotoCond.ExpressionAttributeValues,
+    };
+    let staffExpr = 'SET userId = :userId, updatedAt = :now, updatedBy = :by, #ver_s = if_not_exists(#ver_s, :zero) + :one';
+    if (reconciliation.target === 'staff') {
       staffExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
-      staffValues[':photoKey'] = user!.photoKey;
-      staffValues[':photoVersion'] = user!.photoVersion;
+      staffValues[':photoKey'] = reconciliation.photoKey;
+      staffValues[':photoVersion'] = reconciliation.photoVersion;
     }
 
-    const userValues: Record<string, unknown> = { ':staffId': staffId, ':now': now, ':by': context.userId };
-    let userExpr = 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by';
-    if (copyStaffPhotoToUser) {
+    const userValues: Record<string, unknown> = {
+      ':staffId': staffId,
+      ':now': now,
+      ':by': context.userId,
+      ':zero': 0,
+      ':one': 1,
+      ...userVer.ExpressionAttributeValues,
+      ...userPhotoCond.ExpressionAttributeValues,
+    };
+    let userExpr = 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by, #ver_u = if_not_exists(#ver_u, :zero) + :one';
+    if (reconciliation.target === 'user') {
       userExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
-      userValues[':photoKey'] = staff!.photoKey;
-      userValues[':photoVersion'] = staff!.photoVersion;
+      userValues[':photoKey'] = reconciliation.photoKey;
+      userValues[':photoVersion'] = reconciliation.photoVersion;
     }
 
     try {
-      await this.dynamoDBClient.transactWrite(client, [
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
-            UpdateExpression: staffExpr,
-            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(userId) OR userId = :userId)',
-            ExpressionAttributeValues: staffValues,
+      await withTransientRetry(() =>
+        this.dynamoDBClient.transactWrite(client, [
+          {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
+              UpdateExpression: staffExpr,
+              ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(userId) OR userId = :userId) AND ${staffVer.ConditionExpression} AND ${staffPhotoCond.ConditionExpression}`,
+              ExpressionAttributeNames: { ...staffVer.ExpressionAttributeNames, ...staffPhotoCond.ExpressionAttributeNames },
+              ExpressionAttributeValues: staffValues,
+            },
           },
-        },
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
-            UpdateExpression: userExpr,
-            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
-            ExpressionAttributeValues: userValues,
+          {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+              UpdateExpression: userExpr,
+              ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId) AND ${userVer.ConditionExpression} AND ${userPhotoCond.ConditionExpression}`,
+              ExpressionAttributeNames: { ...userVer.ExpressionAttributeNames, ...userPhotoCond.ExpressionAttributeNames },
+              ExpressionAttributeValues: userValues,
+            },
           },
-        },
-      ]);
+        ]),
+      );
     } catch (err: unknown) {
-      if ((err as { name?: string }).name === 'TransactionCanceledException') {
-        throw new ConflictException({ code: 'STAFF_USER_LINK_CONFLICT', message: 'The staff member or the user is already linked to someone else' });
-      }
-      throw err;
+      throwMappedDdbWriteError(
+        err,
+        'STAFF_USER_LINK_CONFLICT',
+        'The staff member or the user is already linked or changed while linking',
+      );
     }
   }
 

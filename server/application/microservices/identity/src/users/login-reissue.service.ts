@@ -27,6 +27,7 @@ import { assertDeliverableEmail } from '../common/errors/email-not-deliverable';
 import { peopleAuditRow, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 import { assertAssignable } from '../staff/staff-assignment.service';
 import { invitationDto, invitationRow } from './invitations';
+import { photoSnapshotCondition } from '../profile-photos/photo-link-policy';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type Row = Record<string, unknown> & { tenantId: string; entityKey: string; entityType?: string };
@@ -313,6 +314,7 @@ export class LoginReissueService {
     const newId = moved.userId;
     const at = moved.updatedAt;
     const userUnchanged = unchanged(user as unknown as Row);
+    const userPhotoUnchanged = photoSnapshotCondition(user, 'reissue');
     const staffUnchanged = unchanged(staff as unknown as Row);
     const items: TransactItem[] = [
       { Put: { TableName: table, Item: moved, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -320,9 +322,9 @@ export class LoginReissueService {
         Delete: {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: user.entityKey },
-          ConditionExpression: `cognitoUsername = :username AND #status = :pending AND attribute_not_exists(lastLoginAt) AND ${userUnchanged.ConditionExpression}`,
-          ExpressionAttributeNames: { '#status': 'status', ...userUnchanged.ExpressionAttributeNames },
-          ExpressionAttributeValues: { ':username': user.cognitoUsername, ':pending': 'pending', ...userUnchanged.ExpressionAttributeValues },
+          ConditionExpression: `cognitoUsername = :username AND #status = :pending AND attribute_not_exists(lastLoginAt) AND ${userUnchanged.ConditionExpression} AND ${userPhotoUnchanged.ConditionExpression}`,
+          ExpressionAttributeNames: { '#status': 'status', ...userUnchanged.ExpressionAttributeNames, ...userPhotoUnchanged.ExpressionAttributeNames },
+          ExpressionAttributeValues: { ':username': user.cognitoUsername, ':pending': 'pending', ...userUnchanged.ExpressionAttributeValues, ...userPhotoUnchanged.ExpressionAttributeValues },
         },
       },
     ];

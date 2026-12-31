@@ -50,7 +50,7 @@ export class LifecycleTable extends MemoryRoleTable {
       }
     }
     // CORE-7.B01 — a staff↔user link: the row exists and the field is unset or already this value.
-    const link = /^attribute_exists\(entityKey\) AND \(attribute_not_exists\((\w+)\) OR \1 = :\1\)$/.exec(cond ?? '');
+    const link = /^attribute_exists\(entityKey\) AND \(attribute_not_exists\((\w+)\) OR \1 = :\1\)/.exec(cond ?? '');
     if (link && (!current || (current[link[1]] !== undefined && current[link[1]] !== values[`:${link[1]}`]))) {
       throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
     }

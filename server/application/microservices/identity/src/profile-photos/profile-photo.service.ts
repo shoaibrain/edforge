@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -24,8 +25,19 @@ import type { User } from '../common/entities/user.entity';
 import type { CachedImage } from '../common/utils/cached-image-response';
 import { photoUrlOf, type PhotoFields, type PhotoSubject } from './photo-url';
 import { PhotoUnreadableError, preparePhoto, sniffPhotoType, thumbnailKeyOf, type PhotoType } from './photo-images';
+import {
+  isEligibleStaffForPhotoMirror,
+  throwMappedDdbWriteError,
+  versionCondition,
+  withTransientRetry,
+} from './photo-link-policy';
 
-type SubjectRecord = (User | Staff) & PhotoFields;
+type SubjectRecord = (User | Staff) & PhotoFields & { version?: number };
+
+interface ResolvedTargets {
+  primary: { subject: PhotoSubject; record: SubjectRecord; requireUnlinked?: boolean };
+  counterpart?: { subject: PhotoSubject; record: SubjectRecord };
+}
 
 export const PHOTO_UPLOAD_SECONDS = 300;
 
@@ -114,13 +126,13 @@ export class ProfilePhotoService {
     }
 
     const served = await this.process(dto.key, ext, contentType as PhotoType, context);
-    const linked = await this.loadLinkedCounterpart(subject, record, context);
-    const targets = linked ? [subject, linked.subject] : [subject];
+    const resolved = await this.resolveWriteTargets(subject, record, 'publish', context);
 
     await this.writeTargets(
-      targets,
-      'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by',
-      { ':photoKey': served.key, ':photoVersion': served.version, ':now': new Date().toISOString(), ':by': context.userId },
+      resolved,
+      'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by, #ver = if_not_exists(#ver, :zero) + :one',
+      { ':photoKey': served.key, ':photoVersion': served.version, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':one': 1 },
+      { '#ver': 'version' },
       context,
     );
     return { photoVersion: served.version, photoUrl: photoUrlOf(subject, served.version) };
@@ -130,13 +142,13 @@ export class ProfilePhotoService {
   async remove(subject: PhotoSubject, context: RequestContext): Promise<void> {
     const record = await this.load(subject, context);
     this.assertCanManage(subject, record, context);
-    const linked = await this.loadLinkedCounterpart(subject, record, context);
-    if (!record.photoKey && !linked?.record.photoKey) return;
-    const targets = linked ? [subject, linked.subject] : [subject];
+    const resolved = await this.resolveWriteTargets(subject, record, 'remove', context);
+    if (!resolved.primary.record.photoKey && !resolved.counterpart?.record.photoKey) return;
     await this.writeTargets(
-      targets,
-      'REMOVE photoKey, photoVersion SET updatedAt = :now, updatedBy = :by',
-      { ':now': new Date().toISOString(), ':by': context.userId },
+      resolved,
+      'REMOVE photoKey, photoVersion SET updatedAt = :now, updatedBy = :by, #ver = if_not_exists(#ver, :zero) + :one',
+      { ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':one': 1 },
+      { '#ver': 'version' },
       context,
     );
   }
@@ -238,9 +250,9 @@ export class ProfilePhotoService {
     return subject.kind === 'users' ? EntityKeyBuilder.user(subject.id) : StaffKeyBuilder.staff(subject.id);
   }
 
-  private async load(subject: PhotoSubject, context: RequestContext): Promise<SubjectRecord> {
+  private async load(subject: PhotoSubject, context: RequestContext, consistentRead = true): Promise<SubjectRecord> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const record = await this.dynamoDBClient.getItem<SubjectRecord>(client, context.tenantId, this.entityKey(subject));
+    const record = await this.dynamoDBClient.getItem<SubjectRecord>(client, context.tenantId, this.entityKey(subject), consistentRead);
     if (!record) {
       throw new NotFoundException(subject.kind === 'users' ? 'User not found' : 'Staff member not found');
     }
@@ -248,53 +260,140 @@ export class ProfilePhotoService {
   }
 
   /**
-   * Returns the bidirectionally linked counterpart (`USER.staffId` ↔ `STAFF.userId`)
-   * when both sides agree on the link. Broken or one-sided links return null so the
-   * caller never writes to an unrelated record.
+   * Resolves the write targets with strict link & eligibility invariants (#2842 review #1, #4):
+   * - Unlinked subject (`!counterpartId`): requires `attribute_not_exists(<linkField>)` at commit time.
+   * - Broken/one-sided link (`counterpartId` present, counterpart missing or `backRef !== subject.id`):
+   *   refuses with 409 `PHOTO_LINK_CONFLICT` rather than silently falling back to a single-row write.
+   * - `publish` onto an ended/archived `STAFF` when `subject.kind === 'users'`: updates `USER` only
+   *   (with a condition check fencing `STAFF` against becoming active mid-flight), while `remove`
+   *   still clears both so authorized redactions take effect everywhere.
    */
-  private async loadLinkedCounterpart(
+  private async resolveWriteTargets(
     subject: PhotoSubject,
     record: SubjectRecord,
+    mode: 'publish' | 'remove',
     context: RequestContext,
-  ): Promise<{ subject: PhotoSubject; record: SubjectRecord } | null> {
-    const counterpart: PhotoSubject | null = subject.kind === 'users'
-      ? ((record as User).staffId ? { kind: 'staff', id: (record as User).staffId! } : null)
-      : ((record as Staff).userId ? { kind: 'users', id: (record as Staff).userId! } : null);
-    if (!counterpart) return null;
+  ): Promise<ResolvedTargets> {
+    const counterpartId = subject.kind === 'users' ? (record as User).staffId : (record as Staff).userId;
+    if (!counterpartId) {
+      return { primary: { subject, record, requireUnlinked: true } };
+    }
 
+    const counterpartSubject: PhotoSubject = subject.kind === 'users'
+      ? { kind: 'staff', id: counterpartId }
+      : { kind: 'users', id: counterpartId };
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const linked = await this.dynamoDBClient.getItem<SubjectRecord>(client, context.tenantId, this.entityKey(counterpart));
-    if (!linked) return null;
+    const linked = await this.dynamoDBClient.getItem<SubjectRecord>(client, context.tenantId, this.entityKey(counterpartSubject), true);
+    const backRef = counterpartSubject.kind === 'staff' ? (linked as Staff | null)?.userId : (linked as User | null)?.staffId;
+    if (!linked || backRef !== subject.id) {
+      throw new ConflictException({
+        code: 'PHOTO_LINK_CONFLICT',
+        message: 'The linked user and staff records changed or are out of sync; reload and try again',
+      });
+    }
 
-    const backRef = counterpart.kind === 'staff' ? (linked as Staff).userId : (linked as User).staffId;
-    if (backRef !== subject.id) return null;
-    return { subject: counterpart, record: linked };
+    if (mode === 'publish' && counterpartSubject.kind === 'staff' && !isEligibleStaffForPhotoMirror(linked as Staff)) {
+      return { primary: { subject, record, requireUnlinked: false } };
+    }
+
+    return {
+      primary: { subject, record },
+      counterpart: { subject: counterpartSubject, record: linked },
+    };
+  }
+
+  private targetCondition(
+    subject: PhotoSubject,
+    record: SubjectRecord,
+    requireUnlinked: boolean | undefined,
+    counterpartId: string | undefined,
+    suffix: string,
+  ): { ConditionExpression: string; ExpressionAttributeNames: Record<string, string>; ExpressionAttributeValues: Record<string, unknown> } {
+    const linkField = subject.kind === 'users' ? 'staffId' : 'userId';
+    const ver = versionCondition(record.version, suffix);
+    const clauses = ['attribute_exists(entityKey)', ver.ConditionExpression];
+    const names = { ...ver.ExpressionAttributeNames };
+    const values: Record<string, unknown> = { ...ver.ExpressionAttributeValues };
+
+    if (requireUnlinked) {
+      clauses.push(`attribute_not_exists(#link_${suffix})`);
+      names[`#link_${suffix}`] = linkField;
+    } else if (counterpartId) {
+      clauses.push(`#link_${suffix} = :link_${suffix}`);
+      names[`#link_${suffix}`] = linkField;
+      values[`:link_${suffix}`] = counterpartId;
+    }
+
+    return {
+      ConditionExpression: clauses.join(' AND '),
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: values,
+    };
   }
 
   private async writeTargets(
-    targets: PhotoSubject[],
+    resolved: ResolvedTargets,
     expression: string,
     values: Record<string, unknown>,
+    names: Record<string, string>,
     context: RequestContext,
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    if (targets.length === 1) {
-      await this.dynamoDBClient.updateItem(client, context.tenantId, this.entityKey(targets[0]), expression, values, 'attribute_exists(entityKey)');
-      return;
-    }
-    const table = this.dynamoDBClient.getTableName();
-    await this.dynamoDBClient.transactWrite(
-      client,
-      targets.map((target) => ({
-        Update: {
-          TableName: table,
-          Key: { tenantId: context.tenantId, entityKey: this.entityKey(target) },
-          UpdateExpression: expression,
-          ConditionExpression: 'attribute_exists(entityKey)',
-          ExpressionAttributeValues: values,
-        },
-      })),
+    const { primary, counterpart } = resolved;
+    const primaryCond = this.targetCondition(
+      primary.subject,
+      primary.record,
+      primary.requireUnlinked,
+      counterpart?.subject.id ?? (primary.subject.kind === 'users' ? (primary.record as User).staffId : (primary.record as Staff).userId),
+      'p',
     );
+
+    try {
+      await withTransientRetry(async () => {
+        if (!counterpart) {
+          await this.dynamoDBClient.updateItem(
+            client,
+            context.tenantId,
+            this.entityKey(primary.subject),
+            expression,
+            { ...values, ...primaryCond.ExpressionAttributeValues },
+            primaryCond.ConditionExpression,
+            { ...names, ...primaryCond.ExpressionAttributeNames },
+          );
+          return;
+        }
+        const counterpartCond = this.targetCondition(counterpart.subject, counterpart.record, false, primary.subject.id, 'c');
+        const table = this.dynamoDBClient.getTableName();
+        await this.dynamoDBClient.transactWrite(client, [
+          {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: this.entityKey(primary.subject) },
+              UpdateExpression: expression,
+              ConditionExpression: primaryCond.ConditionExpression,
+              ExpressionAttributeNames: { ...names, ...primaryCond.ExpressionAttributeNames },
+              ExpressionAttributeValues: { ...values, ...primaryCond.ExpressionAttributeValues },
+            },
+          },
+          {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: this.entityKey(counterpart.subject) },
+              UpdateExpression: expression,
+              ConditionExpression: counterpartCond.ConditionExpression,
+              ExpressionAttributeNames: { ...names, ...counterpartCond.ExpressionAttributeNames },
+              ExpressionAttributeValues: { ...values, ...counterpartCond.ExpressionAttributeValues },
+            },
+          },
+        ]);
+      });
+    } catch (err) {
+      throwMappedDdbWriteError(
+        err,
+        'PHOTO_CONFLICT',
+        'The profile photo or account link changed while saving; reload and try again',
+      );
+    }
   }
 }
 
