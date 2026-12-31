@@ -5,6 +5,8 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import type { Student } from '../common/entities/student.entity';
+import { userRecordBlocked } from '../common/record-access';
 import type { StudentDocumentEntity } from './student-documents.service';
 
 export type StudentPhotoAnswer =
@@ -53,6 +55,12 @@ export class StudentDocumentPhotoService {
     }
 
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    if (role === 'Parent') {
+      const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true);
+      if (!student || userRecordBlocked(student, context.userId) || student.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)) {
+        throw new ForbiddenException({ code: 'STUDENT_NOT_IN_SCOPE', message: 'This student is not in your scope at the school', meta: { studentId } });
+      }
+    }
     const photo = (await queryEveryPage<StudentDocumentEntity>(async (startKey, pageSize) => {
       const r = await this.dynamoDb.query<StudentDocumentEntity>(client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
