@@ -12,9 +12,10 @@ async function rig() {
     await t.svc.start(SCHOOL, { studentId, residenceId, roomId: ROOM_A, bed, startDate: '2026-12-17' }, ctx);
   }
   const identity = { checkPermission: jest.fn().mockResolvedValue({ allowed: false }) };
+  const messages = { send: jest.fn().mockResolvedValue({ status: 'queued' }) };
   const as = (role: string, studentIds: string[] = [S1], type = 'student', userId = ctx.userId) => {
     const scope = { resolveScope: jest.fn().mockResolvedValue({ type, role, studentIds, schoolId: SCHOOL }) };
-    const service = new ResidentialFamilyService(t.ddb as never, scope as never, t.svc, t.leaves, identity as never);
+    const service = new ResidentialFamilyService(t.ddb as never, scope as never, t.svc, t.leaves, identity as never, messages as never);
     const who = { ...ctx, userId };
     return {
       room: (school: string, student: string, _c?: unknown) => service.room(school, student, who),
@@ -23,7 +24,7 @@ async function rig() {
       withdraw: (school: string, student: string, leaveId: string, _c?: unknown) => service.withdraw(school, student, leaveId, who),
     } as unknown as ResidentialFamilyService;
   };
-  return { ...t, as, residenceId, identity };
+  return { ...t, as, residenceId, identity, messages };
 }
 
 describe('the residence for the family', () => {
@@ -42,6 +43,19 @@ describe('the residence for the family', () => {
     expect(passes).toEqual([]);
     expect(await code(t.as('Student').room(SCHOOL, S3, ctx))).toBe('RESIDENTIAL_FAMILY_ONLY');
     expect(await code(t.as('Teacher', [S1], 'section').room(SCHOOL, S1, ctx))).toBe('RESIDENTIAL_FAMILY_ONLY');
+  });
+
+  it('tells the guardians of a waiting request, with no name or reason, and refuses a late agree', async () => {
+    const t = await rig();
+    const student = t.ddb.rows.get(`STUDENT#${S1}`) as { guardians?: unknown[] };
+    Object.assign(student, { guardians: [{ guardianId: 'g1', userId: 'mum' }, { guardianId: 'g2', userId: 'blocked', contactRestricted: true }] });
+    const made = await t.as('Student').ask(SCHOOL, S1, { ...ask(), expectedOut: soon(-1) }, ctx);
+    expect(t.messages.send).toHaveBeenCalledTimes(1);
+    const sent = t.messages.send.mock.calls[0][1];
+    expect(sent).toMatchObject({ recipients: ['guardian:mum'], link: `/home?residence=${S1}` });
+    expect(`${sent.title} ${sent.body}`).not.toContain('holiday');
+    expect(await code(t.as('Parent').agree(SCHOOL, S1, made.leaveId, { decision: 'agree' }, ctx))).toBe('RESIDENTIAL_LEAVE_LAPSED');
+    expect(await t.as('Parent').agree(SCHOOL, S1, made.leaveId, { decision: 'decline' }, ctx)).toMatchObject({ status: 'rejected' });
   });
 
   it('holds a student request until a guardian agrees', async () => {

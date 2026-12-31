@@ -44,3 +44,7 @@ The service also logs `attendance day sheet drift` when its own recheck finds a 
 Turning the switch off is enough: the reads use the rows again.
 
 If the service code is rolled back, **turn the switch off first**. The older code changes attendance without marking the date. After the newer code is live again, run `fill --apply` and `compare` before turning the switch on.
+
+## From GitHub
+
+The `attendance-day-sheets` workflow does the steps above for every school of one tenant: a preview, then `fill`, `compare` and the switch, stopping if the compare is not clean, and comparing again after switching. Action `off` switches back. It stops on `TOO_LARGE` days too; handle those by hand. See `docs/operations/feature-switch-workflows.md`.
