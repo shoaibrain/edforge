@@ -1904,6 +1904,12 @@ export class SchoolsService {
       : await this.changeSchoolWeek(client, schoolId, config, updateDto.schoolDays!, schoolDaysFrom, context);
     if (weekChange) config = weekChange.claimed;
 
+    // A week written without a date starts tomorrow: days already gone are
+    // written down first, so they are never read under the new week.
+    if (schoolDaysFrom === undefined && updateDto.schoolDays) {
+      await this.keepPastDays(client, schoolId, config, updateDto.schoolDays, context);
+    }
+
     const updates: string[] = [];
     const values: Record<string, any> = {};
     const names: Record<string, string> = {};
@@ -2049,6 +2055,31 @@ export class SchoolsService {
     }
   }
 
+  /** The stored week, else the one every reader falls back to. */
+  private async weekInForce(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    config: SchoolConfiguration,
+    context: RequestContext,
+  ): Promise<readonly number[]> {
+    return config.schoolDays?.length
+      ? config.schoolDays
+      : (await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId)).map((d) => DAY_NAMES.indexOf(d));
+  }
+
+  private async keepPastDays(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    config: SchoolConfiguration,
+    next: readonly number[],
+    context: RequestContext,
+  ): Promise<void> {
+    const current = await this.weekInForce(client, schoolId, config, context);
+    if (sameWeek(current, next)) return;
+    const from = addDays(localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)), 1);
+    await applyWeekChange(this.dynamoDBClient, client, { schoolId, from, previous: [current], next }, context);
+  }
+
   /**
    * Claims the change on the configuration row, then writes the days. The
    * stored week stays as it was until the caller saves the new one, so a
@@ -2064,9 +2095,7 @@ export class SchoolsService {
     from: string,
     context: RequestContext,
   ): Promise<ClaimedWeekChange | undefined> {
-    const current = config.schoolDays?.length
-      ? config.schoolDays
-      : (await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId)).map((d) => DAY_NAMES.indexOf(d));
+    const current = await this.weekInForce(client, schoolId, config, context);
     const pending = config.weekChange;
     const today = localIsoDate(await tenantTimeZone(this.dynamoDBClient, context));
     const ahead = config.schoolDaysChange && config.schoolDaysChange.from > today ? config.schoolDaysChange : undefined;

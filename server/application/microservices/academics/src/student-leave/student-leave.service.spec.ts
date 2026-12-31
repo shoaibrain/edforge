@@ -318,3 +318,36 @@ describe('the queue names its students (#2696)', () => {
     expect(batchGetItems).not.toHaveBeenCalled();
   });
 });
+
+describe('a guardian marked contact-restricted', () => {
+  beforeEach(() => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentLeave: 'on' } });
+    jest.useFakeTimers({ now: new Date('2026-12-17T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    delete process.env.CORE_FLAGS_JSON;
+    jest.useRealTimers();
+  });
+
+  function restricted(stored?: StudentLeaveEntity) {
+    const s = setup(guardianScope, { stored });
+    const getItem = s.dynamoDb.getItem.getMockImplementation()!;
+    s.dynamoDb.getItem.mockImplementation(async (c: unknown, t: string, key: string) =>
+      key.startsWith('STUDENT#') ? { studentId: CHILD, status: 'active', guardians: [{ userId: 'parent-1', contactRestricted: true }] } : getItem(c, t, key));
+    return s;
+  }
+
+  it('cannot ask for leave', async () => {
+    const { service, audit } = restricted();
+    await expect(service.create(SCHOOL, CHILD, { fromDate: '2026-12-20', toDate: '2026-12-21', category: 'family', reason: 'Wedding' }, ctx('Parent', 'parent-1')))
+      .rejects.toMatchObject({ response: { code: 'LEAVE_REQUEST_NOT_ALLOWED' } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('cannot cancel a request', async () => {
+    const { service, audit } = restricted(leaveRow());
+    await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'cancel', version: 1 }, ctx('Parent', 'parent-1')))
+      .rejects.toMatchObject({ response: { code: 'LEAVE_CANCEL_NOT_ALLOWED' } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+});
