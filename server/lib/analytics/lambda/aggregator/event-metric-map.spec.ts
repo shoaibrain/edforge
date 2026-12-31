@@ -69,6 +69,8 @@ describe('event-metric-map (Layer 5.1)', () => {
       ['edforge.academics-service', 'SectionCreated',                'academics.section.created',         ['role', 'schoolId']],
       ['edforge.finance-service',   'AgreementCreated',              'finance.agreement.created',         ['role', 'schoolId']],
       ['edforge.finance-service',   'AgreementActivated',            'finance.agreement.activated',       ['role', 'schoolId']],
+      ['edforge.finance-service',   'AgreementCancelled',            'finance.agreement.cancelled',       ['role', 'schoolId']],
+      ['edforge.finance-service',   'AgreementVersioned',            'finance.agreement.versioned',       ['role', 'schoolId']],
       ['edforge.finance-service',   'InvoiceGenerated',              'finance.invoice.created',           ['role', 'schoolId']],
       ['edforge.finance-service',   'InvoiceStatusChanged',          'finance.invoice.status',            ['role', 'schoolId']],
       ['edforge.finance-service',   'PaymentCompleted',              'finance.payment.success',           ['role', 'schoolId']],
