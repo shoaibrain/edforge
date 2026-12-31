@@ -4790,8 +4790,9 @@ export class PaymentsService {
       EntityKeyBuilder.payment(schoolId, row.paymentId),
       { consistentRead: true },
     );
-    // A voided, refunded or bounced payment is no longer the money: record it anew.
-    const stands = payment?.status === 'completed' && payment.clearance !== 'bounced';
+    // A partial refund leaves money on the books, just as it does for a same-key retry.
+    const stands = (payment?.status === 'completed' || payment?.status === 'partially_refunded')
+      && payment.clearance !== 'bounced';
     return stands ? { ...seen, first: payment } : seen;
   }
 
