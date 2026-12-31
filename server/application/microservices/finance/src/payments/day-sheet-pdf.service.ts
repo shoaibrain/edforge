@@ -4,6 +4,7 @@ import type { DocumentProps } from '@react-pdf/renderer';
 import type { DaySheetPayment } from '@aibrains/pdf-renderer';
 import { pdfRenderer, reactPdf } from '@app/common-utils/lazy-pdf';
 import { PaymentsService } from './payments.service';
+import { refundedOnDayPaisa } from './drawer-closes.service';
 import { gatewayDisplayName } from './gateway-display';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { SchoolPaperService } from '../common/pdf/school-paper.service';
@@ -27,7 +28,7 @@ export class DaySheetPdfService {
     const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: timeZone ?? 'UTC' });
 
     const rows: DaySheetPayment[] = payments.map((p) => {
-      const refunded = (p.refunds ?? []).reduce((n, r) => (r.status === 'completed' ? n + toPaisa(r.amount) : n), 0);
+      const refunded = refundedOnDayPaisa(p.refunds, day, timeZone);
       const voided = p.status === 'cancelled';
       return {
         receiptNumber: p.receiptNumber ?? `RCP-${p.id.substring(0, 8)}`,
