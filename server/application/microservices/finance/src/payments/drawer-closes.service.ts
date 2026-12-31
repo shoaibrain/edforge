@@ -22,16 +22,38 @@ const shiftDay = (day: string, by: number): string => {
 };
 const COUNTED = ['completed', 'partially_refunded', 'refunded'];
 
-/** The cash a cashier took on a school day, net of refunds on those payments. */
+/**
+ * Completed refunds on a payment that occurred on `day` (on the school's clock).
+ * When `day` is omitted or a legacy refund has no timestamp, the refund is counted.
+ * Later-day refunds belong to that later day's reconciliation, not the original collection day.
+ */
+export function refundedOnDayPaisa(
+  refunds: ReadonlyArray<{ status: string; amount: number; refundedAt?: string | null; createdAt?: string }> | undefined,
+  day?: string,
+  timeZone?: string | null,
+): number {
+  return (refunds ?? []).reduce((n, r) => {
+    if (r.status !== 'completed') return n;
+    if (day) {
+      const at = r.refundedAt ?? r.createdAt;
+      if (at && schoolDayOfStored(at, timeZone) !== day) return n;
+    }
+    return n + toPaisa(r.amount);
+  }, 0);
+}
+
+/** The cash a cashier took on a school day, net of completed refunds made on that same school day. */
 export function expectedCashOf(
   payments: ReadonlyArray<Pick<PaymentEntity, 'gateway' | 'status' | 'amount' | 'refunds' | 'createdBy'>>,
   cashierId: string,
+  day?: string,
+  timeZone?: string | null,
 ): { amount: number; count: number } {
   let paisa = 0;
   let count = 0;
   for (const p of payments) {
     if (p.gateway !== 'cash' || p.createdBy !== cashierId || !COUNTED.includes(p.status)) continue;
-    const refunded = (p.refunds ?? []).reduce((n, r) => (r.status === 'completed' ? n + toPaisa(r.amount) : n), 0);
+    const refunded = refundedOnDayPaisa(p.refunds, day, timeZone);
     paisa += toPaisa(p.amount) - refunded;
     count++;
   }
@@ -75,7 +97,7 @@ export class DrawerClosesService {
     if (dto.day > localIsoDate(timeZone)) {
       throw new BadRequestException({ code: FinanceErrors.DRAWER_DAY_IN_FUTURE, message: 'A drawer cannot be closed for a day that has not started' });
     }
-    const expected = expectedCashOf(await this.cashOfDay(schoolId, dto.day, timeZone, context), context.userId);
+    const expected = expectedCashOf(await this.cashOfDay(schoolId, dto.day, timeZone, context), context.userId, dto.day, timeZone);
     const now = new Date().toISOString();
     const entity: DrawerCloseEntity = {
       tenantId: context.tenantId,

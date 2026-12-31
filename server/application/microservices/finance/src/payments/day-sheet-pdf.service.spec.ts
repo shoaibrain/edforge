@@ -86,4 +86,27 @@ describe('DaySheetPdfService', () => {
     expect((draw.mock.calls[0][0] as any).props.data.payments[0].time).toBe('');
     draw.mockRestore();
   });
+
+  it('subtracts only refunds completed on the Day Sheet school day (ignores later-day refunds)', async () => {
+    const draw = jest.spyOn(reactPdf(), 'renderToBuffer').mockResolvedValue(Buffer.from('%PDF'));
+    const payments = {
+      listForDaySheet: async () => [{
+        ...row({ status: 'partially_refunded', amount: 1000 }),
+        id: 'p1',
+        refunds: [
+          { status: 'completed', amount: 150, refundedAt: '2026-11-22T06:00:00.000Z' },
+          // 19:00 UTC is 00:45 on 2026-11-23 in Asia/Kathmandu -> next school day, must NOT reduce Nov 22.
+          { status: 'completed', amount: 250, refundedAt: '2026-11-22T19:00:00.000Z' },
+          { status: 'completed', amount: 100, refundedAt: '2026-11-25T06:00:00.000Z' },
+        ],
+      }],
+    };
+    const paper = { load: async () => ({ branding: {}, template: {}, settings: () => ({}) }) };
+    const identity = { getTenantTimezone: async () => 'Asia/Kathmandu' };
+
+    await new DaySheetPdfService(payments as any, identity as any, paper as any).render('s1', '2026-11-22', context);
+
+    expect((draw.mock.calls[0][0] as any).props.data.payments[0]).toMatchObject({ amount: 850, refunded: 150 });
+    draw.mockRestore();
+  });
 });
