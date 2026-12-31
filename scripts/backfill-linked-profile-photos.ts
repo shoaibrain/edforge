@@ -123,6 +123,7 @@ export function classifyLinkedPair(
 
   // staffComplete && !userComplete
   if (!isValidTenantPhotoKey(staff.tenantId, staff.photoKey)) return { kind: 'invalid_photo_key' };
+  if (!isEligibleStaff(staff)) return { kind: 'ineligible_staff' };
   return { kind: 'mirror_to_user', user, staff };
 }
 
@@ -151,17 +152,48 @@ const TRANSIENT_NAMES = new Set([
   'RequestLimitExceeded',
 ]);
 
-async function withBackoff<T>(op: () => Promise<T>, maxRetries = 4): Promise<T> {
+const TRANSIENT_CANCEL_REASONS = new Set([
+  'ProvisionedThroughputExceeded',
+  'ThrottlingError',
+  'TransactionConflict',
+]);
+
+export function isTransientBackfillError(err: unknown): boolean {
+  const e = err as {
+    name?: string;
+    CancellationReasons?: Array<{ Code?: string }>;
+  };
+  if (e?.name && TRANSIENT_NAMES.has(e.name)) return true;
+  if (e?.name === 'TransactionCanceledException' && Array.isArray(e.CancellationReasons)) {
+    const nonNone = e.CancellationReasons.map((r) => r.Code).filter((c) => c && c !== 'None');
+    return nonNone.length > 0 && nonNone.every((c) => TRANSIENT_CANCEL_REASONS.has(c!));
+  }
+  return false;
+}
+
+export function isConditionalBackfillConflict(err: unknown): boolean {
+  const e = err as {
+    name?: string;
+    CancellationReasons?: Array<{ Code?: string }>;
+  };
+  if (e?.name === 'ConditionalCheckFailedException') return true;
+  if (e?.name === 'TransactionCanceledException') {
+    if (!Array.isArray(e.CancellationReasons)) return true;
+    return e.CancellationReasons.some((r) => r.Code === 'ConditionalCheckFailed');
+  }
+  return false;
+}
+
+async function withBackoff<T>(op: () => Promise<T>, maxRetries = 4, baseDelayMs = 100): Promise<T> {
   let attempt = 0;
   for (;;) {
     try {
       return await op();
     } catch (err: unknown) {
-      const name = (err as { name?: string })?.name ?? '';
-      if (!TRANSIENT_NAMES.has(name) || attempt >= maxRetries) throw err;
-      const delayMs = 100 * 2 ** attempt + Math.floor(Math.random() * 50);
+      if (!isTransientBackfillError(err) || attempt >= maxRetries) throw err;
+      const delayMs = baseDelayMs > 0 ? baseDelayMs * 2 ** attempt + Math.floor(Math.random() * 50) : 0;
       attempt++;
-      await new Promise((r) => setTimeout(r, delayMs));
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
     }
   }
 }
@@ -173,8 +205,9 @@ export async function runBackfill(options: {
   allTenants: boolean;
   dryRun: boolean;
   paceMs?: number;
+  retryBaseDelayMs?: number;
 }): Promise<BackfillSummary> {
-  const { client, tableName, tenantId, allTenants, dryRun, paceMs = 0 } = options;
+  const { client, tableName, tenantId, allTenants, dryRun, paceMs = 0, retryBaseDelayMs = 100 } = options;
 
   if (!tableName) throw new Error('TABLE_NAME is required');
   if (!dryRun && !tenantId && !allTenants) {
@@ -198,14 +231,17 @@ export async function runBackfill(options: {
   };
 
   async function getRow(tid: string, entityKey: string): Promise<IdentityPhotoRow | null> {
-    const out = await withBackoff(() =>
-      client.send(
-        new GetItemCommand({
-          TableName: tableName,
-          Key: marshall({ tenantId: tid, entityKey }),
-          ConsistentRead: true,
-        }),
-      ),
+    const out = await withBackoff(
+      () =>
+        client.send(
+          new GetItemCommand({
+            TableName: tableName,
+            Key: marshall({ tenantId: tid, entityKey }),
+            ConsistentRead: true,
+          }),
+        ),
+      4,
+      retryBaseDelayMs,
     );
     return out.Item ? (unmarshall(out.Item) as IdentityPhotoRow) : null;
   }
@@ -234,55 +270,57 @@ export async function runBackfill(options: {
     const dstEligibility = dstIsStaff ? ' AND employmentStatus = :active AND attribute_not_exists(archivedAt)' : '';
 
     try {
-      await withBackoff(() =>
-        client.send(
-          new TransactWriteItemsCommand({
-            TransactItems: [
-              {
-                ConditionCheck: {
-                  TableName: tableName,
-                  Key: marshall({ tenantId: source.tenantId, entityKey: source.entityKey }),
-                  ConditionExpression: `attribute_exists(entityKey) AND #srcLink = :srcLinkVal AND photoKey = :photoKey AND photoVersion = :photoVersion AND ${srcVer.expr}${srcEligibility}`,
-                  ExpressionAttributeNames: { '#srcLink': srcLinkField, ...srcVer.names },
-                  ExpressionAttributeValues: marshall({
-                    ':srcLinkVal': srcLinkVal,
-                    ':photoKey': source.photoKey,
-                    ':photoVersion': source.photoVersion,
-                    ...(srcIsStaff ? { ':active': 'active' } : {}),
-                    ...srcVer.values,
-                  }),
+      await withBackoff(
+        () =>
+          client.send(
+            new TransactWriteItemsCommand({
+              TransactItems: [
+                {
+                  ConditionCheck: {
+                    TableName: tableName,
+                    Key: marshall({ tenantId: source.tenantId, entityKey: source.entityKey }),
+                    ConditionExpression: `attribute_exists(entityKey) AND #srcLink = :srcLinkVal AND photoKey = :photoKey AND photoVersion = :photoVersion AND ${srcVer.expr}${srcEligibility}`,
+                    ExpressionAttributeNames: { '#srcLink': srcLinkField, ...srcVer.names },
+                    ExpressionAttributeValues: marshall({
+                      ':srcLinkVal': srcLinkVal,
+                      ':photoKey': source.photoKey,
+                      ':photoVersion': source.photoVersion,
+                      ...(srcIsStaff ? { ':active': 'active' } : {}),
+                      ...srcVer.values,
+                    }),
+                  },
                 },
-              },
-              {
-                Update: {
-                  TableName: tableName,
-                  Key: marshall({ tenantId: dest.tenantId, entityKey: dest.entityKey }),
-                  UpdateExpression:
-                    'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by, #ver_d = if_not_exists(#ver_d, :zero) + :one',
-                  ConditionExpression: `attribute_exists(entityKey) AND #dstLink = :dstLinkVal AND attribute_not_exists(photoKey) AND attribute_not_exists(photoVersion) AND ${dstVer.expr}${dstEligibility}`,
-                  ExpressionAttributeNames: { '#dstLink': dstLinkField, ...dstVer.names },
-                  ExpressionAttributeValues: marshall({
-                    ':photoKey': source.photoKey,
-                    ':photoVersion': source.photoVersion,
-                    ':now': new Date().toISOString(),
-                    ':by': 'backfill:linked-profile-photos',
-                    ':zero': 0,
-                    ':one': 1,
-                    ':dstLinkVal': dstLinkVal,
-                    ...(dstIsStaff ? { ':active': 'active' } : {}),
-                    ...dstVer.values,
-                  }),
+                {
+                  Update: {
+                    TableName: tableName,
+                    Key: marshall({ tenantId: dest.tenantId, entityKey: dest.entityKey }),
+                    UpdateExpression:
+                      'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by, #ver_d = if_not_exists(#ver_d, :zero) + :one',
+                    ConditionExpression: `attribute_exists(entityKey) AND #dstLink = :dstLinkVal AND attribute_not_exists(photoKey) AND attribute_not_exists(photoVersion) AND ${dstVer.expr}${dstEligibility}`,
+                    ExpressionAttributeNames: { '#dstLink': dstLinkField, ...dstVer.names },
+                    ExpressionAttributeValues: marshall({
+                      ':photoKey': source.photoKey,
+                      ':photoVersion': source.photoVersion,
+                      ':now': new Date().toISOString(),
+                      ':by': 'backfill:linked-profile-photos',
+                      ':zero': 0,
+                      ':one': 1,
+                      ':dstLinkVal': dstLinkVal,
+                      ...(dstIsStaff ? { ':active': 'active' } : {}),
+                      ...dstVer.values,
+                    }),
+                  },
                 },
-              },
-            ],
-          }),
-        ),
+              ],
+            }),
+          ),
+        4,
+        retryBaseDelayMs,
       );
       console.log(`  Updated ${dest.entityKey} (${direction}) photoVersion=${source.photoVersion}`);
       return 'updated';
     } catch (err: unknown) {
-      const name = (err as { name?: string })?.name;
-      if (name === 'TransactionCanceledException' || name === 'ConditionalCheckFailedException') {
+      if (isConditionalBackfillConflict(err)) {
         return 'conflict';
       }
       throw err;

@@ -191,18 +191,54 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     expect(db.updateItem).not.toHaveBeenCalled();
   });
 
-  it('#2842: uploading on a USER linked to an archived/terminated STAFF updates USER only', async () => {
+  it('#2842: uploading on a USER linked to an archived/terminated STAFF updates USER with a ConditionCheck fencing STAFF against reactivation', async () => {
     const { service, db } = setup(
       { userId: 'user-1', staffId: 'staff-1', version: 2 },
       {
         'USER#user-1': { userId: 'user-1', staffId: 'staff-1', version: 2 },
-        'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1', employmentStatus: 'terminated', archivedAt: '2026-12-01T00:00:00Z' },
+        'STAFF#staff-1': {
+          staffId: 'staff-1',
+          userId: 'user-1',
+          employmentStatus: 'terminated',
+          archivedAt: '2026-12-01T00:00:00Z',
+          version: 4,
+        },
       },
     );
     await service.complete(user, { key: userKey }, self);
-    expect(db.transactWrite).not.toHaveBeenCalled();
-    expect(db.updateItem).toHaveBeenCalledTimes(1);
-    expect(db.updateItem.mock.calls[0][2]).toBe('USER#user-1');
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items).toHaveLength(2);
+    expect(items[0].Update.Key.entityKey).toBe('USER#user-1');
+    expect(items[1].ConditionCheck).toMatchObject({
+      Key: { tenantId: T, entityKey: 'STAFF#staff-1' },
+      ExpressionAttributeNames: { '#ver_f': 'version', '#link_f': 'userId' },
+      ExpressionAttributeValues: { ':ver_f': 4, ':link_f': 'user-1', ':active_f': 'active' },
+    });
+    expect(items[1].ConditionCheck.ConditionExpression).toContain(
+      'attribute_not_exists(employmentStatus) OR employmentStatus <> :active_f OR attribute_exists(archivedAt)',
+    );
+  });
+
+  it('#2842: mid-flight STAFF reactivation cancels the USER photo transaction with 409 PHOTO_CONFLICT', async () => {
+    const { service, db } = setup(
+      { userId: 'user-1', staffId: 'staff-1', version: 2 },
+      {
+        'USER#user-1': { userId: 'user-1', staffId: 'staff-1', version: 2 },
+        'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1', employmentStatus: 'on_leave', version: 3 },
+      },
+    );
+    db.transactWrite.mockRejectedValueOnce(
+      Object.assign(new Error('Transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      }),
+    );
+    await expect(service.complete(user, { key: userKey }, self)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'PHOTO_CONFLICT' },
+    });
   });
 
   it('#2842: conditional transaction cancellation maps to 409 PHOTO_CONFLICT and throttling maps to 503', async () => {
