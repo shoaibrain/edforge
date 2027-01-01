@@ -71,7 +71,7 @@ import {
   academicFlagOn, clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
-import { StaffRole } from '../common/entities/staff.entity';
+import { StaffRole, StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
 import type {
   CreateUserDto,
   CreateParentAccountDto,
@@ -957,6 +957,31 @@ export class UsersService {
     if (user?.staffId) return;
     await this.roleSyncService.endStaffRolesForUser(userId, 'staff_login_unlinked', context);
     if (user) await this.authService.invalidateAllUserSessions(context.tenantId, userId, user.cognitoUsername, 'staff_login_unlinked');
+  }
+
+  /** A login taken off a staff record signs in again, so its token carries no old access. */
+  async endSessionsAfterUnlink(user: Pick<User, 'userId' | 'cognitoUsername'>, context: RequestContext): Promise<void> {
+    await this.authService.invalidateAllUserSessions(context.tenantId, user.userId, user.cognitoUsername, 'staff_login_unlinked');
+  }
+
+  /**
+   * With `inviteRefusesStaffEmail` on, an invite does not make a second record
+   * for someone employed here: their staff record gives them the login.
+   */
+  async assertNotUnjoinedStaffEmail(email: string, context: RequestContext): Promise<void> {
+    if ((await flag('identity', 'inviteRefusesStaffEmail')) !== 'on') return;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // GSI2's partition is not tenant-scoped, so the tenant is a filter.
+    const staff = await this.dynamoDBClient.queryGSI<Staff>(
+      client, 'GSI2', StaffKeyBuilder.emailLookup(normaliseEmail(email)), 'STAFF#', 'begins_with',
+      'entityType = :entityType AND tenantId = :tenantId', { ':entityType': 'STAFF', ':tenantId': context.tenantId },
+    );
+    if (staff.items.some((s) => !s.userId && (s.employmentStatus === 'active' || s.employmentStatus === 'on_leave'))) {
+      throw new ConflictException({
+        code: 'EMAIL_IS_STAFF_RECORD',
+        message: 'This email is on a staff record. Give that staff member a login from their staff page',
+      });
+    }
   }
 
   /**

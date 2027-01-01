@@ -89,7 +89,7 @@ describe('createStaff validates userId (CORE-7.B03)', () => {
     expect(audit.Put.Item).toMatchObject({
       action: 'STAFF_LOGIN_LINKED',
       subject: { userId: U, staffId: staff.staffId },
-      before: { userId: null, staffId: null, roles: [expect.objectContaining({ schoolId: 'school-9', role: 'Parent' })] },
+      before: { userId: null, staffId: null, roles: [{ schoolId: 'school-9', grants: [expect.objectContaining({ role: 'Parent', source: 'legacy' })] }] },
     });
     expect(ddb.putItem).not.toHaveBeenCalled();
     expect(assignments.createAssignment).not.toHaveBeenCalled();

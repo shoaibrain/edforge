@@ -24,7 +24,7 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { photoSnapshotCondition, reconcilePhotoForLink, versionCondition } from '../profile-photos/photo-link-policy';
-import { rolesBeforeJoin, staffLoginLinkedRow } from './staff-login-link';
+import { joinSnapshot, rolesBeforeJoin, staffLoginLinkedRow } from './staff-login-link';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
   clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard,
@@ -804,11 +804,10 @@ export class StaffService {
           ? [{
               Put: {
                 TableName: table,
-                Item: staffLoginLinkedRow(
-                  context, staff.staffId, linkedUser,
+                Item: staffLoginLinkedRow(context, staff.staffId, linkedUser, joinSnapshot(
                   { userId: null, staffId: null, roles },
-                  staffBeforePhoto && { side: 'staff', was: staffBeforePhoto },
-                ),
+                  staffBeforePhoto && staff.photoKey ? { side: 'staff', was: staffBeforePhoto, copied: staff.photoKey } : undefined,
+                )),
               },
             }]
           : []),

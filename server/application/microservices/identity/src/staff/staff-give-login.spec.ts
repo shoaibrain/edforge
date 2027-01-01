@@ -152,7 +152,7 @@ describe('POST /staff/:staffId/account — placeholder email', () => {
     expect(auditRows(s)).toEqual([expect.objectContaining({
       action: 'STAFF_LOGIN_LINKED',
       subject: { userId: 'parent-1', staffId: 's1' },
-      before: { userId: null, staffId: null, roles: [], photoSide: 'user', photoKey: null, photoVersion: null },
+      before: { userId: null, staffId: null, roles: [], photoSide: 'user', photoKey: null, photoVersion: null, copiedPhotoKey: `tenants/${T}/media/photos/v-staff.png` },
     })]);
     await s.svc.link({} as never, 's1', 'parent-1', ctx);
     expect(auditRows(s)).toHaveLength(1);
