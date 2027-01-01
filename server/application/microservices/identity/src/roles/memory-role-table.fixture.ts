@@ -41,7 +41,7 @@ export class MemoryRoleTable {
     return row;
   }
   async query<X>(_c: unknown, tenantId: string, prefix: string, _f: string, values: Record<string, unknown>): Promise<{ items: X[] }> {
-    const items = [...this.rows.values()].filter((r) => r.tenantId === tenantId && String(r.entityKey).startsWith(prefix) && r.isActive === values[':isActive']);
+    const items = [...this.rows.values()].filter((r) => r.tenantId === tenantId && String(r.entityKey).startsWith(prefix) && (values?.[':isActive'] === undefined || r.isActive === values[':isActive']));
     return { items: structuredClone(items) as X[] };
   }
   row(tenantId: string, entityKey: string): RoleAssignment {

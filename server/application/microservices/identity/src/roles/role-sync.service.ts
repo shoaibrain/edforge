@@ -22,6 +22,7 @@ import {
   STAFF_SCHOOL_ROLES,
   createRoleAssignment,
   effectiveGrants,
+  USER_DEACTIVATED_REASON,
   effectiveSchoolRoles,
   replaceGrants,
   rolesFromGrants,
@@ -377,9 +378,10 @@ export class RoleSyncService {
     let cursor: Record<string, unknown> | undefined;
     do {
       const page = await this.dynamoDBClient.query<RoleAssignment>(
-        client, context.tenantId, `USER#${userId}#ROLE#`, 'isActive = :isActive', { ':isActive': true }, undefined, 500, cursor,
+        client, context.tenantId, `USER#${userId}#ROLE#`, undefined, undefined, undefined, 500, cursor,
       );
-      rows.push(...page.items);
+      // A deactivated user's rows are restored on re-enable, so their staff grants end too.
+      rows.push(...page.items.filter((r) => r.isActive || r.deactivationReason === USER_DEACTIVATED_REASON));
       cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
     } while (cursor);
     for (const row of rows) {
@@ -390,10 +392,45 @@ export class RoleSyncService {
         );
         listed = undefined;
         if (current?.isActive) await this.endStaffRoles(client, current, reason, context);
+        else if (current?.deactivationReason === USER_DEACTIVATED_REASON) await this.dropStaffRolesFromRestore(client, current, reason, context);
       });
     }
     if (rows.length) this.logger.log(`Ended staff roles on ${rows.length} role row(s) for user ${userId} (reason: ${reason})`);
     return rows.length;
+  }
+
+  /** Takes the staff roles out of a row that re-enabling its user would restore. */
+  private async dropStaffRolesFromRestore(
+    client: DynamoDBDocumentClient,
+    row: RoleAssignment,
+    reason: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const held = effectiveGrants(row);
+    const grants = replaceGrants(held, isStaffRole);
+    if (grants.length === held.length) return;
+    const derived = rolesFromGrants(grants);
+    const guard = versionGuard(row);
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.roleAssignment(row.userId, row.schoolId),
+      (derived ? 'SET #role = :role, #roles = :roles, gsi3sk = :gsi3sk, ' : 'SET deactivationReason = :reason, ') +
+      'grants = :grants, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+      {
+        ...(derived
+          ? { ':role': derived.role, ':roles': derived.roles, ':gsi3sk': GSIKeyBuilder.schoolUserRole(derived.role, row.userId) }
+          : { ':reason': reason }),
+        ':grants': grants, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1, ...guard.values,
+      },
+      guard.condition,
+      { ...(derived && { '#role': 'role', '#roles': 'roles' }), '#version': 'version' },
+    );
+    await this.recordIfChanged(
+      { client, userId: row.userId, schoolId: row.schoolId, existing: row },
+      context,
+      { action: 'ROLE_ENDED_WITH_STAFF', subject: {}, reason },
+    );
   }
 
   /**

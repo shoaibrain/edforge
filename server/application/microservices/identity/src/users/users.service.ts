@@ -63,7 +63,7 @@ import {
   GlobalRole,
   SchoolRole,
 } from '../common/entities/base.entity';
-import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
+import { RoleAssignment, effectiveSchoolRoles, USER_DEACTIVATED_REASON } from '../common/entities/role-assignment.entity';
 import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { liveGrants, RoleSyncService } from '../roles/role-sync.service';
@@ -664,7 +664,7 @@ export class UsersService {
         context.tenantId,
         `USER#${userId}#ROLE#`,
         'isActive = :isActive AND deactivationReason = :reason',
-        { ':isActive': false, ':reason': 'User deactivated' }
+        { ':isActive': false, ':reason': USER_DEACTIVATED_REASON }
       );
 
       const now = new Date().toISOString();
@@ -759,7 +759,7 @@ export class UsersService {
             ':isActive': false,
             ':deactivatedAt': now,
             ':deactivatedBy': context.userId,
-            ':reason': 'User deactivated',
+            ':reason': USER_DEACTIVATED_REASON,
             ':updatedAt': now,
           }
         );
@@ -768,7 +768,7 @@ export class UsersService {
           ...roleAuditTarget(userId, role.schoolId),
           before: roleAuditSnapshot(role),
           after: roleAuditSnapshot(deactivated),
-          reason: 'User deactivated',
+          reason: USER_DEACTIVATED_REASON,
         });
       }
 
