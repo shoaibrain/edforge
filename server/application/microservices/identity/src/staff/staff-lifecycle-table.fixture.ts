@@ -29,6 +29,11 @@ export class LifecycleTable extends MemoryRoleTable {
     const items = [...this.rows.values()].filter((r) => r.tenantId === tenantId && String(r.entityKey).startsWith(prefix) && r.entityType === values[':entityType']);
     return { items: structuredClone(items) as X[] };
   }
+  async firstMatch<X>(_c: unknown, tenantId: string, prefix: string, opts: { expressionAttributeValues?: Record<string, unknown> }): Promise<X | undefined> {
+    const v = opts.expressionAttributeValues ?? {};
+    return [...this.rows.values()].find((r) => r.tenantId === tenantId && String(r.entityKey).startsWith(prefix)
+      && r.entityType === v[':entityType'] && r.userId === v[':userId'] && (v[':staffId'] === undefined || r.staffId !== v[':staffId'])) as X | undefined;
+  }
   async updateItem(c: unknown, tenantId: string, entityKey: string, expr: string, values: Record<string, unknown>, cond?: string, names: Record<string, string> = {}) {
     const current = this.rows.get(`${tenantId}|${entityKey}`);
     if (cond === 'employmentStatus = :from' && current?.employmentStatus !== values[':from']) {

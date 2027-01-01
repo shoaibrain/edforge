@@ -48,6 +48,7 @@ import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type 
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
+import { versionCondition } from '../profile-photos/photo-link-policy';
 import { StaffService } from '../staff/staff.service';
 import {
   User,
@@ -62,7 +63,7 @@ import {
   GlobalRole,
   SchoolRole,
 } from '../common/entities/base.entity';
-import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
+import { RoleAssignment, effectiveSchoolRoles, USER_DEACTIVATED_REASON } from '../common/entities/role-assignment.entity';
 import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { liveGrants, RoleSyncService } from '../roles/role-sync.service';
@@ -92,7 +93,8 @@ import type {
   UserSchoolRolesDto,
   UserSummaryDto,
 } from '@aibrains/shared-types';
-import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
+import { PeopleAuditService,
+  peopleAuditRow, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 import { photoFieldsOf } from '../profile-photos/photo-url';
 
 /** Schools a user no longer works in; left out of `GET /users/me` (#1628 R4B-1). */
@@ -662,7 +664,7 @@ export class UsersService {
         context.tenantId,
         `USER#${userId}#ROLE#`,
         'isActive = :isActive AND deactivationReason = :reason',
-        { ':isActive': false, ':reason': 'User deactivated' }
+        { ':isActive': false, ':reason': USER_DEACTIVATED_REASON }
       );
 
       const now = new Date().toISOString();
@@ -757,7 +759,7 @@ export class UsersService {
             ':isActive': false,
             ':deactivatedAt': now,
             ':deactivatedBy': context.userId,
-            ':reason': 'User deactivated',
+            ':reason': USER_DEACTIVATED_REASON,
             ':updatedAt': now,
           }
         );
@@ -766,7 +768,7 @@ export class UsersService {
           ...roleAuditTarget(userId, role.schoolId),
           before: roleAuditSnapshot(role),
           after: roleAuditSnapshot(deactivated),
-          reason: 'User deactivated',
+          reason: USER_DEACTIVATED_REASON,
         });
       }
 
@@ -847,40 +849,114 @@ export class UsersService {
         message: 'Disable this user account before permanently removing it',
       });
     }
-    if (user.staffId) {
+    const table = this.dynamoDBClient.getTableName();
+    const linkedToStaff = () => new ConflictException({
+      code: 'USER_LINKED_TO_STAFF',
+      message: 'Unlink or rebind this user from their staff record before removing it',
+    });
+    if (user.staffId) throw linkedToStaff();
+    const namedBy = await this.dynamoDBClient.firstMatch(client, context.tenantId, 'STAFF#', {
+      filterExpression: 'entityType = :entityType AND userId = :userId',
+      expressionAttributeValues: { ':entityType': 'STAFF', ':userId': userId },
+    });
+    if (namedBy) throw linkedToStaff();
+
+    const childRows = await queryEveryPage<{ entityKey: string; role?: string; roles?: string[]; grants?: Array<{ role: string }> }>(
+      this.dynamoDBClient, client, context.tenantId, `USER#${userId}#`, undefined, undefined, 500, true,
+    );
+    // A student record and guardian links point at a portal login; removing it would leave them dangling.
+    const portal = childRows.some((r) =>
+      [r.role, ...(r.roles ?? []), ...(r.grants ?? []).map((g) => g.role)].some((role) => role === 'Parent' || role === 'Student'));
+    if (user.studentLoginFor || portal) {
       throw new ConflictException({
-        code: 'USER_LINKED_TO_STAFF',
-        message: 'Unlink or rebind this user from their staff record before removing it',
+        code: 'USER_HAS_PORTAL_ACCESS',
+        message: 'This login gives parent or student access; disable it instead',
       });
     }
-
-    try {
-      await this.cognitoClient.send(new AdminDeleteUserCommand({
-        UserPoolId: this.userPoolId,
-        Username: user.cognitoUsername,
-      }));
-    } catch (err: unknown) {
-      if ((err as { name?: string }).name !== 'UserNotFoundException') throw err;
+    // One transaction with the USER row and the audit row; an unused login is far below this.
+    if (childRows.length > 98) {
+      throw new ConflictException({ code: 'USER_HAS_HISTORY', message: 'This account has records; disable it instead' });
     }
 
-    const childRows = await queryEveryPage<{ entityKey: string }>(
-      this.dynamoDBClient,
-      client,
-      context.tenantId,
-      `USER#${userId}#`,
-    );
-    for (const row of childRows) {
-      await this.dynamoDBClient.deleteItem(client, context.tenantId, row.entityKey);
-    }
-    await this.dynamoDBClient.deleteItem(client, context.tenantId, EntityKeyBuilder.user(userId));
+    await this.deleteUnusedCognitoUser(user, context.tenantId);
 
-    await this.peopleAudit.record(context, {
-      action: 'USER_DEACTIVATED',
-      ...userAuditTarget(userId),
-      before: userAuditSnapshot(user),
-      reason: 'User purged (unused account)',
+    const version = versionCondition(user.version, 'p');
+    await this.dynamoDBClient.transactWrite(client, [
+      {
+        Delete: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+          ConditionExpression: `attribute_not_exists(lastLoginAt) AND attribute_not_exists(staffId) AND ${version.ConditionExpression}`,
+          ExpressionAttributeNames: version.ExpressionAttributeNames,
+          ExpressionAttributeValues: version.ExpressionAttributeValues,
+        },
+      },
+      ...childRows.map((row) => ({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: row.entityKey } } })),
+      {
+        Put: {
+          TableName: table,
+          Item: peopleAuditRow(context, {
+            action: 'USER_PURGED',
+            ...userAuditTarget(userId),
+            before: userAuditSnapshot(user),
+            reason: 'User purged (unused account)',
+          }),
+        },
+      },
+    ]).catch((err: unknown) => {
+      if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;
+      throw new ConflictException({ code: 'USER_CHANGED', message: 'The account changed while it was being removed; try again' });
     });
     this.logger.log(`User purged (unused): ${userId}`);
+  }
+
+  /**
+   * The Cognito user is deleted only when it is this row's own (the pool is
+   * shared and the username is an email) and nobody has set a password. It is
+   * disabled first, so a first sign-in cannot land in between.
+   */
+  private async deleteUnusedCognitoUser(user: User, tenantId: string): Promise<void> {
+    const target = { UserPoolId: this.userPoolId, Username: user.cognitoUsername };
+    const read = async () => {
+      try {
+        return await this.cognitoClient.send(new AdminGetUserCommand(target));
+      } catch (err: unknown) {
+        if ((err as { name?: string }).name === 'UserNotFoundException') return undefined;
+        throw err;
+      }
+    };
+    const signedIn = () => new ConflictException({
+      code: 'USER_ALREADY_SIGNED_IN',
+      message: 'Cannot permanently remove a user who has already signed in; disable them instead',
+    });
+    const account = await read();
+    if (!account) return;
+    const attr = (name: string) => account.UserAttributes?.find((a) => a.Name === name)?.Value;
+    if (attr('sub') !== (user.cognitoSub ?? user.userId) || attr('custom:tenantId') !== tenantId) {
+      throw new ConflictException({ code: 'USER_LOGIN_MISMATCH', message: 'The sign-in account does not match this user; it was not removed' });
+    }
+    if (account.UserStatus !== 'FORCE_CHANGE_PASSWORD') throw signedIn();
+    const wasEnabled = account.Enabled !== false;
+    if (wasEnabled) await this.cognitoClient.send(new AdminDisableUserCommand(target));
+    try {
+      const now = await read();
+      if (now && now.UserStatus !== 'FORCE_CHANGE_PASSWORD') throw signedIn();
+      if (now) await this.cognitoClient.send(new AdminDeleteUserCommand(target));
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'UserNotFoundException') return;
+      if (wasEnabled) await this.cognitoClient.send(new AdminEnableUserCommand(target));
+      throw err;
+    }
+  }
+
+  /** A login taken off a staff record loses its staff roles and its sessions; parent and student access stay. */
+  async endUnlinkedStaffLoginAccess(userId: string, context: RequestContext): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId), true);
+    // Linked again since: its access now follows that record.
+    if (user?.staffId) return;
+    await this.roleSyncService.endStaffRolesForUser(userId, 'staff_login_unlinked', context);
+    if (user) await this.authService.invalidateAllUserSessions(context.tenantId, userId, user.cognitoUsername, 'staff_login_unlinked');
   }
 
   /**
