@@ -448,11 +448,15 @@ export class UsersController {
   async deleteUser(
     @Param('id') userId: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Query('purge') purge?: string,
   ): Promise<void> {
     const context = this.buildContext(tenant, req);
     if (context.userId === userId) {
       throw new ForbiddenException('Cannot delete your own account');
+    }
+    if (purge === 'true') {
+      return this.usersService.purgeUser(userId, context);
     }
     return this.usersService.deleteUser(userId, context);
   }
