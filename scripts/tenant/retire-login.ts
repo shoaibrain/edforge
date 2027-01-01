@@ -9,7 +9,8 @@
  *   npx tsx scripts/tenant/retire-login.ts --restore <backup.json>
  *
  * Refused unless the old login is disabled, on no staff record, gives no parent
- * or student access, and the kept login is active. Any other row that still
+ * or student access, the kept login is active and the people audit shows the
+ * staff record was switched from the one to the other. Any other row that still
  * holds the old id, in a field that is not a "who did this" stamp, stops the
  * apply until the work is handed over or named with --accept.
  *
@@ -93,6 +94,10 @@ const STAMPS = new Set(
     'agreementApprovedBy', 'actorUserId', 'byUserId', 'givenByUserId', 'checkedByUserId',
   ],
 );
+/** While a row is in one of these, its maker is still a party to it: nothing on it is only a stamp. */
+const IN_PROGRESS = new Set(['draft', 'entering', 'pending', 'pending_approval', 'submitted', 'checked', 'returned', 'requested', 'open', 'offered']);
+/** Parent and student access. Never accepted: retiring such a login would cut a family off. */
+const PORTAL_USES = /(^GUARDIAN_LINK\.(userId|key)$|\.(portalUserId|loginUserId)$|\.guardians\[\]\.userId$)/;
 /** Rows that are history whatever field holds the id. */
 const HISTORY_TYPES = new Set(['PEOPLE_AUDIT', 'AUDIT', 'AUDIT_LOG']);
 const DERIVED_KEY = /^(entityKey|gsi\d+(pk|sk))$/;
@@ -125,8 +130,9 @@ export function openUses(row: Row, oldId: string): string[] {
   const paths = pathsHolding(row, oldId);
   const named = paths.filter((p) => !DERIVED_KEY.test(p));
   if (paths.length && !named.length) return [`${type}.key`];
+  const unfinished = IN_PROGRESS.has(String(row.state ?? row.status ?? '').toLowerCase());
   return named
-    .filter((p) => !(STAMPS.has(p.split('.').pop()!.replace(/\[\]/g, '')) || p === 'actor.userId'))
+    .filter((p) => unfinished || !(STAMPS.has(p.split('.').pop()!.replace(/\[\]/g, '')) || p === 'actor.userId'))
     .map((p) => `${type}.${p}`);
 }
 
@@ -142,6 +148,8 @@ export interface Plan {
   /** The alias is already written: an earlier apply stopped part way. */
   resuming: boolean;
   own: Row[];
+  /** Aliases from the old login's own earlier ids; they are repointed at the kept login. */
+  earlierAliases: Row[];
   history: Record<string, number>;
   open: Record<string, number>;
   refusals: string[];
@@ -159,18 +167,27 @@ export function buildPlan(rows: Record<string, Row[]>, args: Pick<Args, 'oldId' 
   if (!keep || keep.status !== 'active') refusals.push('the login to keep is missing or not active');
   if (!user && !resuming) refusals.push('no such login');
   if (user) {
-    if (user.status !== 'disabled') refusals.push('the old login is not disabled');
+    // A disabled account is stored as `inactive`.
+    if (user.status !== 'inactive') refusals.push('the old login is not disabled');
     if (user.staffId || identity.some((r) => r.entityType === 'STAFF' && r.userId === args.oldId)) {
       refusals.push('the old login is still on a staff record: switch it first');
     }
     const roles = identity.filter((r) => r.entityKey.startsWith(`USER#${args.oldId}#ROLE#`));
-    const guardian = identity.some((r) => r.entityKey.startsWith(`GUARDIAN_LINK#${args.oldId}#`));
-    if (user.studentLoginFor || guardian || roles.some((r) => namesPortalRole(r))) {
+    const linked = Object.values(rows).flat().some((r) => openUses(r, args.oldId).some((use) => PORTAL_USES.test(use)));
+    if (user.studentLoginFor || linked || roles.some((r) => namesPortalRole(r))) {
       refusals.push('the old login gives parent or student access');
     }
+    const switched = identity.some((r) =>
+      r.action === 'STAFF_LOGIN_SWITCHED' &&
+      (r.before as { userId?: string } | undefined)?.userId === args.oldId &&
+      (r.after as { userId?: string } | undefined)?.userId === args.keepId);
+    if (!switched) refusals.push('no staff record was switched from the old login to the one kept');
   }
 
   const own: Row[] = [];
+  const earlierIds = (user?.previousUserIds as string[] | undefined) ?? [];
+  const earlierAliases = identity.filter((r) => earlierIds.some((id) => r.entityKey === `USER_ALIAS#${id}`));
+  const accepted: string[] = [];
   const history: Record<string, number> = {};
   const open: Record<string, number> = {};
   const count = (bucket: Record<string, number>, key: string) => (bucket[key] = (bucket[key] ?? 0) + 1);
@@ -180,17 +197,23 @@ export function buildPlan(rows: Record<string, Row[]>, args: Pick<Args, 'oldId' 
         own.push(row);
         continue;
       }
-      if (row.entityKey === `USER_ALIAS#${args.oldId}` || !pathsHolding(row, args.oldId).length) continue;
-      const uses = openUses(row, args.oldId);
+      if (row.entityKey === `USER_ALIAS#${args.oldId}` || earlierAliases.includes(row) || !pathsHolding(row, args.oldId).length) continue;
+      // The kept login's list of earlier ids is this tool's own write.
+      const read = row.entityKey === `USER#${args.keepId}` ? { ...row, previousUserIds: undefined } : row;
+      if (!pathsHolding(read, args.oldId).length) continue;
+      const uses = openUses(read, args.oldId);
       if (!uses.length) count(history, `${table} ${row.entityType ?? '(none)'}`);
-      for (const use of uses) if (!args.accept.includes(use)) count(open, use);
+      for (const use of uses) {
+        if (args.accept.includes(use) && !PORTAL_USES.test(use)) accepted.push(`${use} ${row.entityKey}`);
+        else count(open, use);
+      }
     }
   }
   const code = createHash('sha256')
-    .update([args.oldId, args.keepId, user?.cognitoUsername, ...own.map((r) => r.entityKey).sort(), ...[...args.accept].sort()].join('\n'))
+    .update([args.oldId, args.keepId, user?.cognitoUsername, ...own.map((r) => r.entityKey).sort(), ...accepted.sort()].join('\n'))
     .digest('hex')
     .slice(0, 12);
-  return { user, keep: keep as Row, resuming, own, history, open, refusals, code };
+  return { user, keep: keep as Row, resuming, own, earlierAliases, history, open, refusals, code };
 }
 
 export interface Deps {
@@ -269,8 +292,8 @@ export async function run(args: Args, deps: Deps, now = new Date()): Promise<Pla
   for (const table of Object.values(TABLES)) rows[table] = await tenantRows(deps.db, table, args.tenantId);
   const plan = buildPlan(rows, args);
   const name = (u?: Row) => (u ? `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() : '(gone)');
-  deps.log(`keep ${args.keepId} ${name(plan.keep)}`);
-  deps.log(`retire ${args.oldId} ${name(plan.user)}`);
+  deps.log(`keep ${args.keepId} ${name(plan.keep)} ${plan.keep?.email ?? ''}`);
+  deps.log(`retire ${args.oldId} ${name(plan.user)} ${plan.user?.email ?? ''}`);
   deps.log(`delete ${plan.own.length} rows:\n${plan.own.map((r) => `  ${r.entityKey}`).join('\n')}`);
   deps.log(`stays as history: ${JSON.stringify(plan.history)}`);
   deps.log(`analytics rows that hold the old id (left as they are): ${JSON.stringify(await analyticsCounts(deps.db, args.oldId))}`);
@@ -290,14 +313,18 @@ export async function run(args: Args, deps: Deps, now = new Date()): Promise<Pla
   const loginName = username ?? aliasUsername;
   const account = loginName ? await signIn(deps, loginName, args.oldId, args.tenantId) : undefined;
 
-  fs.mkdirSync(args.backupDir, { recursive: true, mode: 0o700 });
-  const file = path.join(args.backupDir, `retire-${args.oldId}-${now.toISOString().replace(/[:.]/g, '-')}.json`);
-  const backup: Backup = {
-    tenantId: args.tenantId, oldId: args.oldId, keepId: args.keepId, takenAt: now.toISOString(),
-    rows: plan.own, keepBefore: plan.keep, signIn: account && { username: loginName, attributes: account.UserAttributes, status: account.UserStatus },
-  };
-  fs.writeFileSync(file, JSON.stringify(backup, null, 2), { mode: 0o600, flag: 'wx' });
-  deps.log(`backup written to ${file}`);
+  // A resumed run has nothing left worth saving: the first run's backup holds every row.
+  if (plan.user) {
+    fs.mkdirSync(args.backupDir, { recursive: true, mode: 0o700 });
+    const file = path.join(args.backupDir, `retire-${args.oldId}-${now.toISOString().replace(/[:.]/g, '-')}.json`);
+    const backup: Backup = {
+      tenantId: args.tenantId, oldId: args.oldId, keepId: args.keepId, takenAt: now.toISOString(),
+      rows: [...plan.own, ...plan.earlierAliases], keepBefore: plan.keep,
+      signIn: account && { username: loginName, attributes: account.UserAttributes, status: account.UserStatus },
+    };
+    fs.writeFileSync(file, JSON.stringify(backup, null, 2), { mode: 0o600, flag: 'wx' });
+    deps.log(`backup written to ${file}`);
+  }
 
   const userKey = `USER#${args.oldId}`;
   if (plan.user) {
@@ -321,9 +348,9 @@ export async function run(args: Args, deps: Deps, now = new Date()): Promise<Pla
           Delete: {
             TableName: TABLES.identity,
             Key: item({ tenantId: args.tenantId, entityKey: userKey }),
-            ConditionExpression: `#status = :disabled AND attribute_not_exists(staffId)${version === undefined ? '' : ' AND #version = :version'}`,
+            ConditionExpression: `#status = :inactive AND attribute_not_exists(staffId)${version === undefined ? '' : ' AND #version = :version'}`,
             ExpressionAttributeNames: { '#status': 'status', ...(version !== undefined && { '#version': 'version' }) },
-            ExpressionAttributeValues: item({ ':disabled': 'disabled', ...(version !== undefined && { ':version': version }) }),
+            ExpressionAttributeValues: item({ ':inactive': 'inactive', ...(version !== undefined && { ':version': version }) }),
           },
         },
         ...[...formerIds, args.oldId].map(alias),
@@ -347,7 +374,7 @@ export async function run(args: Args, deps: Deps, now = new Date()): Promise<Pla
               actor: { userId: 'operator', kind: 'system' },
               target: { type: 'USER', id: args.oldId },
               subject: { userId: args.keepId },
-              before: { userId: args.oldId, status: 'disabled' },
+              before: { userId: args.oldId, status: 'inactive' },
               reason: 'Second login retired into the login the person keeps',
             }),
           },
@@ -375,8 +402,20 @@ export async function run(args: Args, deps: Deps, now = new Date()): Promise<Pla
 
 export async function restore(file: string, db: DynamoDBClient, log: (line: string) => void): Promise<void> {
   const backup = JSON.parse(fs.readFileSync(file, 'utf8')) as Backup;
-  for (const row of backup.rows) await db.send(new PutItemCommand({ TableName: TABLES.identity, Item: item(row) }));
-  const formerIds = (backup.rows.find((r) => r.entityKey === `USER#${backup.oldId}`)?.previousUserIds as string[] | undefined) ?? [];
+  if (!backup.rows.some((r) => r.entityKey === `USER#${backup.oldId}`)) throw new Error('that file holds no login to restore; nothing was changed');
+  // Old sessions stay ended. An earlier id's alias is put back over the repointed one.
+  for (const row of backup.rows.filter((r) => r.entityType !== 'SESSION')) {
+    try {
+      await db.send(new PutItemCommand({
+        TableName: TABLES.identity,
+        Item: item(row),
+        ...(row.entityType !== 'USER_ALIAS' && { ConditionExpression: 'attribute_not_exists(entityKey)' }),
+      }));
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      log(`left as it is, already there: ${row.entityKey}`);
+    }
+  }
   await db.send(new DeleteItemCommand({ TableName: TABLES.identity, Key: item({ tenantId: backup.tenantId, entityKey: `USER_ALIAS#${backup.oldId}` }) }));
   const before = backup.keepBefore.previousUserIds as string[] | undefined;
   await db.send(new UpdateItemCommand({
@@ -385,8 +424,7 @@ export async function restore(file: string, db: DynamoDBClient, log: (line: stri
     UpdateExpression: before ? 'SET previousUserIds = :ids' : 'REMOVE previousUserIds',
     ...(before && { ExpressionAttributeValues: item({ ':ids': before }) }),
   }));
-  log(`restored ${backup.rows.length} rows. The sign-in account was not recreated.`);
-  if (formerIds.length) log(`earlier aliases still point at ${backup.keepId}: ${formerIds.join(', ')}`);
+  log('restored. Sessions and the sign-in account were not recreated.');
 }
 
 async function main(): Promise<void> {

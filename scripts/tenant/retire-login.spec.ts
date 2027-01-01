@@ -9,7 +9,7 @@ const OLD = '00000000-0000-4000-8000-000000000002';
 const KEEP = '00000000-0000-4000-8000-000000000003';
 
 const row = (entityKey: string, entityType: string, more: Record<string, unknown> = {}): Row => ({ tenantId: T, entityKey, entityType, ...more });
-const oldUser = (more: Record<string, unknown> = {}) => row(`USER#${OLD}`, 'USER', { userId: OLD, status: 'disabled', cognitoUsername: 'second@example.edu', version: 3, ...more });
+const oldUser = (more: Record<string, unknown> = {}) => row(`USER#${OLD}`, 'USER', { userId: OLD, status: 'inactive', cognitoUsername: 'second@example.edu', version: 3, ...more });
 const keepUser = row(`USER#${KEEP}`, 'USER', { userId: KEEP, status: 'active', previousUserIds: ['earlier'] });
 const identity = (...more: Row[]) => [
   oldUser(),
@@ -18,6 +18,7 @@ const identity = (...more: Row[]) => [
   row('SESSION#s1', 'SESSION', { userId: OLD }),
   row('AUDIT#PEOPLE#x', 'PEOPLE_AUDIT', { actor: { userId: OLD } }),
   row('STAFF#s', 'STAFF', { userId: KEEP, updatedBy: OLD }),
+  row('AUDIT#PEOPLE#switch', 'PEOPLE_AUDIT', { action: 'STAFF_LOGIN_SWITCHED', before: { userId: OLD }, after: { userId: KEEP } }),
   ...more,
 ];
 const planOf = (rows: Row[], other: Row[] = [], accept: string[] = []) =>
@@ -30,6 +31,7 @@ describe('retire-login plan', () => {
     expect(plan.open).toEqual({});
     expect(plan.own.map((r) => r.entityKey).sort()).toEqual(['SESSION#s1', `USER#${OLD}`, `USER#${OLD}#LOGIN#1`]);
     expect(Object.keys(plan.history)).toHaveLength(2);
+    expect(plan.history[`${TABLES.identity} PEOPLE_AUDIT`]).toBe(2);
   });
 
   it.each([
@@ -44,6 +46,29 @@ describe('retire-login plan', () => {
 
   it('refuses when the login to keep is not active', () => {
     expect(planOf([oldUser(), { ...keepUser, status: 'disabled' }]).refusals.join()).toContain('login to keep');
+  });
+
+  it('refuses a keep login no staff record was switched to', () => {
+    expect(planOf([oldUser(), keepUser]).refusals.join()).toContain('switched from the old login');
+  });
+
+  it('finds a parent link in the academics table and never accepts it', () => {
+    const link = [row(`GUARDIAN_LINK#${OLD}#st`, 'GUARDIAN_LINK', { userId: OLD })];
+    const plan = planOf(identity(), link, ['GUARDIAN_LINK.userId']);
+    expect(plan.refusals.join()).toContain('parent or student');
+    expect(plan.open).toEqual({ 'GUARDIAN_LINK.userId': 1 });
+  });
+
+  it('counts stamps on unfinished work as still in use', () => {
+    expect(openUses(row('S', 'EXAM_SCORE_SHEET', { state: 'submitted', submittedBy: OLD }), OLD)).toEqual(['EXAM_SCORE_SHEET.submittedBy']);
+    expect(openUses(row('S', 'EXAM_SCORE_SHEET', { state: 'locked', submittedBy: OLD }), OLD)).toEqual([]);
+    expect(openUses(row('N', 'NOTICE', { status: 'draft', createdBy: OLD }), OLD)).toEqual(['NOTICE.createdBy']);
+  });
+
+  it('changes the code when another row comes under an accepted use', () => {
+    const slot = (n: number) => row(`PTM#SLOT#${n}`, 'PTM_SLOT', { teacherUserId: OLD });
+    const code = (rows: Row[]) => planOf(identity(), rows, ['PTM_SLOT.teacherUserId']).code;
+    expect(code([slot(1)])).not.toBe(code([slot(1), slot(2)]));
   });
 
   it('stops on live work and on an id it only finds in a key, until each is accepted', () => {
@@ -123,6 +148,26 @@ describe('retire-login run', () => {
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     const { deps: again, sent: undone } = fake([]);
     await restore(file, again.db, () => undefined);
-    expect(undone.filter((s) => s.name === 'PutItemCommand')).toHaveLength(3);
+    // The USER row and its login history, never the session.
+    expect(undone.filter((s) => s.name === 'PutItemCommand')).toHaveLength(2);
+  });
+
+  it('finishes a stopped run without writing a second backup, and will not restore a file with no login', async () => {
+    const backupDir = dir();
+    const stopped = [
+      { ...keepUser, previousUserIds: [OLD, 'earlier'] },
+      row(`USER_ALIAS#${OLD}`, 'USER_ALIAS', { userId: KEEP, cognitoUsername: 'second@example.edu' }),
+      row(`USER#${OLD}#LOGIN#1`, 'LOGIN', { userId: OLD }),
+    ];
+    const { deps, sent } = fake(stopped);
+    await run(args(backupDir, 'resume'), deps);
+    expect(writes(sent)).toEqual(['DeleteItemCommand', 'AdminDisableUserCommand', 'AdminDeleteUserCommand', 'UpdateItemCommand']);
+    expect(fs.readdirSync(backupDir)).toEqual([]);
+
+    const empty = path.join(backupDir, 'empty.json');
+    fs.writeFileSync(empty, JSON.stringify({ tenantId: T, oldId: OLD, keepId: KEEP, rows: [], keepBefore: keepUser }));
+    const { deps: again, sent: undone } = fake([]);
+    await expect(restore(empty, again.db, () => undefined)).rejects.toThrow('no login to restore');
+    expect(undone).toEqual([]);
   });
 });
