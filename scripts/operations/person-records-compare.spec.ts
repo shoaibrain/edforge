@@ -79,4 +79,28 @@ describe('person records compare', () => {
     expect(() => parseArgs(['--region', 'r'])).toThrow('--tenant');
     expect(parseArgs(['--region', 'r', '--tenant', T]).table).toBe('edforge-academics-basic');
   });
+
+  it('reports records that look like one person and are not joined, ids only', () => {
+    const staff = [
+      { staffId: 'st-1', firstName: 'Ana', lastSurname: 'Cole', email: 'ana@x.test', phone: '+977 980-0000001' },
+      { staffId: 'st-2', firstName: 'ana ', lastSurname: 'Cole', email: 'other@x.test' },
+    ] as never[];
+    const users = [
+      { userId: 'u-admin', firstName: '', lastName: '', email: 'ANA@x.test' },
+      { userId: 'u-old', firstName: 'Bo', lastName: 'Lee', email: 'bo@x.test', phone: '9800000001' },
+    ] as never[];
+    const found = comparePersonRows(rows({ staff, users }));
+    expect(found).toEqual([
+      { kind: 'unjoined-staff-and-login', staffId: 'st-1', userId: 'u-admin', fields: ['email'] },
+      { kind: 'unjoined-staff-and-login', staffId: 'st-1', userId: 'u-old', fields: ['phone'] },
+      { kind: 'possible-duplicate-staff', staffId: 'st-1', otherStaffId: 'st-2', fields: ['name'] },
+    ]);
+    expect(JSON.stringify(found)).not.toContain('x.test');
+  });
+
+  it('does not match on empty values or report a joined pair as unjoined', () => {
+    const staff = [{ staffId: 'st-1', userId: 'u-1', firstName: 'Ana', lastSurname: 'Cole', email: 'a@x.test' }] as never[];
+    const users = [{ userId: 'u-1', firstName: 'Ana', lastName: 'Cole', email: 'a@x.test' }, { userId: 'u-2', firstName: '', lastName: '', email: 'b@x.test' }] as never[];
+    expect(comparePersonRows(rows({ staff, users }))).toEqual([]);
+  });
 });

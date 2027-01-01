@@ -1,7 +1,7 @@
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, forwardRef } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
-import type { RebindStaffLoginDto, RebindStaffLoginResultDto } from '../common/dto/zod-dtos';
+import type { RebindStaffLoginDto, RebindStaffLoginResultDto, UnlinkStaffLoginResultDto } from '../common/dto/zod-dtos';
 import { maskEmail } from '@app/logger';
 import { newOutboxItem, normaliseEmail } from '@app/common-utils';
 import { emailInUse } from '../common/errors/email-in-use';
@@ -13,11 +13,14 @@ import { STAFF_LOGIN_UNLINKED, type StaffLoginUnlinkedPayload } from './staff-lo
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { StaffKeyBuilder, type Staff, type StaffRole } from '../common/entities/staff.entity';
 import type { User } from '../common/entities/user.entity';
-import { RoleSyncService } from '../roles/role-sync.service';
+import { queryEveryPage } from '../common/services/query-pages';
+import { isStaffOwned, RoleSyncService } from '../roles/role-sync.service';
+import { PEOPLE_AUDIT_PREFIX, type PeopleAuditEntry } from '../common/entities/people-audit.entity';
 import { UsersService } from '../users/users.service';
 import { StaffService } from './staff.service';
 import { assertAssignable } from './staff-assignment.service';
 import { accessStatusOf } from './staff-access-status';
+import { joinSnapshot, rolesBeforeJoin, staffLoginLinkedRow, type RolesBeforeJoin } from './staff-login-link';
 import {
   photoSnapshotCondition,
   reconcilePhotoForLink,
@@ -142,6 +145,8 @@ export class StaffAccountService {
     ]);
     if (!staff) throw new NotFoundException('Staff member not found');
     if (!user) throw new NotFoundException('User not found');
+    const joined = staff.userId === userId && user.staffId === staffId;
+    const roles = joined ? [] : await rolesBeforeJoin(this.dynamoDBClient, client, context.tenantId, userId);
 
     const reconciliation = reconcilePhotoForLink(staff, user);
     const staffVer = versionCondition(staff.version, 's');
@@ -181,6 +186,16 @@ export class StaffAccountService {
       userValues[':photoVersion'] = reconciliation.photoVersion;
     }
 
+    const audit = joined ? [] : [{
+      Put: {
+        TableName: table,
+        Item: staffLoginLinkedRow(context, staffId, user, joinSnapshot(
+          { userId: staff.userId ?? null, staffId: user.staffId ?? null, roles },
+          reconciliation.target === 'none' ? undefined : { side: reconciliation.target, was: reconciliation.target === 'staff' ? staff : user, copied: reconciliation.photoKey },
+        )),
+      },
+    }];
+
     try {
       await withTransientRetry(() =>
         this.dynamoDBClient.transactWrite(client, [
@@ -204,6 +219,7 @@ export class StaffAccountService {
               ExpressionAttributeValues: userValues,
             },
           },
+          ...audit,
         ]),
       );
     } catch (err: unknown) {
@@ -307,6 +323,7 @@ export class StaffAccountService {
 
     const table = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
+    const rolesBefore = await rolesBeforeJoin(this.dynamoDBClient, client, context.tenantId, targetUser.userId);
     const reconciliation = reconcilePhotoForLink(staff, targetUser);
     const staffVer = versionCondition(staff.version, 's');
     const targetVer = versionCondition(targetUser.version, 'u');
@@ -411,7 +428,10 @@ export class StaffAccountService {
           action: 'STAFF_LOGIN_SWITCHED',
           target: userAuditTarget(targetUser.userId).target,
           subject: { userId: targetUser.userId, staffId },
-          before: { userId: oldUserId ?? null },
+          before: joinSnapshot(
+            { userId: oldUserId ?? null, staffId: targetUser.staffId ?? null, roles: rolesBefore },
+            reconciliation.target === 'none' ? undefined : { side: reconciliation.target, was: reconciliation.target === 'staff' ? staff : targetUser, copied: reconciliation.photoKey },
+          ),
           after: { userId: targetUser.userId },
         }),
       },
@@ -442,6 +462,102 @@ export class StaffAccountService {
       accessStatus: accessStatusOf(targetUser),
       outcome: 'rebound',
     };
+  }
+
+  /**
+   * `PATCH /staff/:staffId/account` with `action: 'unlink'`: the undo of a
+   * join. Removes only the school roles that came from this staff record,
+   * puts back what the join's audit row says was there, ends the login's
+   * sessions, and then removes both links. The links go last so that a
+   * failed attempt can be sent again. It never touches the account-wide
+   * role or status, so the caller may unlink their own record.
+   */
+  async unlinkLogin(staffId: string, dto: { reason?: string }, context: RequestContext): Promise<UnlinkStaffLoginResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const staff = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId), true);
+    if (!staff) throw new NotFoundException('Staff member not found');
+    const userId = staff.userId;
+    if (!userId) throw new ConflictException({ code: 'STAFF_HAS_NO_LOGIN', message: 'This staff member has no login' });
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId), true);
+    const join = await this.lastJoin(client, staffId, userId, context);
+    const ownsBackLink = user?.staffId === staffId;
+
+    if (user) {
+      // Ended employment already removed every staff role; putting old grants back would revive one. A login
+      // that now backs another record only loses this record's grants.
+      const restorable = (!user.staffId || ownsBackLink) && (staff.employmentStatus === 'active' || staff.employmentStatus === 'on_leave');
+      const before = restorable ? ((join?.before?.roles ?? []) as RolesBeforeJoin[]) : [];
+      const held = await rolesBeforeJoin(this.dynamoDBClient, client, context.tenantId, userId);
+      for (const schoolId of new Set([...held, ...before].map((r) => r.schoolId))) {
+        // A repaired one-sided link recorded this record's own grants as "before"; those never come back.
+        const prior = (before.find((r) => r.schoolId === schoolId)?.grants ?? [])
+          .filter((g) => isStaffOwned(g) && !(g.source === 'staff' && g.sourceId === staffId));
+        await this.roleSync.undoStaffJoin(userId, schoolId, staffId, prior, context);
+      }
+      await this.usersService.endSessionsAfterUnlink(user, context);
+    }
+
+    const table = this.dynamoDBClient.getTableName();
+    const now = new Date().toISOString();
+    const photo = join?.before as { photoSide?: 'staff' | 'user'; photoKey?: string | null; photoVersion?: string | null; copiedPhotoKey?: string } | undefined;
+    // Only a photo the join itself copied is put back; one uploaded since stays.
+    const restore = (side: 'staff' | 'user', row: { photoKey?: string }) => photo?.photoSide === side && row.photoKey === photo.copiedPhotoKey;
+    const update = (entityKey: string, link: 'userId' | 'staffId', value: string, row: { version?: number; photoKey?: string }, side: 'staff' | 'user') => {
+      const version = versionCondition(row.version, 'x');
+      const values: Record<string, unknown> = { ':link': value, ':now': now, ':by': context.userId, ':zero': 0, ':one': 1, ...version.ExpressionAttributeValues };
+      let set = 'SET updatedAt = :now, updatedBy = :by, #ver_x = if_not_exists(#ver_x, :zero) + :one';
+      const remove: string[] = [link];
+      if (restore(side, row)) {
+        if (photo?.photoKey) {
+          set += ', photoKey = :photoKey, photoVersion = :photoVersion';
+          values[':photoKey'] = photo.photoKey;
+          values[':photoVersion'] = photo.photoVersion;
+        } else {
+          remove.push('photoKey', 'photoVersion');
+        }
+      }
+      return {
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey },
+          UpdateExpression: `${set} REMOVE ${remove.join(', ')}`,
+          ConditionExpression: `attribute_exists(entityKey) AND ${link} = :link AND ${version.ConditionExpression}`,
+          ExpressionAttributeNames: version.ExpressionAttributeNames,
+          ExpressionAttributeValues: values,
+        },
+      };
+    };
+    const audit = peopleAuditRow(context, {
+      action: 'STAFF_LOGIN_UNLINKED',
+      target: userAuditTarget(userId).target,
+      subject: { userId, staffId },
+      before: { userId, staffId },
+      after: { userId: null, staffId: null },
+      ...(dto.reason && { reason: dto.reason }),
+    });
+    try {
+      await withTransientRetry(() =>
+        this.dynamoDBClient.transactWrite(client, [
+          update(StaffKeyBuilder.staff(staffId), 'userId', userId, staff, 'staff'),
+          ...(user && ownsBackLink ? [update(EntityKeyBuilder.user(userId), 'staffId', staffId, user, 'user')] : []),
+          { Put: { TableName: table, Item: audit } },
+        ]),
+      );
+    } catch (err: unknown) {
+      throwMappedDdbWriteError(err, 'STAFF_USER_LINK_CONFLICT', 'The staff member or user changed while unlinking; try again');
+    }
+    this.logger.log({ action: 'staff_account.unlinked', rolesRestored: !!join });
+    return { staffId, userId, outcome: 'unlinked', joinRecorded: !!join };
+  }
+
+  /** The newest audit row that joined this pair; joins made before joins were audited have none. */
+  private async lastJoin(client: DynamoDBDocumentClient, staffId: string, userId: string, context: RequestContext): Promise<PeopleAuditEntry | undefined> {
+    const rows = await queryEveryPage<PeopleAuditEntry>(
+      this.dynamoDBClient, client, context.tenantId, PEOPLE_AUDIT_PREFIX, 'entityType = :entityType', { ':entityType': 'PEOPLE_AUDIT' }, 500, true,
+    );
+    return rows
+      .filter((r) => (r.action === 'STAFF_LOGIN_LINKED' || r.action === 'STAFF_LOGIN_SWITCHED') && r.subject?.staffId === staffId && r.subject?.userId === userId)
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))[0];
   }
 
   /** A switch that leaves the new login without its school role must not read as done; sending it again repairs it. */
