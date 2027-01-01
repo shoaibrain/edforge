@@ -24,6 +24,7 @@ function service(terms: unknown = [{ termId: 't2', name: 'Spring', sequence: 2, 
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     batchGetItems: jest.fn().mockResolvedValue([]),
+    writeStamp: jest.fn(async () => null),
     queryGSI: jest.fn(async (...args: unknown[]) => ({
       items: args[3] === 'INVOICE' ? [bill('a', '2026-09-01', 100), bill('b', '2027-02-01', 40)]
         : args[3] === 'PAYMENT' ? [money('p1', '2026-09-02', 7), money('p2', '2027-02-02', 9)] : [],

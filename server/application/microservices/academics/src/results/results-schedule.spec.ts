@@ -391,7 +391,7 @@ describe('the scheduled publish (#2381)', () => {
     await expect(publisher.handle(item)).resolves.toBe('published');
     expect(events.publishResultPublished).toHaveBeenCalledTimes(1);
     expect(events.publishResultPublished).toHaveBeenCalledWith(TENANT, 'b', 'e-b', SCHOOL, 'term-1', EXAM, false, expect.any(String), undefined);
-    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.result).toEqual({ published: 1, alreadyPublished: 2, failed: [] });
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.result).toEqual({ published: 1, alreadyPublished: 2, held: false, leftOut: 0, failed: [] });
   });
 
   it('an exam deleted before the time: the schedule ends failed with EXAM_NOT_FOUND and is not retried', async () => {
@@ -404,7 +404,7 @@ describe('the scheduled publish (#2381)', () => {
     expect(events.publishResultPublished).not.toHaveBeenCalled();
   });
 
-  it('a card that fails is reported on the schedule, as the manual bulk publish reports it', async () => {
+  it('a card that fails holds the run: the schedule does not say published', async () => {
     const { table, schedules, publisher, due, at } = setup();
     await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
     at('2027-03-01T09:00:00.000Z');
@@ -413,8 +413,8 @@ describe('the scheduled publish (#2381)', () => {
       if (item.cardId === 'b') throw new Error('boom');
       return put(c, item);
     });
-    await expect(publisher.handle(due()[0])).resolves.toBe('published');
-    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.result).toEqual({ published: 1, alreadyPublished: 1, failed: [{ cardId: 'b', errorCode: 'RESULT_PUBLISH_FAILED' }] });
+    await expect(publisher.handle(due()[0])).resolves.toBe('failed');
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))).toMatchObject({ status: 'failed', errorCode: 'RESULTS_HELD' });
   });
 
   it('skips a malformed item', async () => {

@@ -27,6 +27,7 @@ import { AgreementResolverService } from '../agreements/agreement-resolver.servi
 import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
 import { FeeAssignmentResolver } from '../fee-assignments/fee-assignment.resolver';
 import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
+import { PaperCheckService } from '../common/services/paper-check.service';
 
 @Module({
   // Sprint E.3 — InvoicesController injects FinanceJobsService +
@@ -36,6 +37,7 @@ import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
   controllers: [InvoicesController, BillableFeesController, HostelFeePreviewWebhookController],
   providers: [
     InvoicesService,
+    PaperCheckService,
     // #2391 — the internal hostel fee preview academics asks for.
     HostelFeePreviewService,
     InternalApiKeyGuard,

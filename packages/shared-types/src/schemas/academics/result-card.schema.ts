@@ -37,8 +37,6 @@ import { z } from 'zod';
 import { isoDateSchema, createPaginatedResponseSchema } from '../common';
 import { academicSubjectSchema } from '../../descriptors/academic-subject';
 import { courseSubjectAreaSchema } from './course.schema';
-import { letterGradeEntrySchema } from './grade.schema';
-import { divisionBandSchema } from './grading-policy.schema';
 
 // ============================================
 // Status (state machine — Sprint A.4.5)
@@ -186,6 +184,7 @@ export const bulkPublishResultCardsSchema = z.object({
   schoolId: z.string().uuid(),
   examId: z.string().uuid(),
   notes: z.string().max(500).optional(),
+  excludeStudentIds: z.array(z.string()).max(2000).optional(),
 });
 export type BulkPublishResultCardsDto = z.infer<typeof bulkPublishResultCardsSchema>;
 
@@ -193,7 +192,9 @@ export const bulkPublishResultCardsResponseSchema = z.object({
   examId: z.string().uuid(),
   published: z.number().int().min(0),
   alreadyPublished: z.number().int().min(0),
-  failed: z.array(z.object({ cardId: z.string(), errorCode: z.string() })),
+  held: z.boolean(),
+  leftOut: z.number().int().min(0),
+  failed: z.array(z.object({ cardId: z.string(), studentId: z.string(), errorCode: z.string(), courseName: z.string().optional() })),
 });
 export type BulkPublishResultCardsResponseDto = z.infer<typeof bulkPublishResultCardsResponseSchema>;
 
@@ -221,17 +222,6 @@ export const resultCardAttendanceSchema = z.object({
   attendanceRate: z.number().min(0).max(100),
 });
 export type ResultCardAttendanceDto = z.infer<typeof resultCardAttendanceSchema>;
-
-/**
- * The bands of the policy the card was graded with, kept at publish. Left out
- * when the policy was changed after the card was graded.
- */
-export const resultCardGradingKeySchema = z.object({
-  schemeType: z.enum(['letter_gpa', 'division']),
-  letterGrades: z.array(letterGradeEntrySchema),
-  divisions: z.array(divisionBandSchema).optional(),
-});
-export type ResultCardGradingKeyDto = z.infer<typeof resultCardGradingKeySchema>;
 
 export const resultCardResponseSchema = z.object({
   cardId: z.string().uuid(),
@@ -292,12 +282,14 @@ export const resultCardResponseSchema = z.object({
   classTeacherRemark: z.string().max(2000).nullable().optional(),
 
   attendance: resultCardAttendanceSchema.optional(),
-  gradingKey: resultCardGradingKeySchema.optional(),
 
   // Lifecycle
   status: resultCardStatusSchema,
   publishedAt: isoDateSchema.nullable().optional(),
   publishedBy: z.string().nullable().optional(),
+  publishError: z.object({ code: z.string(), courseName: z.string().optional(), at: z.string() }).optional(),
+  leftOutAt: z.string().optional(),
+  gradingKey: z.object({ schemeType: z.string(), letterGrades: z.array(z.record(z.unknown())).optional(), divisions: z.array(z.record(z.unknown())).optional() }).optional(),
 
   // Drives C.9.5 cross-year handoff (`result.published.isTerminal`)
   isTerminalExam: z.boolean(),

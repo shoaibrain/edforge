@@ -108,8 +108,14 @@ export interface ExamCardsPublisher {
 export const RESULTS_SCHEDULE_SETTER_NOT_ALLOWED = 'RESULTS_SCHEDULE_SETTER_NOT_ALLOWED';
 /** The schedule fired while `acadResultsSchedule` was off (or could not be read), so nothing went out: the switch is the emergency stop. */
 export const RESULTS_SCHEDULE_SWITCHED_OFF = 'RESULTS_SCHEDULE_SWITCHED_OFF';
-type ScheduleFailure = typeof RESULTS_SCHEDULE_SETTER_NOT_ALLOWED | typeof RESULTS_SCHEDULE_SWITCHED_OFF;
+/** A card could not be published, so none of the run's cards went out. */
+export const RESULTS_HELD = 'RESULTS_HELD';
+type ScheduleFailure = typeof RESULTS_SCHEDULE_SETTER_NOT_ALLOWED | typeof RESULTS_SCHEDULE_SWITCHED_OFF | typeof RESULTS_HELD;
 const FAILURE_ALERT: Record<ScheduleFailure, { dedupe: string; body: string }> = {
+  [RESULTS_HELD]: {
+    dedupe: 'held',
+    body: 'The exam results set to publish now were not published, because some report cards could not be published. None went to families. A leader can check them and publish by hand.',
+  },
   [RESULTS_SCHEDULE_SETTER_NOT_ALLOWED]: {
     dedupe: 'setter_not_allowed',
     body: 'The exam results set to publish now were not published, because the person who set the time can no longer publish results. A leader can publish them by hand.',
@@ -290,7 +296,8 @@ export class ScheduledResultsPublisher {
       await this.update(client, item.tenantId, key, 'SET claimedAt = :none', 'claimId = :claim', { ':none': '', ':claim': claimId }).catch(() => undefined);
       throw error;
     }
-    const counts = { published: result.published, alreadyPublished: result.alreadyPublished, failed: result.failed };
+    const counts = { published: result.published, alreadyPublished: result.alreadyPublished, held: result.held, leftOut: result.leftOut, failed: result.failed };
+    if (result.held) return this.failAndTell(client, item.tenantId, key, claimId, row, at, RESULTS_HELD, counts);
     await this.finish(client, item.tenantId, key, claimId, 'published', at, { result: counts });
     this.logger.log({ action: 'results.scheduled_publish.published', examId: p.examId, published: counts.published, alreadyPublished: counts.alreadyPublished, failed: counts.failed.length });
     return 'published';
@@ -299,7 +306,7 @@ export class ScheduledResultsPublisher {
   /** Publishes nothing: tells the leaders, then marks the schedule failed with the reason. */
   private async failAndTell(
     client: DynamoDBDocumentClient, tenantId: string, key: string, claimId: string,
-    row: ResultsScheduleEntity, at: Date, errorCode: ScheduleFailure,
+    row: ResultsScheduleEntity, at: Date, errorCode: ScheduleFailure, result?: unknown,
   ): Promise<ScheduledResultsOutcome> {
     try {
       await this.tellLeaders(tenantId, row, at, errorCode);
@@ -308,7 +315,7 @@ export class ScheduledResultsPublisher {
       await this.update(client, tenantId, key, 'SET claimedAt = :none', 'claimId = :claim', { ':none': '', ':claim': claimId }).catch(() => undefined);
       throw error;
     }
-    await this.finish(client, tenantId, key, claimId, 'failed', at, { errorCode });
+    await this.finish(client, tenantId, key, claimId, 'failed', at, { errorCode, result });
     this.logger.warn({ action: 'results.scheduled_publish.failed', examId: row.examId, errorCode });
     return 'failed';
   }

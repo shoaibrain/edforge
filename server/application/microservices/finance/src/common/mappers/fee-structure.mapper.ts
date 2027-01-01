@@ -11,6 +11,7 @@ export function feeStructureEntityToDto(entity: FeeStructureEntity): FeeStructur
     academicYearId: entity.academicYearId!,
     feeType: entity.feeType,
     amount: entity.amount,
+    ...(entity.amountVaries ? { amountVaries: true } : {}),
     currency: entity.currency as FeeStructure['currency'],
     taxRate: entity.taxRate,
     taxType: entity.taxType,

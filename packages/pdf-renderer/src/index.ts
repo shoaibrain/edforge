@@ -87,3 +87,7 @@ export { InvigilationRosterPdf, renderInvigilationRosterPdf } from './documents/
 export type { InvigilationDuty, InvigilationRosterDocumentData } from './documents/InvigilationRosterPdf';
 export { ExamRoutinePdf, renderExamRoutinePdf } from './documents/ExamRoutinePdf';
 export type { ExamRoutineDocumentData, ExamRoutineRow } from './documents/ExamRoutinePdf';
+export { CreditNotePdf, renderCreditNotePdf } from './documents/CreditNotePdf';
+export type { CreditNoteDocumentData } from './documents/CreditNotePdf';
+export { DaySheetPdf, renderDaySheetPdf } from './documents/DaySheetPdf';
+export type { DaySheetDocumentData, DaySheetPayment } from './documents/DaySheetPdf';

@@ -31,7 +31,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DataScopeService, coverScope } from '../common/services/data-scope.service';
+import { DataScopeService, coverScope, type DataScope } from '../common/services/data-scope.service';
 import {
   SectionAttendance,
   createSectionAttendanceEntity,
@@ -67,7 +67,8 @@ import {
   createBulkSectionAttendanceResponse,
 } from '../common/mappers/section-attendance.mapper';
 import { populateEdFiDescriptors } from '../common/mappers/edfi-attendance-descriptors';
-import { rosterOn } from '../sections/roster-as-of';
+import { rosterIdsOn, rosterOn, rosterRows } from '../sections/roster-as-of';
+import { teachesOnDate } from '../sections/section-staff';
 import { attendanceWriteBlock } from '../common/section-operational';
 import { refreshAttendanceTaken } from './attendance-taken';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -118,10 +119,28 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-function notOnRoster(date: string, studentIds: string[]): ConflictException {
+/** The classroom is one of the caller's current ones, or one they cover. */
+const teachesClass = (scope: DataScope, sectionId: string): boolean =>
+  scope.type === 'section' && !!scope.staffId && !!scope.sectionIds?.includes(sectionId)
+  && !scope.pastRosters?.some((r) => r.sectionId === sectionId);
+
+const taughtOn = (scope: DataScope, section: CourseSection, date: string): boolean =>
+  scope.coverDate === date || teachesOnDate(section, scope.staffId!, date);
+
+function notTaught(date: string, studentIds: string[]): ForbiddenException {
+  return new ForbiddenException({
+    code: 'ATTENDANCE_CLASSROOM_NOT_TAUGHT_ON_DATE',
+    message: `You did not teach this classroom on ${date}, so you cannot mark students who have since left it.`,
+    meta: { date, studentIds },
+  });
+}
+
+function notOnRoster(date: string, studentIds: string[], names?: Map<string, string>): ConflictException {
+  const named = studentIds.map((id) => names?.get(id)).filter(Boolean);
+  const who = named.length === studentIds.length ? named.join(', ') : studentIds.length === 1 ? 'A student' : `${studentIds.length} students`;
   return new ConflictException({
     code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
-    message: `${studentIds.length === 1 ? 'A student was' : `${studentIds.length} students were`} not in this classroom on ${date}.`,
+    message: `${who} ${studentIds.length === 1 ? 'was' : 'were'} not in this classroom on ${date}.`,
     meta: { date, studentIds },
   });
 }
@@ -196,11 +215,9 @@ export class SectionAttendanceService {
     // #2392: a cover teacher marks the covered classroom on the cover day only.
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context), dto.schoolId, dto.sectionId, context, dto.date);
-    if (!this.dataScopeService.isStudentInScope(scope, dto.studentId)) {
-      throw new ForbiddenException('You do not have access to record attendance for this student');
-    }
-    await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.assertMayMark(client, context, scope, dto.schoolId, dto.sectionId, dto.date, [dto.studentId]);
+    await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
     const section = await this.loadSection(client, context.tenantId, dto.schoolId, dto.sectionId);
     assertSectionTakesAttendance(section, dto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record', section);
@@ -322,18 +339,12 @@ export class SectionAttendanceService {
 
     const week = await this.validateInstructionalDay(bulkDto.schoolId, bulkDto.date, context);
 
-    // Validate all students in data scope
     const writeScope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, bulkDto.schoolId, context), bulkDto.schoolId, bulkDto.sectionId, context, bulkDto.date);
-    for (const record of bulkDto.records) {
-      if (!this.dataScopeService.isStudentInScope(writeScope, record.studentId)) {
-        throw new ForbiddenException(
-          `You do not have access to record attendance for student ${record.studentId}`,
-        );
-      }
-    }
-    await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // Judged by the classroom's roll on the date, and all or nothing: a screen may not show which rows were left out.
+    await this.assertMayMark(client, context, writeScope, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
+    await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
     const section = await this.loadSection(client, context.tenantId, bulkDto.schoolId, bulkDto.sectionId);
     assertSectionTakesAttendance(section, bulkDto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk', section);
@@ -639,8 +650,9 @@ export class SectionAttendanceService {
     // Data scope filter (#2392: plus the classroom the caller covers, on the cover day)
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, schoolId, context), schoolId, sectionId, context, date);
+    const [{ scope: register }] = await this.registerScopes(client, context, schoolId, sectionId, [{ date, scope, studentIds: items.map((i) => i.studentId) }]);
     const filtered = result.items.filter(
-      item => this.dataScopeService.isStudentInScope(scope, item.studentId),
+      item => this.dataScopeService.isStudentInScope(register, item.studentId),
     );
 
     this.logger.debug(`getSectionAttendanceByDate: found ${result.items.length} records, ${filtered.length} after scope filter`);
@@ -689,11 +701,13 @@ export class SectionAttendanceService {
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     })));
+    const registers = await this.registerScopes(client, context, schoolId, sectionId,
+      dates.map((date, i) => ({ date, scope: scopeOn(date), studentIds: perDate[i].map((item) => item.studentId) })));
     const grouped = dates
       .map((date, i) => ({
         date,
         items: perDate[i]
-          .filter((item) => this.dataScopeService.isStudentInScope(scopeOn(date), item.studentId))
+          .filter((item) => this.dataScopeService.isStudentInScope(registers[i].scope, item.studentId))
           .map((item) => forScope(scopeOn(date), sectionAttendanceEntityToDto(item))),
       }))
       .filter((d) => d.items.length > 0);
@@ -729,7 +743,8 @@ export class SectionAttendanceService {
     // Validate data scope
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, existing.schoolId, context), existing.schoolId, sectionId, context, date);
-    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+    const [{ scope: register }] = await this.registerScopes(client, context, existing.schoolId, sectionId, [{ date, scope, studentIds: [studentId] }]);
+    if (!this.dataScopeService.isStudentInScope(register, studentId)) {
       throw new ForbiddenException('You do not have access to update this attendance record');
     }
     await this.dataScopeService.checkSectionWrite(existing.schoolId, sectionId, context, 'sectionAttendance.update', scope);
@@ -914,7 +929,8 @@ export class SectionAttendanceService {
 
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, schoolId, context), schoolId, sectionId, context, date);
-    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+    const [{ scope: register }] = await this.registerScopes(client, context, schoolId, sectionId, [{ date, scope, studentIds: [studentId] }]);
+    if (!this.dataScopeService.isStudentInScope(register, studentId)) {
       throw new ForbiddenException('You do not have access to update this attendance record');
     }
     await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sectionAttendance.clear', scope);
@@ -1118,11 +1134,16 @@ export class SectionAttendanceService {
         results.push({ mutationId: scan.mutationId, studentId, code: day.code, marks: [] });
         continue;
       }
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
-        results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_OUT_OF_SCOPE', marks: [] });
-        continue;
+      const inScope = this.dataScopeService.isStudentInScope(scope, studentId);
+      let targets = scanTargets(await this.studentSectionsOn(client, context, dto.schoolId, studentId, scan.date), scan.date, day.week);
+      if (!inScope) {
+        // A scan queued before the student left still reaches the teacher's own register for that day.
+        targets = targets.filter((s) => teachesClass(scope, s.sectionId) && taughtOn(scope, s, scan.date));
+        if (targets.length === 0) {
+          results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_OUT_OF_SCOPE', marks: [] });
+          continue;
+        }
       }
-      const targets = scanTargets(await this.studentSectionsOn(client, context, dto.schoolId, studentId, scan.date), scan.date, day.week);
       if (targets.length === 0) {
         results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM', marks: [] });
         continue;
@@ -1239,6 +1260,45 @@ export class SectionAttendanceService {
    * or truncated client roster cannot write marks for students who were not
    * there. Refused before any write.
    */
+  /** Refuses a roll call that holds a student the caller may not mark on the date, saying why. */
+  private async assertMayMark(
+    client: DynamoDBDocumentClient, context: RequestContext, scope: DataScope, schoolId: string, sectionId: string, date: string, studentIds: string[],
+  ): Promise<void> {
+    const [register] = await this.registerScopes(client, context, schoolId, sectionId, [{ date, scope, studentIds }]);
+    const refused = [...new Set(studentIds)].filter((id) => !this.dataScopeService.isStudentInScope(register.scope, id));
+    if (refused.length === 0) return;
+    if (register.taught === false) throw notTaught(date, refused);
+    if (register.taught) {
+      // Only a student who has been in this classroom is named: any other id stays unnamed.
+      const known = refused.filter((id) => register.everHere!.has(id));
+      throw notOnRoster(date, refused, await this.resolveStudentNames(client, context.tenantId, known));
+    }
+    throw new ForbiddenException(`You do not have access to record attendance for student ${refused[0]}`);
+  }
+
+  /**
+   * A classroom's teacher also gets the students on its roll on a date they
+   * taught it, so one who has since left, moved or been dropped stays on that
+   * day's register. `taught` is unset when the classroom is not theirs or no
+   * student was outside their scope, and nothing is read then.
+   */
+  private async registerScopes(
+    client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, sectionId: string,
+    days: Array<{ date: string; scope: DataScope; studentIds: string[] }>,
+  ): Promise<Array<{ scope: DataScope; taught?: boolean; everHere?: Set<string> }>> {
+    const outside = days.map(({ scope, studentIds }) =>
+      teachesClass(scope, sectionId) && studentIds.some((id) => !this.dataScopeService.isStudentInScope(scope, id)));
+    if (!outside.includes(true)) return days.map(({ scope }) => ({ scope }));
+    const section = await this.loadSection(client, context.tenantId, schoolId, sectionId);
+    const rows = section ? await rosterRows(this.dynamoDBClient, client, context.tenantId, schoolId, sectionId) : [];
+    const everHere = new Set(rows.map((r) => r.studentId));
+    return days.map(({ date, scope }, i) => {
+      if (!outside[i] || !section) return { scope };
+      if (!taughtOn(scope, section, date)) return { scope, taught: false };
+      return { scope: { ...scope, studentIds: [...(scope.studentIds ?? []), ...rosterIdsOn(rows, date)] }, taught: true, everHere };
+    });
+  }
+
   private async assertOnRoster(
     client: any,
     context: RequestContext,

@@ -77,6 +77,19 @@ describe('result cards keep the term attendance', () => {
     expect((cards.get('a') as any).attendance).toEqual(term);
   });
 
+  it('drops it from the cards of a run that is put back', async () => {
+    const { service, cards } = setup();
+    const put = (service as any).dynamoDBClient.putItem;
+    const save = put.getMockImplementation();
+    put.mockImplementation(async (c: unknown, item: any, ...rest: unknown[]) => {
+      if (item.cardId === 'b' && item.status === 'published') throw new Error('no');
+      return save(c, item, ...rest);
+    });
+    await expect(service.publishExamCards({ schoolId: 'school-1', examId: 'exam-1' }, operator)).resolves.toMatchObject({ held: true });
+    expect(cards.get('a')).toMatchObject({ status: 'draft' });
+    expect((cards.get('a') as any).attendance).toBeUndefined();
+  });
+
   it('reads nothing when switched off, or on a schedule set without the term', async () => {
     const onSchedule = setup();
     await onSchedule.service.publishResultCard('a', 'e-a', {}, scheduled, undefined, 'school-1');
@@ -86,15 +99,5 @@ describe('result cards keep the term attendance', () => {
     expect(onSchedule.termAttendance).not.toHaveBeenCalled();
     expect(off.termAttendance).not.toHaveBeenCalled();
     expect(off.cards.get('a')).not.toHaveProperty('attendance');
-  });
-
-  it('keeps the bands the card was graded with, on the scheduled publish too', async () => {
-    const out = await setup().service.publishResultCard('a', 'e-a', {}, scheduled, undefined, 'school-1');
-    expect(out.gradingKey).toEqual({ schemeType: 'division', letterGrades: policy.letterGrades, divisions: policy.divisions });
-  });
-
-  it('leaves the bands out when the policy changed after grading', async () => {
-    const { service } = setup(undefined, { ...policy, updatedAt: '2026-07-02T00:00:00.000Z' });
-    expect(await service.publishResultCard('a', 'e-a', {}, operator, undefined, 'school-1')).not.toHaveProperty('gradingKey');
   });
 });
