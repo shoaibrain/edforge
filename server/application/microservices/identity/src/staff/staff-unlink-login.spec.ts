@@ -82,6 +82,24 @@ describe('unlinking a staff record from a login', () => {
     expect(s.row(`USER#u1#ROLE#${SCHOOL}`).isActive).toBe(false);
   });
 
+  const ownGrant = { role: 'Teacher', roles: ['Teacher'], grants: [{ role: 'Teacher', source: 'staff', sourceId: 's1', grantedBy: 'x', grantedAt: '2026-01-01' }] };
+
+  it('after a join that repaired a one-sided link, this record\'s grants do not come back', async () => {
+    const s = setup({ staff: { userId: 'u1' }, role: ownGrant });
+    await s.svc.link({} as never, 's1', 'u1', ctx);
+    await s.svc.unlinkLogin('s1', {}, ctx);
+    expect(s.row(`USER#u1#ROLE#${SCHOOL}`).isActive).toBe(false);
+  });
+
+  it('a login that now backs another record still loses this record\'s grants', async () => {
+    const s = setup({ staff: { userId: 'u1' }, user: { staffId: 's2' }, role: ownGrant });
+    await s.svc.unlinkLogin('s1', {}, ctx);
+    expect(s.row(`USER#u1#ROLE#${SCHOOL}`).isActive).toBe(false);
+    expect(s.row('USER#u1').staffId).toBe('s2');
+    expect(s.row('STAFF#s1').userId).toBeUndefined();
+    expect(s.usersService.endSessionsAfterUnlink).toHaveBeenCalledTimes(1);
+  });
+
   it('does not bring back old grants once employment has ended', async () => {
     const s = setup({ role: { role: 'Accountant', roles: ['Accountant'] } });
     await s.svc.giveLogin('s1', {}, ctx);

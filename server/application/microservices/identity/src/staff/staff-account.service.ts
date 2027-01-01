@@ -482,13 +482,16 @@ export class StaffAccountService {
     const join = await this.lastJoin(client, staffId, userId, context);
     const ownsBackLink = user?.staffId === staffId;
 
-    if (user && (!user.staffId || ownsBackLink)) {
-      // Ended employment already removed every staff role; putting old grants back would revive one.
-      const restorable = staff.employmentStatus === 'active' || staff.employmentStatus === 'on_leave';
+    if (user) {
+      // Ended employment already removed every staff role; putting old grants back would revive one. A login
+      // that now backs another record only loses this record's grants.
+      const restorable = (!user.staffId || ownsBackLink) && (staff.employmentStatus === 'active' || staff.employmentStatus === 'on_leave');
       const before = restorable ? ((join?.before?.roles ?? []) as RolesBeforeJoin[]) : [];
       const held = await rolesBeforeJoin(this.dynamoDBClient, client, context.tenantId, userId);
       for (const schoolId of new Set([...held, ...before].map((r) => r.schoolId))) {
-        const prior = (before.find((r) => r.schoolId === schoolId)?.grants ?? []).filter(isStaffOwned);
+        // A repaired one-sided link recorded this record's own grants as "before"; those never come back.
+        const prior = (before.find((r) => r.schoolId === schoolId)?.grants ?? [])
+          .filter((g) => isStaffOwned(g) && !(g.source === 'staff' && g.sourceId === staffId));
         await this.roleSync.undoStaffJoin(userId, schoolId, staffId, prior, context);
       }
       await this.usersService.endSessionsAfterUnlink(user, context);
