@@ -58,7 +58,7 @@ import {
   StaffAccountPatchDtoZ,
   type ChangeLoginEmailDtoZ,
   type RebindStaffLoginDto,
-  type RebindStaffLoginResultDto,
+  type RebindStaffLoginResultDto, UnlinkStaffLoginResultDto,
   StaffSummaryQueryDtoZ,
   StaffImportDtoZ,
 } from '../common/dto/zod-dtos';
@@ -184,8 +184,11 @@ export class StaffController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
-  ): Promise<LoginEmailChangeResultDto | RebindStaffLoginResultDto> {
+  ): Promise<LoginEmailChangeResultDto | RebindStaffLoginResultDto | UnlinkStaffLoginResultDto> {
     const context = this.buildContext(tenant, req);
+    if (dto.action === 'unlink') {
+      return this.staffAccounts.unlinkLogin(staffId, { reason: dto.reason }, context);
+    }
     if (dto.action === 'rebind_user') {
       return this.staffAccounts.rebindLogin(staffId, dto as RebindStaffLoginDto, context);
     }

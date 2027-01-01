@@ -10,6 +10,7 @@ import type { Student } from '../common/entities/student.entity';
 import { createStudentContactEntity } from '../common/entities/contact.entity';
 import { matchStudent, guardianPhonesOf } from './student-matching';
 import { mentions, mergeGuardians, mergeNotes, mergeRecordAccessBlocks, rewriteForMerge } from './student-merge';
+import { associationEnd } from './contacts/contact-rows';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -214,6 +215,11 @@ export class StudentMergeService {
           ExpressionAttributeValues: { ':pickup': g.canPickup !== false, ':restricted': !!g.contactRestricted, ':now': now, ':by': context.userId },
         },
       });
+    }
+    // #1625 — the duplicate's associations end with its record.
+    for (const contactId of new Set((duplicate!.guardians ?? []).map((g) => g.contactId).filter((c): c is string => !!c))) {
+      const association = await this.dynamoDBClient.getItem<Row>(client, context.tenantId, EntityKeyBuilder.studentContact(duplicateId, contactId), true);
+      if (association && association.isActive !== false) items.push(associationEnd(table, context, duplicateId, contactId, now));
     }
     // #1625 — a carried guardian's Contact gets an association on the survivor.
     const survivorContacts = new Set((survivor!.guardians ?? []).map((g) => g.contactId).filter(Boolean));
