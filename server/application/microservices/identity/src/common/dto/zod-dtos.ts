@@ -9,6 +9,7 @@
  */
 
 import { createZodDto } from 'nestjs-zod';
+import { z } from 'zod';
 import {
   // User schemas
   createUserSchema,
@@ -278,7 +279,45 @@ export class CreateStaffWithUserDtoZ extends createZodDto(createStaffWithUserSch
 export class CreateStaffAccountDtoZ extends createZodDto(createStaffAccountSchema) {}
 export class StaffSummaryQueryDtoZ extends createZodDto(staffSummaryQuerySchema) {}
 export class SendInvitationDtoZ extends createZodDto(sendInvitationSchema) {}
+export const rebindStaffLoginSchema = z.object({
+  action: z.literal('rebind_user'),
+  targetUserId: z.string().min(1),
+  reason: z.string().trim().min(1).max(500).optional(),
+  confirmUnlinkActive: z.boolean().optional(),
+}).strict();
+export type RebindStaffLoginDto = z.infer<typeof rebindStaffLoginSchema>;
+
+export const staffAccountPatchSchema = z.object({
+  action: z.enum(['change_email', 'rebind_user']),
+  email: z.string().email().optional(),
+  targetUserId: z.string().min(1).optional(),
+  reason: z.string().trim().min(1).max(500).optional(),
+  confirmUnlinkActive: z.boolean().optional(),
+}).strict().superRefine((val, ctx) => {
+  if (val.action === 'change_email') {
+    const parsed = changeLoginEmailSchema.safeParse(val);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) ctx.addIssue(issue);
+    }
+  } else {
+    const parsed = rebindStaffLoginSchema.safeParse(val);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) ctx.addIssue(issue);
+    }
+  }
+});
+
+export interface RebindStaffLoginResultDto {
+  staffId: string;
+  userId: string;
+  previousUserId?: string;
+  email: string;
+  accessStatus: 'active' | 'invited' | 'disabled' | 'none';
+  outcome: 'rebound' | 'already_linked';
+}
+
 export class ChangeLoginEmailDtoZ extends createZodDto(changeLoginEmailSchema) {}
+export class StaffAccountPatchDtoZ extends createZodDto(staffAccountPatchSchema) {}
 export class UserListQueryDtoZ extends createZodDto(userListQuerySchema) {}
 export class UserTimelineQueryDtoZ extends createZodDto(userTimelineQuerySchema) {}
 

@@ -12,7 +12,8 @@ import {
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { ContactEntity } from '../common/entities/contact.entity';
-import { contactUpdate, lookupItems } from './contacts/contact-rows';
+import type { FamilyEntity, FamilyMemberEntity } from '../common/entities/family.entity';
+import { contactToPrimaryContact, contactUpdate, familyUpdate, lookupItems } from './contacts/contact-rows';
 import type { Student } from '../common/entities/student.entity';
 
 export interface UserEmailChangedEnvelope {
@@ -72,7 +73,8 @@ export class GuardianEmailSync {
     const client = this.ddb.getSystemClient();
     let students = 0;
     const contactIds = new Set<string>();
-    for (const studentId of await this.linkedStudentIds(tenantId, userId)) {
+    const linked = await this.linkedStudentIds(tenantId, userId);
+    for (const studentId of linked) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId), true);
       if (!student) continue;
       let changed = false;
@@ -92,13 +94,13 @@ export class GuardianEmailSync {
       );
       students++;
     }
-    const contacts = await this.syncContacts(client, tenantId, [...contactIds], email);
+    const contacts = await this.syncContacts(client, tenantId, [...contactIds], email, linked);
     this.logger.log({ action: 'guardian_email_sync.done', students, contacts });
     return { students };
   }
 
   /** #1625 — the Contact rows of the user carry the new email, with their email lookup moved; conditioned on the version read. */
-  private async syncContacts(client: ReturnType<DynamoDBClientService['getSystemClient']>, tenantId: string, contactIds: string[], email: string): Promise<number> {
+  private async syncContacts(client: ReturnType<DynamoDBClientService['getSystemClient']>, tenantId: string, contactIds: string[], email: string, studentIds: string[]): Promise<number> {
     let synced = 0;
     for (const contactId of contactIds) {
       const contact = await this.ddb.getItem<ContactEntity>(client, tenantId, EntityKeyBuilder.contact(contactId), true);
@@ -109,10 +111,26 @@ export class GuardianEmailSync {
       await this.ddb.transactWrite(client, [
         contactUpdate(table, context, contact, { set: { email }, remove: [] }, now),
         ...lookupItems(table, context, contactId, contact, { ...contact, email }, now),
+        ...(await this.familiesPaidBy(client, tenantId, contactId, studentIds)).map((family) =>
+          familyUpdate(table, context, family, { primaryContact: contactToPrimaryContact({ ...contact, email }) }, now, { payerContactId: contactId })),
       ]);
       synced++;
     }
     return synced;
+  }
+
+  private async familiesPaidBy(client: ReturnType<DynamoDBClientService['getSystemClient']>, tenantId: string, contactId: string, studentIds: string[]): Promise<FamilyEntity[]> {
+    const familyIds = new Set<string>();
+    for (const studentId of studentIds) {
+      const page = await this.ddb.queryGSI<FamilyMemberEntity>(client, 'GSI2', studentId, 'FAMILY#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': tenantId });
+      page.items.forEach((m) => familyIds.add(m.familyId));
+    }
+    const families: FamilyEntity[] = [];
+    for (const familyId of familyIds) {
+      const family = await this.ddb.getItem<FamilyEntity>(client, tenantId, EntityKeyBuilder.family(familyId), true);
+      if (family && family.isActive !== false && family.payerContactId === contactId) families.push(family);
+    }
+    return families;
   }
 
   private async linkedStudentIds(tenantId: string, userId: string): Promise<string[]> {

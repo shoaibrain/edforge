@@ -318,7 +318,9 @@ export class StaffLifecycleService {
         if (!(err instanceof BadRequestException)) throw err;
       });
     }
-    if (subject.account && plan.effects.some((e) => e.kind === 'remove_staff_grant')) {
+    // The plan lists live grants only. A login already switched off still holds the staff roles that
+    // switching it on would restore, so ended employment always runs the removal.
+    if (subject.account && ENDED_EMPLOYMENT.has(plan.to)) {
       await this.roleSync.endStaffRolesForUser(subject.account.userId, reason, context);
     }
   }
