@@ -12,6 +12,7 @@ import {
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { associationPortalItems } from './contacts/association-link';
 import { contactLoginClears } from './contacts/contact-login';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 
@@ -264,6 +265,7 @@ export class AccessExpiryHandler {
       ...users.map((u) => outboxPut(table, newOutboxItem<PortalAccessChangedPayload>(
         item.tenantId, PORTAL_ACCESS_CHANGED, { userId: u.userId, studentId, role: u.role, fromSchoolId: schoolId }, now,
       ))),
+      ...(await associationPortalItems(this.ddb, client, table, item.tenantId, studentId, student.guardians, guardians, 'system:access-expiry', at)),
       ...loginClears,
     ]);
     this.logger.log({ action: 'access_expiry.ended', users: users.length });

@@ -366,3 +366,22 @@ describe('updateStudent — the "no contact" mark is cleared only by saying so',
     expect((await save(payloadGuardian({ contactRestricted: false }))).contactRestricted).toBeFalsy();
   });
 });
+
+describe('updateStudent — a linked guardian’s email belongs to their account', () => {
+  const save = (stored: Record<string, unknown>, email: string) => {
+    const { svc, dynamoDBClient } = build({ guardians: [storedGuardian({ userId: 'user-1', email: 'old@example.test', ...stored })] });
+    return { done: svc.updateStudent(STUDENT_ID, { guardians: [payloadGuardian({ email })] }, ctx), dynamoDBClient };
+  };
+
+  it('refuses a new email for a guardian who signs in with it', async () => {
+    const { done, dynamoDBClient } = save({ linkStatus: 'linked' }, 'new@example.test');
+    await expect(done).rejects.toMatchObject({ response: { code: 'CONTACT_EMAIL_ACCOUNT_OWNED' } });
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('takes the same address in another case, and a correction to an invitation not yet taken up', async () => {
+    await expect(save({ linkStatus: 'linked' }, 'OLD@example.test').done).resolves.toBeDefined();
+    await expect(save({ linkStatus: 'invited' }, 'new@example.test').done).resolves.toBeDefined();
+  });
+});
