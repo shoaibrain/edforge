@@ -1917,11 +1917,13 @@ export class UsersService {
     context: RequestContext,
   ): Promise<string | null> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const user = await this.dynamoDBClient.getItem<User>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.user(userId),
-    );
+    const read = (id: string) => this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(id));
+    let user = await read(userId);
+    if (!user) {
+      // A replaced or retired login is still named on past records.
+      const alias = await this.dynamoDBClient.getItem<{ userId: string }>(client, context.tenantId, `USER_ALIAS#${userId}`);
+      if (alias) user = await read(alias.userId);
+    }
 
     if (!user) return null;
 
