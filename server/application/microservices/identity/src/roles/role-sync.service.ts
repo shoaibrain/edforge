@@ -101,6 +101,24 @@ export class RoleSyncService {
     context: RequestContext,
     staffId?: string,
   ): Promise<void> {
+    try {
+      await this.syncRoleAssignmentOrThrow(userId, schoolId, staffRole, context, staffId);
+    } catch (error: any) {
+      this.logger.error(
+        `Failed to sync role assignment for user ${userId} at school ${schoolId}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** `syncRoleAssignment` for a caller that must tell the operator the role was not written. */
+  async syncRoleAssignmentOrThrow(
+    userId: string,
+    schoolId: string,
+    staffRole: StaffRole,
+    context: RequestContext,
+    staffId?: string,
+  ): Promise<void> {
     const seen: WriteCapture = {};
     await this.writeStaffSync(userId, schoolId, staffRole, context, staffId, seen);
     await this.recordIfChanged(seen, context, { action: 'ROLE_SYNCED_FROM_STAFF', subject: staffId ? { staffId } : {} });
@@ -114,34 +132,27 @@ export class RoleSyncService {
     staffId: string | undefined,
     seen: WriteCapture,
   ): Promise<void> {
-    try {
-      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-      const schoolRole = await this.seniorStaffRole(client, context.tenantId, schoolId, staffRole, staffId);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const schoolRole = await this.seniorStaffRole(client, context.tenantId, schoolId, staffRole, staffId);
 
-      await onRecordAsRead(async () => {
-        const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
-          client,
-          context.tenantId,
-          EntityKeyBuilder.roleAssignment(userId, schoolId),
-          true,
-        );
-        Object.assign(seen, { client, userId, schoolId, existing });
-
-        const grants = replaceGrants(liveGrants(existing), isStaffOwned, {
-          role: schoolRole,
-          source: 'staff',
-          ...(staffId && { sourceId: staffId }),
-          grantedBy: context.userId,
-          grantedAt: new Date().toISOString(),
-        });
-        await this.writeFromGrants(client, userId, schoolId, existing, grants, context, 'staff_sync');
-      });
-    } catch (error: any) {
-      this.logger.error(
-        `Failed to sync role assignment for user ${userId} at school ${schoolId}: ${error.message}`,
-        error.stack,
+    await onRecordAsRead(async () => {
+      const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.roleAssignment(userId, schoolId),
+        true,
       );
-    }
+      Object.assign(seen, { client, userId, schoolId, existing });
+
+      const grants = replaceGrants(liveGrants(existing), isStaffOwned, {
+        role: schoolRole,
+        source: 'staff',
+        ...(staffId && { sourceId: staffId }),
+        grantedBy: context.userId,
+        grantedAt: new Date().toISOString(),
+      });
+      await this.writeFromGrants(client, userId, schoolId, existing, grants, context, 'staff_sync');
+    });
   }
 
   /**

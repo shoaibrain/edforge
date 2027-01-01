@@ -1,12 +1,15 @@
-import { ConflictException, Inject, Injectable, Logger, NotFoundException, forwardRef } from '@nestjs/common';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, forwardRef } from '@nestjs/common';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
 import type { RebindStaffLoginDto, RebindStaffLoginResultDto } from '../common/dto/zod-dtos';
 import { maskEmail } from '@app/logger';
-import { normaliseEmail } from '@app/common-utils';
+import { newOutboxItem, normaliseEmail } from '@app/common-utils';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail } from '../common/errors/email-not-deliverable';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityOutbox } from '../common/services/identity-outbox';
+import { peopleAuditRow, userAuditTarget } from '../common/services/people-audit.service';
+import { STAFF_LOGIN_UNLINKED, type StaffLoginUnlinkedPayload } from './staff-login-unlinked';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { StaffKeyBuilder, type Staff, type StaffRole } from '../common/entities/staff.entity';
 import type { User } from '../common/entities/user.entity';
@@ -213,7 +216,7 @@ export class StaffAccountService {
   }
 
   /** The staff roles of every active assignment (rows, and legacy embedded ones at schools without a row). */
-  async syncActiveAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, userId: string, context: RequestContext): Promise<number> {
+  async syncActiveAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, userId: string, context: RequestContext, strict = false): Promise<number> {
     const rows: AssignmentRow[] = [];
     let cursor: Record<string, unknown> | undefined;
     do {
@@ -229,7 +232,9 @@ export class StaffAccountService {
       ...(staff.schoolAssignments ?? []).filter((a) => !a.endDate && !rowSchools.has(a.schoolId)),
     ];
     for (const a of assignments) {
-      await this.roleSync.syncRoleAssignment(userId, a.schoolId, a.role as StaffRole, context, staff.staffId);
+      const args = [userId, a.schoolId, a.role as StaffRole, context, staff.staffId] as const;
+      if (strict) await this.roleSync.syncRoleAssignmentOrThrow(...args);
+      else await this.roleSync.syncRoleAssignment(...args);
     }
     return assignments.length;
   }
@@ -259,7 +264,20 @@ export class StaffAccountService {
       throw new ConflictException({ code: 'STAFF_USER_LINK_CONFLICT', message: 'Target user is already linked to another staff member' });
     }
 
+    // One staff record per email and per login, including rows that name a user without the back link.
+    const email = normaliseEmail(targetUser.email);
+    const sameEmail = await this.staffService.getStaffByEmail(email, context);
+    if (sameEmail && sameEmail.staffId !== staffId) throw emailInUse();
+    const namedBy = await this.dynamoDBClient.firstMatch<Staff>(client, context.tenantId, 'STAFF#', {
+      filterExpression: 'entityType = :entityType AND userId = :userId AND staffId <> :staffId',
+      expressionAttributeValues: { ':entityType': 'STAFF', ':userId': targetUser.userId, ':staffId': staffId },
+    });
+    if (namedBy) {
+      throw new ConflictException({ code: 'STAFF_USER_LINK_CONFLICT', message: 'Target user is already linked to another staff member' });
+    }
+
     if (staff.userId === targetUser.userId && targetUser.staffId === staffId) {
+      await this.syncRolesOrFail(client, staff, targetUser.userId, context);
       return {
         staffId,
         userId: targetUser.userId,
@@ -297,7 +315,8 @@ export class StaffAccountService {
 
     const staffValues: Record<string, unknown> = {
       ':userId': targetUser.userId,
-      ':email': normaliseEmail(targetUser.email),
+      ':email': email,
+      ':gsi2pk': StaffKeyBuilder.emailLookup(email),
       ':now': now,
       ':by': context.userId,
       ':zero': 0,
@@ -312,7 +331,7 @@ export class StaffAccountService {
     } else {
       staffCond += ' AND attribute_not_exists(userId)';
     }
-    let staffExpr = 'SET userId = :userId, email = :email, updatedAt = :now, updatedBy = :by, #ver_s = if_not_exists(#ver_s, :zero) + :one';
+    let staffExpr = 'SET userId = :userId, email = :email, gsi2pk = :gsi2pk, updatedAt = :now, updatedBy = :by, #ver_s = if_not_exists(#ver_s, :zero) + :one';
     if (reconciliation.target === 'staff') {
       staffExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
       staffValues[':photoKey'] = reconciliation.photoKey;
@@ -335,7 +354,7 @@ export class StaffAccountService {
       targetValues[':photoVersion'] = reconciliation.photoVersion;
     }
 
-    const txItems: Array<{ Update: { TableName: string; Key: Record<string, unknown>; UpdateExpression: string; ConditionExpression: string; ExpressionAttributeNames?: Record<string, string>; ExpressionAttributeValues: Record<string, unknown> } }> = [
+    const txItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
       {
         Update: {
           TableName: table,
@@ -358,14 +377,16 @@ export class StaffAccountService {
       },
     ];
 
-    if (oldUser) {
+    // A login that already backs another staff record keeps its link and that record's access.
+    const unlink = oldUserId && oldUserId !== targetUser.userId && (!oldUser?.staffId || oldUser.staffId === staffId);
+    if (unlink && oldUser) {
       const oldVer = versionCondition(oldUser.version, 'o');
       txItems.push({
         Update: {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(oldUser.userId) },
           UpdateExpression: 'SET updatedAt = :now, updatedBy = :by, #ver_o = if_not_exists(#ver_o, :zero) + :one REMOVE staffId',
-          ConditionExpression: `attribute_exists(entityKey) AND staffId = :staffId AND ${oldVer.ConditionExpression}`,
+          ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId) AND ${oldVer.ConditionExpression}`,
           ExpressionAttributeNames: oldVer.ExpressionAttributeNames,
           ExpressionAttributeValues: {
             ':staffId': staffId,
@@ -378,6 +399,23 @@ export class StaffAccountService {
         },
       });
     }
+    const outbox = new IdentityOutbox(this.dynamoDBClient);
+    const cleanup = unlink
+      ? newOutboxItem<StaffLoginUnlinkedPayload>(context.tenantId, STAFF_LOGIN_UNLINKED, { userId: oldUserId, actorUserId: context.userId })
+      : undefined;
+    if (cleanup) txItems.push(outbox.transactPut(cleanup));
+    txItems.push({
+      Put: {
+        TableName: table,
+        Item: peopleAuditRow(context, {
+          action: 'STAFF_LOGIN_SWITCHED',
+          target: userAuditTarget(targetUser.userId).target,
+          subject: { userId: targetUser.userId, staffId },
+          before: { userId: oldUserId ?? null },
+          after: { userId: targetUser.userId },
+        }),
+      },
+    });
 
     try {
       await withTransientRetry(() => this.dynamoDBClient.transactWrite(client, txItems));
@@ -389,15 +427,33 @@ export class StaffAccountService {
       );
     }
 
-    await this.syncActiveAssignments(client, staff, targetUser.userId, context);
+    if (cleanup) {
+      await outbox
+        .deliver(cleanup, { [STAFF_LOGIN_UNLINKED]: () => this.usersService.endUnlinkedStaffLoginAccess(oldUserId!, context) })
+        .catch((err: unknown) => this.logger.warn({ action: 'staff_account.old_login_cleanup_deferred', error: (err as Error).name }));
+    }
+    await this.syncRolesOrFail(client, staff, targetUser.userId, context);
     this.logger.log({ action: 'staff_account.rebound', staffId, previousUserId: oldUserId ?? null, targetUserId: targetUser.userId });
     return {
       staffId,
       userId: targetUser.userId,
       ...(oldUserId && { previousUserId: oldUserId }),
-      email: normaliseEmail(targetUser.email),
+      email,
       accessStatus: accessStatusOf(targetUser),
       outcome: 'rebound',
     };
+  }
+
+  /** A switch that leaves the new login without its school role must not read as done; sending it again repairs it. */
+  private async syncRolesOrFail(client: DynamoDBDocumentClient, staff: Staff, userId: string, context: RequestContext): Promise<void> {
+    try {
+      await this.syncActiveAssignments(client, staff, userId, context, true);
+    } catch (err: unknown) {
+      this.logger.error({ action: 'staff_account.rebind_role_sync_failed', staffId: staff.staffId, error: (err as Error).name });
+      throw new ServiceUnavailableException({
+        code: 'ROLE_SYNC_FAILED',
+        message: 'The login was switched but its school access was not set; try again',
+      });
+    }
   }
 }
