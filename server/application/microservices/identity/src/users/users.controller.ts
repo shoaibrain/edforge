@@ -84,7 +84,11 @@ export class UsersController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<UserResponseDto> {
     const context = this.buildContext(tenant, req);
-    if (!idempotencyKey) return this.usersService.createUser(createUserDto, context);
+    const invite = async () => {
+      await this.usersService.assertNotUnjoinedStaffEmail(createUserDto.email, context);
+      return this.usersService.createUser(createUserDto, context);
+    };
+    if (!idempotencyKey) return invite();
     // CORE-8.B06 (DATA-04) — a retry with the same key and body gets the first response.
     let key: string;
     try {
@@ -97,7 +101,7 @@ export class UsersController {
         idempotencyKey: key,
         requestSignature: 'POST /users',
         requestBody: createUserDto,
-        executor: () => this.usersService.createUser(createUserDto, context),
+        executor: invite,
       });
       return value;
     } catch (err: unknown) {
