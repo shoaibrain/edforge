@@ -142,4 +142,19 @@ describe('POST /staff/:staffId/account — placeholder email', () => {
     expect(s.usersService.createUser).not.toHaveBeenCalled();
     expect(s.table.rows.get(`${T}|STAFF#s1`)?.userId).toBeUndefined();
   });
+
+  const auditRows = (s: ReturnType<typeof setup>) => [...s.table.rows.values()].filter((r) => r.entityType === 'PEOPLE_AUDIT');
+
+  it('a join writes one audit row with what an unlink has to put back; a replay writes no second one', async () => {
+    const s = setup({ photoKey: `tenants/${T}/media/photos/v-staff.png`, photoVersion: 'v-staff' });
+    s.user('parent-1');
+    await s.svc.giveLogin('s1', {}, ctx);
+    expect(auditRows(s)).toEqual([expect.objectContaining({
+      action: 'STAFF_LOGIN_LINKED',
+      subject: { userId: 'parent-1', staffId: 's1' },
+      before: { userId: null, staffId: null, roles: [], photoSide: 'user', photoKey: null, photoVersion: null },
+    })]);
+    await s.svc.link({} as never, 's1', 'parent-1', ctx);
+    expect(auditRows(s)).toHaveLength(1);
+  });
 });

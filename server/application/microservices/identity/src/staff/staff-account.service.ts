@@ -18,6 +18,7 @@ import { UsersService } from '../users/users.service';
 import { StaffService } from './staff.service';
 import { assertAssignable } from './staff-assignment.service';
 import { accessStatusOf } from './staff-access-status';
+import { rolesBeforeJoin, staffLoginLinkedRow } from './staff-login-link';
 import {
   photoSnapshotCondition,
   reconcilePhotoForLink,
@@ -142,6 +143,8 @@ export class StaffAccountService {
     ]);
     if (!staff) throw new NotFoundException('Staff member not found');
     if (!user) throw new NotFoundException('User not found');
+    const joined = staff.userId === userId && user.staffId === staffId;
+    const roles = joined ? [] : await rolesBeforeJoin(this.dynamoDBClient, client, context.tenantId, userId);
 
     const reconciliation = reconcilePhotoForLink(staff, user);
     const staffVer = versionCondition(staff.version, 's');
@@ -181,6 +184,17 @@ export class StaffAccountService {
       userValues[':photoVersion'] = reconciliation.photoVersion;
     }
 
+    const audit = joined ? [] : [{
+      Put: {
+        TableName: table,
+        Item: staffLoginLinkedRow(
+          context, staffId, user,
+          { userId: staff.userId ?? null, staffId: user.staffId ?? null, roles },
+          reconciliation.target === 'none' ? undefined : { side: reconciliation.target, was: reconciliation.target === 'staff' ? staff : user },
+        ),
+      },
+    }];
+
     try {
       await withTransientRetry(() =>
         this.dynamoDBClient.transactWrite(client, [
@@ -204,6 +218,7 @@ export class StaffAccountService {
               ExpressionAttributeValues: userValues,
             },
           },
+          ...audit,
         ]),
       );
     } catch (err: unknown) {

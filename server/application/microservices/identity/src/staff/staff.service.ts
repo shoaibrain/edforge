@@ -24,6 +24,7 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { photoSnapshotCondition, reconcilePhotoForLink, versionCondition } from '../profile-photos/photo-link-policy';
+import { rolesBeforeJoin, staffLoginLinkedRow } from './staff-login-link';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
   clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard,
@@ -258,7 +259,7 @@ export class StaffService {
       ? { ...staffCandidate, photoKey: photoSync.photoKey, photoVersion: photoSync.photoVersion }
       : staffCandidate;
 
-    await this.putStaffWithPrimary(client, staff, assignmentWrites, linkedUser, context);
+    await this.putStaffWithPrimary(client, staff, assignmentWrites, linkedUser, context, photoSync.target === 'staff' ? staffCandidate : undefined);
 
     this.logger.log(`Staff created: ${staffId}`);
     this.staffAssignmentService.announceCreated(assignment, context);
@@ -767,6 +768,7 @@ export class StaffService {
     assignmentWrites: NonNullable<TransactWriteCommandInput['TransactItems']>,
     linkedUser: User | undefined,
     context: RequestContext,
+    staffBeforePhoto?: Staff,
   ): Promise<void> {
     const table = this.dynamoDBClient.getTableName();
     let link: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
@@ -792,11 +794,24 @@ export class StaffService {
         },
       }];
     }
+    const roles = linkedUser ? await rolesBeforeJoin(this.dynamoDBClient, client, context.tenantId, linkedUser.userId) : [];
     try {
       await this.dynamoDBClient.transactWrite(client, [
         { Put: { TableName: table, Item: staff, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         ...link,
         ...assignmentWrites,
+        ...(linkedUser
+          ? [{
+              Put: {
+                TableName: table,
+                Item: staffLoginLinkedRow(
+                  context, staff.staffId, linkedUser,
+                  { userId: null, staffId: null, roles },
+                  staffBeforePhoto && { side: 'staff', was: staffBeforePhoto },
+                ),
+              },
+            }]
+          : []),
       ]);
     } catch (err: unknown) {
       if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;

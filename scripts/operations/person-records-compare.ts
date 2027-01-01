@@ -4,8 +4,10 @@
  *
  * Reports where the Contact and StudentContactAssociation rows, the guardian
  * rows on students, a family's payer details and a staff record's login
- * disagree. Output is record ids, field names and counts, never a value.
- * Nothing is written.
+ * disagree, and which staff records and logins look like one person without
+ * being joined (same email, phone or name). A match is a candidate for a human
+ * to check, not proof. Output is record ids, field names and counts, never a
+ * value. Nothing is written.
  *
  * Usage:
  *   AWS_PROFILE=<profile> npx ts-node --compiler-options '{"module":"commonjs"}' \
@@ -41,7 +43,10 @@ export type FindingKind =
   | 'family-payer-missing'
   | 'family-payer-differs'
   | 'staff-login-missing'
-  | 'staff-differs-from-login';
+  | 'staff-differs-from-login'
+  | 'unjoined-staff-and-login'
+  | 'possible-duplicate-staff'
+  | 'possible-duplicate-logins';
 
 export interface Finding {
   kind: FindingKind;
@@ -50,6 +55,9 @@ export interface Finding {
   contactId?: string;
   familyId?: string;
   staffId?: string;
+  otherStaffId?: string;
+  userId?: string;
+  otherUserId?: string;
   fields?: string[];
 }
 
@@ -70,6 +78,52 @@ const norm = (v: unknown): string => {
 };
 
 const differing = <T>(a: T, b: T, fields: readonly (keyof T & string)[]): string[] => fields.filter((f) => norm(a[f]) !== norm(b[f]));
+
+interface Identifiers {
+  email: string;
+  phone: string;
+  name: string;
+}
+
+function identifiers(email?: string, phone?: string, first?: string, last?: string): Identifiers {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  return {
+    email: (email ?? '').trim().toLowerCase(),
+    phone: digits.length >= 7 ? digits.slice(-10) : '',
+    name: first?.trim() && last?.trim() ? `${first} ${last}`.trim().replace(/\s+/g, ' ').toLowerCase() : '',
+  };
+}
+
+const shared = (a: Identifiers, b: Identifiers): string[] => (['email', 'phone', 'name'] as const).filter((k) => a[k] !== '' && a[k] === b[k]);
+
+const ofStaff = (s: Staff) => identifiers(s.email, s.phone, s.firstName, s.lastSurname);
+const ofUser = (u: User) => identifiers(u.email, u.phone, u.firstName, u.lastName);
+
+function pairs<T>(list: readonly T[]): Array<[T, T]> {
+  return list.flatMap((a, i) => list.slice(i + 1).map((b): [T, T] => [a, b]));
+}
+
+export function findUnjoined(staff: readonly Staff[], users: readonly User[]): Finding[] {
+  const findings: Finding[] = [];
+  const named = new Set(staff.map((s) => s.userId).filter(Boolean));
+  for (const member of staff) {
+    if (member.userId) continue;
+    for (const user of users) {
+      if (named.has(user.userId)) continue;
+      const fields = shared(ofStaff(member), ofUser(user));
+      if (fields.length) findings.push({ kind: 'unjoined-staff-and-login', staffId: member.staffId, userId: user.userId, fields });
+    }
+  }
+  for (const [a, b] of pairs(staff)) {
+    const fields = shared(ofStaff(a), ofStaff(b));
+    if (fields.length) findings.push({ kind: 'possible-duplicate-staff', staffId: a.staffId, otherStaffId: b.staffId, fields });
+  }
+  for (const [a, b] of pairs(users)) {
+    const fields = shared(ofUser(a), ofUser(b));
+    if (fields.length) findings.push({ kind: 'possible-duplicate-logins', userId: a.userId, otherUserId: b.userId, fields });
+  }
+  return findings;
+}
 
 export function comparePersonRows(rows: PersonRows): Finding[] {
   const findings: Finding[] = [];
@@ -145,6 +199,7 @@ export function comparePersonRows(rows: PersonRows): Finding[] {
     ];
     if (fields.length) findings.push({ kind: 'staff-differs-from-login', staffId: member.staffId, fields });
   }
+  findings.push(...findUnjoined(rows.staff, rows.users));
   return findings;
 }
 
