@@ -825,6 +825,65 @@ export class UsersService {
   }
 
   /**
+   * Permanently purge an unused (never-signed-in, unlinked, disabled/pending)
+   * user account from Cognito and DynamoDB so stale test/expired invites do
+   * not clutter People & Access.
+   */
+  async purgeUser(userId: string, context: RequestContext): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId), true);
+    if (!user) throw new NotFoundException('User not found');
+    await this.assertAdminRemains(client, context, user);
+
+    if (user.lastLoginAt) {
+      throw new ConflictException({
+        code: 'USER_ALREADY_SIGNED_IN',
+        message: 'Cannot permanently remove a user who has already signed in; disable them instead',
+      });
+    }
+    if (user.status === 'active') {
+      throw new ConflictException({
+        code: 'USER_ACTIVE',
+        message: 'Disable this user account before permanently removing it',
+      });
+    }
+    if (user.staffId) {
+      throw new ConflictException({
+        code: 'USER_LINKED_TO_STAFF',
+        message: 'Unlink or rebind this user from their staff record before removing it',
+      });
+    }
+
+    try {
+      await this.cognitoClient.send(new AdminDeleteUserCommand({
+        UserPoolId: this.userPoolId,
+        Username: user.cognitoUsername,
+      }));
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name !== 'UserNotFoundException') throw err;
+    }
+
+    const childRows = await queryEveryPage<{ entityKey: string }>(
+      this.dynamoDBClient,
+      client,
+      context.tenantId,
+      `USER#${userId}#`,
+    );
+    for (const row of childRows) {
+      await this.dynamoDBClient.deleteItem(client, context.tenantId, row.entityKey);
+    }
+    await this.dynamoDBClient.deleteItem(client, context.tenantId, EntityKeyBuilder.user(userId));
+
+    await this.peopleAudit.record(context, {
+      action: 'USER_DEACTIVATED',
+      ...userAuditTarget(userId),
+      before: userAuditSnapshot(user),
+      reason: 'User purged (unused account)',
+    });
+    this.logger.log(`User purged (unused): ${userId}`);
+  }
+
+  /**
    * Get user preferences
    */
   async getPreferences(
