@@ -126,6 +126,17 @@ describe('staff lifecycle execution (CORE-6.B03)', () => {
     expect(assignments.endAssignment).not.toHaveBeenCalled();
   });
 
+  it('a login already switched off loses its staff role too, so switching it on cannot restore it', async () => {
+    const { svc, table, role } = setup({ grants: [{ schoolId: 'A', role: 'Teacher', source: 'staff' }, { schoolId: 'B', role: 'Parent', source: 'guardian', sourceId: 'child-1' }] });
+    for (const school of ['A', 'B']) {
+      table.rows.set(`${T}|USER#${U}#ROLE#${school}`, { ...role(school)!, isActive: false, deactivationReason: 'User deactivated' });
+    }
+    await svc.execute(STAFF, dto('terminated'), admin, NOW);
+    expect(role('A')).toMatchObject({ isActive: false, grants: [] });
+    expect(role('A')).not.toMatchObject({ deactivationReason: 'User deactivated' });
+    expect(role('B')).toMatchObject({ isActive: false, deactivationReason: 'User deactivated' });
+  });
+
   it('suspension and leave keep roles and assignments', async () => {
     for (const to of ['suspended', 'on_leave']) {
       const { svc, staff, role, assignment } = setup();
