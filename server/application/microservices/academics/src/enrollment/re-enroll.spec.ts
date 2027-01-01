@@ -167,7 +167,7 @@ describe('POST …/students/:studentId/re-enroll school binding (ACAD-REVIEW-44)
     const commit = jest.fn().mockResolvedValue('committed');
     const svc = new EnrollmentService(table as never, identity, new DataScopeService(h.identityClient, table as never), { publishEnrollmentCompleted: async () => undefined } as never, {} as never, { commit } as never);
     svc.financeWebhooks = { send: jest.fn() } as never;
-    const controller = new EnrollmentController(svc);
+    const controller = new EnrollmentController(svc, {} as never);
     const codes = new Map<string, string>();
     const out = await roleTable(h, {
       controller: EnrollmentController, handler: EnrollmentController.prototype.reEnrollStudent, params: { schoolId: SCHOOL, yearId: YEAR, studentId }, body,

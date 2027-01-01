@@ -13,6 +13,24 @@ describe('expectedCashOf', () => {
     ], 'cashier-1');
     expect(out).toEqual({ amount: 1300, count: 2 });
   });
+
+  it('excludes refunds completed on a different school day (including across timezone midnight)', () => {
+    const out = expectedCashOf([
+      pay({
+        amount: 1000,
+        status: 'partially_refunded',
+        refunds: [
+          // Same day in Asia/Kathmandu (13:45 on 2026-12-14)
+          { status: 'completed', amount: 200, refundedAt: '2026-12-14T08:00:00Z' },
+          // Next school day in Asia/Kathmandu (00:45 on 2026-12-15, even though UTC is still Dec 14)
+          { status: 'completed', amount: 300, refundedAt: '2026-12-14T19:00:00Z' },
+          // Later day entirely
+          { status: 'completed', amount: 100, refundedAt: '2026-12-16T05:00:00Z' },
+        ],
+      }),
+    ], 'cashier-1', '2026-12-14', 'Asia/Kathmandu');
+    expect(out).toEqual({ amount: 800, count: 1 });
+  });
 });
 
 describe('DrawerClosesService (#1504)', () => {

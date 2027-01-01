@@ -19,9 +19,24 @@ export interface DrawnText {
   bottom: number;
 }
 
-export async function drawnTexts(document: React.ReactElement): Promise<DrawnText[]> {
+async function layoutTree(document: React.ReactElement): Promise<any> {
   const instance = pdf(document) as unknown as { container: { document: unknown } };
-  const tree = await layoutDocument(instance.container.document, Font);
+  return layoutDocument(instance.container.document, Font);
+}
+
+/** The outline of every vector shape drawn, such as a square code. */
+export async function drawnPaths(document: React.ReactElement): Promise<string[]> {
+  const out: string[] = [];
+  const walk = (node: any) => {
+    if (node.type === 'PATH') out.push(node.props.d);
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(await layoutTree(document));
+  return out;
+}
+
+export async function drawnTexts(document: React.ReactElement): Promise<DrawnText[]> {
+  const tree = await layoutTree(document);
   const out: DrawnText[] = [];
   const walk = (node: any, page: number, x: number, y: number) => {
     const left = x + (node.box?.left ?? 0);

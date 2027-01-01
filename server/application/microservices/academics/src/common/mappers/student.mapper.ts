@@ -437,13 +437,26 @@ const words = (name: string | undefined): string => (name ?? '').toLowerCase().s
 /** One number written with or without a country code or a leading zero: the same last 8 digits, or the same digits when shorter. */
 const sameNumber = (a: string, b: string): boolean => (a.length < 8 || b.length < 8 ? a === b : a.slice(-8) === b.slice(-8));
 
-export function forPortalReader<T extends StudentResponseDto | StudentListItemDto>(dto: T, entity: Student, readerUserId: string): T {
+/** The reader is the student, not a guardian: by the record's own login, or by a student-level role. */
+export function isOwnRecordReader(entity: Student, readerUserId: string, readerRole?: string): boolean {
+  return (readerRole === 'Student' || (!!entity.portalUserId && entity.portalUserId === readerUserId))
+    && !(entity.guardians ?? []).some((g) => g.userId === readerUserId);
+}
+
+export function forPortalReader<T extends StudentResponseDto | StudentListItemDto>(dto: T, entity: Student, readerUserId: string, readerRole?: string): T {
   const out = { ...dto } as Record<string, any>;
   for (const field of STAFF_ONLY_FIELDS) delete out[field];
   if (out.disabilities) out.disabilities = out.disabilities.map(({ notes: _, ...d }: { notes?: string }) => d);
 
-  const hidden = (entity.guardians ?? []).map((g) => !!g.contactRestricted && g.userId !== readerUserId);
-  return withoutContactDetails(out as T, entity, hidden);
+  const ownRecord = isOwnRecordReader(entity, readerUserId, readerRole);
+  const hidden = (entity.guardians ?? []).map((g) => ownRecord || (!!g.contactRestricted && g.userId !== readerUserId));
+  const view = withoutContactDetails(out as T, entity, hidden) as Record<string, any>;
+  // Emergency contacts are usually the guardians again, under whatever name was typed.
+  if (ownRecord) {
+    delete view.emergencyContacts;
+    view.guardians &&= view.guardians.map(({ contactId: _, ...g }: { contactId?: string }) => g);
+  }
+  return view as T;
 }
 
 /**

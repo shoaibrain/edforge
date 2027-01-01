@@ -140,7 +140,7 @@ function build(flag: 'on' | 'off' = 'on', teaches: 'class' | 'subject' = 'class'
     }, ['GSI2', `enrollment#${enrollmentOf(studentId)}`, `result-card#${cardId}`]);
     return cardId;
   };
-  return { h, controller, list, get, extra };
+  return { h, controller, list, get, extra, table };
 }
 
 afterEach(() => {
@@ -235,5 +235,21 @@ describe('published results for families, students and class teachers', () => {
     expect(Object.values(read)).toEqual(Array(8).fill(403));
     const write = await roleTable(h, { ...listRoute, handler: ResultCardsController.prototype.publishResultCard }, async () => undefined, ['Parent', 'Student', 'Teacher']);
     expect(write).toEqual({ Parent: 403, Student: 403, Teacher: 403 });
+  });
+});
+
+describe('cards of a publish run that is not released', () => {
+  it.each(['open', 'held'])('are read by no family, student or class teacher while the run is %s', async (state) => {
+    for (const [p, child] of [['Parent', CHILD], ['Student', SELF], ['Teacher', CHILD]] as const) {
+      const { list, get, table } = build();
+      for (const studentId of [CHILD, CLASSMATE, SELF]) {
+        const key = EntityKeyBuilder.resultCard(enrollmentOf(studentId), cardOf(studentId));
+        table.put(key, { ...(await table.getItem(null, TENANT, key))!, publishRunId: 'r1' },
+          ['GSI2', `enrollment#${enrollmentOf(studentId)}`, `result-card#${cardOf(studentId)}`], ['GSI3', `exam#${EXAM}`, `result-card#${cardOf(studentId)}`]);
+      }
+      table.put(EntityKeyBuilder.resultPublishRun(SCHOOL, EXAM), { runId: 'r1', state });
+      for (const query of [{}, { examId: EXAM }]) expect((await list(p, query)).students).toEqual([]);
+      expect((await get(p, child)).outcome).toBe(404);
+    }
   });
 });

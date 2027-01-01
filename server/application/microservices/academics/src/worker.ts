@@ -21,6 +21,7 @@ import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, Por
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { RESIDENTIAL_BACK_SAFE, RESIDENTIAL_LATE_BACK, ResidentialLateBackHandler } from './residential/residential-late-back';
+import { RESIDENTIAL_ABSENT_LEADERS, ResidentialAbsentLeadersHandler } from './residential/residential-absence-alert';
 import { MissingLadderHandler, TRANSPORT_MISSING_CLOSED, TRANSPORT_MISSING_STEP } from './transport/missing-ladder';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
 import { ABSENCE_AUTO_NOTICE, AbsenceAutoNoticeHandler } from './messaging/absence-notices/absence-auto-notice';
@@ -226,6 +227,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     app.get(SystemMessagesService, { strict: false }),
   );
   const lateBack = new ResidentialLateBackHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const absentLeaders = new ResidentialAbsentLeadersHandler(ddb);
   const missing = new MissingLadderHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const paperExpiry = new PaperExpiryWarningHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const collectorPhotos = new CollectorPhotoRetention(ddb, app.get(AcademicAuditService, { strict: false }), new S3Client({}));
@@ -277,6 +279,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // #2388 — a paper's owner and its managers are warned 60 and 30 days before it runs out.
     [PAPER_EXPIRY_WARNING]: async (item) => {
       await paperExpiry.handle(item);
+    },
+    // The principal and admins are told when a boarder is marked absent at roll call.
+    [RESIDENTIAL_ABSENT_LEADERS]: async (item) => {
+      await absentLeaders.handle(item);
     },
     // #2439 — wardens and guardians are told when a boarder is not back from a pass.
     [RESIDENTIAL_LATE_BACK]: async (item) => {

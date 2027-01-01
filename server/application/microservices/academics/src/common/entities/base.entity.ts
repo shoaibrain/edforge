@@ -349,6 +349,11 @@ export const EntityKeyBuilder = {
     return `RESULT_CARD#${enrollmentId}#${cardId}`;
   },
 
+  resultPublishRun: (schoolId: string, examId: string): string => {
+    warnIfMissing('resultPublishRun', { schoolId, examId });
+    return `RESULT_PUBLISH_RUN#${schoolId}#${examId}`;
+  },
+
   // ============================================
   // Sprint D.3 — ExternalAssessment family
   // ============================================

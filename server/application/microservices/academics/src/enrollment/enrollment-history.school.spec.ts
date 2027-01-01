@@ -38,7 +38,7 @@ describe('enrollment history is scoped to the named school (#767)', () => {
 
   it('GET /students/:id/enrollment refuses a request without schoolId', async () => {
     const history = jest.fn();
-    const controller = new EnrollmentController({ getStudentEnrollmentHistory: history } as never);
+    const controller = new EnrollmentController({ getStudentEnrollmentHistory: history } as never, {} as never);
     await expect(controller.getStudentEnrollmentHistory('s1', undefined as never, tenant, req)).rejects.toBeInstanceOf(BadRequestException);
     expect(history).not.toHaveBeenCalled();
   });

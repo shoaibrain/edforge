@@ -37,6 +37,7 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
 import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn, localIsoDate, asked } from '@app/common-utils';
+import { refuseStudentLoginEmails } from './student-login-email';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -177,15 +178,6 @@ function sanitizeForAudit(value: unknown): unknown {
     });
   }
   return value;
-}
-
-/**
- * CORE-11.B06 (GP-10, POL-06) — the email registration creates a student
- * login with: the entered email, or none once `studentLoginExplicit` is on
- * (a login then exists only through `POST /academics/students/:id/account`).
- */
-export async function registrationLoginEmail(email: string | undefined): Promise<string | undefined> {
-  return (await flag('academics', 'studentLoginExplicit')) === 'on' ? undefined : email;
 }
 
 const GROUP_NAMES: Record<string, string> = {
@@ -607,6 +599,7 @@ export class StudentsService {
       }
     );
 
+    await refuseStudentLoginEmails(this.identityClient, createStudentDto.schoolId, guardians.map((g) => g.email), context);
     const contactPlan = await this.contactPlan(client, context, student, [], guardians);
     if (contactPlan) student.guardians = contactPlan.guardians;
     const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, student.guardians, context);
@@ -727,16 +720,12 @@ export class StudentsService {
       student.status,
     ).catch(err => this.logger.error('Failed to publish StudentCreated event', err));
 
-    // Provision portal accounts for guardians with hasPortalAccess, and the
-    // student's login where registration still creates one (non-blocking).
-    const studentLoginEmail = await registrationLoginEmail(createStudentDto.contactInfo?.email);
+    // Provision portal accounts for guardians with hasPortalAccess (non-blocking).
+    // A student login exists only once the school gives one (createStudentLogin).
     this.provisionPortalAccounts(
       studentId,
       createStudentDto.schoolId,
       queued ? [] : guardians,
-      createStudentDto.firstName,
-      createStudentDto.lastName,
-      studentLoginEmail,
       context,
     ).catch((err: any) => this.logger.error('Failed to provision portal accounts', err));
   }
@@ -1028,7 +1017,7 @@ export class StudentsService {
     const block = phoneView ? await loadContactBlock(this.dynamoDBClient, context.tenantId) : undefined;
     const toItem = (s: Student) => {
       const item = this.toStudentListItem(s, scope.role, phoneView, block);
-      const view = scope.type === 'student' ? forPortalReader(item, s, context.userId) : forStaffReader(item as StudentResponseDto, this.staffReader(scope.role, context));
+      const view = scope.type === 'student' ? forPortalReader(item, s, context.userId, scope.role) : forStaffReader(item as StudentResponseDto, this.staffReader(scope.role, context));
       const readable = readableRecordFields(s, context.userId, context.role, scope);
       return withoutFields(view, RECORD_FIELDS.filter((field) => !readable.has(field)));
     };
@@ -1818,6 +1807,11 @@ export class StudentsService {
             if (!stored) newIds.add(merged.guardianId);
             return merged;
           }));
+          const storedEmails = new Set((student.guardians ?? []).map((g) => g.email?.trim().toLowerCase()));
+          await refuseStudentLoginEmails(
+            this.identityClient, student.primarySchoolId,
+            mergedGuardians.map((g) => g.email).filter((e) => !storedEmails.has(e?.trim().toLowerCase())), context,
+          );
           const plan = await this.contactPlan(client, context, student, student.guardians ?? [], mergedGuardians);
           const stamped = plan?.guardians ?? mergedGuardians;
           if (plan) contactPlan = plan;
@@ -3468,6 +3462,11 @@ export class StudentsService {
       }
     }
 
+    if (student.portalUserId === userId) {
+      throw new ConflictException({ code: 'EMAIL_IS_STUDENT_LOGIN', message: 'This email is a student\'s login. Use the guardian\'s own email.' });
+    }
+    await refuseStudentLoginEmails(this.identityClient, student.primarySchoolId, [guardianEmail], context);
+
     const guardians = student.guardians || [];
     let targetIdx = -1;
 
@@ -3522,13 +3521,11 @@ export class StudentsService {
   }
 
   /**
-   * Provision portal accounts for guardians and optionally the student.
+   * Provision portal accounts for guardians.
    *
    * For each guardian with hasPortalAccess=true and a valid email, creates a
    * parent user account in the Identity service and links the userId back to
    * the guardian record.
-   *
-   * For the student, creates a student portal account if email is provided.
    *
    * Graceful degradation: errors are logged but never propagated — student
    * creation must succeed even if portal provisioning fails.
@@ -3537,12 +3534,8 @@ export class StudentsService {
     studentId: string,
     schoolId: string,
     guardians: Guardian[],
-    studentFirstName: string,
-    studentLastName: string,
-    studentEmail: string | undefined,
     context: RequestContext,
   ): Promise<void> {
-    // Provision guardian portal accounts
     const invitable = await this.openToInvite(guardians, context.tenantId).catch((err: unknown) => {
       this.logger.error(`portal provisioning: "no contact" could not be checked, no guardian invited (${err instanceof Error ? err.message : String(err)})`);
       return [] as Guardian[];
@@ -3589,48 +3582,6 @@ export class StudentsService {
         );
       }
     }
-
-    // Provision student portal account if email is provided
-    if (studentEmail) {
-      try {
-        const studentAccount = await this.identityClient.createStudentAccount(
-          {
-            email: studentEmail,
-            firstName: studentFirstName,
-            lastName: studentLastName,
-            schoolId,
-            studentId,
-          },
-          {
-            tenantId: context.tenantId,
-            userId: context.userId,
-            jwtToken: context.jwtToken,
-          },
-        );
-
-        if (studentAccount) {
-          // Store the portal userId on the student entity
-          const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-          await this.dynamoDBClient.updateItem(
-            client,
-            context.tenantId,
-            EntityKeyBuilder.student(studentId),
-            'SET portalUserId = :portalUserId, updatedAt = :updatedAt',
-            {
-              ':portalUserId': studentAccount.userId,
-              ':updatedAt': new Date().toISOString(),
-            },
-          );
-          this.logger.log(
-            `Student portal account provisioned for ${studentId} (${maskEmail(studentEmail)}) → userId=${studentAccount.userId}`,
-          );
-        }
-      } catch (error: any) {
-        this.logger.error(
-          `Failed to provision student portal account for ${studentId} (${maskEmail(studentEmail)}): ${error.message}`,
-        );
-      }
-    }
   }
 
   /**
@@ -3650,7 +3601,7 @@ export class StudentsService {
       { email, firstName: student.firstName, lastName: student.lastName, schoolId: student.primarySchoolId, studentId },
       { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken },
     );
-    if (!account) throw new ConflictException({ code: 'STUDENT_ACCOUNT_CONFLICT', message: 'An account with this email already exists' });
+    if (!account) throw new ConflictException({ code: 'STUDENT_ACCOUNT_CONFLICT', message: 'This email is already used by another account. Use an email only this student uses.' });
     try {
       await this.dynamoDBClient.updateItem(
         client, context.tenantId, EntityKeyBuilder.student(studentId),
@@ -3903,7 +3854,7 @@ export class StudentsService {
 
   /** The record as this caller receives it, naming what was left out so that no page reads "not shown" as "not set". */
   private recordView<T extends StudentResponseDto>(dto: T, student: Student, context: RequestContext, reader: RecordReader): T {
-    const view = reader.portal ? forPortalReader(dto, student, context.userId) : forStaffReader(dto, this.staffReader(reader.scopeRole, context));
+    const view = reader.portal ? forPortalReader(dto, student, context.userId, reader.scopeRole) : forStaffReader(dto, this.staffReader(reader.scopeRole, context));
     const withheld = this.withheldFields(student, context, reader);
     return { ...withoutFields(view, withheld), withheldFields: withheldNames(withheld) };
   }

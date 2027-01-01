@@ -56,6 +56,8 @@ export interface User extends BaseEntity {
   
   // Staff Bridge
   staffId?: string;  // Linked Staff entity ID
+  /** The student this account was made for by the student login action. */
+  studentLoginFor?: string;
 
   // Authorization
   globalRole: GlobalRole;

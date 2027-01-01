@@ -21,13 +21,13 @@ export function agreedByStudent(terms: BillingAgreementEntity['terms'] | undefin
 }
 
 /** The school months a date range touches, in the school's calendar. */
-export function schoolMonthsTouched(from: string, to: string, calendarSystem: CalendarSystem): number {
+export function schoolMonthsTouched(from: string, to: string, calendarSystem: CalendarSystem, billed?: ReadonlySet<number>): number {
   let count = 0;
   let day = from;
   while (day <= to && count < 400) {
     const month = calendarMonthOf(day, calendarSystem);
     if (!month) return count;
-    count++;
+    if (!billed || billed.has(Number(month.month.slice(5)))) count++;
     day = addDays(month.endDate, 1);
   }
   return count;
@@ -46,6 +46,8 @@ export interface StandardInput {
   /** Per student, the fee structure ids on non-cancelled invoices of the year (one-time and annual fees billed already). */
   billedFeeIds?: ReadonlyMap<string, ReadonlySet<string>>;
   calendarSystem: CalendarSystem;
+  /** The months the school bills monthly fees; absent means every month. */
+  billedMonths?: ReadonlySet<number>;
   /** #1515 — the school's terms of the years the agreement touches; required when a covered fee is termly. */
   schoolTerms?: ReadonlyArray<{ startDate: string; endDate: string }>;
 }
@@ -64,7 +66,7 @@ function termsTouched(from: string, to: string, terms: StandardInput['schoolTerm
 export function computeStandard(input: StandardInput): AgreementStandard {
   const covered = new Set(input.coveredFeeTypes);
   const candidates = input.fees.filter((fee) =>
-    covered.has(fee.feeType) && !fee.deletedAt && fee.isActive && !fee.isOverride
+    covered.has(fee.feeType) && !fee.amountVaries && !fee.deletedAt && fee.isActive && !fee.isOverride
     && !(fee.taxRate > 0) && (fee.taxType ?? 'none') === 'none'
     && fee.effectiveFrom.slice(0, 10) <= input.effectiveTo
     && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= input.effectiveFrom));
@@ -85,7 +87,8 @@ export function computeStandard(input: StandardInput): AgreementStandard {
       const months = schoolMonthsTouched(from, to, input.calendarSystem);
       const cycles = once ? 1
         : fee.frequency === 'term' ? termsTouched(from, to, input.schoolTerms)
-          : fee.frequency === 'quarterly' ? Math.ceil(months / 3) : months;
+          : fee.frequency === 'quarterly' ? Math.ceil(months / 3)
+            : input.billedMonths ? schoolMonthsTouched(from, to, input.calendarSystem, input.billedMonths) : months;
       return cycles > 0 ? [{
         feeType: fee.feeType,
         feeStructureId: fee.feeStructureId,

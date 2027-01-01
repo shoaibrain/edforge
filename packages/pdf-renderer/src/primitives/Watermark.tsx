@@ -23,7 +23,7 @@ export interface WatermarkProps {
   rotation?: number;
   /** Hex color. Defaults to theme danger. */
   color?: string;
-  /** Font size in pt. Defaults to 96. */
+  /** Font size in pt. Defaults to 80, which fits "CANCELLED" across an A5 page. */
   fontSize?: number;
 }
 
@@ -31,8 +31,9 @@ const styles = StyleSheet.create({
   container: {
     position: 'absolute',
     top: '40%',
-    left: 0,
-    right: 0,
+    // Wider than the page: the turned word has the diagonal to sit on and must not break.
+    left: -200,
+    right: -200,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -47,7 +48,7 @@ export const Watermark: React.FC<WatermarkProps> = ({
   opacity = 0.1,
   rotation = -45,
   color = DEFAULT_COLORS.danger,
-  fontSize = 96,
+  fontSize = 80,
 }) => {
   return (
     <View style={styles.container} fixed>
