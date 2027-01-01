@@ -368,20 +368,41 @@ describe('updateStudent — the "no contact" mark is cleared only by saying so',
 });
 
 describe('updateStudent — a linked guardian’s email belongs to their account', () => {
-  const save = (stored: Record<string, unknown>, email: string) => {
+  const save = (stored: Record<string, unknown>, email: string, accountStatus?: string, sharedLogin?: string) => {
     const { svc, dynamoDBClient } = build({ guardians: [storedGuardian({ userId: 'user-1', email: 'old@example.test', ...stored })] });
+    svc.identityClient.lookupSchoolUser = jest.fn(async () => {
+      if (!accountStatus) throw new Error('unavailable');
+      return { userId: 'user-1', accountStatus };
+    });
+    svc.identityClient.lookupByEmail = jest.fn().mockResolvedValue(null);
+    if (sharedLogin) {
+      svc.contactsService = {
+        enabled: jest.fn().mockResolvedValue(true),
+        loadContact: jest.fn().mockResolvedValue({ contactId: 'c-1', loginUserId: sharedLogin }),
+        linkedRows: jest.fn().mockResolvedValue([]),
+      };
+    }
     return { done: svc.updateStudent(STUDENT_ID, { guardians: [payloadGuardian({ email })] }, ctx), dynamoDBClient };
   };
+  const refused = { response: { code: 'CONTACT_EMAIL_ACCOUNT_OWNED' } };
 
-  it('refuses a new email for a guardian who signs in with it', async () => {
-    const { done, dynamoDBClient } = save({ linkStatus: 'linked' }, 'new@example.test');
-    await expect(done).rejects.toMatchObject({ response: { code: 'CONTACT_EMAIL_ACCOUNT_OWNED' } });
+  it('refuses once the guardian has signed in, whatever the link status says', async () => {
+    const { done, dynamoDBClient } = save({ linkStatus: 'invited' }, 'new@example.test', 'active');
+    await expect(done).rejects.toMatchObject(refused);
     expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 
+  it('refuses on a sibling row with no login of its own when the shared contact has one', async () => {
+    await expect(save({ userId: undefined, contactId: 'c-1' }, 'new@example.test', 'active', 'user-1').done).rejects.toMatchObject(refused);
+  });
+
+  it('refuses when identity cannot say', async () => {
+    await expect(save({ linkStatus: 'invited' }, 'new@example.test').done).rejects.toMatchObject(refused);
+  });
+
   it('takes the same address in another case, and a correction to an invitation not yet taken up', async () => {
-    await expect(save({ linkStatus: 'linked' }, 'OLD@example.test').done).resolves.toBeDefined();
-    await expect(save({ linkStatus: 'invited' }, 'new@example.test').done).resolves.toBeDefined();
+    await expect(save({}, 'OLD@example.test', 'active').done).resolves.toBeDefined();
+    await expect(save({ linkStatus: 'invited' }, 'new@example.test', 'invited').done).resolves.toBeDefined();
   });
 });

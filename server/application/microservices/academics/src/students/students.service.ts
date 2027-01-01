@@ -683,6 +683,39 @@ export class StudentsService {
     return this.auditService;
   }
 
+  /**
+   * A guardian who signs in changes their email on their account, not here: not on this child's row, nor on a
+   * sibling's row sharing the Contact. An invitation not yet taken up stays editable, so a mistyped address can be
+   * fixed and relinked; when identity cannot say which it is, the change is refused.
+   */
+  private async refuseSignedInEmailChange(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    student: Student,
+    stored: Map<string, Guardian>,
+    next: Guardian[],
+  ): Promise<void> {
+    const normalised = (email?: string) => email?.trim().toLowerCase() ?? '';
+    for (const g of next) {
+      const before = stored.get(g.guardianId);
+      if (g.email === undefined || normalised(g.email) === normalised(before?.email)) continue;
+      if (!before) continue;
+      let userId = before.userId;
+      if (!userId && before.contactId && this.contactsService && (await this.contactsService.enabled(context.tenantId))) {
+        userId = (await this.contactsService.loadContact(client, context.tenantId, before.contactId))?.loginUserId
+          ?? (await this.contactsService.linkedRows(client, context.tenantId, before.contactId)).find((r) => r.guardian.userId)?.guardian.userId;
+      }
+      if (!userId) continue;
+      const account = before.email
+        ? await this.identityClient.lookupSchoolUser(student.primarySchoolId, normalised(before.email), {
+          tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
+        }).catch(() => null)
+        : null;
+      if (account?.userId === userId && (account.accountStatus === 'invited' || account.accountStatus === 'expired')) continue;
+      throw new ConflictException({ code: 'CONTACT_EMAIL_ACCOUNT_OWNED', message: 'A linked guardian signs in with this email; change it on their account', meta: { guardianId: g.guardianId } });
+    }
+  }
+
   /** #1625 — the Contact rows a guardian write needs, or nothing when contacts are off or not wired. */
   private async contactPlan(
     client: DynamoDBDocumentClient, context: RequestContext, student: Pick<Student, 'studentId' | 'primarySchoolId'>, before: Guardian[], after: Guardian[],
@@ -1808,15 +1841,7 @@ export class StudentsService {
             if (!stored) newIds.add(merged.guardianId);
             return merged;
           }));
-          // A linked parent signs in with this email and changes it on their account. An
-          // invitation not yet taken up stays editable, so a mistyped address can be fixed and relinked.
-          for (const g of mergedGuardians) {
-            const stored = storedGuardians.get(g.guardianId);
-            if (stored?.userId && stored.linkStatus !== 'invited' && g.email !== undefined
-              && g.email.trim().toLowerCase() !== (stored.email?.trim().toLowerCase() ?? '')) {
-              throw new ConflictException({ code: 'CONTACT_EMAIL_ACCOUNT_OWNED', message: 'A linked guardian signs in with this email; change it on their account', meta: { guardianId: g.guardianId } });
-            }
-          }
+          await this.refuseSignedInEmailChange(client, context, student, storedGuardians, mergedGuardians);
           const storedEmails = new Set((student.guardians ?? []).map((g) => g.email?.trim().toLowerCase()));
           await refuseStudentLoginEmails(
             this.identityClient, student.primarySchoolId,
