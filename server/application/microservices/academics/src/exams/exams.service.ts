@@ -26,8 +26,10 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 import { ExamProgressService } from './exam-progress.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { ResultCard } from '../common/entities/result-card.entity';
+import { readRun, RESULT_RUN_OPEN } from '../results/publish-run';
+import type { ExamScore } from '../common/entities/exam-score.entity';
 import { type ExamCourse, examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
-import { decodeKey, forEachQueryPage, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { decodeKey, forEachQueryPage, localIsoDate, queryEveryPage, asked } from '@app/common-utils';
 import {
   Exam,
   createExamEntity,
@@ -229,7 +231,7 @@ export class ExamsService {
   private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
     if (typeof this.identityClient?.checkPermission !== 'function') return false;
-    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    const decision = asked(await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context));
     return !!decision?.allowed;
   }
 
@@ -392,21 +394,33 @@ export class ExamsService {
       await Promise.all(generated.slice(i, i + RESULT_CARD_COUNT_CONCURRENCY).map(async ({ examId }) => {
         try {
           const tally = { draft: 0, published: 0 };
-          await forEachQueryPage<Pick<ResultCard, 'status' | 'isActive'>>(async (startKey, limit) => {
+          const byRun = new Map<string, number>();
+          await forEachQueryPage<Pick<ResultCard, 'status' | 'isActive' | 'publishRunId'>>(async (startKey, limit) => {
             const page = await client.send(new QueryCommand({
               TableName: this.dynamoDBClient.getTableName(),
               IndexName: 'GSI3',
               KeyConditionExpression: 'gsi3pk = :pk AND begins_with(gsi3sk, :sk)',
               ExpressionAttributeValues: { ':pk': `exam#${examId}`, ':sk': 'result-card#' },
               ExpressionAttributeNames: { '#status': 'status' },
-              ProjectionExpression: '#status, isActive',
+              ProjectionExpression: '#status, isActive, publishRunId',
               Limit: limit,
               ExclusiveStartKey: startKey,
             }));
-            return { items: (page.Items ?? []) as Array<Pick<ResultCard, 'status' | 'isActive'>>, lastEvaluatedKey: page.LastEvaluatedKey };
+            return { items: (page.Items ?? []) as Array<Pick<ResultCard, 'status' | 'isActive' | 'publishRunId'>>, lastEvaluatedKey: page.LastEvaluatedKey };
           }, (items) => {
-            for (const c of items) if (c.isActive !== false && (c.status === 'draft' || c.status === 'published')) tally[c.status]++;
+            for (const c of items) {
+              if (c.isActive === false || (c.status !== 'draft' && c.status !== 'published')) continue;
+              tally[c.status]++;
+              if (c.status === 'published' && c.publishRunId) byRun.set(c.publishRunId, (byRun.get(c.publishRunId) ?? 0) + 1);
+            }
           });
+          if (byRun.size) {
+            const exam = generated.find((e) => e.examId === examId)!;
+            const run = await readRun(this.dynamoDBClient, client, exam.tenantId, exam.schoolId, examId);
+            const unreleased = run && run.state !== 'released' ? byRun.get(run.runId) ?? 0 : 0;
+            tally.published -= unreleased;
+            tally.draft += unreleased;
+          }
           counts.set(examId, tally);
         } catch (err) {
           this.logger.warn(`listExams: result cards of exam ${examId} unavailable; counts left out: ${(err as Error).message}`);
@@ -620,6 +634,16 @@ export class ExamsService {
         });
       }
     }
+    if (dto.targetStatus === 'published') {
+      const run = await readRun(this.dynamoDBClient, client, context.tenantId, existing.schoolId, examId);
+      if (run?.state === 'open') {
+        throw new ConflictException({ errorCode: RESULT_RUN_OPEN, message: 'The report cards are still being published' });
+      }
+      if (run?.state === 'held') {
+        throw new ConflictException({ errorCode: 'RESULTS_HELD', message: 'Some report cards could not be published, so none went to families' });
+      }
+    }
+
     if (dto.targetStatus === 'published' && !dto.acknowledgeIncompleteRemarks) {
       const missingRemarksCount = await this.countCardsMissingRemarks(client, context.tenantId, examId);
       if (missingRemarksCount > 0) {
@@ -755,6 +779,20 @@ export class ExamsService {
     );
     if (!existing) {
       throw new NotFoundException(`Exam ${examId} not found`);
+    }
+
+    const scores = await queryEveryPage<ExamScore>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ExamScore>(
+        client, 'GSI1', `tenant#${context.tenantId}#school#${schoolId}`, `exam-score#${examId}#`,
+        'begins_with', undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    if (scores.some((row) => row.isActive !== false)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_HAS_MARKS',
+        message: 'This exam already has marks, so it cannot be deleted.',
+      });
     }
 
     const now = new Date().toISOString();

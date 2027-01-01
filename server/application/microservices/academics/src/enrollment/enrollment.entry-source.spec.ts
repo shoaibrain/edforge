@@ -4,6 +4,7 @@
  * before the field existed, and imported rows, carry no such marker.
  */
 import { EnrollmentService } from './enrollment.service';
+import * as issued from '../issued-documents/issued-documents.service';
 import { FinanceWebhooks } from './finance-webhooks';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -40,7 +41,7 @@ function harness(existing: Record<string, unknown> | null = null) {
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
   const http = { post: jest.fn().mockResolvedValue({}) };
   const service = new EnrollmentService(ddb as any, http as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
-  (service as any).identityClient = {
+  (service as any).identityClient = { getTenantTimezone: jest.fn().mockResolvedValue(null),
     getAcademicYears: jest.fn().mockResolvedValue([
       { yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2099-12-31' },
     ]),
@@ -90,5 +91,52 @@ describe('enrollment entry source', () => {
     expect(writtenEnrollments(ddb)).toEqual(
       expect.arrayContaining([expect.objectContaining({ schoolId: TO, enrollmentType: 'transfer', entrySource: 'transfer' })]),
     );
+  });
+});
+
+describe('an enrollment changes the student record, so it raises its version', () => {
+  const bumped = (ddb: ReturnType<typeof harness>['ddb']) =>
+    ddb.updateItem.mock.calls.filter((c: unknown[]) => String(c[3]).includes('#version = if_not_exists(#version, :zero) + :inc'));
+
+  it('on enrollment', async () => {
+    const { service, ddb } = harness();
+    await service
+      .createEnrollment({ studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '6', enrollmentDate: '2026-06-01' } as any, ctx)
+      .catch(() => undefined);
+    expect(bumped(ddb)).toHaveLength(1);
+  });
+
+  it('on an imported enrollment', async () => {
+    const { service, ddb } = harness();
+    await service
+      .createEnrollmentForImport({ studentId: STUDENT, studentName: 'A B', schoolId: TO, gradeLevel: '6', year: { yearId: YEAR, startDate: '2026-01-01', endDate: '2099-12-31' }, context: ctx, sharedClient: {} } as any)
+      .catch(() => undefined);
+    expect(bumped(ddb)).toHaveLength(1);
+  });
+});
+
+describe('admitting a student again retires the leaving certificate the school gave', () => {
+  const retire = () => jest.spyOn(issued, 'retireLeavingCertificate').mockResolvedValue(undefined);
+  afterEach(() => jest.restoreAllMocks());
+
+  it('on enrollment', async () => {
+    const spy = retire();
+    const { service } = harness();
+    await service
+      .createEnrollment({ studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '6', enrollmentDate: '2026-06-01' } as any, ctx)
+      .catch(() => undefined);
+    expect(spy).toHaveBeenCalledWith(expect.anything(), expect.anything(), ctx, TO, STUDENT);
+  });
+
+  it('on an admission committed elsewhere', async () => {
+    const spy = retire();
+    const { service } = harness();
+    await service.announceEnrollment(
+      { enrollmentId: 'e-1', studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '6', entryDate: '2026-06-01' } as any,
+      { firstName: 'A', lastName: 'B' },
+      { yearId: YEAR, startDate: '2026-01-01', endDate: '2099-12-31' } as any,
+      ctx,
+    );
+    expect(spy).toHaveBeenCalledWith(expect.anything(), expect.anything(), ctx, TO, STUDENT);
   });
 });

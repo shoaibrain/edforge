@@ -31,7 +31,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DataScopeService, coverScope } from '../common/services/data-scope.service';
+import { DataScopeService, coverScope, type DataScope } from '../common/services/data-scope.service';
 import {
   SectionAttendance,
   createSectionAttendanceEntity,
@@ -54,12 +54,12 @@ import {
   sectionAttendanceRangeQuerySchema,
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, flag, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
 import { staffOnDate } from '../sections/section-staff';
-import { assertExcusedOnLateOnly, excusedAfter, isLate } from './excused-late';
+import { assertExcusedOnLateOnly, excusedAfter } from './excused-late';
 import { markEvent } from './mark-event';
 import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
@@ -67,7 +67,8 @@ import {
   createBulkSectionAttendanceResponse,
 } from '../common/mappers/section-attendance.mapper';
 import { populateEdFiDescriptors } from '../common/mappers/edfi-attendance-descriptors';
-import { rosterOn } from '../sections/roster-as-of';
+import { rosterIdsOn, rosterOn, rosterRows } from '../sections/roster-as-of';
+import { teachesOnDate } from '../sections/section-staff';
 import { attendanceWriteBlock } from '../common/section-operational';
 import { refreshAttendanceTaken } from './attendance-taken';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -75,6 +76,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { resolveAttendanceYear, YearSpan } from './attendance-year';
 import { SchoolAttendancDerivationService } from '../common/services/school-attendance-derivation.service';
+import { isAtCheckedSchool } from '../common/school-boundary';
 
 // In-memory caches
 interface YearCacheEntry {
@@ -117,10 +119,28 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-function notOnRoster(date: string, studentIds: string[]): ConflictException {
+/** The classroom is one of the caller's current ones, or one they cover. */
+const teachesClass = (scope: DataScope, sectionId: string): boolean =>
+  scope.type === 'section' && !!scope.staffId && !!scope.sectionIds?.includes(sectionId)
+  && !scope.pastRosters?.some((r) => r.sectionId === sectionId);
+
+const taughtOn = (scope: DataScope, section: CourseSection, date: string): boolean =>
+  scope.coverDate === date || teachesOnDate(section, scope.staffId!, date);
+
+function notTaught(date: string, studentIds: string[]): ForbiddenException {
+  return new ForbiddenException({
+    code: 'ATTENDANCE_CLASSROOM_NOT_TAUGHT_ON_DATE',
+    message: `You did not teach this classroom on ${date}, so you cannot mark students who have since left it.`,
+    meta: { date, studentIds },
+  });
+}
+
+function notOnRoster(date: string, studentIds: string[], names?: Map<string, string>): ConflictException {
+  const named = studentIds.map((id) => names?.get(id)).filter(Boolean);
+  const who = named.length === studentIds.length ? named.join(', ') : studentIds.length === 1 ? 'A student' : `${studentIds.length} students`;
   return new ConflictException({
     code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
-    message: `${studentIds.length === 1 ? 'A student was' : `${studentIds.length} students were`} not in this classroom on ${date}.`,
+    message: `${who} ${studentIds.length === 1 ? 'was' : 'were'} not in this classroom on ${date}.`,
     meta: { date, studentIds },
   });
 }
@@ -195,11 +215,9 @@ export class SectionAttendanceService {
     // #2392: a cover teacher marks the covered classroom on the cover day only.
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context), dto.schoolId, dto.sectionId, context, dto.date);
-    if (!this.dataScopeService.isStudentInScope(scope, dto.studentId)) {
-      throw new ForbiddenException('You do not have access to record attendance for this student');
-    }
-    await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.assertMayMark(client, context, scope, dto.schoolId, dto.sectionId, dto.date, [dto.studentId]);
+    await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
     const section = await this.loadSection(client, context.tenantId, dto.schoolId, dto.sectionId);
     assertSectionTakesAttendance(section, dto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record', section);
@@ -238,6 +256,7 @@ export class SectionAttendanceService {
         dto.date, dto.sectionId, dto.studentId,
         { status: dto.status, notes: dto.notes, excuseReason: dto.excuseReason, excused: dto.excused, ...(dto.expectedVersion !== undefined && { expectedVersion: dto.expectedVersion }) },
         context,
+        dto.schoolId,
       );
     }
 
@@ -277,7 +296,17 @@ export class SectionAttendanceService {
       },
     );
 
-    await this.audit.put(client, context, entity, undefined, markEvent(dto.schoolId, entity.entityKey, undefined, entity));
+    try {
+      await this.audit.put(client, context, entity, 'attribute_not_exists(entityKey)', markEvent(dto.schoolId, entity.entityKey, undefined, entity));
+    } catch (error) {
+      if ((error as { name?: string }).name !== 'ConditionalCheckFailedException') throw error;
+      const stored = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, entity.entityKey, true);
+      throw new ConflictException({
+        code: 'ATTENDANCE_VERSION_CONFLICT',
+        message: 'This mark changed since you loaded it. Refresh and try again.',
+        meta: { studentId: dto.studentId, currentVersion: stored?.version ?? 0 },
+      });
+    }
 
     this.eventsService.publishSectionAttendanceRecorded(
       context.tenantId, dto.sectionId, dto.studentId,
@@ -310,18 +339,12 @@ export class SectionAttendanceService {
 
     const week = await this.validateInstructionalDay(bulkDto.schoolId, bulkDto.date, context);
 
-    // Validate all students in data scope
     const writeScope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, bulkDto.schoolId, context), bulkDto.schoolId, bulkDto.sectionId, context, bulkDto.date);
-    for (const record of bulkDto.records) {
-      if (!this.dataScopeService.isStudentInScope(writeScope, record.studentId)) {
-        throw new ForbiddenException(
-          `You do not have access to record attendance for student ${record.studentId}`,
-        );
-      }
-    }
-    await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // Judged by the classroom's roll on the date, and all or nothing: a screen may not show which rows were left out.
+    await this.assertMayMark(client, context, writeScope, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
+    await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
     const section = await this.loadSection(client, context.tenantId, bulkDto.schoolId, bulkDto.sectionId);
     assertSectionTakesAttendance(section, bulkDto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk', section);
@@ -380,7 +403,7 @@ export class SectionAttendanceService {
     }));
     let existingRecords: SectionAttendance[] = [];
     try {
-      if (!dayState) existingRecords = await this.dynamoDBClient.batchGetItems<SectionAttendance>(client, existingKeys);
+      if (!dayState) existingRecords = await this.dynamoDBClient.batchGetItems<SectionAttendance>(client, existingKeys, true);
     } catch (error) {
       this.logger.warn(`Batch existence check failed, falling back to individual creates: ${error}`);
     }
@@ -392,11 +415,25 @@ export class SectionAttendanceService {
     if (!dayState) results.errors.push(...offRoster.map((studentId) => ({ studentId, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' })));
 
     const written = new Map<string, { result: 'created' | 'updated' | 'unchanged'; version: number }>();
+    // With day state off, a row is checked against the version the page read only while versionCheck is on.
+    const versionChecked = !dayState && (await flag('academics', 'versionCheck')) === 'on';
+    const conflicts = new Map<string, number>();
+    const conflict = (studentId: string, currentVersion: number) => {
+      conflicts.set(studentId, currentVersion);
+      results.errors.push({ studentId, error: 'ATTENDANCE_VERSION_CONFLICT' });
+    };
 
     for (const record of dayState ? [] : records) {
+      const expected = versionChecked ? record.expectedVersion : undefined;
+      const rowKey = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
+      // Every change to a stored mark is conditioned: on the version the page read when it says one, else on the one read here.
+      let guard: string | undefined;
+      let readVersion: number | undefined;
       try {
         const resolvedName = studentNameMap.get(record.studentId);
-        const existing = existingMap.get(record.studentId);
+        // A row the page read but the batch read missed is read again before it counts as gone.
+        const existing = existingMap.get(record.studentId)
+          ?? (expected ? (await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, rowKey, true)) ?? undefined : undefined);
 
         // Sprint 1.2–1.4 — normalized attendance reason for this record. Prefer
         // the free-text excuseReason, fall back to the enum excuseType. This is
@@ -409,6 +446,7 @@ export class SectionAttendanceService {
 
         const excused = excusedAfter(record.status, record.excused, existing?.excused);
 
+        // A row that already says what is being saved is no conflict: a retry of a save that landed.
         if (existing) {
           // No-op detection: skip if nothing changed (don't count as updated).
           // Reason is part of the record's identity — a reason-only edit IS a change.
@@ -422,6 +460,16 @@ export class SectionAttendanceService {
             written.set(record.studentId, { result: 'unchanged', version: existing.version ?? 0 });
             continue;
           }
+        }
+
+        if (expected !== undefined && expected !== (existing?.version ?? 0)) {
+          conflict(record.studentId, existing?.version ?? 0);
+          continue;
+        }
+
+        if (existing) {
+          readVersion = expected ?? existing.version ?? 0;
+          guard = readVersion === 0 ? 'attribute_not_exists(#version) OR #version = :expectedVersion' : '#version = :expectedVersion';
 
           // Update existing section attendance record (re-derive Ed-Fi descriptors
           // from the reason, not the free-text note).
@@ -457,16 +505,16 @@ export class SectionAttendanceService {
           } else if (existing.excused) {
             expr += ' REMOVE excused';
           }
-          const key = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
+          updateValues[':expectedVersion'] = readVersion;
           await this.audit.update(
             client,
             context,
-            key,
+            rowKey,
             expr,
             updateValues,
-            undefined,
+            guard,
             { '#status': 'status', '#version': 'version' },
-            markEvent(bulkDto.schoolId, key, existing, { status: record.status, reason: reason || undefined, note: record.notes, excused }),
+            markEvent(bulkDto.schoolId, rowKey, existing, { status: record.status, reason: reason || undefined, note: record.notes, excused }),
           );
           results.updated++;
           written.set(record.studentId, { result: 'updated', version: (existing.version ?? 0) + 1 });
@@ -505,68 +553,48 @@ export class SectionAttendanceService {
             written.set(record.studentId, { result: 'created', version: 1 });
           } catch (putError: any) {
             if (putError.name === 'ConditionalCheckFailedException') {
-              // Concurrent create — fall through to update
-              this.logger.debug(`Concurrent create for student ${record.studentId} in section ${bulkDto.sectionId}, updating`);
-              const fallbackEdfi = populateEdFiDescriptors(record.status, reason, excused);
-              const fallbackUpdateExpr =
-                'SET #status = :status, checkInTime = :checkInTime, note = :note, reason = :reason, ' +
-                'studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, ' +
-                'attendanceEventCategory = :aec, educationalEnvironment = :ee, attendanceEventReason = :aer, ' +
-                '#version = if_not_exists(#version, :zero) + :inc'
-                // A late save that says nothing leaves the other writer's flag alone.
-                + (excused ? ', excused = :excused' : !isLate(record.status) || record.excused === false ? ' REMOVE excused' : '');
-              await this.audit.update(
-                client,
-                context,
-                entity.entityKey,
-                fallbackUpdateExpr,
-                {
-                  ':status': record.status,
-                  ':checkInTime': record.checkInTime || null,
-                  ':note': record.notes || null,
-                  ':reason': reason || null,
-                  ':studentName': resolvedName,
-                  ':updatedAt': now,
-                  ':updatedBy': context.userId,
-                  ':aec': fallbackEdfi.attendanceEventCategory,
-                  ':ee': fallbackEdfi.educationalEnvironment,
-                  ':aer': fallbackEdfi.attendanceEventReason || null,
-                  ':inc': 1,
-                  ':zero': 0,
-                  ...(excused && { ':excused': true }),
-                },
-                undefined,
-                { '#status': 'status', '#version': 'version' },
-                markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity),
-              );
-              results.updated++;
-              written.set(record.studentId, { result: 'updated', version: 2 });
+              // Someone else marked this student first. The same mark is already saved; a different one is not written over.
+              const stored = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, entity.entityKey, true);
+              if (stored && stored.status === record.status && (stored.note || null) === (record.notes || null)
+                && (stored.reason || null) === (reason || null) && (stored.excused === true) === excused) {
+                written.set(record.studentId, { result: 'unchanged', version: stored.version ?? 0 });
+              } else {
+                conflict(record.studentId, stored?.version ?? 0);
+              }
             } else {
               throw putError;
             }
           }
         }
       } catch (error: any) {
+        if (guard && error.name === 'ConditionalCheckFailedException') {
+          const now = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, rowKey, true);
+          conflict(record.studentId, now?.version ?? 0);
+          continue;
+        }
         this.logger.error(`Error recording attendance for student ${record.studentId}: ${error.message}`);
         results.errors.push({ studentId: record.studentId, error: error.message });
       }
     }
 
-    // With a row left out, every row needs its own answer: the web app reads bare `errors` as
+    // With a row left out or changed elsewhere, every row needs its own answer: the web app reads bare `errors` as
     // "send it all again", and a student who was not in the classroom never will be.
-    if (!dayState && offRoster.length) {
+    if (!dayState && (offRoster.length || conflicts.size)) {
       outcomes = [...new Set(bulkDto.records.map((r) => r.studentId))].map((studentId): ReplayableOutcome => {
         if (offRoster.includes(studentId)) return { studentId, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' };
+        const currentVersion = conflicts.get(studentId);
+        if (currentVersion !== undefined) return { studentId, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion };
         const row = written.get(studentId);
         return row ? { studentId, ...row } : { studentId, result: 'failed', code: 'ATTENDANCE_WRITE_FAILED' };
       });
     }
 
     // Publish event (non-blocking)
-    const presentCount = records.filter(r =>
+    const saved = records.filter(r => !conflicts.has(r.studentId));
+    const presentCount = saved.filter(r =>
       ['present', 'late', 'remote'].includes(r.status),
     ).length;
-    const absentCount = records.filter(r => r.status === 'absent').length;
+    const absentCount = saved.filter(r => r.status === 'absent').length;
 
     this.eventsService.publishBulkSectionAttendanceRecorded(
       context.tenantId, bulkDto.sectionId, bulkDto.schoolId, bulkDto.date,
@@ -622,8 +650,9 @@ export class SectionAttendanceService {
     // Data scope filter (#2392: plus the classroom the caller covers, on the cover day)
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, schoolId, context), schoolId, sectionId, context, date);
+    const [{ scope: register }] = await this.registerScopes(client, context, schoolId, sectionId, [{ date, scope, studentIds: items.map((i) => i.studentId) }]);
     const filtered = result.items.filter(
-      item => this.dataScopeService.isStudentInScope(scope, item.studentId),
+      item => this.dataScopeService.isStudentInScope(register, item.studentId),
     );
 
     this.logger.debug(`getSectionAttendanceByDate: found ${result.items.length} records, ${filtered.length} after scope filter`);
@@ -672,11 +701,13 @@ export class SectionAttendanceService {
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     })));
+    const registers = await this.registerScopes(client, context, schoolId, sectionId,
+      dates.map((date, i) => ({ date, scope: scopeOn(date), studentIds: perDate[i].map((item) => item.studentId) })));
     const grouped = dates
       .map((date, i) => ({
         date,
         items: perDate[i]
-          .filter((item) => this.dataScopeService.isStudentInScope(scopeOn(date), item.studentId))
+          .filter((item) => this.dataScopeService.isStudentInScope(registers[i].scope, item.studentId))
           .map((item) => forScope(scopeOn(date), sectionAttendanceEntityToDto(item))),
       }))
       .filter((d) => d.items.length > 0);
@@ -694,6 +725,7 @@ export class SectionAttendanceService {
     studentId: string,
     updateDto: UpdateSectionAttendanceDto,
     context: RequestContext,
+    checkedSchoolId?: string,
   ): Promise<SectionAttendanceResponseDto> {
     this.logger.debug(`updateSectionAttendance: entry, sectionId=${sectionId}, studentId=${studentId}, date=${date}, newStatus=${updateDto.status || 'unchanged'}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -704,14 +736,15 @@ export class SectionAttendanceService {
       EntityKeyBuilder.sectionAttendance(date, sectionId, studentId),
     );
 
-    if (!existing) {
+    if (!existing || !isAtCheckedSchool(existing, checkedSchoolId, context)) {
       throw new NotFoundException('Section attendance record not found');
     }
 
     // Validate data scope
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, existing.schoolId, context), existing.schoolId, sectionId, context, date);
-    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+    const [{ scope: register }] = await this.registerScopes(client, context, existing.schoolId, sectionId, [{ date, scope, studentIds: [studentId] }]);
+    if (!this.dataScopeService.isStudentInScope(register, studentId)) {
       throw new ForbiddenException('You do not have access to update this attendance record');
     }
     await this.dataScopeService.checkSectionWrite(existing.schoolId, sectionId, context, 'sectionAttendance.update', scope);
@@ -896,7 +929,8 @@ export class SectionAttendanceService {
 
     const scope = await coverScope(
       this.dataScopeService, await this.dataScopeService.resolveScope(context.userId, schoolId, context), schoolId, sectionId, context, date);
-    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+    const [{ scope: register }] = await this.registerScopes(client, context, schoolId, sectionId, [{ date, scope, studentIds: [studentId] }]);
+    if (!this.dataScopeService.isStudentInScope(register, studentId)) {
       throw new ForbiddenException('You do not have access to update this attendance record');
     }
     await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sectionAttendance.clear', scope);
@@ -1100,11 +1134,16 @@ export class SectionAttendanceService {
         results.push({ mutationId: scan.mutationId, studentId, code: day.code, marks: [] });
         continue;
       }
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
-        results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_OUT_OF_SCOPE', marks: [] });
-        continue;
+      const inScope = this.dataScopeService.isStudentInScope(scope, studentId);
+      let targets = scanTargets(await this.studentSectionsOn(client, context, dto.schoolId, studentId, scan.date), scan.date, day.week);
+      if (!inScope) {
+        // A scan queued before the student left still reaches the teacher's own register for that day.
+        targets = targets.filter((s) => teachesClass(scope, s.sectionId) && taughtOn(scope, s, scan.date));
+        if (targets.length === 0) {
+          results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_OUT_OF_SCOPE', marks: [] });
+          continue;
+        }
       }
-      const targets = scanTargets(await this.studentSectionsOn(client, context, dto.schoolId, studentId, scan.date), scan.date, day.week);
       if (targets.length === 0) {
         results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM', marks: [] });
         continue;
@@ -1221,6 +1260,45 @@ export class SectionAttendanceService {
    * or truncated client roster cannot write marks for students who were not
    * there. Refused before any write.
    */
+  /** Refuses a roll call that holds a student the caller may not mark on the date, saying why. */
+  private async assertMayMark(
+    client: DynamoDBDocumentClient, context: RequestContext, scope: DataScope, schoolId: string, sectionId: string, date: string, studentIds: string[],
+  ): Promise<void> {
+    const [register] = await this.registerScopes(client, context, schoolId, sectionId, [{ date, scope, studentIds }]);
+    const refused = [...new Set(studentIds)].filter((id) => !this.dataScopeService.isStudentInScope(register.scope, id));
+    if (refused.length === 0) return;
+    if (register.taught === false) throw notTaught(date, refused);
+    if (register.taught) {
+      // Only a student who has been in this classroom is named: any other id stays unnamed.
+      const known = refused.filter((id) => register.everHere!.has(id));
+      throw notOnRoster(date, refused, await this.resolveStudentNames(client, context.tenantId, known));
+    }
+    throw new ForbiddenException(`You do not have access to record attendance for student ${refused[0]}`);
+  }
+
+  /**
+   * A classroom's teacher also gets the students on its roll on a date they
+   * taught it, so one who has since left, moved or been dropped stays on that
+   * day's register. `taught` is unset when the classroom is not theirs or no
+   * student was outside their scope, and nothing is read then.
+   */
+  private async registerScopes(
+    client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, sectionId: string,
+    days: Array<{ date: string; scope: DataScope; studentIds: string[] }>,
+  ): Promise<Array<{ scope: DataScope; taught?: boolean; everHere?: Set<string> }>> {
+    const outside = days.map(({ scope, studentIds }) =>
+      teachesClass(scope, sectionId) && studentIds.some((id) => !this.dataScopeService.isStudentInScope(scope, id)));
+    if (!outside.includes(true)) return days.map(({ scope }) => ({ scope }));
+    const section = await this.loadSection(client, context.tenantId, schoolId, sectionId);
+    const rows = section ? await rosterRows(this.dynamoDBClient, client, context.tenantId, schoolId, sectionId) : [];
+    const everHere = new Set(rows.map((r) => r.studentId));
+    return days.map(({ date, scope }, i) => {
+      if (!outside[i] || !section) return { scope };
+      if (!taughtOn(scope, section, date)) return { scope, taught: false };
+      return { scope: { ...scope, studentIds: [...(scope.studentIds ?? []), ...rosterIdsOn(rows, date)] }, taught: true, everHere };
+    });
+  }
+
   private async assertOnRoster(
     client: any,
     context: RequestContext,

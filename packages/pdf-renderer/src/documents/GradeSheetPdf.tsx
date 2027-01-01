@@ -13,6 +13,7 @@ import * as React from 'react';
 import { View, Text, StyleSheet, renderToBuffer } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
@@ -20,10 +21,11 @@ import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
-import { footerTextOf, letterheadOf } from '../core/school-paper';
+import { footerTextOf, letterheadOf, schoolNameIn } from '../core/school-paper';
 import { SignatureBlock } from '../components/SignatureBlock';
 import { VerifyQr } from '../components/VerifyQr';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
+import { closingFitsOnePage } from '../core/measure';
 import { signatoriesFor } from './CertificatePdf';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
 
@@ -101,7 +103,7 @@ const styles = StyleSheet.create({
   info: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: DEFAULT_SPACING.sm },
   infoCell: { width: '50%', flexDirection: 'row', paddingVertical: 2 },
   infoLabel: { width: 110, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.textMuted },
-  infoValue: { flex: 1, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.text },
+  infoValue: { flex: 1, paddingRight: 10, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.text },
   termHeading: { fontSize: DEFAULT_FONT_SIZE.md, fontWeight: 'bold', marginTop: DEFAULT_SPACING.md, marginBottom: 4, color: DEFAULT_COLORS.text },
   table: { borderTopWidth: 0.75, borderLeftWidth: 0.75, borderColor: DEFAULT_COLORS.borderStrong },
   tr: { flexDirection: 'row' },
@@ -197,13 +199,21 @@ function Paper({
     ] as Array<[string, string, string | undefined]> : []),
   ];
   const ne = lang === 'ne';
-  const statement = data.statement ?? (ne ? template.statementNe ?? template.statement : template.statement ?? template.statementNe) ?? label('statement', lang);
+  const statement = data.statement ?? (ne ? template.statementNe ?? template.statement : template.statement ?? template.statementNe) ?? label(data.kind === 'transcript' ? 'transcriptStatement' : 'statement', lang);
   const duplicate = data.duplicateNumber !== undefined ? label('duplicate', lang, { n: data.duplicateNumber }) : undefined;
+
+  const closingWords = [data.remarks ? `${label('remarks', lang)}: ${data.remarks}` : '', statement].filter(Boolean);
 
   return (
     <Document title={`${title} ${data.serialNumber}`} subject={title}>
       <Page size={template.pageSize} orientation={template.orientation} margins={template.margins} typeface={typeface}>
         {duplicate && <Watermark text={duplicate} fontSize={64} />}
+        <ContinuationLine
+          school={schoolNameIn(branding, lang)}
+          parts={[s.name, data.serialNumber]}
+          margins={template.margins}
+          lang={lang}
+        />
         <BrandedHeader branding={letterhead.branding} config={letterhead.config} />
         <View style={styles.titleBlock}>
           <Text style={[styles.title, font(title)]}>{toPrintable(title)}</Text>
@@ -223,15 +233,19 @@ function Paper({
           ))}
         </View>
         {children}
-        {data.remarks && <Text style={[styles.statement, font(data.remarks)]}>{`${label('remarks', lang)}: ${toPrintable(data.remarks)}`}</Text>}
-        <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
-        <SignatureBlock
-          signatories={signatoriesFor(branding, template, data.signatoryName)}
-          sealSrc={template.showSeal === false ? undefined : branding.sealSrc}
-          script={letterhead.config.script}
-          typeface={typeface}
-        />
-        {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+        <View wrap={!closingFitsOnePage(template, closingWords, DEFAULT_FONT_SIZE.sm, 1.4)}>
+          {data.remarks && <Text style={[styles.statement, font(data.remarks)]}>{`${label('remarks', lang)}: ${toPrintable(data.remarks)}`}</Text>}
+          <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
+          <View wrap={false}>
+            <SignatureBlock
+              signatories={signatoriesFor(branding, template, data.signatoryName)}
+              sealSrc={template.showSeal === false ? undefined : branding.sealSrc}
+              script={letterhead.config.script}
+              typeface={typeface}
+            />
+            {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+          </View>
+        </View>
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>
     </Document>

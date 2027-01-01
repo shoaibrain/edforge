@@ -23,7 +23,7 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { InvoicesService } from './invoices.service';
+import { adHocLineId, InvoicesService } from './invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 
 const TENANT_ID = 'tenant-uuid';
@@ -536,3 +536,59 @@ describe('InvoicesService.bulkPreview — Sprint C Phase 1 segment counters', ()
 const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
 beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });
 afterAll(() => { if (savedFinanceFlags === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = savedFinanceFlags; });
+
+describe('InvoicesService — a charge-only bill (no fee structure)', () => {
+  const charge = { name: 'School picnic', amount: 500, feeType: 'miscellaneous' as const };
+  const request = {
+    selectionMode: 'students' as const,
+    studentIds: [STUDENT_ID],
+    feeStructureIds: [] as string[],
+    academicYear: '2025-2026',
+    billingPeriod: '2026-04',
+    dueDate: '2026-08-15',
+    customLineItems: [charge],
+  };
+  const noFees = () => buildService({
+    feeStructuresService: {
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
+      getByIds: jest.fn().mockResolvedValue([]),
+    },
+  });
+  const billedWithIt = (name: string) => ({
+    items: [{
+      invoiceId: 'inv-9', invoiceNumber: 'INV-9', schoolId: SCHOOL_ID, studentId: STUDENT_ID,
+      status: 'issued', billingPeriod: '2026-04',
+      lineItems: [{ feeStructureId: adHocLineId('miscellaneous', name) }],
+    }],
+    hasMore: false,
+  });
+
+  it('writes an invoice of just the charge', async () => {
+    const { service, dynamoDBClient } = noFees();
+    const result = await service.generateBulk(SCHOOL_ID, request, ctx);
+
+    expect(result).toMatchObject({ generated: 1, skipped: 0, errors: [] });
+    const puts = dynamoDBClient.putItem.mock.calls;
+    const entity = puts[puts.length - 1][1] as InvoiceEntity;
+    expect(entity.lineItems).toHaveLength(1);
+    expect(entity.grandTotal).toBe(500);
+  });
+
+  it('previews one billable row per student', async () => {
+    const { service } = noFees();
+    (service as any).identityClient.getStudentDirectoryBySchool = jest.fn().mockResolvedValue(new Map());
+    const preview = await service.bulkPreview(SCHOOL_ID, { ...request, detail: 'lines' }, ctx);
+
+    expect(preview.eligibleCount).toBe(1);
+    expect(preview.students?.[0]).toMatchObject({ status: 'billable', total: 500 });
+  });
+
+  it('does not bill the same charge twice in a period', async () => {
+    const { service, dynamoDBClient } = noFees();
+    dynamoDBClient.queryGSI.mockResolvedValue(billedWithIt('School picnic'));
+    const result = await service.generateBulk(SCHOOL_ID, request, ctx);
+
+    expect(result).toMatchObject({ generated: 0, skipped: 1 });
+    expect(result.skippedStudents[0]).toMatchObject({ reason: 'duplicate', invoiceId: 'inv-9' });
+  });
+});

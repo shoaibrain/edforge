@@ -1,4 +1,5 @@
 import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { asReleased } from '../results/publish-run';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { DocType, GradeSheetFormat, GradeSheetSubject, GradeSheetTerm } from '@aibrains/pdf-renderer';
 import { schoolGradeToCanonical } from '@aibrains/shared-types';
@@ -165,7 +166,8 @@ export class ResultPapersService {
         const r = await this.dynamoDb.queryGSI<ResultCard>(client, 'GSI2', `enrollment#${e.enrollmentId}`, 'result-card#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, pageSize, true, startKey);
         return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
       });
-      cards.push(...rows.filter((c) => c.isActive && c.status === 'published' && c.schoolId === schoolId && c.studentId === studentId && c.tenantId === context.tenantId));
+      const released = await asReleased(this.dynamoDb, client, context.tenantId, rows);
+      cards.push(...released.filter((c) => c.isActive && c.status === 'published' && c.schoolId === schoolId && c.studentId === studentId && c.tenantId === context.tenantId));
     }
     return { cards };
   }

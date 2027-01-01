@@ -10,7 +10,7 @@ import { SystemMessageError, SystemMessagesService } from './system-messages.ser
  * #1798 — the caller's own in-app system messages. The inbox a request reads
  * is the one for the role it acts in at the school (`X-Role-Context`, else the
  * primary role): a parent reads `guardian:{userId}`, a student
- * `student:{studentId}`, staff `staff:{staffId}`. The party comes from the
+ * `student:{studentId}`, staff `staff:{staffId}`, an admin with no staff record `user:{userId}`. The party comes from the
  * verified token and the school's own role and link records, never from the
  * request, so nobody reads another person's inbox.
  */
@@ -37,7 +37,9 @@ export class SystemInboxService {
     }
     const own = await this.identity.getOwnStaffId(context.userId, context);
     if (own.failed) throw new ServiceUnavailableException({ code: 'STAFF_LINK_UNAVAILABLE', message: 'Your staff record could not be read right now. Try again.' });
-    return own.staffId ? { party: `staff:${own.staffId}`, students: [] } : { students: [] };
+    if (own.staffId) return { party: `staff:${own.staffId}`, students: [] };
+    // An admin usually has no staff record: their account is the party.
+    return context.role === 'TenantAdmin' ? { party: `user:${context.userId}`, students: [] } : { students: [] };
   }
 
   async inbox(query: SystemInboxQueryDto, context: RequestContext): Promise<SystemInboxDto> {

@@ -25,6 +25,7 @@ import { SignatureBlock } from '../components/SignatureBlock';
 import { VerifyQr } from '../components/VerifyQr';
 import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
+import { closingFitsOnePage } from '../core/measure';
 import type { DocumentComponentProps, PdfBranding, PdfSignatory, PdfTemplateConfig } from '../descriptors/types';
 
 export type CertificateKind = 'transfer_certificate' | 'character_certificate' | 'bonafide_certificate';
@@ -86,9 +87,10 @@ export type CertificateField =
  */
 export function signatoriesFor(branding: PdfBranding, template: PdfTemplateConfig, signatoryName?: string): PdfSignatory[] {
   const picked = pickSignatories(branding, template.signatories);
-  if (!signatoryName) return picked;
-  if (picked.length === 0) return [{ id: 'principal', role: 'principal', name: signatoryName }];
-  return [{ ...picked[0], name: signatoryName, nameNe: undefined }, ...picked.slice(1)];
+  // Never without a line: a school with nobody on file signs by hand.
+  const lines: PdfSignatory[] = picked.length > 0 ? picked : [{ id: 'principal', role: 'principal' }];
+  if (!signatoryName) return lines;
+  return [{ ...lines[0], name: signatoryName, nameNe: undefined }, ...lines.slice(1)];
 }
 
 const label = (key: string, lang: Lang, vars?: Record<string, string | number>) => t('certificate', key, lang, vars);
@@ -162,10 +164,15 @@ export const CertificatePdf: React.FC<DocumentComponentProps<CertificateDocument
           ))}
         </View>
 
-        <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
-
-        <SignatureBlock signatories={signatories} sealSrc={sealSrc} script={letterhead.config.script} typeface={typeface} />
-        {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+        {/* Kept together, so the signatures and check code never leave the statement
+            behind; a statement too long for that flows onto the next page. */}
+        <View wrap={!closingFitsOnePage(template, [statement], DEFAULT_FONT_SIZE.md, 1.5)}>
+          <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
+          <View wrap={false}>
+            <SignatureBlock signatories={signatories} sealSrc={sealSrc} script={letterhead.config.script} typeface={typeface} />
+            {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
+          </View>
+        </View>
 
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>

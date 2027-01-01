@@ -9,6 +9,8 @@ import * as React from 'react';
 import { Page as RpdfPage, View, Text, StyleSheet, renderToBuffer } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
+import { letterheadOf } from '../core/school-paper';
+import { BrandedHeader } from '../primitives/BrandedHeader';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -33,7 +35,6 @@ export interface InvigilationRosterDocumentData {
 
 const styles = StyleSheet.create({
   page: { paddingVertical: 28, paddingHorizontal: 32 },
-  school: { fontSize: 13, fontWeight: 'bold', color: DEFAULT_COLORS.text },
   heading: { fontSize: 11, fontWeight: 'bold', marginTop: 4, color: DEFAULT_COLORS.text },
   sub: { fontSize: 9, color: DEFAULT_COLORS.textMuted, marginTop: 2, marginBottom: 10 },
   section: { fontSize: 10, fontWeight: 'bold', marginTop: 14, marginBottom: 4, color: DEFAULT_COLORS.text },
@@ -41,9 +42,9 @@ const styles = StyleSheet.create({
   head: { borderBottomWidth: 1, borderColor: DEFAULT_COLORS.borderStrong },
   th: { fontSize: 8.5, fontWeight: 'bold', color: DEFAULT_COLORS.textMuted },
   td: { fontSize: 9, color: DEFAULT_COLORS.text },
-  colDate: { width: 90 },
-  colTime: { width: 80 },
-  colRoom: { width: 100 },
+  colDate: { width: 90, paddingRight: 8 },
+  colTime: { width: 80, paddingRight: 8 },
+  colRoom: { width: 100, paddingRight: 8 },
   colNames: { flex: 1 },
   colName: { flex: 1 },
   colCount: { width: 70 },
@@ -55,37 +56,55 @@ const font = (text: string) => ({ fontFamily: pickFontFamily(text) });
 
 type Props = DocumentComponentProps<InvigilationRosterDocumentData, PdfTemplateConfig>;
 
+const ROOMS_PER_BLOCK = 20;
+
+/** Consecutive duties of one date and time. */
+function sittings(duties: InvigilationDuty[]): InvigilationDuty[][] {
+  const out: InvigilationDuty[][] = [];
+  for (const d of duties) {
+    const last = out[out.length - 1];
+    if (last && last[0].date === d.date && last[0].startTime === d.startTime && last[0].endTime === d.endTime) last.push(d);
+    else out.push([d]);
+  }
+  return out;
+}
+
 export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, branding }) => {
   const lang = resolveLabelLanguages(template.labelLanguages)[0];
   const dateFormat = template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat';
   const title = `${label('title', lang)} – ${data.examName}`;
-  const school = branding.schoolName ?? '';
   return (
     <Document title={title} subject={title}>
       <RpdfPage size="A4" style={styles.page} wrap>
-        {school && <Text style={[styles.school, font(school)]}>{toPrintable(school)}</Text>}
+        <BrandedHeader {...letterheadOf(branding, { ...template, header: { ...template.header, showSchoolName: true } })} />
         <Text style={[styles.heading, font(label('title', lang))]}>{label('title', lang)}</Text>
         <Text style={[styles.sub, font(data.examName)]}>{toPrintable(data.examName)}</Text>
-        <View style={[styles.tr, styles.head]} fixed>
-          <Text style={[styles.th, styles.colDate, font(label('date', lang))]}>{label('date', lang)}</Text>
-          <Text style={[styles.th, styles.colTime, font(label('time', lang))]}>{label('time', lang)}</Text>
-          <Text style={[styles.th, styles.colRoom, font(label('room', lang))]}>{label('room', lang)}</Text>
-          <Text style={[styles.th, styles.colNames, font(label('invigilators', lang))]}>{label('invigilators', lang)}</Text>
-        </View>
-        {data.duties.map((d, i) => {
-          const prev = data.duties[i - 1];
-          const time = [d.startTime, d.endTime].filter(Boolean).join('–');
-          const sameSitting = prev && prev.date === d.date && prev.startTime === d.startTime && prev.endTime === d.endTime;
-          const names = d.invigilators.join(', ');
-          return (
-            <View key={`${d.date}-${d.startTime ?? ''}-${d.room}`} style={styles.tr} wrap={false}>
-              <Text style={[styles.td, styles.colDate]}>{sameSitting ? '' : formatDate(d.date, dateFormat)}</Text>
-              <Text style={[styles.td, styles.colTime]}>{sameSitting ? '' : time}</Text>
-              <Text style={[styles.td, styles.colRoom, font(d.room)]}>{toPrintable(d.room)}</Text>
-              <Text style={[styles.td, styles.colNames, font(names)]}>{toPrintable(names)}</Text>
+        {/* The heading repeats only while this table runs, not over the duty counts. */}
+        <View>
+          <View style={[styles.tr, styles.head]} fixed>
+            <Text style={[styles.th, styles.colDate, font(label('date', lang))]}>{label('date', lang)}</Text>
+            <Text style={[styles.th, styles.colTime, font(label('time', lang))]}>{label('time', lang)}</Text>
+            <Text style={[styles.th, styles.colRoom, font(label('room', lang))]}>{label('room', lang)}</Text>
+            <Text style={[styles.th, styles.colNames, font(label('invigilators', lang))]}>{label('invigilators', lang)}</Text>
+          </View>
+          {sittings(data.duties).map((rooms) => (
+            // A sitting stays on one page, under its date and time, unless it is taller than one.
+            <View key={`${rooms[0].date}-${rooms[0].startTime ?? ''}-${rooms[0].room}`} wrap={rooms.length > ROOMS_PER_BLOCK}>
+              {rooms.map((d, i) => {
+                const time = [d.startTime, d.endTime].filter(Boolean).join('–');
+                const names = d.invigilators.join(', ');
+                return (
+                  <View key={d.room} style={styles.tr} wrap={false}>
+                    <Text style={[styles.td, styles.colDate, font(formatDate(d.date, dateFormat))]}>{i === 0 ? formatDate(d.date, dateFormat) : ''}</Text>
+                    <Text style={[styles.td, styles.colTime, font(time)]}>{i === 0 ? time : ''}</Text>
+                    <Text style={[styles.td, styles.colRoom, font(d.room)]}>{toPrintable(d.room)}</Text>
+                    <Text style={[styles.td, styles.colNames, font(names)]}>{toPrintable(names)}</Text>
+                  </View>
+                );
+              })}
             </View>
-          );
-        })}
+          ))}
+        </View>
         <Text style={[styles.section, font(label('load', lang))]} minPresenceAhead={40}>{label('load', lang)}</Text>
         <View style={[styles.tr, styles.head]}>
           <Text style={[styles.th, styles.colName, font(label('name', lang))]}>{label('name', lang)}</Text>
@@ -94,7 +113,7 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
         {data.load.map((l) => (
           <View key={l.name} style={styles.tr} wrap={false}>
             <Text style={[styles.td, styles.colName, font(l.name)]}>{toPrintable(l.name)}</Text>
-            <Text style={[styles.td, styles.colCount]}>{String(l.duties)}</Text>
+            <Text style={[styles.td, styles.colCount, font(String(l.duties))]}>{String(l.duties)}</Text>
           </View>
         ))}
         <Text style={styles.footer} fixed render={({ pageNumber, totalPages }) => `${pageNumber} / ${totalPages}`} />

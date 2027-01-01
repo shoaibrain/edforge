@@ -126,6 +126,8 @@ export const invoiceResponseSchema = z.object({
   academicYear: z.string(),
   academicYearId: z.string().optional(),
   billingPeriod: z.string().optional(),
+  /** The dates `billingPeriod` covers, `YYYY-MM-DD..YYYY-MM-DD`, to name it in the reader's calendar. Absent on older bills. */
+  billingPeriodRange: z.string().optional(),
   lineItems: z.array(invoiceLineItemSchema),
   subtotal: z.number(),
   taxTotal: z.number(),
@@ -260,11 +262,30 @@ export const customLineItemSchema = z.object({
 
 export type CustomLineItem = z.infer<typeof customLineItemSchema>;
 
+/** The amount for each fee with no set price on the bill (on a bulk run, the same for every student). */
+export const feeAmountsSchema = z.array(z.object({ feeStructureId: uuidSchema, amount: moneyAmount() }))
+  .max(20)
+  .refine((items) => new Set(items.map((i) => i.feeStructureId)).size === items.length, 'Each fee can be given one amount')
+  .optional();
+
+/**
+ * A bill names a fee, or is charge-only. A charge-only bill needs a billing
+ * period: it is what stops the same charge being billed twice.
+ */
+function billsSomething(data: { feeStructureIds: string[]; customLineItems?: unknown[]; billingPeriod?: string }): boolean {
+  return data.feeStructureIds.length > 0 || (!!data.customLineItems?.length && !!data.billingPeriod?.trim());
+}
+const BILLS_SOMETHING = {
+  message: 'Name at least one fee structure, or send customLineItems with a billingPeriod.',
+  path: ['feeStructureIds'],
+};
+
 export const generateInvoiceSchema = z.object({
   studentId: uuidSchema,
   academicYear: z.string().min(1).max(20),
   billingPeriod: z.string().max(50).optional(),
-  feeStructureIds: z.array(uuidSchema).min(1, 'At least one fee structure required'),
+  /** Empty for a charge-only bill: see `billsSomething`. */
+  feeStructureIds: z.array(uuidSchema),
   /** Omit to take it from the fees' `dueDateRule` (400 `DUE_DATE_REQUIRED` when none has one). */
   dueDate: dateSchema.optional(),
   notes: z.string().max(500).optional(),
@@ -283,7 +304,8 @@ export const generateInvoiceSchema = z.object({
    * to true; send false to print this invoice's charges only.
    */
   includeBalanceBroughtForward: z.boolean().optional(),
-});
+  feeAmounts: feeAmountsSchema,
+}).refine(billsSomething, BILLS_SOMETHING);
 
 export type GenerateInvoiceDto = z.infer<typeof generateInvoiceSchema>;
 
@@ -307,7 +329,8 @@ export type GenerateInvoiceDto = z.infer<typeof generateInvoiceSchema>;
 const bulkBaseFields = {
   academicYear: z.string().min(1).max(20),
   billingPeriod: z.string().max(50).optional(),
-  feeStructureIds: z.array(uuidSchema).min(1),
+  /** Empty for a charge-only run: see `billsSomething`. */
+  feeStructureIds: z.array(uuidSchema),
   /** Omit to take it from the fees' `dueDateRule` (400 `DUE_DATE_REQUIRED` when none has one). */
   dueDate: dateSchema.optional(),
   notes: z.string().max(500).optional(),
@@ -329,6 +352,7 @@ const bulkBaseFields = {
    * to true; send false to print this invoice's charges only.
    */
   includeBalanceBroughtForward: z.boolean().optional(),
+  feeAmounts: feeAmountsSchema,
 };
 
 export const bulkGenerateInvoiceSchema = z.object({
@@ -355,7 +379,7 @@ export const bulkGenerateInvoiceSchema = z.object({
       "selectionMode='grades' requires non-empty gradeLevels[].",
     path: ['selectionMode'],
   },
-);
+).refine(billsSomething, BILLS_SOMETHING);
 
 export type BulkGenerateInvoiceDto = z.infer<typeof bulkGenerateInvoiceSchema>;
 

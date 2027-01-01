@@ -45,6 +45,7 @@ import {
   computeStandard, matchesAgreementStanding, sortAgreementRows, summarizeAgreementRows,
   type AgreementListSort, type AgreementStanding, type ListRowFacts, type SummaryRow,
 } from './agreement-reports';
+import { readBilledMonths } from '../common/services/billed-months';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import {
   AgreementActiveLockEntity,
@@ -93,6 +94,7 @@ import type {
   CreateBillingAgreementDto,
   UpdateBillingAgreementDto,
 } from '@aibrains/shared-types';
+import { isStudentAtSchool } from '../common/utils/student-school';
 
 // ============================================================================
 // Transition matrix — enforced centrally (FB-2.4)
@@ -1478,7 +1480,10 @@ export class AgreementsService {
               return terms;
             })))).flat()
           : undefined;
-        return computeStandard({ ...input, fees, families, students, billedFeeIds, calendarSystem, schoolTerms });
+        const billed = this.tenantSettings
+          ? await once('billedMonths', () => readBilledMonths(this.dynamoDBClient, this.tenantSettings!, schoolId, context))
+          : undefined;
+        return computeStandard({ ...input, fees, families, students, billedFeeIds, calendarSystem, schoolTerms, billedMonths: billed?.months });
       } catch (err) {
         this.logger.warn(`standard fees unavailable for the agreement view: ${(err as Error)?.message}`);
         return undefined;
@@ -2064,7 +2069,7 @@ export class AgreementsService {
     const missing: string[] = [];
     for (const studentId of studentIds) {
       const info = await this.identityClient.getStudentInfo(studentId, contextWithSchool);
-      if (!info) missing.push(studentId);
+      if (!isStudentAtSchool(info, schoolId)) missing.push(studentId);
     }
     if (missing.length > 0) {
       throw new BadRequestException({

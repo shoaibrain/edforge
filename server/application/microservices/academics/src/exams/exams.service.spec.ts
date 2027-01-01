@@ -209,6 +209,22 @@ function makeServiceWith(ddb: any, events: any = {}, audit?: any) {
 }
 
 describe('ExamsService tombstone gate (A1)', () => {
+  it.each([
+    ['refuses to delete an exam with a mark', [{ isActive: true }], false],
+    ['deletes an exam whose only mark was deleted', [{ isActive: false }], true],
+  ])('%s', async (_name, marks, deletes) => {
+    const updateItem = jest.fn(async () => ({}));
+    const queryGSI = jest.fn(async (_c: unknown, _i: string, _pk: string, sk: string) => ({ items: sk === 'exam-score#e1#' ? marks : [] }));
+    const service = makeServiceWith(
+      { getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => ({ examId: 'e1', schoolId: 's1', status: 'scheduled' })), queryGSI, updateItem },
+      { publishExamDeleted: jest.fn(async () => undefined) },
+    );
+    const call = service.deleteExam('e1', 's1', { tenantId: 't1', userId: 'u1', jwtToken: 'jwt' } as never);
+    if (deletes) await call;
+    else await expect(call).rejects.toMatchObject({ response: { errorCode: 'EXAM_HAS_MARKS' } });
+    expect(updateItem).toHaveBeenCalledTimes(deletes ? 1 : 0);
+  });
+
   it('updateExam rejects a soft-deleted exam with EXAM_TOMBSTONED and writes nothing', async () => {
     const updateItem = jest.fn();
     const service = makeServiceWith({
@@ -540,6 +556,14 @@ describe('ExamsService.transitionStatus close and publish guards (EXM-1, EXM-2)'
       response: { errorCode: 'EXAM_PUBLISH_INCOMPLETE_REMARKS', missingRemarksCount: 2 },
     });
     expect((queryGSI.mock.calls[0] as any[]).slice(1, 4)).toEqual(['GSI3', 'exam#e1', 'result-card#']);
+    expect(updateItem).not.toHaveBeenCalled();
+  });
+
+  it.each([['open', 'RESULT_RUN_OPEN'], ['held', 'RESULTS_HELD']])('refuses to publish the exam while its report card run is %s', async (state, errorCode) => {
+    const updateItem = jest.fn();
+    const getItem = jest.fn(async (_c: unknown, _t: unknown, key: string) => (key.startsWith('RESULT_PUBLISH_RUN#') ? { state } : CLOSED));
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem, updateItem, queryGSI: jest.fn() });
+    await expect(service.transitionStatus('e1', 's1', { targetStatus: 'published', acknowledgeIncompleteRemarks: true } as any, ctx)).rejects.toMatchObject({ response: { errorCode } });
     expect(updateItem).not.toHaveBeenCalled();
   });
 

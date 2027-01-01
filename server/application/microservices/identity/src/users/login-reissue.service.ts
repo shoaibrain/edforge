@@ -13,6 +13,8 @@ import {
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { ChangeLoginEmailDto, LoginEmailChangeRefusal, LoginEmailChangeResultDto } from '@aibrains/shared-types';
 import { deliverInvite } from './invite-delivery';
+import { assertContactable } from './contact-allowed';
+import { AcademicsContactMarksReaderService } from '../common/services/academics-contact-marks-reader.service';
 import { newOutboxItem, normaliseEmail, recordCoreMetric, type OutboxItem } from '@app/common-utils';
 import { maskEmail } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -25,6 +27,7 @@ import { assertDeliverableEmail } from '../common/errors/email-not-deliverable';
 import { peopleAuditRow, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 import { assertAssignable } from '../staff/staff-assignment.service';
 import { invitationDto, invitationRow } from './invitations';
+import { photoSnapshotCondition } from '../profile-photos/photo-link-policy';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type Row = Record<string, unknown> & { tenantId: string; entityKey: string; entityType?: string };
@@ -119,6 +122,7 @@ export class LoginReissueService {
   private readonly logger = new Logger(LoginReissueService.name);
   private readonly cognito: CognitoIdentityProviderClient;
   private readonly userPoolId: string;
+  private readonly contactMarks = new AcademicsContactMarksReaderService();
 
   constructor(private readonly ddb: DynamoDBClientService) {
     this.cognito = new CognitoIdentityProviderClient({ region: process.env.AWS_REGION });
@@ -145,6 +149,9 @@ export class LoginReissueService {
     assertAssignable(staff);
     if (DISABLED_STATUSES.has(user.status)) refuse('disabled');
     if (user.status !== 'pending' || user.lastLoginAt) refuse('signed_in');
+    await assertContactable(this.contactMarks, this.ddb, client, tenantId, {
+      userId: user.userId, email, phone: user.phone, firstName: user.firstName, lastName: user.lastName,
+    });
     const rows = await this.rowsOf(client, tenantId, user.userId);
     const formerIds = user.previousUserIds ?? [];
     if (rows.some((r) => !MOVABLE.has(r.entityType ?? '')) || transactionSize(rows.length, formerIds.length) > MAX_TRANSACT_ITEMS) refuse('other_records');
@@ -307,6 +314,7 @@ export class LoginReissueService {
     const newId = moved.userId;
     const at = moved.updatedAt;
     const userUnchanged = unchanged(user as unknown as Row);
+    const userPhotoUnchanged = photoSnapshotCondition(user, 'reissue');
     const staffUnchanged = unchanged(staff as unknown as Row);
     const items: TransactItem[] = [
       { Put: { TableName: table, Item: moved, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -314,9 +322,9 @@ export class LoginReissueService {
         Delete: {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: user.entityKey },
-          ConditionExpression: `cognitoUsername = :username AND #status = :pending AND attribute_not_exists(lastLoginAt) AND ${userUnchanged.ConditionExpression}`,
-          ExpressionAttributeNames: { '#status': 'status', ...userUnchanged.ExpressionAttributeNames },
-          ExpressionAttributeValues: { ':username': user.cognitoUsername, ':pending': 'pending', ...userUnchanged.ExpressionAttributeValues },
+          ConditionExpression: `cognitoUsername = :username AND #status = :pending AND attribute_not_exists(lastLoginAt) AND ${userUnchanged.ConditionExpression} AND ${userPhotoUnchanged.ConditionExpression}`,
+          ExpressionAttributeNames: { '#status': 'status', ...userUnchanged.ExpressionAttributeNames, ...userPhotoUnchanged.ExpressionAttributeNames },
+          ExpressionAttributeValues: { ':username': user.cognitoUsername, ':pending': 'pending', ...userUnchanged.ExpressionAttributeValues, ...userPhotoUnchanged.ExpressionAttributeValues },
         },
       },
     ];

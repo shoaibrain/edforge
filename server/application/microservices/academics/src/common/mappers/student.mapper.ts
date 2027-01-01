@@ -44,6 +44,7 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
     studentId: entity.studentId,
     schoolId: entity.primarySchoolId,  // primarySchoolId -> schoolId
     tenantId: entity.tenantId,
+    version: entity.version,
     firstName: entity.firstName,
     lastName: entity.lastName,
     middleName: entity.middleName,
@@ -71,6 +72,9 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
     // Rows written before the array landed carry only the singular attribute.
     emergencyContacts: mapEmergencyContactsEntityToDto(entity),
     medicalInfo: entity.medicalInfo ? mapMedicalInfoEntityToDto(entity.medicalInfo) : undefined,
+    ...(entity.healthDetailsUpdatedAt && {
+      healthDetailsUpdated: { at: entity.healthDetailsUpdatedAt, ...(entity.healthDetailsUpdatedByName && { byName: entity.healthDetailsUpdatedByName }) },
+    }),
     specialPrograms: entity.specialPrograms,
     accommodations: entity.accommodations,
     ethnicity: entity.ethnicity,
@@ -111,15 +115,16 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
 /**
  * Convert Student entity to StudentListItemDto (D-1 — PII minimization).
  *
- * Identical to studentEntityToDto except guardians are mapped to the slim,
- * PII-free list shape. The full-guardian mapping computed by the spread is
+ * studentEntityToDto without emergency contacts and family names, and with
+ * guardians mapped to the slim, PII-free list shape. The full-guardian mapping computed by the spread is
  * immediately overridden, so guardian email/phone/address never reach the
  * returned object (and thus never the wire). The single-student GET still uses
  * studentEntityToDto (full detail).
  */
 export function studentEntityToListItemDto(entity: Student): StudentListItemDto {
+  const { emergencyContacts: _e, fatherName: _f, motherName: _m, ...record } = studentEntityToDto(entity);
   return {
-    ...studentEntityToDto(entity),
+    ...record,
     guardians: entity.guardians?.map((g) => mapGuardianEntityToListItem(g, entity.guardians!)),
   };
 }
@@ -421,24 +426,52 @@ function mapGuardianEntityToDto(entity: EntityGuardian, all: EntityGuardian[]): 
  * notes, programmes, the poverty flag, notes on a disability). A guardian
  * marked `contactRestricted` keeps their name and relationship but loses their
  * contact details and workplace, here and as an emergency contact, unless the
- * reader is that guardian. Staff responses are not changed.
+ * reader is that guardian. `StudentsService.withMarkElsewhere` does the same
+ * for staff who do not keep the record.
  */
 const STAFF_ONLY_FIELDS = ['notes', 'specialPrograms', 'belowPovertyLine'] as const;
-const RESTRICTED_CONTACT_FIELDS = ['email', 'phone', 'phoneType', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
+export const RESTRICTED_CONTACT_FIELDS = ['email', 'phone', 'phoneType', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
 
 const digits = (phone: string | undefined): string => (phone ?? '').replace(/\D/g, '');
 const words = (name: string | undefined): string => (name ?? '').toLowerCase().split(/\s+/).filter(Boolean).sort().join(' ');
 /** One number written with or without a country code or a leading zero: the same last 8 digits, or the same digits when shorter. */
 const sameNumber = (a: string, b: string): boolean => (a.length < 8 || b.length < 8 ? a === b : a.slice(-8) === b.slice(-8));
 
-export function forPortalReader<T extends StudentResponseDto | StudentListItemDto>(dto: T, entity: Student, readerUserId: string): T {
+/** The reader is the student, not a guardian: by the record's own login, or by a student-level role. */
+export function isOwnRecordReader(entity: Student, readerUserId: string, readerRole?: string): boolean {
+  return (readerRole === 'Student' || (!!entity.portalUserId && entity.portalUserId === readerUserId))
+    && !(entity.guardians ?? []).some((g) => g.userId === readerUserId);
+}
+
+export function forPortalReader<T extends StudentResponseDto | StudentListItemDto>(dto: T, entity: Student, readerUserId: string, readerRole?: string): T {
   const out = { ...dto } as Record<string, any>;
   for (const field of STAFF_ONLY_FIELDS) delete out[field];
   if (out.disabilities) out.disabilities = out.disabilities.map(({ notes: _, ...d }: { notes?: string }) => d);
 
-  const hidden = (entity.guardians ?? []).map((g) => !!g.contactRestricted && g.userId !== readerUserId);
-  if (!hidden.includes(true)) return out as T;
-  out.guardians = out.guardians?.map((g: Record<string, unknown>, i: number) => {
+  const ownRecord = isOwnRecordReader(entity, readerUserId, readerRole);
+  const hidden = (entity.guardians ?? []).map((g) => ownRecord || (!!g.contactRestricted && g.userId !== readerUserId));
+  const view = withoutContactDetails(out as T, entity, hidden) as Record<string, any>;
+  // Emergency contacts are usually the guardians again, under whatever name was typed.
+  if (ownRecord) {
+    delete view.emergencyContacts;
+    view.guardians &&= view.guardians.map(({ contactId: _, ...g }: { contactId?: string }) => g);
+  }
+  return view as T;
+}
+
+/**
+ * The record with the guardians at `hidden` (by position) left with name and
+ * relationship only, and without the emergency contacts that are them: the same
+ * name, one of their numbers, or a number `blocked` names.
+ */
+export function withoutContactDetails<T extends object>(
+  dto: T,
+  entity: Pick<Student, 'guardians'>,
+  hidden: boolean[],
+  blocked: (phone: string | undefined) => boolean = () => false,
+): T {
+  const out = { ...dto } as Record<string, any>;
+  out.guardians &&= out.guardians.map((g: Record<string, unknown>, i: number) => {
     if (!hidden[i]) return g;
     const masked = { ...g };
     for (const field of RESTRICTED_CONTACT_FIELDS) delete masked[field];
@@ -448,9 +481,11 @@ export function forPortalReader<T extends StudentResponseDto | StudentListItemDt
   const restricted = (entity.guardians ?? []).filter((_, i) => hidden[i]);
   const numbers = restricted.flatMap((g) => [digits(g.phone), digits(g.alternatePhone)]).filter(Boolean);
   const names = new Set(restricted.map((g) => words(`${g.firstName} ${g.lastName}`)));
-  out.emergencyContacts = out.emergencyContacts?.filter(
+  out.emergencyContacts &&= out.emergencyContacts.filter(
     (c: { name?: string; phone?: string; alternatePhone?: string }) =>
-      !names.has(words(c.name)) && ![digits(c.phone), digits(c.alternatePhone)].some((d) => d && numbers.some((n) => sameNumber(n, d))),
+      !names.has(words(c.name))
+      && !blocked(c.phone) && !blocked(c.alternatePhone)
+      && ![digits(c.phone), digits(c.alternatePhone)].some((d) => d && numbers.some((n) => sameNumber(n, d))),
   );
   return out as T;
 }
@@ -468,6 +503,14 @@ const DEMOGRAPHIC_FIELDS = [
   'motherTongueDescriptor', 'countryOfBirth', 'belowPovertyLine',
 ] as const;
 const UNDRAWN_GUARDIAN_FIELDS = ['email', 'alternatePhone', 'address', 'employer', 'occupation'] as const;
+
+/** The top-level keys `forStaffReader` takes from this reader's copy. */
+export function staffWithheldFields(reader: { role: string | undefined; fullContact: boolean }): string[] {
+  return [
+    ...(DEMOGRAPHICS_ROLES.has(reader.role ?? '') ? [] : DEMOGRAPHIC_FIELDS),
+    ...(reader.fullContact ? [] : ['scholarshipCategory', 'scholarshipAmountNpr']),
+  ];
+}
 
 export function forStaffReader<T extends StudentResponseDto>(dto: T, reader: { role: string | undefined; fullContact: boolean }): T {
   const out = { ...dto } as Record<string, any>;

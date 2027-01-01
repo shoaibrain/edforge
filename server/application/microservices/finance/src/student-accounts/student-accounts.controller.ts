@@ -163,7 +163,7 @@ export class StudentAccountsController {
     // Entity-level ownership enforcement
     await this.identityClient.enforceStudentOwnership(account.studentId, schoolId, context);
 
-    return account;
+    return this.studentAccountsService.withPaidThrough(account, schoolId, context);
   }
 
   /**
@@ -229,7 +229,7 @@ export class StudentAccountsController {
       dto.asOf,
       dto.note,
       context,
-      { confirmExistingHistory: dto.confirmExistingHistory },
+      { confirmExistingHistory: dto.confirmExistingHistory, expectedAmount: dto.expectedAmount },
     );
 
     // PD.1.6 mapper passes through opening-balance fields + computes

@@ -16,6 +16,8 @@
  */
 
 import { UnprocessableEntityException } from '@nestjs/common';
+import { statementDescriptor } from '@aibrains/pdf-renderer';
+import { reactPdf } from '@app/common-utils/lazy-pdf';
 import { STATEMENT_PDF_MAX_LINES, StatementsService } from './statements.service';
 import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 
@@ -97,6 +99,7 @@ describe('StatementsService.getStatement', () => {
     ddb = {
       getClient: jest.fn().mockResolvedValue({}),
       queryGSI: jest.fn().mockResolvedValue(page([])),
+      batchGetItems: jest.fn().mockResolvedValue([]),
     };
     accounts = { getByAccountId: jest.fn().mockResolvedValue(account()) };
     identity = {
@@ -115,6 +118,25 @@ describe('StatementsService.getStatement', () => {
       // PdfLogoOptimizerService — only the PDF path uses it.
       { optimize: jest.fn() } as any,
     );
+  });
+
+  it('says the day a back-dated payment was received, on its payment and discount lines only', async () => {
+    mockLedger(ddb, [
+      entry({ entryId: 'p', entryType: 'payment', referenceId: 'late', date: '2026-11-10', credit: 100 }),
+      entry({ entryId: 'd', entryType: 'discount', referenceId: 'late', date: '2026-11-10', debit: -10 }),
+      entry({ entryId: 's', entryType: 'payment', referenceId: 'same-day', date: '2026-11-10', credit: 50 }),
+      entry({ entryId: 'v', entryType: 'adjustment', referenceId: 'late', date: '2026-11-10', credit: -100 }),
+    ]);
+    ddb.batchGetItems.mockResolvedValue([
+      { paymentId: 'late', paidAt: '2026-11-04' },
+      { paymentId: 'same-day', paidAt: '2026-11-10T09:00:00Z' },
+    ]);
+
+    const statement = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    expect(Object.fromEntries(statement.lines.map((line) => [line.entryId, line.receivedDate]))).toEqual({
+      p: '2026-11-04', d: '2026-11-04', s: undefined, v: undefined,
+    });
   });
 
   it("restates the pilot's arrears instead of re-charging them", async () => {
@@ -748,5 +770,23 @@ describe('StatementsService.getStatement', () => {
         service.getStatementPdf(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' }),
       ).rejects.toThrow('template reached');
     });
+
+    it('puts the check address on the printed statement', async () => {
+      identity.getBranding = jest.fn().mockResolvedValue({ branding: null });
+      identity.getCurrentTemplate = jest.fn().mockResolvedValue({
+        templateConfig: statementDescriptor.defaults('GENERIC', 'en-US'),
+      });
+      identity.getSchoolName = jest.fn().mockResolvedValue('Test Valley School');
+      const mark = jest.fn().mockResolvedValue('https://example.test/verify/abc');
+      (service as any).paperCheck = { mark };
+      const draw = jest.spyOn(reactPdf(), 'renderToBuffer').mockResolvedValue(Buffer.from('%PDF'));
+      mockLedger(ddb, lines(1));
+
+      await service.getStatementPdf(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+      expect((draw.mock.calls.at(-1)![0] as any).props.data.check).toEqual({ url: 'https://example.test/verify/abc' });
+      expect(mark).toHaveBeenCalledWith(expect.objectContaining({ kind: 'statement' }), ctx);
+      draw.mockRestore();
+    }, 30_000);
   });
 });

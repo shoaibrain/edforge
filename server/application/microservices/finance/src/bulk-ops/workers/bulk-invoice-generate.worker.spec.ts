@@ -104,6 +104,7 @@ interface MockCollaborators {
     currentYYMM: jest.Mock;
   };
   identityClient: {
+    getTenantTimezone?: jest.Mock;
     getSchoolName: jest.Mock;
   };
   feeStructuresService: {
@@ -365,6 +366,22 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     for (const call of mocks.sequenceService.formatInvoiceNumber.mock.calls) expect(call[3]).toBe('2611');
   });
 
+  it('reserves under the school\'s month, not the UTC month', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-31T18:45:00Z'), advanceTimers: true });
+    const { worker, mocks } = makeWorker({
+      identityClient: { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') },
+    });
+
+    await worker.run(
+      JOB_ID,
+      { schoolId: SCHOOL, resolvedStudentIds: studentIds(3), feeStructureIds: ['fs-1'], academicYear: '2026-2027', dueDate: '2027-01-15' } as any,
+      ctx(),
+    );
+    jest.useRealTimers();
+
+    expect(mocks.sequenceService.currentYYMM).toHaveBeenCalledWith('2027-01-01');
+  });
+
   it('worker-level catastrophe (sequence reservation fails) → markFailed + audit failed; no per-student work', async () => {
     const { worker, mocks } = makeWorker({
       sequenceService: {
@@ -418,6 +435,29 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     expect(mocks.jobsService.markFailed).toHaveBeenCalledTimes(1);
     expect(mocks.jobsService.markFailed.mock.calls[0][1]).toMatch(/No valid fee structures/);
     expect(mocks.invoicesService.generateForBulkWorker).not.toHaveBeenCalled();
+  });
+
+  it('a charge-only run has no fee to load and still bills every student', async () => {
+    const { worker, mocks } = makeWorker({
+      feeStructuresService: { getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue([]) },
+    });
+
+    await worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL,
+        resolvedStudentIds: studentIds(3),
+        feeStructureIds: [],
+        customLineItems: [{ name: 'School picnic', amount: 500, feeType: 'miscellaneous' }],
+        academicYear: '2026-2027',
+        billingPeriod: '2026-08',
+        dueDate: '2026-08-15',
+      } as any,
+      ctx(),
+    );
+
+    expect(mocks.jobsService.markFailed).not.toHaveBeenCalled();
+    expect(mocks.invoicesService.generateForBulkWorker).toHaveBeenCalledTimes(3);
   });
 
   // ────────────────────────────────────────────────────────────────────
@@ -1617,5 +1657,26 @@ describe('BulkInvoiceGenerateWorker — the academic year', () => {
     );
 
     expect(mocks.invoicesService.generateForBulkWorker.mock.calls.map((c: any[]) => c[1].academicYearId)).toEqual(['ay-1', 'ay-1']);
+  });
+});
+
+describe('BulkInvoiceGenerateWorker — a fee with no set price', () => {
+  it('sends the run’s typed amount with every student’s bill', async () => {
+    const amounts = [{ feeStructureId: 'fs-1', amount: 350.5 }];
+    const { worker, mocks } = makeWorker({
+      invoicesService: { atTypedAmounts: jest.fn(async (fees: any[]) => fees.map((f) => ({ ...f, amount: 350.5 }))) } as any,
+      feeStructuresService: { getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-1', amountVaries: true, amount: 0 }]) },
+    });
+
+    await worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL, resolvedStudentIds: studentIds(2), feeStructureIds: ['fs-1'], feeAmounts: amounts,
+        academicYear: '2026-2027', billingPeriod: 'Museum trip', dueDate: '2026-08-15',
+      } as any,
+      ctx(),
+    );
+
+    expect(mocks.invoicesService.generateForBulkWorker.mock.calls.map((c: any[]) => c[1].feeAmounts)).toEqual([amounts, amounts]);
   });
 });

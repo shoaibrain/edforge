@@ -29,6 +29,8 @@ export interface FeeStructureEntity extends BaseEntity {
   academicYearId?: string;
   feeType: FeeType;
   amount: number;
+  /** No set price: `amount` is stored 0 and each bill takes the amount typed for it. */
+  amountVaries?: boolean;
   currency: string;
   taxRate: number;
   taxType: TaxType;
@@ -52,6 +54,8 @@ export interface FeeStructureEntity extends BaseEntity {
   enrollmentTypes?: ('new_admission' | 'transfer' | 'returning' | 're_enrollment')[];
   /** #1512 — prices this fee takes from later dates, in date order; billing picks the one in force on the bill's period. */
   priceSchedule?: ScheduledPrice[];
+  /** Set on a version a price change retired, so a page that read it cannot save to it. */
+  replacedByFeeStructureId?: string;
   /** #1512 — on a version a price change created: the fee it changes the price of, when the change waits for a date. */
   scheduledForFeeStructureId?: string;
   /** #1512 — why this version's price was changed. */
@@ -72,6 +76,7 @@ export function createFeeStructureEntity(
     academicYearId: string;
     feeType: FeeType;
     amount: number;
+    amountVaries?: boolean;
     currency: string;
     taxRate?: number;
     taxType?: TaxType;
@@ -102,6 +107,7 @@ export function createFeeStructureEntity(
     academicYearId: data.academicYearId,
     feeType: data.feeType,
     amount: data.amount,
+    ...(data.amountVaries ? { amountVaries: true } : {}),
     currency: data.currency,
     taxRate: data.taxRate ?? 0,
     taxType: data.taxType || 'none',

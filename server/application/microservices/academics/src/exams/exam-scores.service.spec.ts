@@ -219,3 +219,14 @@ describe('newestExamScore', () => {
     expect(newestExamScore([row({ examScoreId: 'a', version: 3 }), row({ examScoreId: 'b', version: 2 })])!.examScoreId).toBe('a');
   });
 });
+
+describe('a mark saved with the version read, score sheets off', () => {
+  it('refuses a correction or a clear made on an old version, writing nothing', async () => {
+    const { svc, ddb } = make({ score: row({ version: 3 }) });
+    for (const save of [
+      () => svc.updateScore('x', 'old', 's', { rawScore: 41, expectedVersion: 2 } as any, ctx),
+      () => svc.deleteScore('x', 'old', 's', ctx, 2),
+    ]) await expect(save()).rejects.toMatchObject({ response: { code: 'SCORE_VERSION_CONFLICT' } });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+});

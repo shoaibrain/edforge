@@ -23,9 +23,10 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffAssignmentService } from './staff-assignment.service';
+import { photoSnapshotCondition, reconcilePhotoForLink, versionCondition } from '../profile-photos/photo-link-policy';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, versionGuardIfOn, withGuard,
+  clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
@@ -36,6 +37,8 @@ import {
 } from '../common/entities/staff.entity';
 import { Department } from '../common/entities/department.entity';
 import { emailInUse } from '../common/errors/email-in-use';
+import { emailIsStudentLogin, isStudentOnlyLogin } from '../common/services/student-login';
+import type { User } from '../common/entities/user.entity';
 import { embeddedAssignment, type StaffAssignment } from '../common/entities/staff-assignment.entity';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
@@ -65,6 +68,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
   const primaryAssignment = staff.schoolAssignments?.find((a) => a.isPrimary);
   return {
     staffId: staff.staffId,
+    version: staff.version,
     staffUniqueId: staff.staffUniqueId,
     tenantId: staff.tenantId,
     userId: staff.userId,
@@ -174,7 +178,7 @@ export class StaffService {
     await this.checkStaffUniqueIdNotExists(createDto.staffUniqueId, context);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    if (createDto.userId) await this.assertLinkableUser(client, createDto.userId, context);
+    const linkedUser = createDto.userId ? await this.assertLinkableUser(client, createDto.userId, context) : undefined;
 
     // Resolve department if provided
     let departmentName: string | undefined;
@@ -204,7 +208,7 @@ export class StaffService {
       context,
     );
 
-    const staff = createStaffEntity(
+    const staffCandidate = createStaffEntity(
       context.tenantId,
       staffId,
       {
@@ -249,8 +253,12 @@ export class StaffService {
         version: 1,
       }
     );
+    const photoSync = linkedUser ? reconcilePhotoForLink(staffCandidate, linkedUser) : { target: 'none' as const };
+    const staff: Staff = photoSync.target === 'staff'
+      ? { ...staffCandidate, photoKey: photoSync.photoKey, photoVersion: photoSync.photoVersion }
+      : staffCandidate;
 
-    await this.putStaffWithPrimary(client, staff, assignmentWrites, createDto.userId, context);
+    await this.putStaffWithPrimary(client, staff, assignmentWrites, linkedUser, context);
 
     this.logger.log(`Staff created: ${staffId}`);
     this.staffAssignmentService.announceCreated(assignment, context);
@@ -495,11 +503,16 @@ export class StaffService {
     const staff = await this.dynamoDBClient.getItem<Staff>(
       client,
       context.tenantId,
-      StaffKeyBuilder.staff(staffId)
+      StaffKeyBuilder.staff(staffId),
+      updateDto.expectedVersion !== undefined
     );
 
     if (!staff) {
       throw new NotFoundException('Staff member not found');
+    }
+    // A page that says which version it read never writes over a later one.
+    if (updateDto.expectedVersion !== undefined && updateDto.expectedVersion !== (staff.version ?? 0)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
     }
     const editable = new Set<string>();
     if (!staff.userId) editable.add('email');
@@ -591,8 +604,8 @@ export class StaffService {
     values[':inc'] = 1;
     names['#version'] = 'version';
 
-    // CORE-13.B02 (DATA-08) — with `versionCheck` on, only over the version read above.
-    const guard = await versionGuardIfOn('identity', staff);
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, or a version sent, only over the version read above.
+    const guard = updateDto.expectedVersion !== undefined ? versionGuard(staff) : await versionGuardIfOn('identity', staff);
     const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
       client,
       context.tenantId,
@@ -727,14 +740,20 @@ export class StaffService {
    * tenant that backs no other staff record (by `USER.staffId`, or a legacy
    * STAFF row that names the user without the back link).
    */
-  private async assertLinkableUser(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, userId: string, context: RequestContext): Promise<void> {
-    const user = await this.dynamoDBClient.getItem<{ staffId?: string }>(client, context.tenantId, EntityKeyBuilder.user(userId));
+  private async assertLinkableUser(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    userId: string,
+    context: RequestContext,
+  ): Promise<User> {
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId), true);
     if (!user) throw new BadRequestException({ code: 'USER_NOT_FOUND', message: 'userId is not a user of this tenant' });
+    if (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, user)) throw emailIsStudentLogin();
     const linked = user.staffId ?? (await this.dynamoDBClient.firstMatch<Staff>(client, context.tenantId, 'STAFF#', {
       filterExpression: 'entityType = :entityType AND userId = :userId',
       expressionAttributeValues: { ':entityType': 'STAFF', ':userId': userId },
     }))?.staffId;
     if (linked) throw new BadRequestException({ code: 'USER_ALREADY_LINKED', message: 'This user already backs another staff record' });
+    return user;
   }
 
   /** The staff record and the user's back link in one write; a user linked meanwhile is the same 400. */
@@ -746,19 +765,33 @@ export class StaffService {
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     staff: Staff,
     assignmentWrites: NonNullable<TransactWriteCommandInput['TransactItems']>,
-    userId: string | undefined,
+    linkedUser: User | undefined,
     context: RequestContext,
   ): Promise<void> {
     const table = this.dynamoDBClient.getTableName();
-    const link = userId ? [{
-      Update: {
-        TableName: table,
-        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
-        UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
-        ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
-        ExpressionAttributeValues: { ':staffId': staff.staffId, ':now': staff.createdAt, ':by': context.userId },
-      },
-    }] : [];
+    let link: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
+    if (linkedUser) {
+      const userVer = versionCondition(linkedUser.version, 'cu');
+      const userPhoto = photoSnapshotCondition(linkedUser, 'cu');
+      link = [{
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(linkedUser.userId) },
+          UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by, #ver_cu = if_not_exists(#ver_cu, :zero) + :one',
+          ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId) AND ${userVer.ConditionExpression} AND ${userPhoto.ConditionExpression}`,
+          ExpressionAttributeNames: { ...userVer.ExpressionAttributeNames, ...userPhoto.ExpressionAttributeNames },
+          ExpressionAttributeValues: {
+            ':staffId': staff.staffId,
+            ':now': staff.createdAt,
+            ':by': context.userId,
+            ':zero': 0,
+            ':one': 1,
+            ...userVer.ExpressionAttributeValues,
+            ...userPhoto.ExpressionAttributeValues,
+          },
+        },
+      }];
+    }
     try {
       await this.dynamoDBClient.transactWrite(client, [
         { Put: { TableName: table, Item: staff, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -769,7 +802,7 @@ export class StaffService {
       if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;
       const reasons = (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons;
       const failed = (i: number) => reasons?.[i]?.Code === 'ConditionalCheckFailed';
-      if (userId && (failed(1) || !reasons)) {
+      if (linkedUser && (failed(1) || !reasons)) {
         throw new BadRequestException({ code: 'USER_ALREADY_LINKED', message: 'This user already backs another staff record' });
       }
       throw new ConflictException({ code: 'STAFF_CREATE_CONFLICT', message: 'The staff record or its primary assignment already exists; nothing was written' });
@@ -841,6 +874,12 @@ export class StaffService {
     if (existing) {
       throw emailInUse();
     }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const accounts = await this.dynamoDBClient.queryGSI<User>(
+      client, 'GSI1', GSIKeyBuilder.emailLookup(email.trim().toLowerCase()), `TENANT#${context.tenantId}`, 'eq',
+    );
+    const account = accounts.items[0];
+    if (account && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, account))) throw emailIsStudentLogin();
   }
 
   private async checkStaffUniqueIdNotExists(staffUniqueId: string, context: RequestContext): Promise<void> {

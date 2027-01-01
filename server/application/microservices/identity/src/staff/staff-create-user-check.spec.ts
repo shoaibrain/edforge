@@ -80,7 +80,9 @@ describe('createStaff validates userId (CORE-7.B03)', () => {
     expect(put.Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(update.Update.Key).toEqual({ tenantId: T, entityKey: `USER#${U}` });
     expect(update.Update.ExpressionAttributeValues[':staffId']).toBe(staff.staffId);
-    expect(update.Update.ConditionExpression).toBe('attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)');
+    expect(update.Update.ConditionExpression).toBe(
+      'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId) AND attribute_not_exists(#ver_cu) AND attribute_not_exists(#pk_cu) AND attribute_not_exists(#pv_cu)',
+    );
     expect(assignment.Put.Item).toMatchObject({ entityType: 'STAFF_ASSIGNMENT', isPrimary: true });
     expect(marker.Put.Item).toMatchObject({ assignmentId: 'a1' });
     expect(ddb.putItem).not.toHaveBeenCalled();

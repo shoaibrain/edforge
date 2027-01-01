@@ -1,6 +1,7 @@
 import {
   Injectable, Logger, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException,
 } from '@nestjs/common';
+import { financeFlagOn } from '../common/flags/finance-flags';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { buildAuditPut, pickAuditFields } from '../common/entities/finance-ledger-audit.entity';
@@ -23,7 +24,7 @@ import { sameYear } from './fee-billable';
 import { feeCleanupReport, findPossibleDuplicates, type FeeCleanupReport, type PossibleDuplicate } from './fee-reports';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
-import { localIsoDate } from '@app/common-utils';
+import { localIsoDate, VERSION_CONFLICT } from '@app/common-utils';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
 import type {
@@ -188,11 +189,27 @@ export class FeeStructuresService {
       }
     }
 
+    await this.assertPriceShape(dto, context);
     await this.assertNoActiveCopy(schoolId, { ...dto, schoolId }, null, context);
 
     const entity = createFeeStructureEntity(context.tenantId, schoolId, { ...dto, currency }, context.userId);
     await this.writeNew(client, schoolId, entity, context);
     return feeStructureEntityToDto(entity);
+  }
+
+  /** A fee has a price above zero, or none at all and is billed by hand, once per label. */
+  private async assertPriceShape(dto: CreateFeeStructureDto, context: RequestContext): Promise<void> {
+    const invalid = (message: string) => new BadRequestException({ code: FinanceErrors.VARYING_FEE_INVALID, message });
+    if (!dto.amountVaries) {
+      if (!(dto.amount > 0)) throw invalid('Enter an amount above zero.');
+      return;
+    }
+    if (!(await financeFlagOn('finVaryingFees', context.tenantId))) throw invalid('Fees with no set price are switched off.');
+    if (dto.amount !== 0) throw invalid('A fee with no set price is saved without an amount.');
+    if (dto.frequency !== 'one_time') throw invalid('A fee with no set price is billed when needed, not on a schedule.');
+    if (dto.autoApplyOnEnrollment || dto.proRateOnMidTermEntry) {
+      throw invalid('A fee with no set price cannot be billed automatically or pro-rated.');
+    }
   }
 
   /** Writes a new fee with its audit row, then announces it. */
@@ -491,6 +508,7 @@ export class FeeStructuresService {
         academicYearId: to.yearId,
         feeType: fs.feeType,
         amount: Math.round(fs.amount * factor * 100) / 100,
+        amountVaries: fs.amountVaries,
         currency: fs.currency,
         taxRate: fs.taxRate,
         taxType: fs.taxType,
@@ -698,6 +716,7 @@ export class FeeStructuresService {
       client,
       context.tenantId,
       entityKey,
+      { consistentRead: dto.expectedVersion !== undefined },
     );
     if (!existing) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
@@ -705,17 +724,31 @@ export class FeeStructuresService {
     if (existing.deletedAt) {
       throw new NotFoundException(`Fee structure ${feeStructureId} has been deleted`);
     }
+    // A page that says which version it read never writes over a later one.
+    const replaced = !existing.isActive && !!existing.replacedByFeeStructureId;
+    if (dto.expectedVersion !== undefined && (dto.expectedVersion !== existing.version || replaced)) {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
+    }
 
     // Only fields whose value differs count. A client that sends the whole
     // form must not turn a rename into a new price version.
     const current = { ...existing, assignmentMode: existing.assignmentMode ?? 'grade' };
     const updateFields = Object.entries(dto).filter(
-      ([key, v]) => key !== 'reason' && v !== undefined && !sameValue(v, (current as any)[key]),
+      ([key, v]) => key !== 'reason' && key !== 'expectedVersion' && v !== undefined && !sameValue(v, (current as any)[key]),
     );
     if (updateFields.length === 0) return feeStructureEntityToDto(existing);
 
     const changedFields = updateFields.map(([k]) => k);
     const changes = Object.fromEntries(updateFields) as Partial<FeeStructureEntity>;
+    if (existing.amountVaries && (changes.amount !== undefined || changes.frequency !== undefined || changes.autoApplyOnEnrollment || changes.proRateOnMidTermEntry)) {
+      throw new BadRequestException({
+        code: FinanceErrors.VARYING_FEE_INVALID,
+        message: 'A fee with no set price has no amount or schedule to change, and is never billed automatically.',
+      });
+    }
+    if (!existing.amountVaries && changes.amount !== undefined && !(changes.amount > 0)) {
+      throw new BadRequestException({ code: FinanceErrors.VARYING_FEE_INVALID, message: 'Enter an amount above zero.' });
+    }
     const hasFinancialChange = changedFields.some(f => FINANCIAL_FIELDS.includes(f));
     const auditContext = { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role };
 
@@ -788,7 +821,7 @@ export class FeeStructuresService {
             Update: {
               TableName: this.dynamoDBClient.getTableName(),
               Key: { tenantId: context.tenantId, entityKey: existing.entityKey },
-              UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId',
+              UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId, replacedByFeeStructureId = :newId',
               ConditionExpression: '#v = :currentVersion AND isActive = :true',
               ExpressionAttributeNames: { '#v': 'version' },
               ExpressionAttributeValues: {
@@ -797,6 +830,7 @@ export class FeeStructuresService {
                 ':now': now,
                 ':userId': context.userId,
                 ':currentVersion': existing.version,
+                ':newId': newId,
               },
             },
           },
@@ -876,7 +910,7 @@ export class FeeStructuresService {
       entityKey,
       `SET ${setParts.join(', ')}`,
       exprValues,
-      '#v = :currentVersion',
+      dto.expectedVersion === undefined ? '#v = :currentVersion' : '#v = :currentVersion AND attribute_not_exists(replacedByFeeStructureId)',
       exprNames,
       buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
         action: 'fee_structure.updated',
@@ -1358,7 +1392,7 @@ export class FeeStructuresService {
     // Client-side filters: grade level + enrollment type. An opt-in fee is
     // never auto-applied: a student who is just enrolling has no assignment.
     return autoApply.filter((fs) => {
-      if (fs.assignmentMode === 'opt_in') return false;
+      if (fs.assignmentMode === 'opt_in' || fs.amountVaries) return false;
       const gradeMatch = fs.gradeLevels.length === 0 || fs.gradeLevels.includes(gradeLevel);
       if (!gradeMatch) return false;
 

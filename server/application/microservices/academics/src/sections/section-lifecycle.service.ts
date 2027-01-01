@@ -28,7 +28,7 @@ import { SectionEnrollment, sectionEnrollmentKey } from '../common/entities/sect
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { SectionEnrollmentService } from './section-enrollment.service';
-import { effectiveDateIssue, todayIso } from './section-rules.service';
+import { effectiveDateIssue } from './section-rules.service';
 
 /** Students ended per transaction: one association update and one audit row each, plus the counter (limit 100). */
 const END_BATCH = 40;
@@ -72,7 +72,7 @@ export class SectionLifecycleService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     let section = await this.loadInScope(client, context, schoolId, sectionId);
     const resuming = section.status === 'closed';
-    const endDate = resuming ? (section.endDate as string) : dto.endDate ?? todayIso();
+    const endDate = resuming ? (section.endDate as string) : dto.endDate ?? (await this.enrollment.today(context));
     if (!resuming && effectiveDateIssue(endDate).length) {
       throw new BadRequestException({ code: 'SECTION_END_DATE_INVALID', message: 'The last day can be today or an earlier date.', meta: { endDate } });
     }

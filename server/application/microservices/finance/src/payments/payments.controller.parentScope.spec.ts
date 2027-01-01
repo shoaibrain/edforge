@@ -98,6 +98,7 @@ function buildController(overrides: {
   {} as any,
   {} as any,
   {} as any,
+  {} as any,
 );
   return { controller, paymentsService, identityClient, financeJobsService };
 }
@@ -307,5 +308,22 @@ describe('round-3 B3 — school-wide payment surfaces are staff tooling', () => 
 
     const payment = await controller.getPayment(PAYMENT_ID, SCHOOL_ID, tenant('Parent'), req);
     expect(payment).toBe(PAYMENT_DTO);
+  });
+});
+
+describe('manual payment without an idempotencyKey', () => {
+  it('is refused before anything is recorded', async () => {
+    const { controller, paymentsService } = buildController({ staffBypass: true });
+    paymentsService.recordManualPayment = jest.fn().mockResolvedValue(PAYMENT_DTO);
+
+    await expect(
+      controller.recordManualPayment(SCHOOL_ID, { invoiceId: 'inv-1', amount: 100, gateway: 'cash' } as any, tenant('TenantAdmin'), req),
+    ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REQUIRED' } });
+    expect(paymentsService.recordManualPayment).not.toHaveBeenCalled();
+
+    await controller.recordManualPayment(
+      SCHOOL_ID, { invoiceId: 'inv-1', amount: 100, gateway: 'cash', idempotencyKey: '7f1c9a52-1111-4111-8111-111111111111' } as any, tenant('TenantAdmin'), req,
+    );
+    expect(paymentsService.recordManualPayment).toHaveBeenCalledTimes(1);
   });
 });

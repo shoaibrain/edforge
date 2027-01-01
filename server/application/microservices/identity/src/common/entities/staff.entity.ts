@@ -161,6 +161,8 @@ export interface Staff extends BaseEntity {
   role: StaffRole;
   employmentType: EmploymentType;
   employmentStatus: EmploymentStatus;
+  /** Transition id of the most recent lifecycle change; fences stale outbox retries. */
+  employmentTransitionId?: string;
   hireDate: string;
   terminationDate?: string;
   /** CORE-6.B08 (POL-07) — archived instead of deleted; only after employment ended. */

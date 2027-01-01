@@ -16,6 +16,7 @@ const context: RequestContext = {
 const PAGES = 7;
 const row = (i: number) => ({
   entityType: 'CALENDARDATE',
+  tenantId: 'tenant-1',
   schoolId: 'school-1',
   date: `2026-05-${String(i + 1).padStart(2, '0')}`,
   calendarEvents: [],

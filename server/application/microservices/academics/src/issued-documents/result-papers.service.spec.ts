@@ -83,6 +83,12 @@ describe('ResultPapersService', () => {
     }
   });
 
+  it('a card of a publish run that is not released is not printed', async () => {
+    const { svc, ddb } = build({ cards: { 'en-1': [card('rc-1', { publishRunId: 'r1' })] } });
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key.startsWith('RESULT_PUBLISH_RUN#') ? { runId: 'r1', state: 'open' } : null));
+    expect(await code(svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx))).toBe('RESULT_CARD_NOT_PUBLISHED');
+  });
+
   it('enrollments at another school are not read', async () => {
     const { svc, ddb } = build({ enrollments: [{ enrollmentId: 'en-9', schoolId: 'other', tenantId: 't' }] });
     expect(await code(svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx))).toBe('RESULT_CARD_NOT_PUBLISHED');

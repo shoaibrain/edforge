@@ -109,6 +109,12 @@ export function schoolPaperFields(
   };
 }
 
+/** The school's name in the paper's language: the Nepali one on a Nepali paper, when the school has given it. */
+export function schoolNameIn(branding: PdfBranding, lang: Lang): string {
+  const own = branding.formalName ?? branding.schoolName ?? '';
+  return lang === 'ne' ? branding.schoolNameNe || own : own;
+}
+
 /** `en`, `ne` or `both`, from a template's label languages. */
 export function scriptOf(langs: readonly Lang[] | undefined): 'en' | 'ne' | 'both' {
   if (!langs) return 'en';
@@ -125,7 +131,7 @@ export function letterheadOf(
 ): { branding: BrandedHeaderBranding; config: BrandedHeaderConfig } {
   const o = template.brandingOverrides;
   const script = scriptOf(template.labelLanguages);
-  const tagline = template.header.tagline ?? (script === 'ne' ? branding.taglineNe : undefined);
+  const tagline = template.header.tagline ?? (script === 'ne' ? branding.taglineNe : branding.tagline);
   return {
     branding: {
       logoSrc: o?.logoSrc ?? branding.logoSrc,

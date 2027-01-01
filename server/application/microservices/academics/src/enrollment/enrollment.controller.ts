@@ -11,7 +11,6 @@ import {
   Param,
   Query,
   UseGuards,
-  UseInterceptors,
   Req,
   Res,
   Header,
@@ -25,8 +24,6 @@ import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { EnrollmentExportGuard } from './enrollment-export.guard';
-import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
-import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import { EnrollmentResponseDto, EnrollmentSummaryDto, markNoShowSchema, reEnrollStudentSchema, type MarkNoShowDto, type MovementsResponseDto } from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
 import {
@@ -39,6 +36,8 @@ import {
   MovementsQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
+import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
+import type { TransferCertificateDto } from '@aibrains/shared-types';
 
 // Type alias for list responses
 interface EnrollmentListResponseDto {
@@ -52,7 +51,45 @@ interface EnrollmentListResponseDto {
 export class EnrollmentController {
   private readonly logger = new Logger(EnrollmentController.name);
 
-  constructor(private readonly enrollmentService: EnrollmentService) {}
+  constructor(
+    private readonly enrollmentService: EnrollmentService,
+    private readonly issuedDocuments: IssuedDocumentsService,
+  ) {}
+
+  /**
+   * A leaving that asks for its transfer certificate without typing a number:
+   * the right to issue is checked before the student is recorded as left, and
+   * the paper is made after. If only the paper fails, the leaving stands and
+   * the certificate is issued from the student's documents.
+   */
+  private async leaveWithCertificate(
+    schoolId: string,
+    studentId: string,
+    leaving: { date: string; reason: string; certificate?: TransferCertificateDto },
+    context: RequestContext,
+    record: () => Promise<EnrollmentResponseDto>,
+  ): Promise<EnrollmentResponseDto> {
+    const tc = leaving.certificate;
+    if (!tc || tc.transferCertificateNumber) return record();
+    const { client, role } = await this.issuedDocuments.beforeLeaving(schoolId, studentId, leaving.date, tc.issueDate, context);
+    const result = await record();
+    try {
+      const paper = await this.issuedDocuments.issueFor(client, role, schoolId, studentId, {
+        documentType: 'transfer_certificate',
+        issuedOn: tc.issueDate,
+        leavingDate: leaving.date,
+        leavingReason: leaving.reason.slice(0, 200),
+        ...(tc.conduct && { conduct: tc.conduct }),
+        ...(tc.remarks && { remarks: tc.remarks }),
+        ...(tc.duesOverrideReason && { duesOverrideReason: tc.duesOverrideReason }),
+      }, context);
+      return { ...result, transferCertificateNumber: paper.serialNumber, transferCertificateIssueDate: paper.issuedOn };
+    } catch (error) {
+      const code = (error as { response?: { code?: string } }).response?.code ?? 'TRANSFER_CERTIFICATE_NOT_ISSUED';
+      this.logger.error(`Leaving recorded without its certificate: schoolId=${schoolId} code=${code}`);
+      return { ...result, transferCertificateError: code };
+    }
+  }
 
   /**
    * Create enrollment
@@ -134,8 +171,7 @@ export class EnrollmentController {
   @Get('schools/:schoolId/years/:yearId/enrollments/summary')
   @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'enrollment', action: 'view' })
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(300)
+  @Header('Cache-Control', 'private, no-store')
   async getEnrollmentSummary(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
@@ -230,8 +266,11 @@ export class EnrollmentController {
   ): Promise<EnrollmentResponseDto> {
     this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/withdraw — bodyKeys=${Object.keys(withdrawDto).join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.withdrawStudent(
-      schoolId, yearId, studentId, withdrawDto, context
+    return this.leaveWithCertificate(
+      schoolId, studentId,
+      { date: withdrawDto.withdrawalDate, reason: withdrawDto.reason, certificate: withdrawDto.transferCertificate },
+      context,
+      () => this.enrollmentService.withdrawStudent(schoolId, yearId, studentId, withdrawDto, context),
     );
   }
 
@@ -273,8 +312,11 @@ export class EnrollmentController {
   ): Promise<EnrollmentResponseDto> {
     this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/transfer — bodyKeys=${Object.keys(transferDto).join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.transferStudent(
-      schoolId, yearId, studentId, transferDto, context
+    return this.leaveWithCertificate(
+      schoolId, studentId,
+      { date: transferDto.effectiveDate, reason: transferDto.transferReason || 'Transferred', certificate: transferDto.transferCertificate },
+      context,
+      () => this.enrollmentService.transferStudent(schoolId, yearId, studentId, transferDto, context),
     );
   }
 

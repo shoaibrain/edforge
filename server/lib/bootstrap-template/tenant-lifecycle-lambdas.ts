@@ -12,6 +12,7 @@ import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as destinations from 'aws-cdk-lib/aws-lambda-destinations';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -351,6 +352,8 @@ export class TenantLifecycleLambdas extends Construct {
       eventPattern: { source: ['edforge.signup'], detailType: ['SignupApproved'] },
       targets: [new targets.LambdaFunction(fn, { retryAttempts: 2, maxEventAge: cdk.Duration.minutes(15), deadLetterQueue: dlq })],
     });
+    // The rule's DLQ covers delivery only; this covers a run that was accepted and then failed.
+    fn.configureAsyncInvoke({ onFailure: new destinations.SqsDestination(dlq) });
 
     fn.addToRolePolicy(
       new iam.PolicyStatement({

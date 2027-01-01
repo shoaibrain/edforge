@@ -56,12 +56,16 @@ export interface User extends BaseEntity {
   
   // Staff Bridge
   staffId?: string;  // Linked Staff entity ID
+  /** The student this account was made for by the student login action. */
+  studentLoginFor?: string;
 
   // Authorization
   globalRole: GlobalRole;
   status: UserStatus;
   
   // Security
+  /** Epoch seconds of the last removal of access; earlier sign-ins are refused. */
+  accessEndedAt?: number;
   lastLoginAt?: string;
   /** Presence heartbeat (PUT /users/me?view=presence); drives "Online now" / "Last seen". */
   lastSeenAt?: string;

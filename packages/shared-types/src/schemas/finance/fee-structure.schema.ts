@@ -55,6 +55,7 @@ export const feeStructureResponseSchema = z.object({
   academicYearId: uuidSchema,
   feeType: feeTypeEnum,
   amount: amountSchema,
+  amountVaries: z.boolean().optional(),
   currency: currencyEnum,
   taxRate: z.number().min(0).max(100),
   taxType: taxTypeEnum,
@@ -102,7 +103,10 @@ export const createFeeStructureSchema = z.object({
   academicYear: z.string().min(1).max(20),
   academicYearId: uuidSchema,
   feeType: feeTypeEnum,
-  amount: moneyAmount(),
+  /** 0 only with `amountVaries`; the server refuses any other zero. */
+  amount: moneyAmount({ allowZero: true }),
+  /** No set price: whoever bills it types the amount. Only with `frequency: 'one_time'`. */
+  amountVaries: z.boolean().optional(),
   currency: currencyEnum.optional(),
   taxRate: taxRateSchema,
   taxType: taxTypeEnum.default('none'),
@@ -124,6 +128,8 @@ export type CreateFeeStructureDto = z.infer<typeof createFeeStructureSchema>;
 // ============================================================================
 
 export const updateFeeStructureSchema = z.object({
+  /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
+  expectedVersion: z.number().int().min(0).optional(),
   name: z.string().min(1).max(200).optional(),
   description: z.string().max(1000).optional(),
   amount: moneyAmount().optional(),

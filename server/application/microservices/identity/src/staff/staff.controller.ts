@@ -55,7 +55,10 @@ import {
   UpdateStaffAssignmentDtoZ,
   CreateStaffWithUserDtoZ,
   CreateStaffAccountDtoZ,
-  ChangeLoginEmailDtoZ,
+  StaffAccountPatchDtoZ,
+  type ChangeLoginEmailDtoZ,
+  type RebindStaffLoginDto,
+  type RebindStaffLoginResultDto,
   StaffSummaryQueryDtoZ,
   StaffImportDtoZ,
 } from '../common/dto/zod-dtos';
@@ -177,12 +180,15 @@ export class StaffController {
   @UseGuards(GlobalRoleGuard)
   async changeStaffLoginEmail(
     @Param('staffId') staffId: string,
-    @Body() dto: ChangeLoginEmailDtoZ,
+    @Body() dto: StaffAccountPatchDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
-  ): Promise<LoginEmailChangeResultDto> {
+  ): Promise<LoginEmailChangeResultDto | RebindStaffLoginResultDto> {
     const context = this.buildContext(tenant, req);
+    if (dto.action === 'rebind_user') {
+      return this.staffAccounts.rebindLogin(staffId, dto as RebindStaffLoginDto, context);
+    }
     if (!idempotencyKey) throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'A login email change needs an Idempotency-Key header' });
     let key: string;
     try {
@@ -195,7 +201,7 @@ export class StaffController {
         idempotencyKey: key,
         requestSignature: `PATCH /staff/${staffId}/account`,
         requestBody: { staffId, ...dto },
-        executor: () => this.loginReissue.changeStaffLoginEmail(staffId, dto, context),
+        executor: () => this.loginReissue.changeStaffLoginEmail(staffId, dto as ChangeLoginEmailDtoZ, context),
       });
       return value;
     } catch (err: unknown) {

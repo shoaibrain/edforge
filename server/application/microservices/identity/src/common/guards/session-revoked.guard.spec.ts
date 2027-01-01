@@ -26,6 +26,7 @@ describe('SessionRevokedGuard (SR.2)', () => {
     ddb = {
       getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
       queryGSI: jest.fn(),
+      getItem: jest.fn().mockResolvedValue(null),
     };
     guard = new SessionRevokedGuard(ddb as DynamoDBClientService);
   });
@@ -41,6 +42,15 @@ describe('SessionRevokedGuard (SR.2)', () => {
     await expect(guard.canActivate(ctxWithBearer(JWT))).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
+  });
+
+  it('401s an untracked sign-in made before the person\'s access was removed', async () => {
+    const payload = { sub: 'user-1', 'custom:tenantId': 'tenant-1', auth_time: 999 };
+    ddb.getItem = jest.fn().mockResolvedValue({ accessEndedAt: 1000 });
+    ddb.queryGSI.mockResolvedValue({ items: [] });
+    await expect(guard.canActivate(ctxWithBearer(`h.${Buffer.from(JSON.stringify(payload)).toString('base64')}.s`)))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+    expect(ddb.getItem).toHaveBeenCalledWith(expect.anything(), 'tenant-1', 'USER#user-1');
   });
 
   it('allows an UNtracked token (no session row) — never locks out live traffic', async () => {

@@ -58,6 +58,7 @@ import { Injectable, Logger, Inject } from '@nestjs/common';
 import { FinanceJobsService } from '../finance-jobs.service';
 import { InvoicesService } from '../../invoices/invoices.service';
 import { SequenceService } from '../../common/services/sequence.service';
+import { schoolToday } from '../../common/utils/school-today';
 import { IdentityClientService } from '../../common/services/identity-client.service';
 import { FeeStructuresService } from '../../fee-structures/fee-structures.service';
 import { TenantSettingsService } from '../../common/services/tenant-settings.service';
@@ -87,6 +88,7 @@ import {
   createSiblingDiscountMemo,
   createStudentGradeMemo,
 } from '../../invoices/invoices.service';
+import { amountsFor } from '../../common/utils/varying-fees';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkGenerateResult } from '../../invoices/bulk-generate-result';
 
 /**
@@ -251,17 +253,20 @@ export class BulkInvoiceGenerateWorker {
       // FeeStructuresService cache), but a pre-flight here surfaces
       // a "no fee structures match" failure as a single worker-level
       // catastrophe rather than N per-student failures.
-      const feeStructures = await this.feeStructuresService.getByIds(
+      const loadedFees = await this.feeStructuresService.getByIds(
         input.schoolId,
         input.feeStructureIds,
         context,
       );
-      if (feeStructures.length === 0) {
+      if (loadedFees.length === 0 && input.feeStructureIds.length > 0) {
         throw new Error(
           `No valid fee structures resolved for schoolId=${input.schoolId} ` +
             `feeStructureIds=[${input.feeStructureIds.join(',')}]`,
         );
       }
+      const feeStructures = input.feeAmounts?.length || loadedFees.some((fee) => fee.amountVaries)
+        ? await this.invoicesService.atTypedAmounts(loadedFees, input, context)
+        : loadedFees;
 
       // ─── skipZeroTotal pre-filter (PR #341 review F4) ──────────
       // The sync path's test (`InvoicesService.isZeroTotalBatch`, fees at
@@ -337,7 +342,7 @@ export class BulkInvoiceGenerateWorker {
       // when duplicates / failures will leave gaps — caller can't
       // know which ones will fail ahead of time, and the cost of a
       // reserved-but-unused number is zero.
-      const reservedMonth = this.sequenceService.currentYYMM();
+      const reservedMonth = this.sequenceService.currentYYMM(await schoolToday(this.identityClient, context));
       const sequenceType = this.sequenceService.getInvoiceSequenceType(reservedMonth);
       const sequenceClient = await this.dynamoDBClient.getClient(
         context.tenantId,
@@ -479,6 +484,7 @@ export class BulkInvoiceGenerateWorker {
                     {
                       studentId,
                       feeStructureIds: applicableFeeIds,
+                      feeAmounts: amountsFor(input.feeAmounts, applicableFeeIds),
                       academicYear: input.academicYear,
                       academicYearId: (input as { academicYearId?: string }).academicYearId,
                       billingPeriod: input.billingPeriod,

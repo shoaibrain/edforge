@@ -36,11 +36,12 @@ import { drainSectionAttendanceForDate } from '../common/services/section-attend
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
-import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
+import { SCHOOL_DAY_FIELDS, type SchoolAttendance } from '../common/entities/school-attendance.entity';
 import type { SectionAttendance } from '../common/entities/section-attendance.entity';
 import type { CourseSection } from '../common/entities/course.entity';
 import { sectionOpenOn } from '../common/section-operational';
 import type { SchoolCalendarDay } from '@aibrains/shared-types';
+import { openSchoolDays } from '../common/services/attendance-day-sheet';
 
 const DATE_READ_BATCH = 10;
 
@@ -447,17 +448,24 @@ export class MonthlyReportService {
   private async schoolDayRecords(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, dates: string[]): Promise<SchoolAttendance[]> {
     const out: SchoolAttendance[] = [];
     const unreadable: string[] = [];
+    const readDay = await openSchoolDays({
+      tableName: () => this.dynamoDBClient.getTableName(),
+      client, context, schoolId, dates, logger: this.logger,
+      readRows: async (date) => {
+        const rows = await queryEveryPage<SchoolAttendance>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
+            client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
+            undefined, undefined, undefined, limit, true, startKey, SCHOOL_DAY_FIELDS,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        });
+        return rows.map((r) => (r.date ? r : { ...r, date }));
+      },
+    });
     for (let i = 0; i < dates.length; i += DATE_READ_BATCH) {
       const batch = await Promise.all(dates.slice(i, i + DATE_READ_BATCH).map(async (date) => {
         try {
-          const rows = await queryEveryPage<SchoolAttendance>(async (startKey, limit) => {
-            const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-              client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-              undefined, undefined, undefined, limit, true, startKey,
-            );
-            return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-          });
-          return rows.map((r) => (r.date ? r : { ...r, date }));
+          return await readDay(date);
         } catch (err) {
           this.logger.warn(`monthly report: school-day read failed for ${date}: ${(err as Error).message}`);
           unreadable.push(date);

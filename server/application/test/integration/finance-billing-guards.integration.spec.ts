@@ -168,6 +168,30 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     await books();
   });
 
+  it('a charge with no fee: six concurrent creates bill it once; a cancel releases it for a re-bill', async () => {
+    const charge = () =>
+      invoices.generate(
+        SCHOOL,
+        {
+          studentId: STUDENT, feeStructureIds: [], academicYear: '2083', billingPeriod: 'Kartik 2083', dueDate: '2026-12-01', autoIssue: true,
+          customLineItems: [{ name: 'School picnic', amount: 500, feeType: 'miscellaneous' }],
+        } as any,
+        ctx,
+      );
+    const results = await Promise.allSettled(Array.from({ length: 6 }, charge));
+    const won = results.filter((r) => r.status === 'fulfilled');
+    expect(won).toHaveLength(1);
+    for (const r of results) {
+      if (r.status === 'rejected') expect((r.reason as any).response?.code).toBe('DUPLICATE_PERIOD');
+    }
+    await books();
+
+    const invoiceId = (won[0] as PromiseFulfilledResult<any>).value.id;
+    await invoices.update(SCHOOL, invoiceId, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
+    await expect(charge()).resolves.toBeDefined();
+    await books();
+  });
+
   it('verification N5: concurrent creates billing two ids of one fee family claim one period row', async () => {
     const lab = await createFee('Art Lab', 250);
     // A copy stored before create refused identical fees: another id, the same fee.

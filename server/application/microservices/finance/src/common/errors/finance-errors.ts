@@ -145,6 +145,12 @@ export const FinanceErrors = {
   COUNTER_METHOD_DISABLED: 'COUNTER_METHOD_DISABLED',
   // #2358 — a school payment setting only TenantAdmin, Principal or Accountant changes.
   FINANCE_SETTINGS_EDITOR_REQUIRED: 'FINANCE_SETTINGS_EDITOR_REQUIRED',
+  MONTH_NOT_BILLED: 'MONTH_NOT_BILLED',
+  FEE_AMOUNT_REQUIRED: 'FEE_AMOUNT_REQUIRED',
+  FEE_AMOUNT_NOT_ALLOWED: 'FEE_AMOUNT_NOT_ALLOWED',
+  VARYING_FEE_OWN_BILL: 'VARYING_FEE_OWN_BILL',
+  VARYING_FEE_PERIOD_REQUIRED: 'VARYING_FEE_PERIOD_REQUIRED',
+  VARYING_FEE_INVALID: 'VARYING_FEE_INVALID',
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
@@ -242,6 +248,8 @@ export const FinanceErrors = {
   REFUND_REQUEST_OPEN: 'REFUND_REQUEST_OPEN',
   /** #655 — completing would pay again: a refund after the request was raised names no request. */
   REFUND_REQUEST_UNTIED_REFUND: 'REFUND_REQUEST_UNTIED_REFUND',
+  /** #655 — the money for this request was already returned, so it is completed, not closed. */
+  REFUND_REQUEST_ALREADY_PAID: 'REFUND_REQUEST_ALREADY_PAID',
   // #2363 — one bill on a refund request asks more than that bill can still give back.
   REFUND_REQUEST_BILL_EXCEEDS: 'REFUND_REQUEST_BILL_EXCEEDS',
   // #2363 — a refund request names one bill (invoiceId + amount) or several (bills + returnMethod), never a mix.

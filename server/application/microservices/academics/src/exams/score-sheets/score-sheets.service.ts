@@ -73,7 +73,7 @@ import {
 } from './score-sheet.rules';
 import { IdentityClientService } from '../../common/services/identity-client.service';
 import { staffOnDate, teachingRoleOnDate } from '../../sections/section-staff';
-import { todayIso } from '../../sections/section-rules.service';
+import { schoolDay } from '../../common/services/school-day';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -149,8 +149,7 @@ export class ScoreSheetGate {
   }
 }
 
-function teachersOf(section: CourseSection): Array<{ staffId: string; name?: string }> {
-  const date = todayIso();
+function teachersOf(section: CourseSection, date: string): Array<{ staffId: string; name?: string }> {
   return [...new Set(staffOnDate(section, date).map((m) => m.staffId))]
     .filter((id) => ['primary', 'co'].includes(teachingRoleOnDate(section, id, date) ?? ''))
     .map((staffId) => ({ staffId, ...(staffId === section.primaryTeacherId && section.primaryTeacherName && { name: section.primaryTeacherName }) }));
@@ -247,6 +246,7 @@ export class ScoreSheetsService {
     const unassigned = scope.type === 'school'
       ? await this.unassignedStudents(client, context, schoolId, exam, papers, sectionsByCourse)
       : new Map<string, Set<string>>();
+    await this.keepExamGrades(client, context, schoolId, exam, sectionsByCourse, sheets);
 
     const items: ScoreSheetResponseDto[] = [];
     for (const ec of papers) {
@@ -692,7 +692,9 @@ export class ScoreSheetsService {
       const loose = await this.unassignedStudents(client, context, schoolId, exam, [ec], await this.paperSections(client, context, schoolId, exam.academicYearId, new Set([ec.courseId])));
       return { sectionId, studentIds: loose.get(ec.examCourseId) ?? new Set() };
     }
-    const sections = (await this.paperSections(client, context, schoolId, exam.academicYearId, new Set([ec.courseId]))).get(ec.courseId) ?? [];
+    const sectionsByCourse = await this.paperSections(client, context, schoolId, exam.academicYearId, new Set([ec.courseId]));
+    await this.keepExamGrades(client, context, schoolId, exam, sectionsByCourse, await this.sheetRows(client, context, exam.examId));
+    const sections = sectionsByCourse.get(ec.courseId) ?? [];
     const section = sections.find((s) => s.sectionId === sectionId);
     if (!section) {
       throw new NotFoundException({ code: 'SCORE_SHEET_SECTION_NOT_FOUND', message: "The classroom is not one of this paper's course classrooms this year", meta: { sectionId } });
@@ -941,17 +943,47 @@ export class ScoreSheetsService {
     const rosters = await Promise.all(sections.map((s) => this.gsi<SectionEnrollment>(
       client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${s.sectionId}#`, 'isActive = :isActive', { ':isActive': true },
     )));
+    const today = await schoolDay(this.identityClient, context);
     sections.forEach((s, i) => {
       const list = out.get(s.courseId!) ?? [];
       list.push({
         sectionId: s.sectionId,
         sectionName: s.sectionName ?? s.sectionNumber,
         studentIds: new Set(rosters[i].map((e) => e.studentId).filter((id): id is string => !!id)),
-        teachers: teachersOf(s),
+        teachers: teachersOf(s, today),
       });
       out.set(s.courseId!, list);
     });
     return out;
+  }
+
+  /**
+   * A course can span more grades than the exam. Takes the students of other
+   * grades off each classroom, and drops a classroom left with none, unless it
+   * already has a sheet.
+   */
+  private async keepExamGrades(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    exam: Exam,
+    sectionsByCourse: Map<string, PaperSection[]>,
+    sheets: Map<string, ScoreSheetEntity>,
+  ): Promise<void> {
+    const examGrades = new Set(exam.gradeLevels ?? []);
+    if (examGrades.size === 0) return;
+    const active = (await this.gsi<Enrollment>(client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${exam.academicYearId}#`))
+      .filter((e) => ACTIVE_ENROLLMENT.has(e.status));
+    const others = new Set(active.filter((e) => !examGrades.has(e.gradeLevel)).map((e) => e.studentId));
+    for (const e of active) if (examGrades.has(e.gradeLevel)) others.delete(e.studentId);
+    const withSheet = new Set([...sheets.values()].map((s) => s.sectionId));
+    for (const [courseId, sections] of sectionsByCourse) {
+      sectionsByCourse.set(courseId, sections.flatMap((section) => {
+        const studentIds = new Set([...section.studentIds].filter((id) => !others.has(id)));
+        const otherGradesOnly = studentIds.size === 0 && section.studentIds.size > 0;
+        return otherGradesOnly && !withSheet.has(section.sectionId) ? [] : [{ ...section, studentIds }];
+      }));
+    }
   }
 
   /**

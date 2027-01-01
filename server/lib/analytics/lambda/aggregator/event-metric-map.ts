@@ -87,6 +87,8 @@ export const EVENT_METRIC_MAP: Readonly<Record<MetricKey, MetricMapping>> = Obje
   // ======================================================================
   [k('edforge.finance-service', 'AgreementCreated')]:      { metric: 'finance.agreement.created',   dimensions: ['role', 'schoolId'] },
   [k('edforge.finance-service', 'AgreementActivated')]:    { metric: 'finance.agreement.activated', dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'AgreementCancelled')]:    { metric: 'finance.agreement.cancelled', dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'AgreementVersioned')]:    { metric: 'finance.agreement.versioned', dimensions: ['role', 'schoolId'] },
   [k('edforge.finance-service', 'FeeStructureCreated')]:   { metric: 'finance.fee.created',         dimensions: ['role', 'schoolId'] },
   [k('edforge.finance-service', 'FeeStructureUpdated')]:   { metric: 'finance.fee.updated',         dimensions: ['role', 'schoolId'] },
   [k('edforge.finance-service', 'FeeStructureVersioned')]: { metric: 'finance.fee.versioned',       dimensions: ['role', 'schoolId'] },

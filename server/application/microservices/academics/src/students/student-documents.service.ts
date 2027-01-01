@@ -19,6 +19,8 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { DataScope } from '../common/services/data-scope.service';
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
+import type { Student } from '../common/entities/student.entity';
+import { userRecordBlocked } from '../common/record-access';
 
 export interface StudentDocumentEntity extends BaseEntity {
   entityType: 'STUDENT_DOCUMENT';
@@ -126,11 +128,19 @@ export class StudentDocumentsService {
       throw new ConflictException({ code: 'GUARDIAN_DOCUMENTS_DISABLED', message: 'Guardian access to documents is switched off for this tenant', meta: { flag: 'acadGuardianDocuments' } });
     }
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    if (actor?.role === 'Parent') {
+      const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true);
+      if (!student || userRecordBlocked(student, context.userId) || student.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)) {
+        throw new ForbiddenException({ code: 'STUDENT_NOT_IN_SCOPE', message: 'This student is not in your scope at the school', meta: { studentId } });
+      }
+    }
     const rows = (await queryEveryPage<StudentDocumentEntity>(async (startKey, pageSize) => {
       const r = await this.dynamoDb.query<StudentDocumentEntity>(client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     }))
       .filter((d) => d.isActive !== false && d.status !== 'pending' && d.schoolId === schoolId)
+      // A view-only review grant holds leader roles but never reads care records.
+      .filter((d) => !(scope.readOnlyGrant && CARE_DOCUMENT_TYPES.has(d.documentType)))
       .filter((d) => actor !== undefined && canReadDocument(studentDocumentCatalogId(d.documentType), [actor.role], actor.relation))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const settled: StudentDocumentEntity[] = [];
@@ -478,6 +488,8 @@ export class StudentDocumentsService {
 }
 
 interface Actor { role: DocumentActorRole; relation: DocumentRelation }
+
+const CARE_DOCUMENT_TYPES = new Set<string>(['medical', 'counselor_note']);
 
 const ACTOR_ROLES = new Set<string>(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff', 'Student', 'Parent']);
 
