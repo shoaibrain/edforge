@@ -403,6 +403,6 @@ describe('updateStudent — a linked guardian’s email belongs to their account
 
   it('takes the same address in another case, and a correction to an invitation not yet taken up', async () => {
     await expect(save({}, 'OLD@example.test', 'active').done).resolves.toBeDefined();
-    await expect(save({ linkStatus: 'invited' }, 'new@example.test', 'invited').done).resolves.toBeDefined();
+    await expect(save({ linkStatus: 'invited' }, 'new@example.test', 'pending').done).resolves.toBeDefined();
   });
 });

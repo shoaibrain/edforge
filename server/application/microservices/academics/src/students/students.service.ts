@@ -711,7 +711,8 @@ export class StudentsService {
           tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
         }).catch(() => null)
         : null;
-      if (account?.userId === userId && (account.accountStatus === 'invited' || account.accountStatus === 'expired')) continue;
+      // The lookup returns the stored status: 'pending' until the first sign-in.
+      if (account?.userId === userId && account.accountStatus === 'pending') continue;
       throw new ConflictException({ code: 'CONTACT_EMAIL_ACCOUNT_OWNED', message: 'A linked guardian signs in with this email; change it on their account', meta: { guardianId: g.guardianId } });
     }
   }
