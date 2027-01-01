@@ -3,7 +3,7 @@
  *
  * Covers:
  *   - REPORTING_SCHEDULER_ENABLED=false → no-op
- *   - enumerator failure → returns zeros, does not throw
+ *   - enumerator failure → fails the run
  *   - per-tenant query → publishes one metric data point per tenant
  *   - pagination — handles LastEvaluatedKey
  *   - per-tenant query failure → continues with next tenant
@@ -61,11 +61,10 @@ describe('reporting-scheduler', () => {
     expect(cwSend).not.toHaveBeenCalled();
   });
 
-  it('enumerator failure → returns zeros, does not throw', async () => {
+  it('enumerator failure → fails the run', async () => {
     mockEnumerate.mockRejectedValueOnce(new Error('boom'));
     const { handler } = await import('./handler');
-    const result = await handler();
-    expect(result).toEqual({ tenants: 0, pendingTotal: 0 });
+    await expect(handler()).rejects.toThrow('boom');
   });
 
   it('happy path — one tenant, two pending snapshots → publishes one metric', async () => {
@@ -113,7 +112,7 @@ describe('reporting-scheduler', () => {
     expect(secondQuery.input.ExclusiveStartKey).toEqual({ tenantId: { S: 'k' } });
   });
 
-  it('one tenant fails to query → continues with the rest', async () => {
+  it('one tenant fails to query → continues with the rest, then fails the run', async () => {
     mockEnumerate.mockResolvedValueOnce([
       { tenantId: 't1', name: 'a', tier: 'basic', status: 'active', provisionedAt: '2026-01-01' },
       { tenantId: 't2', name: 'b', tier: 'basic', status: 'active', provisionedAt: '2026-01-01' },
@@ -124,10 +123,8 @@ describe('reporting-scheduler', () => {
     cwSend.mockResolvedValue({});
 
     const { handler } = await import('./handler');
-    const result = await handler();
+    await expect(handler()).rejects.toThrow('failed for 1 tenant');
 
-    expect(result.tenants).toBe(2);
-    expect(result.pendingTotal).toBe(1);
     // Only one metric publish (the second tenant's; first tenant errored before the publish call)
     expect(cwSend).toHaveBeenCalledTimes(1);
   });

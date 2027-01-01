@@ -120,10 +120,11 @@ export async function handler(): Promise<{
     tenants = await enumerateActiveTenants(ddb, { tableName: IDENTITY_TABLE });
   } catch (e) {
     log('error', 'enumerateActiveTenants failed', { e: String(e) });
-    return { tenants: 0, pendingTotal: 0 };
+    throw e;
   }
 
   let pendingTotal = 0;
+  let failed = 0;
   for (const t of tenants) {
     try {
       const count = await countPendingForTenant(t.tenantId);
@@ -134,6 +135,7 @@ export async function handler(): Promise<{
         count,
       });
     } catch (e) {
+      failed++;
       log('error', 'countPendingForTenant failed for tenant', {
         tenantId: t.tenantId,
         e: String(e),
@@ -144,6 +146,8 @@ export async function handler(): Promise<{
   log('info', 'reporting-scheduler complete', {
     tenants: tenants.length,
     pendingTotal,
+    failed,
   });
+  if (failed > 0) throw new Error(`reporting scheduler failed for ${failed} tenant(s)`);
   return { tenants: tenants.length, pendingTotal };
 }
