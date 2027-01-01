@@ -7,6 +7,8 @@ import { PaymentsService } from './payments.service';
 import { PaymentsSummaryService } from './payments-summary.service';
 import { DrawerClosesController } from './drawer-closes.controller';
 import { DrawerClosesService } from './drawer-closes.service';
+import { DaySheetPdfService } from './day-sheet-pdf.service';
+import { SchoolPaperService } from '../common/pdf/school-paper.service';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { FamilyBillingService } from '../family-billing/family-billing.service';
 import { PaymentGatewaysModule } from '../payment-gateways/payment-gateways.module';
@@ -29,6 +31,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { FamilyPayerGuard } from './family-payer.guard';
 import { PaymentSweepService } from '../common/services/payment-sweep.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
+import { PaperCheckService } from '../common/services/paper-check.service';
 
 @Module({
   // Sprint G.3 — import BulkOperationsModule so PaymentsController can
@@ -49,8 +52,11 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     PaymentsService,
     PaymentsSummaryService,
     DrawerClosesService,
+    DaySheetPdfService,
+    SchoolPaperService,
     FamilyBillingService,
     InvoicesService,
+    PaperCheckService,
     // EPIC-FB FB-3.3 — ctor dep of the locally-provided InvoicesService
     // (agreement generation hook). Pinned by module-wiring.spec.ts.
     // FB-5.3 also injects the resolver into FamilyBillingService for the

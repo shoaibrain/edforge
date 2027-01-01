@@ -50,10 +50,10 @@ describe('a transfer moves access (CORE-11.B01)', () => {
       Key: { tenantId: T, entityKey: `GUARDIAN_LINK#mother#${S}` }, UpdateExpression: 'SET schoolId = :to', ConditionExpression: 'attribute_exists(entityKey)', ExpressionAttributeValues: { ':to': 'school-new' },
     }) })]);
     const changes = items.filter((i) => i.Put).map((i) => i.Put!.Item as Record<string, any>);
-    expect(changes.map((c) => [c.kind, c.payload.userId, c.payload.role, c.payload.fromSchoolId, c.payload.toSchoolId])).toEqual([
-      [PORTAL_ACCESS_CHANGED, 'mother', 'Parent', 'school-old', 'school-new'],
-      [PORTAL_ACCESS_CHANGED, 'father', 'Parent', 'school-old', 'school-new'],
-      [PORTAL_ACCESS_CHANGED, 'student-user', 'Student', 'school-old', 'school-new'],
+    expect(changes.map((c) => [c.kind, c.payload.userId, c.payload.role, c.payload.fromSchoolId, c.payload.toSchoolId, c.payload.linkedAt])).toEqual([
+      [PORTAL_ACCESS_CHANGED, 'mother', 'Parent', 'school-old', 'school-new', '2026-11-17T00:00:00.000Z'],
+      [PORTAL_ACCESS_CHANGED, 'father', 'Parent', 'school-old', 'school-new', '2026-11-17T00:00:00.000Z'],
+      [PORTAL_ACCESS_CHANGED, 'student-user', 'Student', 'school-old', 'school-new', '2026-11-17T00:00:00.000Z'],
     ]);
     expect(items.filter((i) => i.Put).every((i) => i.Put!.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
   });
@@ -137,10 +137,11 @@ describe('PortalAccessChanged publisher (CORE-11.B01)', () => {
   beforeEach(() => { for (const l of ['log', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
   afterEach(() => jest.restoreAllMocks());
 
-  it('a guardian\'s move is signed, names both schools and counts the links left at the old one', async () => {
+  it('a guardian\'s move is signed, names both schools, forwards linkedAt, and counts the links left at the old one', async () => {
     const { p, send } = publisher(1);
-    const d = await p.handle(newOutboxItem(T, PORTAL_ACCESS_CHANGED, { userId: 'mother', studentId: S, role: 'Parent', fromSchoolId: 'school-old', toSchoolId: 'school-new' }));
-    expect(d).toMatchObject({ eventType: 'PortalAccessChanged', tenantId: T, userId: 'mother', role: 'Parent', fromSchoolId: 'school-old', toSchoolId: 'school-new', remainingLinkedStudentsAtFromSchool: 1 });
+    const linkedAt = '2026-11-17T00:00:00.000Z';
+    const d = await p.handle(newOutboxItem(T, PORTAL_ACCESS_CHANGED, { userId: 'mother', studentId: S, role: 'Parent', fromSchoolId: 'school-old', toSchoolId: 'school-new', linkedAt }));
+    expect(d).toMatchObject({ eventType: 'PortalAccessChanged', tenantId: T, userId: 'mother', role: 'Parent', fromSchoolId: 'school-old', toSchoolId: 'school-new', linkedAt, remainingLinkedStudentsAtFromSchool: 1 });
     expect(detailSignatureValid(d as Record<string, unknown>, 'k')).toBe(true);
     const [entry] = (send.mock.calls[0][0].params ?? send.mock.calls[0][0].input).Entries;
     expect(entry).toMatchObject({ Source: 'edforge.academics-service', DetailType: 'PortalAccessChanged', EventBusName: 'bus' });

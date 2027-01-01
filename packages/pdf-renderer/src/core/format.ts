@@ -41,7 +41,13 @@ export function formatDate(
   const dateOnly = normalizeToDateOnly(isoDate);
   if (format === 'gregorian') return dateOnly;
 
-  const bs = gregorianToBs(dateOnly);
+  // A date outside the BS tables must not fail the whole paper.
+  let bs: ReturnType<typeof gregorianToBs>;
+  try {
+    bs = gregorianToBs(dateOnly);
+  } catch {
+    return dateOnly;
+  }
   const bsStr = `B.S. ${bs.year}-${pad2(bs.month)}-${pad2(bs.day)}`;
   if (format === 'bikram_sambat') return bsStr;
 
@@ -130,4 +136,14 @@ export function formatNamedAmount(
 ): string {
   if (display === 'symbol') return formatCurrency(value, currency, { locale });
   return `${currency}\u00A0${formatCurrency(value, currency, { locale, showSymbol: false })}`;
+}
+
+/**
+ * A Nepali school year starts in Baisakh, so one named `2026-2027` is B.S. 2083.
+ * Any other name (a B.S. year, a single year) prints as the school wrote it.
+ */
+export function academicYearLabel(name: string | undefined, bikramSambat: boolean): string | undefined {
+  const match = bikramSambat ? /^(20[0-4]\d)-(20\d\d)$/.exec(name ?? '') : null;
+  if (!match || Number(match[2]) !== Number(match[1]) + 1) return name;
+  return `${Number(match[1]) + 57} (${name})`;
 }

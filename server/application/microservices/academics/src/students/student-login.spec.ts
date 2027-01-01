@@ -1,13 +1,11 @@
 /**
  * CORE-11.B06 (GP-10, POL-06) — a student login exists only when someone asks
- * for one. With `studentLoginExplicit` on, an email entered at registration
- * creates no login; `POST /academics/students/:id/account` creates it, once.
+ * for one: an email entered at registration creates no login;
+ * `POST /academics/students/:id/account` creates it, once.
  */
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { createAccessHarness, OTHER_SCHOOL, PERSONAS, roleTable, SCHOOL } from '../../../../test/access-harness';
-import * as fs from 'fs';
-import * as path from 'path';
-import { registrationLoginEmail, StudentsService } from './students.service';
+import { StudentsService } from './students.service';
 import { StudentsController } from './students.controller';
 import { StudentWriteSchoolGuard } from './student-write-school.guard';
 import { studentEntityToDto } from '../common/mappers/student.mapper';
@@ -72,16 +70,20 @@ describe('explicit student login (CORE-11.B06)', () => {
     expect(JSON.stringify(studentEntityToDto({ ...student, portalUserId: 'student-user' } as never))).not.toContain('student-user');
   });
 
-  it('registration: an entered email creates a login only while the flag is off', async () => {
-    await expect(registrationLoginEmail('asha@example.test')).resolves.toBe('asha@example.test');
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentLoginExplicit: 'on' } });
-    await expect(registrationLoginEmail('asha@example.test')).resolves.toBeUndefined();
-  });
-
-  it('createStudent hands provisioning the email registrationLoginEmail decides', () => {
-    const src = fs.readFileSync(path.join(__dirname, 'students.service.ts'), 'utf8');
-    expect(src).toContain('const studentLoginEmail = await registrationLoginEmail(createStudentDto.contactInfo?.email);');
-    expect(src).toMatch(/this\.provisionPortalAccounts\([\s\S]{0,200}studentLoginEmail,/);
+  it.each([undefined, 'off', 'on'])('registration with an email creates no login (studentLoginExplicit %s)', async (mode) => {
+    if (mode) process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentLoginExplicit: mode } });
+    const identityClient = { createStudentAccount: jest.fn(), createParentAccount: jest.fn() };
+    const ddb = { getClient: jest.fn().mockResolvedValue({}), updateItem: jest.fn() };
+    const events = { publishStudentCreated: jest.fn().mockResolvedValue(undefined) };
+    const svc = Object.create(StudentsService.prototype) as StudentsService;
+    Object.assign(svc, { dynamoDBClient: ddb, identityClient, eventsService: events, logger: { log: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() } });
+    await svc.afterStudentCreated(
+      student as never, [], undefined,
+      { schoolId: 'school-1', firstName: 'Asha', lastName: 'Rai', contactInfo: { email: 'asha@example.test' } } as never, ctx,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(identityClient.createStudentAccount).not.toHaveBeenCalled();
+    expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 });
 

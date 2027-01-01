@@ -29,6 +29,8 @@ export interface FeeStructureEntity extends BaseEntity {
   academicYearId?: string;
   feeType: FeeType;
   amount: number;
+  /** No set price: `amount` is stored 0 and each bill takes the amount typed for it. */
+  amountVaries?: boolean;
   currency: string;
   taxRate: number;
   taxType: TaxType;
@@ -74,6 +76,7 @@ export function createFeeStructureEntity(
     academicYearId: string;
     feeType: FeeType;
     amount: number;
+    amountVaries?: boolean;
     currency: string;
     taxRate?: number;
     taxType?: TaxType;
@@ -104,6 +107,7 @@ export function createFeeStructureEntity(
     academicYearId: data.academicYearId,
     feeType: data.feeType,
     amount: data.amount,
+    ...(data.amountVaries ? { amountVaries: true } : {}),
     currency: data.currency,
     taxRate: data.taxRate ?? 0,
     taxType: data.taxType || 'none',

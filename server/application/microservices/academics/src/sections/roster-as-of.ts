@@ -65,6 +65,21 @@ export async function rosterOn(
   sectionId: string,
   date: string,
 ): Promise<Set<string>> {
+  return rosterIdsOn(await rosterRows(ddb, client, tenantId, schoolId, sectionId), date);
+}
+
+export function rosterIdsOn(rows: readonly SectionEnrollment[], date: string): Set<string> {
+  return new Set(rows.filter((e) => associationCoversDate(e as never, date)).map((e) => e.studentId));
+}
+
+/** Every association the classroom has had, from every page. */
+export async function rosterRows(
+  ddb: Pick<DynamoDBClientService, 'queryGSI'>,
+  client: DynamoDBDocumentClient,
+  tenantId: string,
+  schoolId: string,
+  sectionId: string,
+): Promise<SectionEnrollment[]> {
   const rows = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
     const page = await ddb.queryGSI<SectionEnrollment>(
       client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
@@ -72,5 +87,5 @@ export async function rosterOn(
     );
     return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
   });
-  return new Set(rows.filter((e) => associationCoversDate(e as never, date)).map((e) => e.studentId));
+  return rows;
 }

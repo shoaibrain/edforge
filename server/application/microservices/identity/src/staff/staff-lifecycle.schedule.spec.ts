@@ -82,6 +82,14 @@ describe('future-dated staff transitions (CORE-6.B06)', () => {
     expect(staff().employmentStatus).toBe('terminated');
   });
 
+  it('a transient OCC conflict (EMPLOYMENT_STATUS_CHANGED) is retried rather than marked delivered', async () => {
+    const { svc, handlers, scheduled, table } = setup();
+    await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    jest.spyOn(svc, 'execute').mockRejectedValueOnce(new ConflictException({ code: 'EMPLOYMENT_STATUS_CHANGED' }));
+    await expect(new IdentityOutbox(table as never).deliver(scheduled()! as never, handlers(() => ON_THE_DAY))).resolves.toBe('retry');
+    expect(scheduled()).toMatchObject({ status: 'pending', attempts: 1 });
+  });
+
   it('the controller returns the scheduled outcome', async () => {
     const { svc } = setup();
     const controller = new StaffController({} as never, {} as never, {} as never, svc, {} as never, {} as never, {} as never, {} as never);

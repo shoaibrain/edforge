@@ -1,6 +1,6 @@
 /**
  * #2439 — a boarder on a pass who is not back. A safety alert, so it goes
- * through quiet hours: the residence's wardens at the expected return, then the
+ * through quiet hours: the residence's wardens and the school's admins at the expected return, then the
  * unrestricted guardians an hour later (the out-pass design: due 5 PM, the
  * parent at 6 PM) unless the student was marked back or the pass extended.
  * Each is told once, and whoever was alerted hears "back safely" at the return.
@@ -9,6 +9,7 @@ import { Logger } from '@nestjs/common';
 import { academicFlagOn, newOutboxItem, type OutboxItem } from '@app/common-utils';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { SystemMessagesService } from '../messaging/system/system-messages.service';
+import { tenantAdminParties, type AdminPartiesRead } from '../messaging/system/admin-parties';
 import { guardianRecipients } from '../messaging/family-recipients';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
@@ -50,9 +51,10 @@ export class ResidentialLateBackHandler {
   private readonly logger = new Logger(ResidentialLateBackHandler.name);
 
   constructor(
-    private readonly ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'updateItem'>,
+    private readonly ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'updateItem' | 'getClientForJob'>,
     private readonly messages: Pick<SystemMessagesService, 'send'>,
     private readonly now: () => Date = () => new Date(),
+    private readonly admins: AdminPartiesRead = tenantAdminParties(ddb),
   ) {}
 
   async handle(item: OutboxItem): Promise<'told' | 'skipped'> {
@@ -127,9 +129,17 @@ export class ResidentialLateBackHandler {
       this.ddb.getItem<{ wardenStaffIds?: string[] }>(client, tenantId, `RESIDENCE#${schoolId}#${pass.residenceId}`),
     ]);
     const recipients = stage === 'warden'
-      ? (residence?.wardenStaffIds ?? []).map((id) => `staff:${id}`)
+      ? [...new Set([...(residence?.wardenStaffIds ?? []).map((id) => `staff:${id}`), ...(await this.adminsOrNone(tenantId))])]
       : student ? family(student) : [];
     return { name: student?.firstName ?? 'A boarder', recipients };
+  }
+
+  /** A failed read of the admins never holds back the wardens' alert. */
+  private adminsOrNone(tenantId: string): Promise<string[]> {
+    return this.admins(tenantId).catch((err: unknown) => {
+      this.logger.error({ action: 'residential.late_back.admins_unread', error: (err as { name?: string }).name ?? 'unknown' });
+      return [];
+    });
   }
 
   private async send(tenantId: string, schoolId: string, source: string, dedupeKey: string, recipients: string[], title: string, body: string): Promise<void> {

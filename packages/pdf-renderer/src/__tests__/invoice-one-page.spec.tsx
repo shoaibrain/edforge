@@ -83,7 +83,7 @@ it('takes a fee line, the totals and the signature over together', async () => {
     expect({
       rows,
       lastLine: pageOf(`Fee line ${rows}`),
-      signature: texts.filter((t) => t.text.startsWith('Alder Ridge')).pop()?.page,
+      signature: texts.filter((t) => t.text.startsWith('Alder Ridge') && !t.text.includes(' · Page ')).pop()?.page,
     }).toEqual({ rows, lastLine: total, signature: total });
   }
 }, 180_000);
@@ -93,8 +93,7 @@ it('does not restate the grand total while nothing is paid', async () => {
   expect(words).toContain('Total due');
   expect(words).not.toContain('This invoice');
   expect(words).not.toContain('Paid');
-  // The one "Due" left is the due date's label.
-  expect(words.filter((w) => w === 'Due')).toHaveLength(1);
+  expect(words).not.toContain('Due');
 });
 
 it('keeps what was paid and what is owed on a part-paid invoice', async () => {
@@ -102,12 +101,21 @@ it('keeps what was paid and what is owed on a part-paid invoice', async () => {
     (t) => t.text,
   );
   expect(words).toContain('Paid');
-  expect(words.filter((w) => w === 'Due')).toHaveLength(2);
+  expect(words.filter((w) => w === 'Due')).toHaveLength(1);
 });
 
 it('still says what is due on an unpaid invoice with no older balance', async () => {
   const words = (await draw({ ...invoice(3), balanceBroughtForward: undefined })).map((t) => t.text);
   expect(words).not.toContain('Total due');
   expect(words).toContain('Paid');
-  expect(words.filter((w) => w === 'Due')).toHaveLength(2);
+  expect(words.filter((w) => w === 'Due')).toHaveLength(1);
+});
+
+it.each([
+  ['part paid and overdue', { amountPaid: 400, amountDue: 2000 }],
+  ['credited', { amountCredited: 400, amountDue: 2000 }],
+  ['due less than its total', { amountDue: 2000 }],
+])('keeps the rows that say why on an overdue invoice %s', async (_case, over) => {
+  const words = (await draw({ ...invoice(3), status: 'overdue', ...over })).map((t) => t.text);
+  expect(words.filter((w) => w === 'Due')).toHaveLength(1);
 });

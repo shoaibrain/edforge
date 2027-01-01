@@ -242,15 +242,18 @@ export class StaffLifecycleService {
     const plan = await this.planFor(subject, dto, now, timeZone);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     if (plan.scheduled) return this.schedule(client, subject, dto, plan, context, now, timeZone);
-    // CORE-6.B04 — the account effects ride the status write.
-    const accountItem = subject.account ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId) : undefined;
+    // CORE-6.B04 — the account effects ride the status write, fenced by the transition id.
+    const transitionId = uuid();
+    const accountItem = subject.account
+      ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId, { transitionId })
+      : undefined;
     if (accountItem && subject.account?.userId === context.userId) {
       throw new ConflictException({ code: 'SELF_LIFECYCLE_FORBIDDEN', message: 'Another TenantAdmin must change your own employment status' });
     }
 
     await this.endAccess(subject, plan, `employment_${dto.employmentStatus}`, context);
     const outboxItems = [staffStatusChangedItem(context.tenantId, plan), ...(accountItem ? [accountItem] : [])];
-    const updated = await this.writeStatus(client, subject, dto, plan, context, outboxItems, { executedAt: opts.scheduledRun ? now.toISOString() : undefined });
+    const updated = await this.writeStatus(client, subject, dto, plan, context, outboxItems, { executedAt: opts.scheduledRun ? now.toISOString() : undefined, transitionId });
     await this.deliver(outboxItems, context);
     this.logger.log(`Staff employment status: ${staffId} ${plan.from} → ${plan.to} (${plan.effects.length} effect(s))`);
     return { outcome: 'applied', plan, staff: updated };
@@ -286,10 +289,13 @@ export class StaffLifecycleService {
     if (opts.dryRun) return { outcome: 'planned', plan };
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const accountItem = subject.account ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId, { repair: true }) : undefined;
+    const transitionId = uuid();
+    const accountItem = subject.account
+      ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId, { repair: true, transitionId })
+      : undefined;
     await this.endAccess(subject, plan, 'staff_lifecycle_repair', context);
     const items = accountItem ? [accountItem] : [];
-    await this.writeStatus(client, subject, { employmentStatus: status, effectiveDate: today, reason: 'lifecycle repair' } as UpdateEmploymentStatusDto, plan, context, items, { repair: true });
+    await this.writeStatus(client, subject, { employmentStatus: status, effectiveDate: today, reason: 'lifecycle repair' } as UpdateEmploymentStatusDto, plan, context, items, { repair: true, transitionId });
     await this.deliver(items, context);
     this.logger.log(`Staff lifecycle repaired: ${staffId} ${status} (${plan.effects.length} effect(s))`);
     return { outcome: 'applied', plan };
@@ -300,10 +306,14 @@ export class StaffLifecycleService {
    * is a no-op), then the user's staff roles; every other grant stays.
    */
   private async endAccess(subject: LifecycleSubject, plan: StaffLifecyclePlanDto, reason: string, context: RequestContext): Promise<void> {
+    const endedAssignmentIds = new Set<string>();
     for (const e of plan.effects) {
       if (e.kind !== 'end_assignment') continue;
-      const row = subject.assignments.find((a) => a.assignmentId && a.schoolId === e.schoolId);
+      const row = subject.assignments.find(
+        (a) => a.assignmentId && a.schoolId === e.schoolId && a.role === e.role && !endedAssignmentIds.has(a.assignmentId),
+      ) ?? subject.assignments.find((a) => a.assignmentId && a.schoolId === e.schoolId && !endedAssignmentIds.has(a.assignmentId));
       if (!row?.assignmentId) continue;
+      endedAssignmentIds.add(row.assignmentId);
       await this.assignments.endAssignment(subject.staff.staffId, row.assignmentId, e.endDate, context).catch((err: unknown) => {
         if (!(err instanceof BadRequestException)) throw err;
       });
@@ -508,12 +518,27 @@ export class StaffLifecycleService {
     plan: StaffLifecyclePlanDto,
     context: RequestContext,
     outboxItems: OutboxItem[],
-    opts: { executedAt?: string; repair?: boolean } = {},
+    opts: { executedAt?: string; repair?: boolean; transitionId?: string } = {},
   ): Promise<Staff> {
     const staff = subject.staff;
-    const sets = ['employmentStatus = :to', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc'];
+    const transitionId = opts.transitionId ?? uuid();
+    const sets = [
+      'employmentStatus = :to',
+      'employmentTransitionId = :transitionId',
+      'updatedAt = :now',
+      'updatedBy = :by',
+      '#version = if_not_exists(#version, :zero) + :inc',
+    ];
     const removes: string[] = [];
-    const values: Record<string, unknown> = { ':to': plan.to, ':from': plan.from, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1 };
+    const values: Record<string, unknown> = {
+      ':to': plan.to,
+      ':from': plan.from,
+      ':transitionId': transitionId,
+      ':now': new Date().toISOString(),
+      ':by': context.userId,
+      ':zero': 0,
+      ':inc': 1,
+    };
     const names: Record<string, string> = { '#version': 'version' };
 
     if (ENDED_EMPLOYMENT.has(plan.to)) {

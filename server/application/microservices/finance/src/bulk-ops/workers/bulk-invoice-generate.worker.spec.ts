@@ -437,6 +437,29 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     expect(mocks.invoicesService.generateForBulkWorker).not.toHaveBeenCalled();
   });
 
+  it('a charge-only run has no fee to load and still bills every student', async () => {
+    const { worker, mocks } = makeWorker({
+      feeStructuresService: { getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue([]) },
+    });
+
+    await worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL,
+        resolvedStudentIds: studentIds(3),
+        feeStructureIds: [],
+        customLineItems: [{ name: 'School picnic', amount: 500, feeType: 'miscellaneous' }],
+        academicYear: '2026-2027',
+        billingPeriod: '2026-08',
+        dueDate: '2026-08-15',
+      } as any,
+      ctx(),
+    );
+
+    expect(mocks.jobsService.markFailed).not.toHaveBeenCalled();
+    expect(mocks.invoicesService.generateForBulkWorker).toHaveBeenCalledTimes(3);
+  });
+
   // ────────────────────────────────────────────────────────────────────
   // 3. Per-student failure isolation
   // ────────────────────────────────────────────────────────────────────
@@ -1634,5 +1657,26 @@ describe('BulkInvoiceGenerateWorker — the academic year', () => {
     );
 
     expect(mocks.invoicesService.generateForBulkWorker.mock.calls.map((c: any[]) => c[1].academicYearId)).toEqual(['ay-1', 'ay-1']);
+  });
+});
+
+describe('BulkInvoiceGenerateWorker — a fee with no set price', () => {
+  it('sends the run’s typed amount with every student’s bill', async () => {
+    const amounts = [{ feeStructureId: 'fs-1', amount: 350.5 }];
+    const { worker, mocks } = makeWorker({
+      invoicesService: { atTypedAmounts: jest.fn(async (fees: any[]) => fees.map((f) => ({ ...f, amount: 350.5 }))) } as any,
+      feeStructuresService: { getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-1', amountVaries: true, amount: 0 }]) },
+    });
+
+    await worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL, resolvedStudentIds: studentIds(2), feeStructureIds: ['fs-1'], feeAmounts: amounts,
+        academicYear: '2026-2027', billingPeriod: 'Museum trip', dueDate: '2026-08-15',
+      } as any,
+      ctx(),
+    );
+
+    expect(mocks.invoicesService.generateForBulkWorker.mock.calls.map((c: any[]) => c[1].feeAmounts)).toEqual([amounts, amounts]);
   });
 });

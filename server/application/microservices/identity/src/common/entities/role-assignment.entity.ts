@@ -166,6 +166,9 @@ export function replaceGrants(grants: RoleGrant[], drop: (g: RoleGrant) => boole
   return add && !kept.some((g) => grantKey(g) === grantKey(add)) ? [...kept, add] : kept;
 }
 
+/** `deactivationReason` on the rows that re-enabling the user restores. */
+export const USER_DEACTIVATED_REASON = 'User deactivated';
+
 /** Same grants by role, source and sourceId, in any order. */
 export function sameGrants(a: RoleGrant[] | undefined, b: RoleGrant[] | undefined): boolean {
   const key = (gs: RoleGrant[] | undefined) => (gs ?? []).map(grantKey).sort().join(',');

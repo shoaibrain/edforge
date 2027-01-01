@@ -26,6 +26,7 @@ import { USER_EMAIL_CHANGED, UserEmailChangedPublisher } from '../users/email-ch
 import { LOGIN_REISSUE_FOLLOW_UP, LOGIN_REISSUE_STRAGGLERS, LoginReissueService } from '../users/login-reissue.service';
 import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects } from '../staff/staff-account-effects';
+import { STAFF_LOGIN_UNLINKED, type StaffLoginUnlinkedPayload } from '../staff/staff-login-unlinked';
 import { StaffStatusEventPublisher } from '../staff/staff-status-event';
 import { staffLifecycleOutboxHandlers } from '../staff/staff-lifecycle-outbox';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
@@ -84,7 +85,13 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
       // CORE-13.B08 — a Cognito email change, on to academics' guardian copies.
       [USER_EMAIL_CHANGED]: async (item) => { await emailChanged.handle(item); },
       // A login moved to a new email: the old Cognito user goes, the invitation goes out.
-      [LOGIN_REISSUE_FOLLOW_UP]: (item) => app.get(LoginReissueService, { strict: false }).followUp(item),
+      [LOGIN_REISSUE_FOLLOW_UP]: (item) => runAsJob(item.tenantId, () => app.get(LoginReissueService, { strict: false }).followUp(item)),
+      // A login taken off a staff record loses its staff access.
+      [STAFF_LOGIN_UNLINKED]: (item) => runAsJob(item.tenantId, () => {
+        const { userId, actorUserId } = item.payload as StaffLoginUnlinkedPayload;
+        return app.get(UsersService, { strict: false })
+          .endUnlinkedStaffLoginAccess(userId, { tenantId: item.tenantId, userId: actorUserId, email: '', globalRole: 'TenantAdmin', jwtToken: '' });
+      }),
       // Ten minutes later: rows a concurrent writer put under the old user id move to the new one.
       [LOGIN_REISSUE_STRAGGLERS]: (item) => runAsJob(item.tenantId, () => app.get(LoginReissueService, { strict: false }).moveStragglers(item)),
     });

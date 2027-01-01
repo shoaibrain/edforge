@@ -80,29 +80,30 @@ export class PortalAccessChangedConsumer {
     const context: RequestContext = { tenantId: d.tenantId, userId: PORTAL_ACCESS_ACTOR, email: '', globalRole: 'TenantUser', jwtToken: '' };
     const roleSync = (await this.getApp()).get(RoleSyncService, { strict: false });
     const outcome = await runAsJob(d.tenantId, async () => {
-      // A link at the same school (academics link-guardian) only grants, and only when no
-      // unlink of that child has been recorded since the link was made (events are unordered).
-      if (d.toSchoolId && d.toSchoolId === d.fromSchoolId) {
-        if (d.linkedAt && await roleSync.guardianEndedSince(d.userId, d.toSchoolId, d.studentId, d.linkedAt, context)) {
+      let granted = false;
+      const eventAt = d.linkedAt ?? d.timestamp;
+      if (d.toSchoolId) {
+        // Any Parent grant (same-school link or cross-school transfer) drops/revokes if a newer unlink is recorded.
+        if (d.role === 'Parent' && await roleSync.guardianEndedSince(d.userId, d.toSchoolId, d.studentId, eventAt, context)) {
           this.logger.log({ action: 'portal_access_changed.stale_grant_dropped' });
-          return { granted: false, ended: 'none' as const };
+          if (d.toSchoolId === d.fromSchoolId) return { granted: false, ended: 'none' as const };
+        } else {
+          await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
+          granted = true;
+          // Re-check after writing the grant: an unlink recorded in between revokes this child's grant.
+          if (d.role === 'Parent' && await roleSync.guardianEndedSince(d.userId, d.toSchoolId, d.studentId, eventAt, context)) {
+            const ended = await roleSync.revokeGuardianGrant(d.userId, d.toSchoolId, d.studentId, context);
+            granted = false;
+            this.logger.log({ action: 'portal_access_changed.stale_grant_revoked', ended });
+            if (d.toSchoolId === d.fromSchoolId) return { granted: false, ended };
+          }
+          if (d.toSchoolId === d.fromSchoolId) return { granted: true, ended: 'none' as const };
         }
-        await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
-        // Looked at again once the grant is written: a record that appeared in between settles it.
-        if (d.linkedAt && await roleSync.guardianEndedSince(d.userId, d.toSchoolId, d.studentId, d.linkedAt, context)) {
-          const ended = await roleSync.revokeGuardianGrant(d.userId, d.toSchoolId, d.studentId, context);
-          this.logger.log({ action: 'portal_access_changed.stale_grant_revoked', ended });
-          return { granted: false, ended };
-        }
-        return { granted: true, ended: 'none' as const };
       }
-      if (d.toSchoolId) await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
-      // A link at the same school (academics link-guardian) only grants.
-      if (d.toSchoolId === d.fromSchoolId) return { granted: true, ended: 'none' as const };
       const ended = d.role === 'Parent'
-        ? await roleSync.endGuardianGrant(d.userId, d.fromSchoolId, d.studentId, d.remainingLinkedStudentsAtFromSchool, d.timestamp, context)
-        : await roleSync.endStudentGrant(d.userId, d.fromSchoolId, d.studentId, d.timestamp, context);
-      return { granted: !!d.toSchoolId, ended };
+        ? await roleSync.endGuardianGrant(d.userId, d.fromSchoolId, d.studentId, d.remainingLinkedStudentsAtFromSchool, eventAt, context)
+        : await roleSync.endStudentGrant(d.userId, d.fromSchoolId, d.studentId, eventAt, context);
+      return { granted, ended };
     });
     this.logger.log({ action: 'portal_access_changed.handled', role: d.role, moved: !!d.toSchoolId, ended: outcome.ended });
     return outcome;

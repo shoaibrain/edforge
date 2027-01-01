@@ -19,6 +19,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { CourseSection } from '../common/entities/course.entity';
+import { isRestrictedGuardian } from '../messaging/family-recipients';
 import { staffOnDate, teachingRoleOnDate } from '../sections/section-staff';
 import { studentSectionLetters } from '../sections/student-section-letters';
 import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
@@ -84,6 +85,9 @@ export class StudentLeaveService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student || student.status === 'inactive') throw notFound(studentId);
+    if (caller.kind === 'guardian' && isRestrictedGuardian(student, context.userId)) {
+      throw new ForbiddenException({ code: 'LEAVE_REQUEST_NOT_ALLOWED', message: 'Only a guardian or the school can ask for leave for a student' });
+    }
 
     const days = dayCount(dto.fromDate, dto.toDate);
     if (days > STUDENT_LEAVE_MAX_DAYS) {
@@ -217,6 +221,10 @@ export class StudentLeaveService {
     let to: StudentLeaveStatus;
     if (dto.action === 'cancel') {
       if (caller.kind !== 'guardian' && caller.kind !== 'decider') {
+        throw new ForbiddenException({ code: 'LEAVE_CANCEL_NOT_ALLOWED', message: 'Only a guardian or the school can cancel leave' });
+      }
+      if (caller.kind === 'guardian'
+        && isRestrictedGuardian(await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId)), context.userId)) {
         throw new ForbiddenException({ code: 'LEAVE_CANCEL_NOT_ALLOWED', message: 'Only a guardian or the school can cancel leave' });
       }
       if (caller.kind === 'guardian' && leave.status === 'approved' && leave.toDate < (await this.today(context))) {

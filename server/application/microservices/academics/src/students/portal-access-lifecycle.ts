@@ -88,7 +88,7 @@ export function transferAccessItems(
     },
   }));
   const changes = users.map((u) => outboxPut(table, newOutboxItem<PortalAccessChangedPayload>(
-    tenantId, PORTAL_ACCESS_CHANGED, { userId: u.userId, studentId: student.studentId, role: u.role, fromSchoolId, toSchoolId }, now,
+    tenantId, PORTAL_ACCESS_CHANGED, { userId: u.userId, studentId: student.studentId, role: u.role, fromSchoolId, toSchoolId, linkedAt: now.toISOString() }, now,
   )));
   return [...linkMoves, ...changes];
 }
@@ -159,7 +159,7 @@ export class PortalAccessChangedPublisher {
         role: p.role,
         fromSchoolId: p.fromSchoolId,
         ...(p.toSchoolId && { toSchoolId: p.toSchoolId }),
-        ...(grantOnly && p.linkedAt && { linkedAt: p.linkedAt }),
+        ...(p.linkedAt && { linkedAt: p.linkedAt }),
         remainingLinkedStudentsAtFromSchool: p.role === 'Parent' && !grantOnly ? await this.remaining(item.tenantId, p.userId, p.fromSchoolId) : 0,
       },
       this.env.JOB_CONTEXT_KEY,

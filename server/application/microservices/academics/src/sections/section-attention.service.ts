@@ -138,7 +138,7 @@ export function untimedPeriodItems(input: AttentionInputs): AttentionItemDto[] {
       const bell = bellFor(day, input.gradesBySection.get(s.sectionId) ?? []);
       const timed = new Set((bell?.periods ?? []).map((p) => p.classPeriodId).filter((id): id is string => !!id));
       if (timed.size === 0) continue;
-      for (const m of meetingsOn(s, date, input.schoolWeek) ?? []) {
+      for (const m of meetingsOn(s, date, input.schoolWeek, day?.isInstructionalDay) ?? []) {
         if (m.dayOfWeek !== weekday || timed.has(m.classPeriodId)) continue;
         const key = `${bell?.bellScheduleId ?? ''}|${m.classPeriodId}`;
         let row = found.get(key);

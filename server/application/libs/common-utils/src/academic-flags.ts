@@ -227,6 +227,12 @@ export function listedAllOn(flags: Record<string, unknown>, tenantId: string): b
  * can still turn one on.
  */
 export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
+  // Alerts to people. Every system message goes through `acadSystemMessages`, except
+  // roll-call alerts, which queue their own delivery.
+  'acadSystemMessages',
+  'acadRollCallAlerts',
+  'acadTransportPush',
+  'acadTransportHandovers',
   'acadSmsWallet',
   'acadWhatsappQueue',
   'acadAbsenceTexts',

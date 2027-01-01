@@ -1,4 +1,6 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException , Optional } from '@nestjs/common';
+import { IdentityClientService } from '../../common/services/identity-client.service';
+import { refuseStudentLoginEmails } from '../student-login-email';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid } from 'uuid';
 import { decodeOffset, encodeKey, sharedContactsEnabled } from '@app/common-utils';
@@ -91,6 +93,7 @@ export class ContactsService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly directory: GuardianDirectoryService,
+    @Optional() private readonly identity?: IdentityClientService,
   ) {}
 
   enabled(tenantId: string): Promise<boolean> {
@@ -325,6 +328,7 @@ export class ContactsService {
     if (dto.email !== undefined && (contact?.loginUserId || rows.some((r) => r.guardian.userId))) {
       throw new ConflictException({ code: 'CONTACT_EMAIL_ACCOUNT_OWNED', message: 'A linked guardian signs in with this email; change it on their account', meta: { contactUniqueId } });
     }
+    if (dto.email) await refuseStudentLoginEmails(this.identity, schoolId, [dto.email], context);
     const change: PersonChange = { set: {}, remove: [] };
     for (const [field, value] of Object.entries(dto)) {
       if (value === undefined) continue;
