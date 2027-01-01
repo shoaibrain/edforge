@@ -1,4 +1,5 @@
 import type { FeeStructureEntity } from '../common/entities/fee-structure.entity';
+import { billedOnce } from '../common/utils/varying-fees';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { billingPeriodKeyOf } from '../common/utils/billing-period';
 import { toPaisa } from '../common/utils/money';
@@ -54,7 +55,7 @@ export function feeRuleFromCatalog(catalog: readonly FeeStructureEntity[]): FeeR
   for (const fs of catalog) {
     const root = rootOf.get(fs.feeStructureId)!;
     const isLive = fs.isActive && !fs.deletedAt;
-    if (!once.has(root) || (isLive && !live.has(root))) once.set(root, fs.frequency === 'one_time' || fs.frequency === 'annual');
+    if (!once.has(root) || (isLive && !live.has(root))) once.set(root, billedOnce(fs));
     if (isLive) live.add(root);
   }
   return {

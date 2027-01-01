@@ -93,6 +93,8 @@ import {
   prewarmInvoiceRenderer,
 } from '../../invoices/invoice-pdf.renderer';
 import { renderReceiptToPdfBuffer } from '../../payments/receipt-pdf.renderer';
+import { receiptPaper } from '../../payments/receipt-paper';
+import { balanceAfterPayment } from '../../payments/receipt-balance';
 import { receiptState } from '../../payments/receipt-state';
 import { PassThrough } from 'stream';
 import type { ReceiptTemplateConfig } from '@aibrains/pdf-renderer';
@@ -475,7 +477,20 @@ export class BulkReceiptPdfExportWorker {
                 const invoice = sources.invoice
                   && ((await this.invoicesService.inCurrentYearNames?.(input.schoolId, [sources.invoice], context))?.[0] ?? sources.invoice);
                 // 4) Render.
+                const [student, balanceAfter] = await Promise.all([
+                  sources.studentIds.length === 1
+                    ? this.identityClient.getStudentInfo(sources.studentIds[0], { ...context, schoolId: input.schoolId })
+                    : null,
+                  balanceAfterPayment(this.dynamoDBClient, client, payment),
+                ]);
+                const verifyUrl = await this.invoicesService.printCheck?.(receiptPaper({
+                  payment,
+                  state: receiptState(payment),
+                  schoolName: currentSchoolName ?? invoice?.schoolName,
+                  studentName: sources.studentIds.length === 1 ? invoice?.studentName : undefined,
+                }), context);
                 const pdfBuffer = await renderReceiptToPdfBuffer({
+                  verifyUrl,
                   payment: { ...payment, paidBy: await recorderName(this.identityClient, payment.paidBy, context) },
                   state: receiptState(payment),
                   invoice: invoice && currentSchoolName
@@ -486,6 +501,9 @@ export class BulkReceiptPdfExportWorker {
                   urls: brandingWithOptimizedLogo.urls,
                   templateConfig,
                   locale,
+                  studentNumber: student?.studentNumber,
+                  emisStudentId: student?.emisStudentId,
+                  balanceAfter,
                   timeZone,
                   ...(sources.kind === 'allocation'
                     ? {

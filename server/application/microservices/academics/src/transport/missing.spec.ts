@@ -21,7 +21,7 @@ afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.useRealTimers(); });
 
 const staff = (staffId: string, role: string, over: object = {}) => ({ staffId, role, employmentStatus: 'active', primarySchoolId: SCHOOL, ...over });
 
-function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boarded?: boolean } = {}) {
+function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boarded?: boolean; admins?: () => Promise<string[]> } = {}) {
   const rows: Record<string, any> = {
     [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Elena', currentSchoolId: SCHOOL, guardians: [{ userId: 'mum' }, { userId: 'barred', contactRestricted: true }] },
     [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { routeId: ROUTE, tripId: TRIP, direction: 'to_school', ...(opts.boarded !== false && { boardedAt: NOW }) },
@@ -59,7 +59,7 @@ function rig(opts: { manage?: boolean; staffRole?: string; leader?: string; boar
   const send = jest.fn(async (..._a: any[]) => ({ status: 'queued' }));
   const roles = async () => [staff('office', 'admin_staff'), staff('head', 'principal'), staff('gone', 'principal', { employmentStatus: 'terminated' }), staff('elsewhere', 'principal', { primarySchoolId: 'other' })] as never;
   const service = new MissingService(ddb, audit, identity, scope);
-  const handler = new MissingLadderHandler(ddb, { send } as never, () => new Date(), roles);
+  const handler = new MissingLadderHandler(ddb, { send } as never, () => new Date(), roles, opts.admins ?? (async () => []));
   const raise = () => service.raise({ schoolId: SCHOOL, studentId: STUDENT, tripId: TRIP }, ctx);
   const step = async (row: any, name: string) => handler.step(missingStepItems('t', row).find((i) => i.payload.step === name)! as never);
   const told = () => send.mock.calls.map((c: any[]) => c[1].recipients);
@@ -89,6 +89,19 @@ describe('#2434 Missing case', () => {
     expect(await code(rig({ manage: false }).service.list(SCHOOL, 'open', ctx))).toBe('TRANSPORT_MISSING_NOT_ALLOWED');
     expect(await code(rig({ manage: false, leader: 'Principal' }).service.list(SCHOOL, 'open', ctx))).toBe('ok');
     expect(await code(rig({ manage: false, leader: 'Principal' }).raise())).toBe('TRANSPORT_MISSING_NOT_ALLOWED');
+  });
+
+  it('tells the admins with the principal, and the principal still when the admins cannot be read', async () => {
+    for (const [admins, expected] of [
+      [async () => ['user:admin', 'staff:head'], ['staff:head', 'user:admin']],
+      [async () => { throw new Error('denied'); }, ['staff:head']],
+    ] as const) {
+      const t = rig({ admins });
+      const row = stored(t, (await t.raise()).caseId);
+      jest.advanceTimersByTime(20 * 60_000);
+      expect(await t.step(row, 'principal')).toBe('told');
+      expect(t.told()).toEqual([expected]);
+    }
   });
 
   it('tells the crew, the office, the principal and then the unrestricted family, not before time', async () => {

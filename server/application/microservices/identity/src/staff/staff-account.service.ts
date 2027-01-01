@@ -1,6 +1,7 @@
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, forwardRef } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
+import type { RebindStaffLoginDto, RebindStaffLoginResultDto } from '../common/dto/zod-dtos';
 import { maskEmail } from '@app/logger';
 import { normaliseEmail } from '@app/common-utils';
 import { emailInUse } from '../common/errors/email-in-use';
@@ -14,6 +15,14 @@ import { UsersService } from '../users/users.service';
 import { StaffService } from './staff.service';
 import { assertAssignable } from './staff-assignment.service';
 import { accessStatusOf } from './staff-access-status';
+import {
+  photoSnapshotCondition,
+  reconcilePhotoForLink,
+  throwMappedDdbWriteError,
+  versionCondition,
+  withTransientRetry,
+} from '../profile-photos/photo-link-policy';
+import { emailIsStudentLogin, isStudentOnlyLogin } from '../common/services/student-login';
 
 interface AssignmentRow {
   schoolId: string;
@@ -52,6 +61,8 @@ export class StaffAccountService {
     // A user with the email is in use unless an earlier attempt of this request made it.
     if (existingUser && (!existingStaff || (existingUser.staffId && existingUser.staffId !== existingStaff.staffId))) throw emailInUse();
 
+    if (existingUser && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, existingUser))) throw emailIsStudentLogin();
+
     const staff = existingStaff ?? await this.staffService.createStaff({ ...dto, email, userId: undefined }, context);
     const userId = existingUser?.userId ?? await this.createUser(dto, email, context);
     await this.link(client, staff.staffId, userId, context);
@@ -81,6 +92,7 @@ export class StaffAccountService {
     if (existing?.staffId && existing.staffId !== staffId) {
       throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(email)} already signs in as another staff member` });
     }
+    if (existing && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, existing))) throw emailIsStudentLogin();
     const userId = existing?.userId
       ?? await this.createUser({ firstName: staff.firstName, lastSurname: staff.lastSurname, globalRole: 'TenantUser', temporaryPassword: dto.temporaryPassword }, email, context);
     await this.link(client, staffId, userId, context);
@@ -113,36 +125,90 @@ export class StaffAccountService {
     return found ? this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(found.userId)) : null;
   }
 
-  /** Both links in one write; a link to someone else on either side is 409 STAFF_USER_LINK_CONFLICT. */
+  /**
+   * Both links in one write; a link to someone else on either side is 409 STAFF_USER_LINK_CONFLICT.
+   * #2842 — uses consistent reads, reconciles a sole complete eligible photo via `reconcilePhotoForLink`,
+   * fences both rows on their observed version and photo snapshots, and increments `version`.
+   */
   async link(client: DynamoDBDocumentClient, staffId: string, userId: string, context: RequestContext): Promise<void> {
     const table = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
+    const [staff, user] = await Promise.all([
+      this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId), true),
+      this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId), true),
+    ]);
+    if (!staff) throw new NotFoundException('Staff member not found');
+    if (!user) throw new NotFoundException('User not found');
+
+    const reconciliation = reconcilePhotoForLink(staff, user);
+    const staffVer = versionCondition(staff.version, 's');
+    const userVer = versionCondition(user.version, 'u');
+    const staffPhotoCond = photoSnapshotCondition(staff, 's');
+    const userPhotoCond = photoSnapshotCondition(user, 'u');
+
+    const staffValues: Record<string, unknown> = {
+      ':userId': userId,
+      ':now': now,
+      ':by': context.userId,
+      ':zero': 0,
+      ':one': 1,
+      ...staffVer.ExpressionAttributeValues,
+      ...staffPhotoCond.ExpressionAttributeValues,
+    };
+    let staffExpr = 'SET userId = :userId, updatedAt = :now, updatedBy = :by, #ver_s = if_not_exists(#ver_s, :zero) + :one';
+    if (reconciliation.target === 'staff') {
+      staffExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
+      staffValues[':photoKey'] = reconciliation.photoKey;
+      staffValues[':photoVersion'] = reconciliation.photoVersion;
+    }
+
+    const userValues: Record<string, unknown> = {
+      ':staffId': staffId,
+      ':now': now,
+      ':by': context.userId,
+      ':zero': 0,
+      ':one': 1,
+      ...userVer.ExpressionAttributeValues,
+      ...userPhotoCond.ExpressionAttributeValues,
+    };
+    let userExpr = 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by, #ver_u = if_not_exists(#ver_u, :zero) + :one';
+    if (reconciliation.target === 'user') {
+      userExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
+      userValues[':photoKey'] = reconciliation.photoKey;
+      userValues[':photoVersion'] = reconciliation.photoVersion;
+    }
+
     try {
-      await this.dynamoDBClient.transactWrite(client, [
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
-            UpdateExpression: 'SET userId = :userId, updatedAt = :now, updatedBy = :by',
-            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(userId) OR userId = :userId)',
-            ExpressionAttributeValues: { ':userId': userId, ':now': now, ':by': context.userId },
+      await withTransientRetry(() =>
+        this.dynamoDBClient.transactWrite(client, [
+          {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
+              UpdateExpression: staffExpr,
+              ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(userId) OR userId = :userId) AND ${staffVer.ConditionExpression} AND ${staffPhotoCond.ConditionExpression}`,
+              ExpressionAttributeNames: { ...staffVer.ExpressionAttributeNames, ...staffPhotoCond.ExpressionAttributeNames },
+              ExpressionAttributeValues: staffValues,
+            },
           },
-        },
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
-            UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
-            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
-            ExpressionAttributeValues: { ':staffId': staffId, ':now': now, ':by': context.userId },
+          {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+              UpdateExpression: userExpr,
+              ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId) AND ${userVer.ConditionExpression} AND ${userPhotoCond.ConditionExpression}`,
+              ExpressionAttributeNames: { ...userVer.ExpressionAttributeNames, ...userPhotoCond.ExpressionAttributeNames },
+              ExpressionAttributeValues: userValues,
+            },
           },
-        },
-      ]);
+        ]),
+      );
     } catch (err: unknown) {
-      if ((err as { name?: string }).name === 'TransactionCanceledException') {
-        throw new ConflictException({ code: 'STAFF_USER_LINK_CONFLICT', message: 'The staff member or the user is already linked to someone else' });
-      }
-      throw err;
+      throwMappedDdbWriteError(
+        err,
+        'STAFF_USER_LINK_CONFLICT',
+        'The staff member or the user is already linked or changed while linking',
+      );
     }
   }
 
@@ -166,5 +232,172 @@ export class StaffAccountService {
       await this.roleSync.syncRoleAssignment(userId, a.schoolId, a.role as StaffRole, context, staff.staffId);
     }
     return assignments.length;
+  }
+
+  /**
+   * `PATCH /staff/:staffId/account` with `action: 'rebind_user'`.
+   * Atomically unlinks any previous unused/disabled (or explicitly confirmed)
+   * login from `staff`, links `staff` to `targetUserId` (syncing `staff.email`
+   * and eligible profile photo), and syncs active school assignments onto
+   * `targetUserId` without stripping its globalRole (e.g. TenantAdmin).
+   */
+  async rebindLogin(staffId: string, dto: RebindStaffLoginDto, context: RequestContext): Promise<RebindStaffLoginResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const staff = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId), true);
+    if (!staff) throw new NotFoundException('Staff member not found');
+    assertAssignable(staff);
+
+    const targetUser = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(dto.targetUserId), true);
+    if (!targetUser) throw new NotFoundException('Target user not found');
+    if (targetUser.status === 'inactive') {
+      throw new ConflictException({ code: 'USER_DISABLED', message: 'Cannot link staff to a disabled user account' });
+    }
+    if (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, targetUser)) {
+      throw emailIsStudentLogin();
+    }
+    if (targetUser.staffId && targetUser.staffId !== staffId) {
+      throw new ConflictException({ code: 'STAFF_USER_LINK_CONFLICT', message: 'Target user is already linked to another staff member' });
+    }
+
+    if (staff.userId === targetUser.userId && targetUser.staffId === staffId) {
+      return {
+        staffId,
+        userId: targetUser.userId,
+        email: targetUser.email,
+        accessStatus: accessStatusOf(targetUser),
+        outcome: 'already_linked',
+      };
+    }
+
+    const oldUserId = staff.userId;
+    let oldUser: User | null = null;
+    if (oldUserId && oldUserId !== targetUser.userId) {
+      oldUser = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(oldUserId), true);
+      if (oldUser) {
+        if (oldUser.userId === context.userId) {
+          throw new ConflictException({ code: 'CANNOT_UNLINK_SELF', message: 'You cannot unlink your own active login from a staff record' });
+        }
+        const oldUsed = oldUser.status === 'active' || Boolean(oldUser.lastLoginAt);
+        if (oldUsed && !dto.confirmUnlinkActive) {
+          throw new ConflictException({
+            code: 'OLD_LOGIN_ACTIVE',
+            message: 'The currently linked login has already signed in; confirm unlinking it before rebinding',
+          });
+        }
+      }
+    }
+
+    const table = this.dynamoDBClient.getTableName();
+    const now = new Date().toISOString();
+    const reconciliation = reconcilePhotoForLink(staff, targetUser);
+    const staffVer = versionCondition(staff.version, 's');
+    const targetVer = versionCondition(targetUser.version, 'u');
+    const staffPhotoCond = photoSnapshotCondition(staff, 's');
+    const targetPhotoCond = photoSnapshotCondition(targetUser, 'u');
+
+    const staffValues: Record<string, unknown> = {
+      ':userId': targetUser.userId,
+      ':email': normaliseEmail(targetUser.email),
+      ':now': now,
+      ':by': context.userId,
+      ':zero': 0,
+      ':one': 1,
+      ...staffVer.ExpressionAttributeValues,
+      ...staffPhotoCond.ExpressionAttributeValues,
+    };
+    let staffCond = `attribute_exists(entityKey) AND ${staffVer.ConditionExpression} AND ${staffPhotoCond.ConditionExpression}`;
+    if (oldUserId) {
+      staffCond += ' AND userId = :oldUserId';
+      staffValues[':oldUserId'] = oldUserId;
+    } else {
+      staffCond += ' AND attribute_not_exists(userId)';
+    }
+    let staffExpr = 'SET userId = :userId, email = :email, updatedAt = :now, updatedBy = :by, #ver_s = if_not_exists(#ver_s, :zero) + :one';
+    if (reconciliation.target === 'staff') {
+      staffExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
+      staffValues[':photoKey'] = reconciliation.photoKey;
+      staffValues[':photoVersion'] = reconciliation.photoVersion;
+    }
+
+    const targetValues: Record<string, unknown> = {
+      ':staffId': staffId,
+      ':now': now,
+      ':by': context.userId,
+      ':zero': 0,
+      ':one': 1,
+      ...targetVer.ExpressionAttributeValues,
+      ...targetPhotoCond.ExpressionAttributeValues,
+    };
+    let targetExpr = 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by, #ver_u = if_not_exists(#ver_u, :zero) + :one';
+    if (reconciliation.target === 'user') {
+      targetExpr += ', photoKey = :photoKey, photoVersion = :photoVersion';
+      targetValues[':photoKey'] = reconciliation.photoKey;
+      targetValues[':photoVersion'] = reconciliation.photoVersion;
+    }
+
+    const txItems: Array<{ Update: { TableName: string; Key: Record<string, unknown>; UpdateExpression: string; ConditionExpression: string; ExpressionAttributeNames?: Record<string, string>; ExpressionAttributeValues: Record<string, unknown> } }> = [
+      {
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
+          UpdateExpression: staffExpr,
+          ConditionExpression: staffCond,
+          ExpressionAttributeNames: { ...staffVer.ExpressionAttributeNames, ...staffPhotoCond.ExpressionAttributeNames },
+          ExpressionAttributeValues: staffValues,
+        },
+      },
+      {
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(targetUser.userId) },
+          UpdateExpression: targetExpr,
+          ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId) AND ${targetVer.ConditionExpression} AND ${targetPhotoCond.ConditionExpression}`,
+          ExpressionAttributeNames: { ...targetVer.ExpressionAttributeNames, ...targetPhotoCond.ExpressionAttributeNames },
+          ExpressionAttributeValues: targetValues,
+        },
+      },
+    ];
+
+    if (oldUser) {
+      const oldVer = versionCondition(oldUser.version, 'o');
+      txItems.push({
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(oldUser.userId) },
+          UpdateExpression: 'SET updatedAt = :now, updatedBy = :by, #ver_o = if_not_exists(#ver_o, :zero) + :one REMOVE staffId',
+          ConditionExpression: `attribute_exists(entityKey) AND staffId = :staffId AND ${oldVer.ConditionExpression}`,
+          ExpressionAttributeNames: oldVer.ExpressionAttributeNames,
+          ExpressionAttributeValues: {
+            ':staffId': staffId,
+            ':now': now,
+            ':by': context.userId,
+            ':zero': 0,
+            ':one': 1,
+            ...oldVer.ExpressionAttributeValues,
+          },
+        },
+      });
+    }
+
+    try {
+      await withTransientRetry(() => this.dynamoDBClient.transactWrite(client, txItems));
+    } catch (err: unknown) {
+      throwMappedDdbWriteError(
+        err,
+        'STAFF_USER_LINK_CONFLICT',
+        'The staff member or user changed while rebinding the login; try again',
+      );
+    }
+
+    await this.syncActiveAssignments(client, staff, targetUser.userId, context);
+    this.logger.log({ action: 'staff_account.rebound', staffId, previousUserId: oldUserId ?? null, targetUserId: targetUser.userId });
+    return {
+      staffId,
+      userId: targetUser.userId,
+      ...(oldUserId && { previousUserId: oldUserId }),
+      email: normaliseEmail(targetUser.email),
+      accessStatus: accessStatusOf(targetUser),
+      outcome: 'rebound',
+    };
   }
 }

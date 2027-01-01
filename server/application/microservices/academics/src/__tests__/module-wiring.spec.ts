@@ -773,14 +773,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('StudentsModule provides SharedContactsService, its controller and its dependencies', () => {
       const providers = getModuleProviders(StudentsModule);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(SharedContactsController);
-      for (const dep of [SharedContactsService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      for (const dep of [SharedContactsService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('design:paramtypes', SharedContactsService)).toEqual([DynamoDBClientService, ContactsService]);
-      expect(Reflect.getMetadata('design:paramtypes', ContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService]);
+      expect(Reflect.getMetadata('design:paramtypes', ContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService, IdentityClientService]);
     });
 
     it('FamiliesModule provides ContactsService and every dependency it injects (#1625)', () => {
       const providers = getModuleProviders(FamiliesModule);
-      for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService, IdentityClientService]) expect(providers).toContain(dep);
     });
   });
 
@@ -1032,8 +1032,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IssuedDocumentsService);
-      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService, ResultPapersService]);
-      for (const dep of deps) {
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService, ResultPapersService, HttpClientService]);
+      expect(Reflect.getMetadata('imports', IssuedDocumentsModule)).toContain(HttpClientModule);
+      for (const dep of deps.filter((d) => d !== HttpClientService)) {
         if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
         else expect(providers).toContain(dep);
       }

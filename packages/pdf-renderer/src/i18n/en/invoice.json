@@ -1,5 +1,5 @@
 {
-  "title": "Invoice",
+  "title": "Fee invoice",
   "invoiceNumber": "Invoice No.",
   "issuedDate": "Issued",
   "dueDate": "Due",
@@ -33,5 +33,22 @@
   "notes": "Notes",
   "footerThankYou": "Thank you for your payment.",
   "watermarkDraft": "DRAFT",
-  "watermarkCancelled": "CANCELLED"
+  "watermarkCancelled": "CANCELLED",
+  "panNumber": "School PAN",
+  "vatNumber": "School VAT",
+  "howToPay": "Pay at the school office. Quote invoice {number}.",
+  "amountToPay": "Amount to pay",
+  "payBy": "Pay by",
+  "invoiceTotal": "Invoice total",
+  "amountReceived": "Amount paid",
+  "statusPaid": "PAID",
+  "statusPartPaid": "PART PAID",
+  "statusOverdue": "OVERDUE",
+  "statusCancelled": "CANCELLED",
+  "statusDraft": "DRAFT",
+  "statusWrittenOff": "WRITTEN OFF",
+  "statusNothingToPay": "NOTHING TO PAY",
+  "inWords": "In words: {words}",
+  "studentNumberLine": "Student ID {number}",
+  "gradeLine": "Grade {grade}"
 }

@@ -37,6 +37,7 @@ function service(invoices: Partial<InvoiceEntity>[] = BILLS(), payments: Partial
   const ddb = {
     getClient: jest.fn<() => Promise<unknown>>().mockResolvedValue({}),
     batchGetItems: jest.fn<() => Promise<unknown[]>>().mockResolvedValue([]),
+    writeStamp: jest.fn(async () => null),
     queryGSI: jest.fn(async (...args: unknown[]) => ({
       items: args[3] === 'INVOICE' ? invoices : args[3] === 'PAYMENT' ? payments : [], hasMore: false,
     })),
@@ -149,7 +150,7 @@ describe('with finPageReads off', () => {
     expect(res.bySection!.reduce((s, r) => s + r.invoiceCount, 0)).toBe(5);
   });
 
-  it('a switch turned on inside the cache window takes effect at once', async () => {
+  it('a switch turned on between two calls takes effect at once', async () => {
     flagOn.mockImplementation(async (key) => key !== 'finPageReads');
     const svc = service();
     expect(await svc.getSummary(SCHOOL, CTX, ASK)).not.toHaveProperty('notDueByFee');

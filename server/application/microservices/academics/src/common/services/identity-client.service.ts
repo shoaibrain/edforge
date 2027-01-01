@@ -952,9 +952,9 @@ export class IdentityClientService {
     schoolId: string,
     email: string,
     context: RequestContext,
-  ): Promise<{ userId: string; accountStatus: string } | null> {
+  ): Promise<{ userId: string; accountStatus: string; studentLogin?: boolean } | null> {
     try {
-      const response = await this.httpClient.get<{ userId: string; accountStatus: string }>(
+      const response = await this.httpClient.get<{ userId: string; accountStatus: string; studentLogin?: boolean }>(
         `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/users/lookup?email=${encodeURIComponent(email)}`,
         {},
         context,

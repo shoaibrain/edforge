@@ -16,10 +16,14 @@
  */
 
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, QueryCommand, ScanCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { FinanceEventsService } from './finance-events.service';
 import { isLambdaRuntime } from '@app/common-utils';
+import { EntityKeyBuilder } from '../entities/base.entity';
+import type { BillingMonthsEntity } from '../entities/billing-months.entity';
+import { financeFlagOn } from '../flags/finance-flags';
+import { monthNumberOf } from '../utils/billed-months';
 
 /** Run daily (every 24 hours) */
 const BILLING_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -105,6 +109,22 @@ export class RecurringBillingService implements OnModuleInit, OnModuleDestroy {
    *
    * V2: auto-generate the invoice using InvoicesService.generate()
    */
+  /** A monthly fee in a month its school does not bill is not missing. */
+  private async monthNotBilled(
+    client: DynamoDBDocumentClient,
+    tableName: string,
+    fee: { tenantId: string; schoolId: string; frequency: BillingFrequency },
+    now: Date,
+  ): Promise<boolean> {
+    if (fee.frequency !== 'monthly' || !(await financeFlagOn('finBilledMonths', fee.tenantId))) return false;
+    const { Item } = await client.send(new GetCommand({
+      TableName: tableName,
+      Key: { tenantId: fee.tenantId, entityKey: EntityKeyBuilder.billingMonths(fee.schoolId) },
+    }));
+    const row = Item as BillingMonthsEntity | undefined;
+    return !!row && !row.months.includes(monthNumberOf(now.toISOString(), row.calendarSystem));
+  }
+
   /**
    * Issue #467 — has this school already been billed for `billingPeriod`?
    *
@@ -227,7 +247,7 @@ export class RecurringBillingService implements OnModuleInit, OnModuleDestroy {
             client, tableName, fs.tenantId, fs.schoolId, billingPeriod,
           );
 
-          if (!hasInvoicesForPeriod) {
+          if (!hasInvoicesForPeriod && !(await this.monthNotBilled(client, tableName, fs, now))) {
             pending++;
             this.logger.warn({
               action: 'recurring_billing.period_missing',

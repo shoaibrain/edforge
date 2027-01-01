@@ -57,6 +57,7 @@ const TENANT_STACK_NAME = process.env.TENANT_STACK_NAME ?? 'tenant-template-stac
 const IDENTITY_TABLE = process.env.IDENTITY_TABLE_NAME ?? 'edforge-identity-basic';
 const ACADEMICS_TABLE = process.env.ACADEMICS_TABLE_NAME ?? 'edforge-academics-basic';
 const TABLES = [IDENTITY_TABLE, ACADEMICS_TABLE, process.env.FINANCE_TABLE_NAME ?? 'edforge-finance-basic'];
+const PAPER_TABLES = [ACADEMICS_TABLE, TABLES[2]];
 const PROVISIONING_ALERT_TOPIC_ARN = process.env.PROVISIONING_ALERT_TOPIC_ARN ?? '';
 const TENANT_ALERT_TOPIC_PREFIX = process.env.TENANT_ALERT_TOPIC_PREFIX ?? 'edforge-alerts-tenant-';
 const ANALYTICS_TABLE = process.env.ANALYTICS_TABLE_NAME ?? 'edforge-analytics';
@@ -290,18 +291,25 @@ const ISSUED_DOCUMENT_ID = /^ISSUED_DOCUMENT#[^#]+#([0-9a-f]{8}-[0-9a-f]{4}-[0-9
 
 /**
  * #1858 B4 — deletes the public QR verify row of each paper the school issued,
- * found from its ISSUED_DOCUMENT rows. Runs before the academics partition is
+ * found from its ISSUED_DOCUMENT rows (academics papers, and finance's markers
+ * for invoices and receipts). Runs before those partitions are
  * deleted so a retry can still find them. A row that is gone or that names
  * another tenant is left alone.
  */
 export async function deleteDocVerifyRows(tenantId: string): Promise<number> {
+  let deleted = 0;
+  for (const table of PAPER_TABLES) deleted += await deleteDocVerifyRowsListedIn(table, tenantId);
+  return deleted;
+}
+
+async function deleteDocVerifyRowsListedIn(table: string, tenantId: string): Promise<number> {
   let deleted = 0;
   let lastKey: Record<string, AttributeValue> | undefined;
   do {
     let page;
     try {
       page = await ddb.send(new QueryCommand({
-        TableName: ACADEMICS_TABLE,
+        TableName: table,
         KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
         ExpressionAttributeValues: { ':t': { S: tenantId }, ':p': { S: 'ISSUED_DOCUMENT#' } },
         ProjectionExpression: 'entityKey',

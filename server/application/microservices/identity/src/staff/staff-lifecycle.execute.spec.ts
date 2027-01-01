@@ -142,4 +142,16 @@ describe('staff lifecycle execution (CORE-6.B03)', () => {
     expect(staff().employmentStatus).toBe('terminated');
     expect(assignments.endAssignment).not.toHaveBeenCalled();
   });
+
+  it('multiple active assignments at the same school all end on termination', async () => {
+    const { svc, table, assignments } = setup();
+    table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-2`, {
+      tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-2`, entityType: 'STAFF_ASSIGNMENT',
+      assignmentId: 'as-2', schoolId: 'A', role: 'DepartmentHead', assignmentStatus: 'active',
+    });
+    await svc.execute(STAFF, dto('terminated'), admin, NOW);
+    expect(assignments.endAssignment).toHaveBeenCalledTimes(2);
+    expect(table.rows.get(`${T}|STAFF#${STAFF}#ASSIGN#as-1`)).toMatchObject({ assignmentStatus: 'ended' });
+    expect(table.rows.get(`${T}|STAFF#${STAFF}#ASSIGN#as-2`)).toMatchObject({ assignmentStatus: 'ended' });
+  });
 });

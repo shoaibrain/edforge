@@ -428,14 +428,21 @@ export class BulkInvoicePdfExportWorker {
                   context,
                 );
                 const invoice = (await this.invoicesService.inCurrentYearNames?.(input.schoolId, [stored], context))?.[0] ?? stored;
+                const student = await this.identityClient.getStudentInfo(invoice.studentId, {
+                  ...context,
+                  schoolId: input.schoolId,
+                });
+                const printed = currentSchoolName
+                  ? { ...invoice, schoolName: currentSchoolName }
+                  : invoice;
                 const pdfBuffer = await renderInvoiceToPdfBuffer({
-                  invoice: currentSchoolName
-                    ? { ...invoice, schoolName: currentSchoolName }
-                    : invoice,
+                  verifyUrl: await this.invoicesService.invoiceCheckAddress?.(printed, context),
+                  invoice: printed,
                   branding: brandingWithOptimizedLogo.branding,
                   urls: brandingWithOptimizedLogo.urls,
                   templateConfig,
                   locale,
+                  studentNumber: student?.studentNumber,
                 });
                 if (isMerged) {
                   // Sprint H.3 — merged-PDF path: stash the buffer keyed by

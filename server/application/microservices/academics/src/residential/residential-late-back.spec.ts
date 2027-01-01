@@ -68,7 +68,7 @@ describe('a pass names a listed collector', () => {
 describe('not back from a pass', () => {
   beforeEach(on);
 
-  async function out() {
+  async function out(admins: () => Promise<string[]> = async () => []) {
     const t = await rig();
     const made = await t.pass();
     await t.leaves.decide(SCHOOL, made.leaveId, { decision: 'approve' }, ctx);
@@ -80,7 +80,7 @@ describe('not back from a pass', () => {
     t.ddb.rows.set(`STUDENT#${S1}`, { ...student, guardians: [{ userId: 'g1' }, { userId: 'g2', contactRestricted: true }] });
     const messages = { send: jest.fn().mockResolvedValue({ status: 'sent' }) };
     const handler = (at: string) => new ResidentialLateBackHandler(
-      { getSystemClient: () => ({}) as never, getItem: t.ddb.getItem, updateItem: t.ddb.updateItem } as never, messages, () => new Date(at),
+      { getSystemClient: () => ({}) as never, getItem: t.ddb.getItem, updateItem: t.ddb.updateItem } as never, messages, () => new Date(at), admins,
     );
     const run = (stage: string, at: string) => handler(at).handle(items().find((r) => r.payload.stage === stage));
     const safe = () => handler(soon(4)).backSafe([...t.ddb.rows.values()].find((r) => r.kind === 'RESIDENTIAL_BACK_SAFE'));
@@ -96,6 +96,15 @@ describe('not back from a pass', () => {
     expect(await t.run('family', soon(3.5))).toBe('told');
     expect(t.told().map((m) => m.recipients)).toEqual([['staff:w1'], ['guardian:g1']]);
     expect(t.told().every((m) => m.timeCritical === true)).toBe(true);
+  });
+
+  it('tells the admins with the wardens, and the wardens still when the admins cannot be read', async () => {
+    const t = await out(async () => ['user:admin']);
+    await t.run('warden', soon(2.1));
+    expect(t.told()[0].recipients).toEqual(['staff:w1', 'user:admin']);
+    const unread = await out(async () => { throw new Error('denied'); });
+    expect(await unread.run('warden', soon(2.1))).toBe('told');
+    expect(unread.told()[0].recipients).toEqual(['staff:w1']);
   });
 
   it('sends back safely to those alerted and no others', async () => {

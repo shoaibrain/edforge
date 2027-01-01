@@ -346,6 +346,40 @@ describe('doubled, retried and half-finished money writes (DynamoDB Local)', () 
       expect(await paidOn(bill.studentId)).toBe(8_000);
     });
 
+    it('replays a partially refunded payment with a fresh key without collecting again', async () => {
+      const bill = await billed();
+      const first = await send(bill);
+      await payments.refund(SCHOOL, first.id, {
+        amount: 1_000, reason: 'Returned cash', mode: 'return_money', idempotencyKey: uuid(),
+      }, admin);
+
+      const key = uuid();
+      const again = await send(bill, { idempotencyKey: key });
+      expect(again.id).toBe(first.id);
+      expect(again.receiptNumber).toBe(first.receiptNumber);
+      expect(again.status).toBe('partially_refunded');
+      expect(again.invoiceAmountDue).toBe(7_000);
+      expect((await send(bill, { idempotencyKey: key })).id).toBe(first.id);
+      expect(await paidOn(bill.studentId)).toBe(3_000);
+      expect((await account(bill.studentId)).balance).toBe(7_000);
+      expect(serial(await send(await billed()))).toBe(serial(first) + 1);
+      await books(bill.studentId);
+    });
+
+    it('takes a fresh payment once the first has been fully refunded', async () => {
+      const bill = await billed();
+      const first = await send(bill);
+      await payments.refund(SCHOOL, first.id, {
+        amount: 4_000, reason: 'Returned cash', mode: 'return_money', idempotencyKey: uuid(),
+      }, admin);
+
+      const replacement = await send(bill);
+      expect(replacement.id).not.toBe(first.id);
+      expect((await send(bill)).id).toBe(replacement.id);
+      expect(await paidOn(bill.studentId)).toBe(4_000);
+      await books(bill.studentId);
+    });
+
     it('takes it again once the first is voided, then guards the new one', async () => {
       const bill = await billed();
       const first = await send(bill);

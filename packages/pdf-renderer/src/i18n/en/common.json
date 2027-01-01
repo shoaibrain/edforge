@@ -37,5 +37,8 @@
   "role_chairperson": "Chairperson",
   "role_other": "Authorised Signatory",
   "seal": "School Seal",
-  "scanToVerify": "Scan to verify"
+  "scanToVerify": "Scan to verify",
+  "checkScan": "Scan to check this is genuine",
+  "checkType": "or type {code} at {address}",
+  "copyOfOriginal": "Copy of original ({number})"
 }

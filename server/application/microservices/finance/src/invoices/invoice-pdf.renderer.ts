@@ -117,6 +117,8 @@ export function __resetPrewarmForTest(): void {
  * the call site reads as a structured handoff.
  */
 export interface RenderInvoiceInput {
+  /** The public check address the paper's code opens; absent while the switch is off. */
+  verifyUrl?: string;
   /** Finance-side persisted invoice — the source of all per-document data. */
   invoice: InvoiceEntity;
   /**
@@ -140,6 +142,8 @@ export interface RenderInvoiceInput {
    * Examples: `'ne-NP'`, `'en-US'`. Passed through from the calling endpoint.
    */
   locale: string;
+  /** The school's number for the student; the invoice row stores only the internal id. */
+  studentNumber?: string;
 }
 
 /**
@@ -158,7 +162,7 @@ export interface RenderInvoiceInput {
  *   PDF 1.7 output via `@react-pdf/renderer` v3).
  */
 export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promise<Buffer> {
-  const { invoice, branding, urls, templateConfig, locale } = input;
+  const { invoice, branding, urls, templateConfig, locale, studentNumber } = input;
 
   const data: InvoiceDocumentData = {
     invoiceNumber: invoice.invoiceNumber,
@@ -168,6 +172,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
     billingPeriod: invoice.billingPeriod,
     studentName: invoice.studentName,
     studentId: invoice.studentId,
+    studentNumber,
     gradeLevel: invoice.gradeLevel,
     lineItems: invoice.lineItems.map((li) => ({
       description: li.description,
@@ -188,6 +193,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
     currency: invoice.currency,
     status: invoice.status,
     notes: invoice.notes,
+    ...(input.verifyUrl ? { check: { url: input.verifyUrl } } : {}),
     // The stored snapshot, never a fresh read of the account: a re-printed
     // invoice states what it stated when it was issued.
     ...(invoice.balanceBroughtForward !== undefined
@@ -204,7 +210,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
   // and produces a usable but bare-bones PDF; that's the intended UX for
   // tenants that haven't configured branding yet.
   const pdfBranding: PdfBranding = {
-    schoolName: invoice.schoolName,
+    schoolName: branding?.formalName || invoice.schoolName,
     formalName: branding?.formalName,
     addressLines: branding?.addressLines,
     phone: branding?.phone,

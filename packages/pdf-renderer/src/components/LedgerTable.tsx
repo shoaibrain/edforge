@@ -79,6 +79,7 @@ export interface LedgerTableProps {
 }
 
 const styles = StyleSheet.create({
+  tableWithFooter: { paddingBottom: 0 },
   table: {
     flexDirection: 'column',
     paddingBottom: DEFAULT_SPACING.md,
@@ -191,7 +192,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
     !!footer && last >= 0 && estimateRowHeight(plan, tableRows[last]) <= limits.keepWithFooterMax;
 
   return (
-    <View style={styles.table}>
+    <View style={footer ? [styles.table, styles.tableWithFooter] : styles.table}>
       <View style={styles.headerRow} fixed>
         {plan.columns.map((c) => (
           <View key={c.key} style={cellBox(c, densityOf(c), plan.density.padY)}>

@@ -4,6 +4,7 @@
  * before the field existed, and imported rows, carry no such marker.
  */
 import { EnrollmentService } from './enrollment.service';
+import * as issued from '../issued-documents/issued-documents.service';
 import { FinanceWebhooks } from './finance-webhooks';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -111,5 +112,31 @@ describe('an enrollment changes the student record, so it raises its version', (
       .createEnrollmentForImport({ studentId: STUDENT, studentName: 'A B', schoolId: TO, gradeLevel: '6', year: { yearId: YEAR, startDate: '2026-01-01', endDate: '2099-12-31' }, context: ctx, sharedClient: {} } as any)
       .catch(() => undefined);
     expect(bumped(ddb)).toHaveLength(1);
+  });
+});
+
+describe('admitting a student again retires the leaving certificate the school gave', () => {
+  const retire = () => jest.spyOn(issued, 'retireLeavingCertificate').mockResolvedValue(undefined);
+  afterEach(() => jest.restoreAllMocks());
+
+  it('on enrollment', async () => {
+    const spy = retire();
+    const { service } = harness();
+    await service
+      .createEnrollment({ studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '6', enrollmentDate: '2026-06-01' } as any, ctx)
+      .catch(() => undefined);
+    expect(spy).toHaveBeenCalledWith(expect.anything(), expect.anything(), ctx, TO, STUDENT);
+  });
+
+  it('on an admission committed elsewhere', async () => {
+    const spy = retire();
+    const { service } = harness();
+    await service.announceEnrollment(
+      { enrollmentId: 'e-1', studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '6', entryDate: '2026-06-01' } as any,
+      { firstName: 'A', lastName: 'B' },
+      { yearId: YEAR, startDate: '2026-01-01', endDate: '2099-12-31' } as any,
+      ctx,
+    );
+    expect(spy).toHaveBeenCalledWith(expect.anything(), expect.anything(), ctx, TO, STUDENT);
   });
 });

@@ -56,6 +56,9 @@ function makeMockDdb() {
     queryGSI: jest
       .fn<(...args: AnyArgs) => Promise<{ items: unknown[]; lastEvaluatedKey?: string; hasMore: boolean }>>()
       .mockResolvedValue({ items: [], hasMore: false }),
+    writeStamp: jest
+      .fn<(...args: AnyArgs) => Promise<{ revision: number; busyUntil: number } | null>>()
+      .mockResolvedValue({ revision: 1, busyUntil: 0 }),
   };
 }
 
@@ -66,6 +69,40 @@ describe('DashboardService.fetchAllEntities — base64 cursor decode (hotfix 202
   beforeEach(() => {
     ddb = makeMockDdb();
     service = new DashboardService(ddb as never);
+  });
+
+  const invoice = { entityType: 'INVOICE', invoiceId: 'i-1', schoolId: SCHOOL, studentId: 's-1', status: 'issued', dueDate: '2020-01-01', issuedDate: '2020-01-01', grandTotal: 800, amountPaid: 0, amountDue: 800, lineItems: [], isActive: true };
+  const paid = { ...invoice, status: 'partially_paid', amountPaid: 100, amountDue: 700 };
+  const serve = (row: () => unknown) =>
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({ items: args[3] === 'INVOICE' ? [row()] : [], hasMore: false }));
+
+  it('holds a summary only while nothing has been written since', async () => {
+    let row = invoice;
+    serve(() => row);
+    expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(800);
+    await service.getSummary(SCHOOL, CTX);
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(4);
+
+    row = paid;
+    ddb.writeStamp.mockResolvedValue({ revision: 2, busyUntil: Date.now() });
+    expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(700);
+  });
+
+  it('holds nothing worked out just after a write, while the index may still trail it', async () => {
+    ddb.writeStamp.mockResolvedValue({ revision: 2, busyUntil: Date.now() });
+    let row = invoice;
+    serve(() => row);
+    await service.getSummary(SCHOOL, CTX);
+    row = paid;
+    expect((await service.getSummary(SCHOOL, CTX)).overdue).toBe(700);
+  });
+
+  it('holds nothing when the stamp cannot be read', async () => {
+    ddb.writeStamp.mockResolvedValue(null);
+    serve(() => invoice);
+    await service.getSummary(SCHOOL, CTX);
+    await service.getSummary(SCHOOL, CTX);
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(8);
   });
 
   it('single-page result (no cursor) — no JSON.parse runs; happy path stays clean', async () => {
@@ -323,7 +360,7 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
     expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
   });
 
-  it('the two excludeDrafts states are cached independently', async () => {
+  it('each excludeDrafts state answers its own figures', async () => {
     const excluded = await service.getSummary(SCHOOL, CTX);
     const included = await service.getSummary(SCHOOL, CTX, { excludeDrafts: false });
     const excludedAgain = await service.getSummary(SCHOOL, CTX, { excludeDrafts: true });
@@ -660,7 +697,7 @@ describe('DashboardService — FIN-8.10 truncation flag and outstanding definiti
     const res = await service.getSummary(SCHOOL, CTX);
 
     expect(res.truncated).toBe(true);
-    expect(ddb.queryGSI.mock.calls.filter((c) => c[3] === 'INVOICE')).toHaveLength(20);
+    expect(ddb.queryGSI.mock.calls.filter((c) => c[3] === 'INVOICE')).toHaveLength(60);
   });
 
   it('is not truncated when the last page lands exactly on the ceiling', async () => {
@@ -669,7 +706,7 @@ describe('DashboardService — FIN-8.10 truncation flag and outstanding definiti
     ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
       if (args[3] !== 'PAYMENT') return { items: [], hasMore: false };
       call++;
-      return call < 20
+      return call < 60
         ? { items: page, lastEvaluatedKey: encodeCursor({ k: String(call) }), hasMore: true }
         : { items: page, hasMore: false };
     });
