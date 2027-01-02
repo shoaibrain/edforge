@@ -153,9 +153,14 @@ export class ApprovalsInboxService {
     const ids = [...new Set(pending.map((l) => l.studentId))];
     const students = await this.ddb.batchGetItems<Student>(client, ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
     const names = new Map(students.map((s) => [s.studentId, [s.preferredName || s.firstName, s.lastName].filter(Boolean).join(' ')]));
+    const byId = new Map(students.map((s) => [s.studentId, s]));
+    const askerIds = [...new Set(pending.map((l) => l.requestedBy).filter(Boolean))];
+    const askers = new Map(await Promise.all(askerIds.map(async (id) => [id, await this.identity.displayNameOf(id, context)] as const)));
     return pending.map((l) => {
       const path = `/academics/students/${encodeURIComponent(l.studentId)}/leave-requests/${encodeURIComponent(l.leaveId)}?schoolId=${encodeURIComponent(schoolId)}`;
       const studentName = names.get(l.studentId) || undefined;
+      const gradeLevel = byId.get(l.studentId)?.currentGradeLevel;
+      const requestedByName = askers.get(l.requestedBy);
       return {
         kind: 'student_leave' as const,
         id: l.leaveId,
@@ -166,6 +171,8 @@ export class ApprovalsInboxService {
         studentLeave: {
           studentId: l.studentId,
           ...(studentName && { studentName }),
+          ...(gradeLevel && { gradeLevel }),
+          ...(requestedByName && { requestedByName }),
           category: l.category,
           fromDate: l.fromDate,
           toDate: l.toDate,
