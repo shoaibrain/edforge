@@ -35,7 +35,7 @@ export function parseBody(event: { body?: string | null; isBase64Encoded?: boole
 
 /** Expected failures answer with their own status and message; anything else is a 500 with no detail. */
 export function failure(e: unknown, log: (m: string) => void = console.error): HttpResult {
-  if (e instanceof SignupError) return json(STATUS[e.code], { error: e.code, message: e.message });
+  if (e instanceof SignupError) return json(STATUS[e.code], { error: e.code, message: e.message, ...(e.retryAfterSeconds ? { retryAfterSeconds: e.retryAfterSeconds } : {}) });
   log(`sign-up request failed: ${(e as Error)?.name ?? 'Error'}`);
   return json(500, { error: 'INTERNAL', message: 'Something went wrong, try again later' });
 }
