@@ -73,7 +73,7 @@ describe('the invoice figure box', () => {
   it('shows the total and that a cancelled invoice is cancelled', async () => {
     const [figure, status] = await figureBox({ ...invoice, status: 'cancelled', amountDue: 0 }, 'Invoice total');
     expect(figure).toContain('800.00');
-    expect(status).toBe('CANCELLED');
+    expect(status).toBe('VOIDED');
   });
 });
 
