@@ -96,7 +96,7 @@ function Front({ card, data, template, branding, lang, fill }: { card: IdCardDat
     ...(data.kind === 'staff'
       ? [[label('staffNumber', lang), card.staffNumber], [label('designation', lang), card.designation], [label('department', lang), card.department]] as Array<[string, string | undefined]>
       : [[label('studentNumber', lang), card.studentNumber], [label('class', lang), card.className]] as Array<[string, string | undefined]>),
-    [label('validUntil', lang), data.validUntil && formatDate(data.validUntil, template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat')],
+    [label('validUntil', lang), data.validUntil && formatDate(data.validUntil, template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat', lang)],
   ];
   return (
     <View style={fill ? [styles.card, styles.fill] : styles.card} wrap={false}>

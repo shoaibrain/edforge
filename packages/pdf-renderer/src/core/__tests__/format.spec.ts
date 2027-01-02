@@ -5,7 +5,7 @@ describe('formatDate', () => {
   const sampleIso = '2026-04-28T00:00:00Z';
 
   it('gregorian mode writes the date out', () => {
-    expect(formatDate(sampleIso, 'gregorian')).toBe('Apr 28, 2026');
+    expect(formatDate(sampleIso, 'gregorian', 'en')).toBe('Apr 28, 2026');
   });
 
   it('bikram_sambat mode returns "B.S. YYYY-MM-DD"', () => {
@@ -20,7 +20,7 @@ describe('formatDate', () => {
   });
 
   it('writes a single-digit day without a leading zero', () => {
-    expect(formatDate('2026-01-05T00:00:00Z', 'gregorian')).toBe('Jan 5, 2026');
+    expect(formatDate('2026-01-05T00:00:00Z', 'gregorian', 'en-US')).toBe('Jan 5, 2026');
   });
 
   it('does not throw on invalid date input — surfaces the input instead', () => {
@@ -29,8 +29,9 @@ describe('formatDate', () => {
     expect(formatDate(invalid, 'gregorian')).toBe(invalid);
   });
 
-  it('keeps a Nepali paper in ISO rather than English month names', () => {
+  it('keeps ISO for a Nepali paper and where no language is given', () => {
     expect(formatDate(sampleIso, 'gregorian', 'ne-NP')).toBe('2026-04-28');
+    expect(formatDate(sampleIso, 'gregorian')).toBe('2026-04-28');
   });
 });
 

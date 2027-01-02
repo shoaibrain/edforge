@@ -6,12 +6,14 @@
  *   - `formatCurrency` for archetype-aware currency rendering
  *
  * Three date modes per the design (§5.1):
- *   - `gregorian`: AD only, "Jan 10, 2027" (ISO for Nepali-locale papers)
+ *   - `gregorian`: AD only, "Jan 10, 2027" in English, else ISO "YYYY-MM-DD"
  *   - `bikram_sambat`: BS only, "B.S. YYYY-MM-DD"
  *   - `dual`: BS first, AD in parens — "B.S. YYYY-MM-DD (YYYY-MM-DD)"
  *
- * A Gregorian-only date is written out ("Jan 10, 2027"), which no reader can
- * take for day-month or month-day. The BS modes stay numeric.
+ * A Gregorian-only date on an English paper is written out ("Jan 10, 2027"),
+ * which no reader can take for day-month or month-day: a document passes its
+ * first label language as `locale`. Without one the date stays ISO, as the A.D.
+ * half of a dual pair and a Nepali-labelled paper must.
  */
 
 import { formatCurrency, gregorianToBs } from '@aibrains/shared-types';
@@ -29,7 +31,7 @@ export type DateFormat = 'gregorian' | 'bikram_sambat' | 'dual';
 export function formatDate(
   isoDate: string,
   format: DateFormat,
-  locale: string = 'en-US',
+  locale?: string,
 ): string {
   // Normalize any ISO form (date-only or datetime, with or without TZ) to
   // YYYY-MM-DD before BS conversion. Document dates (dueDate, issuedDate,
@@ -38,7 +40,7 @@ export function formatDate(
   // (date-only anchors to noon-local; datetime hits UTC interpretation and
   // can be off-by-one in non-UTC timezones). Slicing first removes ambiguity.
   const dateOnly = normalizeToDateOnly(isoDate);
-  if (format === 'gregorian') return locale.startsWith('ne') ? dateOnly : written(dateOnly);
+  if (format === 'gregorian') return locale?.startsWith('en') ? written(dateOnly) : dateOnly;
 
   // A date outside the BS tables must not fail the whole paper.
   let bs: ReturnType<typeof gregorianToBs>;

@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 ## [Unreleased]
 
 ### Changed
-- A Gregorian-only date prints written out ("Jan 10, 2027") on every paper, not as 2027-01-10. Nepali-language papers and the Bikram Sambat modes are unchanged.
+- On an English paper a Gregorian-only date prints written out ("Jan 10, 2027"), not as 2027-01-10. Nepali-labelled papers and the Bikram Sambat and dual modes are unchanged.
 
 ### Added
 - Invoices, receipts and credit notes have a new layout: the school and the paper's name at the top, who it is for, one large figure with its state, and, when `data.check` is given, a square code, a typed code and a line barcode at the foot of every page.

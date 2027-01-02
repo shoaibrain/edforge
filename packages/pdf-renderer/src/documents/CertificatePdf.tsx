@@ -110,7 +110,7 @@ export const CertificatePdf: React.FC<DocumentComponentProps<CertificateDocument
   const typeface = letterhead.branding.typeface;
   const font = (text: string) => ({ fontFamily: pickFontFamily(text, typeface) });
   const date = (iso: string) => {
-    const primary = formatDate(iso, template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat');
+    const primary = formatDate(iso, template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat', lang);
     return template.dateFormat === 'dual' ? `${primary} (${formatDate(iso, 'gregorian')})` : primary;
   };
   const ne = lang === 'ne';

@@ -65,7 +65,7 @@ export const CreditNotePdf: React.FC<DocumentComponentProps<CreditNoteDocumentDa
   const titles = secondLang ? [label('title'), t('creditNote', 'title', secondLang)] : [label('title')];
   const money = (v: number) =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: template.currencyDisplay === 'symbol' });
-  const day = (iso: string) => formatDate(iso, template.dateFormat);
+  const day = (iso: string) => formatDate(iso, template.dateFormat, langs[0]);
   const { pageSize, orientation } = template;
   const margins = {
     ...template.margins,

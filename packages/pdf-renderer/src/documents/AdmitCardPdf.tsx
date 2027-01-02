@@ -149,7 +149,7 @@ function Card({ card, data, template, branding, lang, half }: { card: AdmitCardD
           <Text style={[styles.th, styles.colTime, font(label('time', lang))]}>{label('time', lang)}</Text>
         </View>
         {data.papers.map((p, i) => {
-          const date = p.date ? formatDate(p.date, dateFormat) : label('toBeAnnounced', lang);
+          const date = p.date ? formatDate(p.date, dateFormat, lang) : label('toBeAnnounced', lang);
           return (
             <View key={i} style={styles.tr}>
               <Text style={[styles.td, styles.colDate, font(date)]}>{date}</Text>
