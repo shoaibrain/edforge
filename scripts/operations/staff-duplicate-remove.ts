@@ -67,8 +67,14 @@ export function planRemoval(pair: number, staffId: string, tables: Array<{ table
   return { pair, staffId, remove: remove.sort((a, b) => a.entityKey.localeCompare(b.entityKey)), kept: kept.sort(), blockers };
 }
 
+// DynamoDB returns a map's attributes in no fixed order, so two reads of one row can differ as text.
+const sorted = (_key: string, value: unknown): unknown =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+    : value;
+
 export const planCode = (plan: Removal[]): string =>
-  createHash('sha256').update(JSON.stringify(plan.map((p) => [p.staffId, p.blockers, p.remove]))).digest('hex').slice(0, 10);
+  createHash('sha256').update(JSON.stringify(plan.map((p) => [p.staffId, p.blockers, p.remove]), sorted)).digest('hex').slice(0, 10);
 
 const tally = (items: string[]) => [...new Set(items)].map((t) => `${t} ${items.filter((x) => x === t).length}`).join(', ');
 
@@ -162,14 +168,20 @@ async function main(): Promise<void> {
   const code = planCode(plan);
   log(screenReport(args.label, plan));
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const file = path.join(args.out, `${args.label}-remove-${apply ? 'backup' : 'plan'}-${stamp}-private.json`);
+  const refused = Boolean(apply && apply !== code);
+  const kind = refused ? 'refused' : apply ? 'backup' : 'plan';
+  const file = path.join(args.out, `${args.label}-remove-${kind}-${stamp}-private.json`);
   const save = () => fs.writeFileSync(file, `${JSON.stringify({ tenant: args.tenant, code, plan }, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
   if (!apply) {
     save();
     if (plan.some((p) => !p.blockers.length)) log(`nothing written. code: ${code}`);
     return;
   }
-  if (apply !== code) throw new Error('the rows differ from the plan that code stands for; run again without --apply');
+  if (refused) {
+    // Kept so the two reads can be compared.
+    save();
+    throw new Error('the rows differ from the plan that code stands for; run again without --apply');
+  }
   const ready = plan.filter((p) => !p.blockers.length);
   save();
   log(`backup: ${file}`);
