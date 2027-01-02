@@ -107,7 +107,7 @@ export class ClassroomStreamService {
     const names = await this.authorNames(page.filter((p) => !p.authorName).map((p) => p.authorId), context);
     return {
       sectionId,
-      items: page.map((p, i) => ({ ...p, ...(!p.authorName && names.get(p.authorId) && { authorName: names.get(p.authorId) }), commentCount: counts[i], canComment: p.commentsOpen && caller.member })),
+      items: page.map((p, i) => ({ ...p, ...(!p.authorName && names.get(p.authorId) && { authorName: names.get(p.authorId) }), ...(caller.section.courseName && { courseName: caller.section.courseName }), commentCount: counts[i], canComment: p.commentsOpen && caller.member })),
       ...(posts.length > page.length && { nextCursor: encodeCursor(positionOf(page[page.length - 1])) }),
     };
   }
@@ -399,7 +399,7 @@ function noticePost(n: NoticeEntity): Post {
     ...authorOf(n),
     title: n.title,
     text: n.body,
-    notice: { requiresAck: n.requiresAck },
+    notice: { requiresAck: n.requiresAck, audience: n.audience },
     commentsOpen: n.allowComments === true,
   };
 }

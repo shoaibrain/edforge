@@ -29,7 +29,14 @@ export class AbsenceRegister {
   constructor(private readonly ddb: Pick<DynamoDBClientService, 'queryGSI' | 'batchGetItems'>, private readonly reads: AbsenceRegisterReads) {}
 
   async finalFor(client: DynamoDBDocumentClient, schoolId: string, date: string, studentIds: readonly string[], context: RequestContext): Promise<Set<string>> {
-    if (!studentIds.length) return new Set();
+    return (await this.dayFor(client, schoolId, date, studentIds, context)).final;
+  }
+
+  /** `finalFor` plus, with `allMarks`, every mark the students' classrooms of that day recorded for them. */
+  async dayFor(
+    client: DynamoDBDocumentClient, schoolId: string, date: string, studentIds: readonly string[], context: RequestContext, allMarks = false,
+  ): Promise<{ final: Set<string>; marks: SectionAttendance[] }> {
+    if (!studentIds.length) return { final: new Set(), marks: [] };
     const { tenantId } = context;
     try {
       const [schoolWeek, mode, registerFlagOn] = await Promise.all([
@@ -52,9 +59,10 @@ export class AbsenceRegister {
         .map((s) => [s.sectionId, s]));
       const owed = classrooms.map((ids) => sectionsDueOn(ids.map((id) => sections.get(id)).filter((s): s is CourseSection => !!s), date, { schoolWeek, registerFlagOn, mode })
         .map((s) => s.sectionId));
-      const markKeys = studentIds.flatMap((studentId, i) => owed[i].map((sectionId) => ({ tenantId, entityKey: EntityKeyBuilder.sectionAttendance(date, sectionId, studentId) })));
-      const marked = new Set((await this.ddb.batchGetItems<SectionAttendance>(client, markKeys)).map((m) => `${m.sectionId}#${m.studentId}`));
-      return new Set(studentIds.filter((studentId, i) => owed[i].every((sectionId) => marked.has(`${sectionId}#${studentId}`))));
+      const markKeys = studentIds.flatMap((studentId, i) => (allMarks ? classrooms[i] : owed[i]).map((sectionId) => ({ tenantId, entityKey: EntityKeyBuilder.sectionAttendance(date, sectionId, studentId) })));
+      const marks = await this.ddb.batchGetItems<SectionAttendance>(client, markKeys);
+      const marked = new Set(marks.map((m) => `${m.sectionId}#${m.studentId}`));
+      return { final: new Set(studentIds.filter((studentId, i) => owed[i].every((sectionId) => marked.has(`${sectionId}#${studentId}`)))), marks };
     } catch (err) {
       this.logger.warn({ action: 'absence.register.unavailable', schoolId, date, error: err instanceof Error ? err.message : 'unknown' });
       throw new ServiceUnavailableException({ code: 'ABSENCE_REGISTER_UNAVAILABLE', message: 'Whether the day\'s register is final could not be read. Nothing was sent; retry.', meta: { schoolId, date } });

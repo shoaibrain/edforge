@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import { academicFlagOn } from '@app/common-utils';
+import { AttendanceService } from '../attendance/attendance.service';
 import type { Exam } from '../common/entities/exam.entity';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -39,6 +40,7 @@ export class ResultsScheduleService {
     private readonly ddb: DynamoDBClientService,
     private readonly audit: AcademicAuditService,
     @Optional() private readonly identity?: IdentityClientService,
+    @Optional() private readonly attendance?: AttendanceService,
   ) {}
 
   async get(schoolId: string, examId: string, context: RequestContext): Promise<ResultsScheduleResponse> {
@@ -73,6 +75,7 @@ export class ResultsScheduleService {
       return toScheduleResponse(before, schoolId, examId);
     }
 
+    const attendanceBasis = await this.attendanceBasis(exam, context, publishAt);
     const leaderUserIds = await this.leaders(schoolId, context, before?.leaderUserIds);
     const at = now.toISOString();
     const row: ResultsScheduleEntity = {
@@ -85,6 +88,7 @@ export class ResultsScheduleService {
       publishAt,
       ...(notes !== undefined && { notes }),
       ...(leaderUserIds.length > 0 && { leaderUserIds }),
+      ...(attendanceBasis && { attendanceBasis }),
       createdAt: before?.createdAt ?? at,
       createdBy: before?.createdBy ?? context.userId,
       updatedAt: at,
@@ -109,6 +113,16 @@ export class ResultsScheduleService {
       throw error;
     }
     return toScheduleResponse(row, schoolId, examId);
+  }
+
+  private async attendanceBasis(exam: Exam, context: RequestContext, publishAt: string) {
+    if (!this.attendance || !(await academicFlagOn('acadCardAttendance', context.tenantId))) return undefined;
+    try {
+      return await this.attendance.termBasis(exam.schoolId, exam.academicYearId, exam.termId, context, new Date(publishAt)) ?? undefined;
+    } catch (error) {
+      this.logger.warn(`Results scheduled without attendance for exam ${exam.examId}: ${(error as Error).message}`);
+      return undefined;
+    }
   }
 
   async cancel(schoolId: string, examId: string, context: RequestContext, now: Date = new Date()): Promise<ResultsScheduleResponse> {

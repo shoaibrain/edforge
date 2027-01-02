@@ -147,6 +147,8 @@ export const ACADEMIC_FLAGS = {
   // Staff are told when their leave is approved or declined
   acadLeaveNotice: 'academics',
   // Lane 4 (exams and classroom data)
+  // The term's attendance kept on a result card when it is published
+  acadCardAttendance: 'academics',
   acadResultsSchedule: 'academics',
   acadClassroomStream: 'academics',
   acadLessonPlan: 'academics',
