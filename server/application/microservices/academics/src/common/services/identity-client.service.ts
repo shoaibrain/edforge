@@ -1709,7 +1709,8 @@ export class IdentityClientService {
       );
       return response.data;
     } catch (error: any) {
-      if (error.response?.status === 409) {
+      // A "same person?" refusal is a question for an admin, not an account that exists: the code must reach the guardian.
+      if (error.response?.status === 409 && !String(error.response.data?.code ?? '').startsWith('SAME_PERSON_')) {
         this.logger.log(`Parent account already exists for student ${dto.studentId} — skipping`);
         return null;
       }
