@@ -30,6 +30,7 @@ function make(opts: { leave?: unknown[] | string | Error; exams?: unknown[] | Er
   const identity = {
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     checkPermission: jest.fn().mockResolvedValue({ allowed: opts.canTransition ?? true }),
+    displayNameOf: jest.fn(async (id: string) => (id === 'guardian-1' ? 'Mina Rai' : undefined)),
   };
   const reader = {
     pending: jest.fn(async () => {
@@ -236,7 +237,7 @@ describe('ApprovalsController', () => {
   describe('student leave (#1778)', () => {
     const SL = (id: string, over: Record<string, unknown> = {}) => ({
       leaveId: `l-${id}`, schoolId: S, studentId: `st-${id}`, fromDate: '2026-12-20', toDate: '2026-12-21', days: 2, category: 'sick',
-      reason: 'fever, private', status: 'pending', requestedVia: 'guardian', requestedBy: 'g-1', requestedAt: `2026-12-1${id}T00:00:00Z`, version: 3, ...over,
+      reason: 'fever, private', status: 'pending', requestedVia: 'guardian', requestedBy: 'guardian-1', requestedAt: `2026-12-1${id}T00:00:00Z`, version: 3, ...over,
     });
     const flagsOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on', acadStudentLeave: 'on' } }); };
 
@@ -252,7 +253,7 @@ describe('ApprovalsController', () => {
 
     it('lists pending requests with the student name and the PATCH that decides them; the reason stays out', async () => {
       flagsOn();
-      const { svc, studentLeaves, ddb } = make({ studentLeave: [SL('1'), SL('2', { status: 'approved' }), SL('3', { schoolId: 'school-2' })], students: [{ studentId: 'st-1', firstName: 'Asha', lastName: 'Rai', preferredName: 'Ashu' }] });
+      const { svc, studentLeaves, ddb } = make({ studentLeave: [SL('1'), SL('2', { status: 'approved' }), SL('3', { schoolId: 'school-2' })], students: [{ studentId: 'st-1', firstName: 'Asha', lastName: 'Rai', preferredName: 'Ashu', currentGradeLevel: '6' }] });
       const out = await svc.inbox(S, ctx());
       expect(studentLeaves.queue).toHaveBeenCalledWith({ schoolId: S, status: 'pending' }, expect.anything());
       expect(ddb.batchGetItems.mock.calls[0][1]).toEqual([{ tenantId: T, entityKey: 'STUDENT#st-1' }]);
@@ -262,7 +263,7 @@ describe('ApprovalsController', () => {
         kind: 'student_leave', id: 'l-1', title: 'Ashu Rai: sick leave', since: '2026-12-11T00:00:00Z',
         approve: { method: 'PATCH', path: `/academics/students/st-1/leave-requests/l-1?schoolId=${S}`, body: { action: 'approve', version: 3 } },
         reject: { method: 'PATCH', path: `/academics/students/st-1/leave-requests/l-1?schoolId=${S}`, body: { action: 'reject', version: 3 } },
-        studentLeave: { studentId: 'st-1', studentName: 'Ashu Rai', category: 'sick', fromDate: '2026-12-20', toDate: '2026-12-21', days: 2, requestedVia: 'guardian' },
+        studentLeave: { studentId: 'st-1', studentName: 'Ashu Rai', gradeLevel: '6', requestedByName: 'Mina Rai', category: 'sick', fromDate: '2026-12-20', toDate: '2026-12-21', days: 2, requestedVia: 'guardian' },
       });
       expect(JSON.stringify(out)).not.toContain('fever');
     });

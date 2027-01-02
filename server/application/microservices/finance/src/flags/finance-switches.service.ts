@@ -10,7 +10,7 @@ import type { RequestContext } from '../common/entities/base.entity';
  * (yet) a FINANCE_FLAGS entry reads false, so the answer keeps its shape
  * whichever switch pull requests have merged.
  */
-export const EXPOSED_FINANCE_SWITCHES = ['finRemindSend', 'finDeliveryStatus'] as const;
+export const EXPOSED_FINANCE_SWITCHES = ['finRemindSend', 'finDeliveryStatus', 'finCounterMethods', 'finCounterCard', 'finVaryingFees'] as const;
 
 export interface MyFinanceSwitches {
   /** Each exposed `fin*` switch, true only at `on`/`enforce` for the caller's tenant. */

@@ -137,6 +137,20 @@ describe('PaymentsService.getReceipt — governance-correct student identifiers'
     expect(receipt.emisStudentId).toBe('1708400129999002');
   });
 
+  it('carries the balance the account had just after the payment', async () => {
+    (service as any).dynamoDBClient = {
+      getClient: jest.fn().mockResolvedValue({}),
+      query: jest.fn().mockResolvedValue({ items: [{ balance: 500 }, { balance: 250 }] }),
+    };
+    const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
+    expect(receipt.balanceAfter).toBe(250);
+  });
+
+  it('leaves the balance out when the ledger cannot be read', async () => {
+    const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
+    expect(receipt).not.toHaveProperty('balanceAfter');
+  });
+
   it('identity lookup returns null → receipt still resolves with both identifiers undefined', async () => {
     identityClient.getStudentInfo.mockResolvedValue(null);
 
