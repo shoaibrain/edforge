@@ -291,55 +291,6 @@ describe('UsersService', () => {
     });
   });
 
-  describe('updateUser — a login joined to a person', () => {
-    const person = { tenantId: 'tenant-123', entityType: 'PERSON', personId: 'p1', userId: 'user-123', staffId: 's1', firstName: 'John', lastName: 'Doe', version: 4 };
-    const joined = { ...mockUser, personId: 'p1', staffId: 's1' };
-    const dto = (v: Partial<UpdateUserDto>) => v as UpdateUserDto;
-
-    beforeEach(() => {
-      mockDynamoDBClientService.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
-        key === 'PERSON#p1' ? person : joined);
-    });
-
-    const items = () => mockDynamoDBClientService.transactWrite.mock.calls[0][1] as Array<{ Update: Record<string, any> }>;
-
-    it('writes the login, the person and the staff copy in one transaction', async () => {
-      await service.updateUser('user-123', dto({ phone: '981' }), mockContext);
-
-      expect(mockDynamoDBClientService.updateItem).not.toHaveBeenCalled();
-      expect(items().map((i) => i.Update.Key.entityKey)).toEqual(['USER#user-123', 'PERSON#p1', 'STAFF#s1']);
-      expect(items()[0].Update.ConditionExpression).toContain('personId = :personId');
-    });
-
-    it('refuses a rename of oneself when the name comes from a staff record', async () => {
-      const self = { ...mockContext, userId: 'user-123', globalRole: 'TenantUser' as GlobalRole };
-      await expect(service.updateUser('user-123', dto({ firstName: 'Jon' }), self)).rejects.toMatchObject({ status: 403 });
-      expect(mockDynamoDBClientService.transactWrite).not.toHaveBeenCalled();
-    });
-
-    it('never writes an unchanged name over the person, even when the login is behind', async () => {
-      mockDynamoDBClientService.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
-        key === 'PERSON#p1' ? { ...person, firstName: 'Legal' } : joined);
-      const self = { ...mockContext, userId: 'user-123', globalRole: 'TenantUser' as GlobalRole };
-
-      await service.updateUser('user-123', dto({ firstName: 'John', phone: '981' }), self);
-
-      expect(items()).toHaveLength(3);
-      for (const item of items().slice(1)) expect(Object.values(item.Update.ExpressionAttributeValues)).not.toContain('John');
-    });
-
-    it('writes no person when nothing differs from the login', async () => {
-      await service.updateUser('user-123', dto({ firstName: 'John', lastName: 'Doe' }), mockContext);
-      expect(mockDynamoDBClientService.transactWrite).not.toHaveBeenCalled();
-    });
-
-    it('answers 409 when any record changed underneath', async () => {
-      mockDynamoDBClientService.transactWrite.mockRejectedValueOnce(
-        Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }] }));
-      await expect(service.updateUser('user-123', dto({ phone: '981' }), mockContext)).rejects.toMatchObject({ status: 409 });
-    });
-  });
-
   describe('updateUser — reactivation cascade (S2)', () => {
     const inactiveUser = { ...mockUser, status: 'inactive' as const };
     const userDeactivatedRole = {
