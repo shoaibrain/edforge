@@ -35,6 +35,15 @@ describe('removing the empty side of an import duplicate', () => {
     expect(planCode([planRemoval(2, 'dup', tables(own))])).not.toBe(planCode([planRemoval(2, 'dup', tables(changed))]));
   });
 
+  it('gives the same code when a read returns the attributes in another order', () => {
+    const flip = (v: unknown): unknown =>
+      Array.isArray(v) ? v.map(flip)
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, flip(x)]))
+          : v;
+    const nested = own.map((r) => ({ ...r, extra: { first: 1, second: [{ a: 1, b: 2 }] } }));
+    expect(planCode([planRemoval(2, 'dup', tables(flip(nested) as typeof own))])).toBe(planCode([planRemoval(2, 'dup', tables(nested))]));
+  });
+
   it('deletes each row only as planned, in one transaction with its audit row', async () => {
     const send = jest.fn().mockResolvedValue({});
     await remove({ send } as never, 'T', 'school', planRemoval(2, 'dup', tables(own)));
