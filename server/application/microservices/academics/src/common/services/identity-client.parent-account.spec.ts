@@ -14,4 +14,10 @@ describe('IdentityClientService.createParentAccount', () => {
     await expect(refusedWith('SAME_PERSON_UNANSWERED').createParentAccount(dto, ctx as never))
       .rejects.toMatchObject({ response: { data: { code: 'SAME_PERSON_UNANSWERED' } } });
   });
+
+  it('does the same for a student login', async () => {
+    await expect(refusedWith('SAME_PERSON_UNANSWERED').createStudentAccount(dto as never, ctx as never))
+      .rejects.toMatchObject({ response: { data: { code: 'SAME_PERSON_UNANSWERED' } } });
+    await expect(refusedWith('EMAIL_IN_USE').createStudentAccount(dto as never, ctx as never)).resolves.toBeNull();
+  });
 });
