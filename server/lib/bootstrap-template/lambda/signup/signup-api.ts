@@ -35,11 +35,12 @@ export function buildApiHandler(deps: SignupDeps) {
         ip,
         acceptTerms: b.acceptTerms === true,
         termsVersion: b.termsVersion === undefined ? undefined : String(b.termsVersion),
+        changeKey: typeof b.changeKey === 'string' ? b.changeKey.slice(0, 200) : undefined,
       };
-      const { trialsFull } = await createSignup(input, deps);
+      const { trialsFull, changeKey } = await createSignup(input, deps);
       // The request is saved and the mail sent either way; 503 tells the page no trial slot is free right now.
-      if (trialsFull) return json(503, { error: 'AT_CAPACITY', message: 'We are at capacity right now; confirm your e-mail to keep your place' });
-      return json(202, { accepted: true });
+      if (trialsFull) return json(503, { error: 'AT_CAPACITY', message: 'We are at capacity right now; confirm your e-mail to keep your place', changeKey });
+      return json(202, { accepted: true, changeKey });
     } catch (e) {
       return failure(e);
     }

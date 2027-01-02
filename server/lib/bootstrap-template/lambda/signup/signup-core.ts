@@ -29,6 +29,8 @@ export type SignupStatus = 'pending_verify' | 'pending_approval' | 'approved' | 
 export interface SignupInput {
   schoolName: string;
   email: string;
+  /** From an earlier answer in the same browser: that sign-up's link stops working. */
+  changeKey?: string;
   country?: string;
   /** Defaults to GENERIC. */
   archetype?: Archetype;
@@ -153,8 +155,36 @@ async function trialsFull(deps: SignupDeps): Promise<boolean> {
   }
 }
 
+/**
+ * Ends the link of an earlier, still unverified sign-up from the same browser, for "change e-mail". The key was given
+ * only to whoever sent that form, so knowing an address is not enough to cancel its link. A wrong or old key does
+ * nothing, and the answer never says which.
+ */
+async function retireEarlier(changeKey: string, deps: SignupDeps): Promise<void> {
+  const [signupId, secret] = changeKey.split('.');
+  if (!signupId || !secret) return;
+  const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
+  const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
+  if (req?.status !== 'pending_verify' || req.changeHash !== sha256(secret)) return;
+  try {
+    await deps.ddb.send(new UpdateCommand({
+      TableName: deps.table, Key: key, ConditionExpression: '#s = :pending AND changeHash = :c',
+      UpdateExpression: 'SET tokenHash = :gone, replacedAt = :at REMOVE changeHash',
+      ExpressionAttributeNames: { '#s': 'status' },
+      ExpressionAttributeValues: { ':pending': 'pending_verify', ':c': sha256(secret), ':gone': 'replaced', ':at': deps.now().toISOString() },
+    }));
+    // Free the earlier address, so going back to it sends a new link.
+    await deps.ddb.send(new UpdateCommand({
+      TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'signupId = :id',
+      UpdateExpression: 'SET holdUntil = :zero', ExpressionAttributeValues: { ':id': signupId, ':zero': 0 },
+    }));
+  } catch (e) {
+    if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
+  }
+}
+
 /** Always answers the same way for a repeated e-mail, so the form cannot be used to find registered addresses. */
-export async function createSignup(input: SignupInput, deps: SignupDeps): Promise<{ accepted: true; trialsFull?: true }> {
+export async function createSignup(input: SignupInput, deps: SignupDeps): Promise<Accepted> {
   const { email, country, archetype, emis, termsVersion } = validate(input, deps);
   if (!(await deps.verifyCaptcha(input.captchaToken, input.ip))) throw new SignupError('CAPTCHA', 'Could not verify you are human');
 
@@ -162,8 +192,13 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
   const emailHash = sha256(email);
   await countAttempt(deps, input.ip, emailHash, now);
 
+  if (input.changeKey) await retireEarlier(input.changeKey, deps);
+
   const signupId = deps.newId();
   const token = deps.newToken();
+  const changeSecret = deps.newToken();
+  // Given back whether or not a request was stored, so it says nothing about the address.
+  const changeKey = `${signupId}.${changeSecret}`;
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + VERIFY_TTL_HOURS * HOUR * 1000).toISOString();
   try {
@@ -178,7 +213,7 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
           pk: `SIGNUP#${signupId}`, sk: 'REQUEST', status: 'pending_verify', gsi1pk: 'SIGNUP#pending_verify', gsi1sk: `${createdAt}#${signupId}`,
           schoolName: input.schoolName.trim(), contactEmail: email, ...(country ? { country } : {}), archetype,
           ...(emis ? { emisSchoolCode: emis } : {}), createdAt,
-          termsVersion, termsAcceptedAt: createdAt, termsIpPrefix: ipPrefix(input.ip), tokenHash: sha256(token),
+          termsVersion, termsAcceptedAt: createdAt, termsIpPrefix: ipPrefix(input.ip), tokenHash: sha256(token), changeHash: sha256(changeSecret),
           ttl: epoch(now) + 30 * 24 * HOUR,
         } } },
         { Put: { TableName: deps.table, Item: { pk: `SIGNUP#${signupId}`, sk: `VERIFY#${sha256(token)}`, expiresAt, ttl: epoch(now) + VERIFY_TTL_HOURS * HOUR } } },
@@ -186,14 +221,20 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
     }));
   } catch (e) {
     if ((e as { name?: string }).name !== 'TransactionCanceledException') throw e;
-    return accepted(deps);
+    return accepted(changeKey, deps);
   }
   await deps.sendVerification(email, signupId, token, input.schoolName.trim());
-  return accepted(deps);
+  return accepted(changeKey, deps);
 }
 
-async function accepted(deps: SignupDeps): Promise<{ accepted: true; trialsFull?: true }> {
-  return (await trialsFull(deps)) ? { accepted: true, trialsFull: true } : { accepted: true };
+export interface Accepted {
+  accepted: true;
+  changeKey: string;
+  trialsFull?: true;
+}
+
+async function accepted(changeKey: string, deps: SignupDeps): Promise<Accepted> {
+  return (await trialsFull(deps)) ? { accepted: true, changeKey, trialsFull: true } : { accepted: true, changeKey };
 }
 
 /**
@@ -214,7 +255,7 @@ export async function resendVerification(input: { email: string; captchaToken: s
   if (!signupId) return { accepted: true };
   const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
   const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
-  if (req?.status !== 'pending_verify') return { accepted: true };
+  if (req?.status !== 'pending_verify' || req.replacedAt) return { accepted: true };
 
   const token = deps.newToken();
   const ttl = epoch(now) + VERIFY_TTL_HOURS * HOUR;
@@ -239,7 +280,7 @@ function cancelReasons(e: unknown): Array<{ Code?: string } | undefined> | null 
 }
 
 /** The approval transaction: only here do the school lock and the trial counter move. */
-export async function verifyEmail(signupId: string, token: string, deps: SignupDeps): Promise<{ status: SignupStatus }> {
+export async function verifyEmail(signupId: string, token: string, deps: SignupDeps): Promise<{ status: SignupStatus; schoolName: string }> {
   const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
   const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
   if (!req) throw new SignupError('INVALID_TOKEN', 'This link is not valid');
@@ -249,7 +290,7 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   const verifyKey = { pk: key.pk, sk: `VERIFY#${sha256(token)}` };
   const row = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: verifyKey }))).Item;
   if (!row) throw new SignupError('INVALID_TOKEN', 'This link is not valid');
-  if (req.status !== 'pending_verify') return { status: req.status };
+  if (req.status !== 'pending_verify') return { status: req.status, schoolName: req.schoolName };
   const tokenHash = sha256(token);
   if (req.tokenHash && req.tokenHash !== tokenHash) throw new SignupError('EXPIRED', 'This link was replaced by a newer one');
   const now = deps.now();
@@ -294,13 +335,13 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   if (refused === 'request') {
     const current = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
     if (current?.status === 'pending_verify') throw new SignupError('EXPIRED', 'This link was replaced by a newer one');
-    return { status: current?.status ?? 'pending_approval' };
+    return { status: current?.status ?? 'pending_approval', schoolName: req.schoolName };
   }
   // A newer sign-up for the same address has taken the e-mail lock.
   if (refused === 'email') throw new SignupError('EXPIRED', 'This link was replaced by a newer one');
   if (refused === 'school') throw new SignupError('SCHOOL_TAKEN', 'A school with this IEMIS code is already registered');
   if (next === 'approved') await emit(req, signupId, deps);
-  return { status: next };
+  return { status: next, schoolName: req.schoolName };
 }
 
 /** One live-trial slot, taken when a school is cleared to provision (PABSON at verification, GENERIC at owner approval). */

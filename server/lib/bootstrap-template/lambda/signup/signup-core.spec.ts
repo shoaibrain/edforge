@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { resendVerification, applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, ipPrefix, listPendingApproval, rejectSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
 
 const NOW = new Date('2026-12-17T08:00:00.000Z');
@@ -28,7 +29,7 @@ const verifyResponses = (req: object, expiresAt = '2026-12-18T08:00:00.000Z') =>
 describe('createSignup: before the e-mail is verified', () => {
   it('writes only request, e-mail lock, verify token and rate rows, and provisions nothing', async () => {
     const s = setup();
-    await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true });
+    await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true, changeKey: 'sid-1.tok-1' });
     const keys = [...s.sent.filter((c) => c.constructor.name === 'UpdateCommand').map((c) => c.input.Key.pk), ...s.transactions().map((i: any) => i.Put.Item.pk)];
     expect(keys.every((k: string) => /^(RATE#|LOCK#email#|SIGNUP#)/.test(k))).toBe(true);
     expect(keys.some((k: string) => /LOCK#emis|PLATFORM#|^[0-9a-f-]{36}$/.test(k))).toBe(false);
@@ -84,7 +85,7 @@ describe('createSignup: before the e-mail is verified', () => {
 
   it('says when every trial slot is in use, and still saves the request', async () => {
     const s = setup({ GetCommand: () => ({ Item: { trialCap: 2, trials: 2 } }) });
-    await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true, trialsFull: true });
+    await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true, changeKey: 'sid-1.tok-1', trialsFull: true });
     expect(s.verifications).toHaveLength(1);
   });
 
@@ -108,7 +109,7 @@ describe('createSignup: before the e-mail is verified', () => {
 
   it('answers a repeated e-mail the same way and sends nothing', async () => {
     const s = setup({ TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed', undefined, undefined]); } });
-    await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true });
+    await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true, changeKey: 'sid-1.tok-1' });
     expect(s.verifications).toEqual([]);
   });
 });
@@ -116,7 +117,7 @@ describe('createSignup: before the e-mail is verified', () => {
 describe('verifyEmail', () => {
   it('PABSON: takes the IEMIS lock and a trial slot, then emits SignupApproved', async () => {
     const s = setup(verifyResponses(pendingReq()));
-    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'approved' });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'approved', schoolName: 'Saraswati School' });
     const items = s.transactions();
     expect(items.find((i: any) => i.Put)?.Put.Item.pk).toBe('LOCK#emis#12345');
     expect(items.some((i: any) => i.Update?.Key.pk === 'PLATFORM#CAPS')).toBe(true);
@@ -131,7 +132,7 @@ describe('verifyEmail', () => {
 
   it('GENERIC: waits for the owner, takes no lock and emits nothing', async () => {
     const s = setup(verifyResponses(pendingReq({ archetype: 'GENERIC', emisSchoolCode: undefined })));
-    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'pending_approval' });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'pending_approval', schoolName: 'Saraswati School' });
     expect(s.transactions().some((i: any) => i.Put)).toBe(false);
     expect(s.transactions().find((i: any) => i.Update?.Key.sk === 'REQUEST').Update.UpdateExpression).not.toContain('approvedAt');
     expect(s.transactions().some((i: any) => i.Update?.Key.pk === 'PLATFORM#CAPS')).toBe(false);
@@ -144,7 +145,7 @@ describe('verifyEmail', () => {
     await expect(verifyEmail('sid-1', 'tok-1', setup({ GetCommand: () => (n++ === 0 ? { Item: pendingReq() } : {}) }).deps)).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
     await expect(verifyEmail('sid-1', 'tok-1', setup(verifyResponses(pendingReq(), '2026-12-16T00:00:00.000Z')).deps)).rejects.toMatchObject({ code: 'EXPIRED' });
     const again = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'approved' }) }) });
-    await expect(verifyEmail('sid-1', 'tok-1', again.deps)).resolves.toEqual({ status: 'approved' });
+    await expect(verifyEmail('sid-1', 'tok-1', again.deps)).resolves.toEqual({ status: 'approved', schoolName: 'Saraswati School' });
     expect(again.transactions()).toEqual([]);
   });
 
@@ -153,7 +154,7 @@ describe('verifyEmail', () => {
     const wrongToken = setup({ GetCommand: () => (n++ === 0 ? { Item: pendingReq({ status: 'approved' }) } : {}) });
     await expect(verifyEmail('sid-1', 'guess', wrongToken.deps)).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
     const rightToken = setup({ GetCommand: (c: any) => (c.input.Key.sk === 'REQUEST' ? { Item: pendingReq({ status: 'approved' }) } : { Item: { sk: 'VERIFY#x', expiresAt: '2026-12-16T00:00:00.000Z' } }) });
-    await expect(verifyEmail('sid-1', 'tok-1', rightToken.deps)).resolves.toEqual({ status: 'approved' });
+    await expect(verifyEmail('sid-1', 'tok-1', rightToken.deps)).resolves.toEqual({ status: 'approved', schoolName: 'Saraswati School' });
   });
 
   it('maps a taken IEMIS code to its own error, emitting nothing', async () => {
@@ -168,7 +169,7 @@ describe('verifyEmail', () => {
       GetCommand: () => (n++ === 0 ? { Item: pendingReq() } : n === 2 ? { Item: { sk: 'VERIFY#x', expiresAt: '2026-12-18T08:00:00.000Z' } } : { Item: pendingReq({ status: 'approved' }) }),
       TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed']); },
     });
-    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'approved' });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'approved', schoolName: 'Saraswati School' });
   });
 });
 
@@ -374,7 +375,7 @@ describe('a full trial cap', () => {
 
   it('puts a PABSON school on the waiting list without its IEMIS lock or a slot, emitting nothing', async () => {
     const s = setup({ ...verifyResponses(pendingReq()), ...full() });
-    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'pending_approval' });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'pending_approval', schoolName: 'Saraswati School' });
     const second = s.sent.filter((c) => c.constructor.name === 'TransactWriteCommand')[1].input.TransactItems;
     expect(second.map((i: any) => i.Update.Key.pk)).toEqual(['SIGNUP#sid-1', expect.stringMatching(/^LOCK#email#/)]);
     expect(second[0].Update.ExpressionAttributeValues[':next']).toBe('pending_approval');
@@ -398,7 +399,35 @@ describe('a full trial cap', () => {
     const caps = { GetCommand: () => ({ Item: { trialCap: 1, trials: 1 } }) };
     const fresh = setup(caps);
     const known = setup({ ...caps, TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed']); } });
-    await expect(createSignup(input, fresh.deps)).resolves.toEqual({ accepted: true, trialsFull: true });
-    await expect(createSignup(input, known.deps)).resolves.toEqual({ accepted: true, trialsFull: true });
+    await expect(createSignup(input, fresh.deps)).resolves.toEqual({ accepted: true, changeKey: 'sid-1.tok-1', trialsFull: true });
+    await expect(createSignup(input, known.deps)).resolves.toEqual({ accepted: true, changeKey: 'sid-1.tok-1', trialsFull: true });
+  });
+});
+
+describe('changing the e-mail', () => {
+  const earlier = (over: object = {}) => pendingReq({ changeHash: createHash('sha256').update('secret').digest('hex'), ...over });
+  const updates = (s: ReturnType<typeof setup>) => s.sent.filter((c) => c.constructor.name === 'UpdateCommand' && !c.input.Key.pk.startsWith('RATE#')).map((c) => c.input);
+
+  it('ends the earlier link and frees its address, then signs up the new one', async () => {
+    const s = setup({ GetCommand: (c) => (c.input.Key.pk === 'SIGNUP#old' ? { Item: earlier() } : {}) });
+    const out = await createSignup({ ...input, email: 'new@school.edu.np', changeKey: 'old.secret' }, s.deps);
+    expect(out).toEqual({ accepted: true, changeKey: 'sid-1.tok-1' });
+    expect(updates(s).map((u) => u.Key.pk)).toEqual(['SIGNUP#old', expect.stringMatching(/^LOCK#email#/)]);
+    expect(updates(s)[0].ExpressionAttributeValues[':gone']).toBe('replaced');
+    expect(s.verifications).toHaveLength(1);
+  });
+
+  it('leaves the earlier link alone on a wrong key, a verified request or no such request', async () => {
+    for (const [key, item] of [['old.wrong', earlier()], ['old.secret', earlier({ status: 'approved' })], ['old.secret', undefined], ['junk', earlier()]] as const) {
+      const s = setup({ GetCommand: (c) => (c.input.Key.pk === 'SIGNUP#old' ? { Item: item } : {}) });
+      await createSignup({ ...input, changeKey: key }, s.deps);
+      expect(updates(s)).toEqual([]);
+    }
+  });
+
+  it('sends nothing on resend for a replaced request', async () => {
+    const s = setup({ GetCommand: (c) => (c.input.Key.pk.startsWith('LOCK#') ? { Item: { signupId: 'old' } } : { Item: earlier({ replacedAt: NOW.toISOString() }) }) });
+    await resendVerification({ email: 'head@school.edu.np', captchaToken: 't', ip: input.ip }, s.deps);
+    expect(s.verifications).toEqual([]);
   });
 });
