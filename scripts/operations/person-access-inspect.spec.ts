@@ -49,8 +49,23 @@ describe('person access inspection', () => {
       accounts: [account('u1', { role: 'TenantAdmin', enabled: false, email: 'other@x.test' }), account('stray')],
     });
     expect(kinds(r)).toEqual([
-      'account-role-differs-from-sign-in', 'login-email-differs-from-sign-in', 'login-record-without-sign-in-account',
+      'account-role-differs-from-sign-in', 'admin-role-on-disabled-login', 'login-email-differs-from-sign-in', 'login-record-without-sign-in-account',
       'login-shown-active-but-sign-in-off', 'sign-in-account-without-login-record',
+    ]);
+  });
+
+  it('reports the account-wide admin role on a disabled login and on one never used', () => {
+    const r = rows({
+      users: [
+        user('u1', { status: 'inactive', globalRole: 'TenantAdmin' }),
+        user('u2', { status: 'pending', globalRole: 'TenantAdmin' }),
+        user('u3', { globalRole: 'TenantAdmin', lastLoginAt: '2026-12-01' }),
+      ],
+      accounts: [account('u1', { enabled: false, role: 'TenantAdmin' }), account('u2', { role: 'TenantAdmin' }), account('u3', { role: 'TenantAdmin' })],
+    });
+    expect(inspectAccess(r, NOW).findings.map((f) => [f.kind, f.userId])).toEqual([
+      ['admin-role-on-disabled-login', 'u1'],
+      ['admin-login-never-used', 'u2'],
     ]);
   });
 

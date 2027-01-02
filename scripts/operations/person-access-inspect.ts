@@ -149,6 +149,9 @@ export function inspectAccess(rows: AccessRows, now = new Date()): { findings: A
       continue;
     }
     if (off && account.enabled) findings.push({ kind: 'disabled-login-can-still-sign-in', userId: user.userId, fields: admin(user) });
+    // The account-wide admin role lives on the login itself, not in a school role row, and disabling keeps it.
+    if (admin(user).length && (off || !account.enabled)) findings.push({ kind: 'admin-role-on-disabled-login', userId: user.userId });
+    else if (admin(user).length && !user.lastLoginAt) findings.push({ kind: 'admin-login-never-used', userId: user.userId });
     if (!off && !account.enabled) findings.push({ kind: 'login-shown-active-but-sign-in-off', userId: user.userId });
     if (account.role && account.role !== user.globalRole) findings.push({ kind: 'account-role-differs-from-sign-in', userId: user.userId, fields: [`record:${user.globalRole}`, `sign-in:${account.role}`] });
     if (account.email && lower(account.email) !== lower(user.email)) findings.push({ kind: 'login-email-differs-from-sign-in', userId: user.userId });
