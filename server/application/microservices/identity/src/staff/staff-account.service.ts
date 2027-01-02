@@ -1,9 +1,9 @@
-import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, forwardRef } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, forwardRef } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
 import type { RebindStaffLoginDto, RebindStaffLoginResultDto, UnlinkStaffLoginResultDto } from '../common/dto/zod-dtos';
 import { maskEmail } from '@app/logger';
-import { newOutboxItem, normaliseEmail } from '@app/common-utils';
+import { academicFlagOn, newOutboxItem, normaliseEmail } from '@app/common-utils';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail } from '../common/errors/email-not-deliverable';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -15,6 +15,9 @@ import { StaffKeyBuilder, type Staff, type StaffRole } from '../common/entities/
 import type { User } from '../common/entities/user.entity';
 import { queryEveryPage } from '../common/services/query-pages';
 import { isStaffOwned, RoleSyncService } from '../roles/role-sync.service';
+import { RolesService } from '../roles/roles.service';
+import { effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
+import { staffRoleToSchoolRole } from '../common/utils/role-mapper';
 import { PEOPLE_AUDIT_PREFIX, type PeopleAuditEntry } from '../common/entities/people-audit.entity';
 import { UsersService } from '../users/users.service';
 import { withSamePersonCheck } from '../common/services/same-person-check';
@@ -55,6 +58,7 @@ export class StaffAccountService {
     @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
     private readonly roleSync: RoleSyncService,
+    private readonly rolesService: RolesService,
   ) {}
 
   async createWithLogin(dto: CreateStaffWithUserDto, context: RequestContext): Promise<StaffWithUserResponseDto> {
@@ -92,6 +96,7 @@ export class StaffAccountService {
     if (!staff) throw new NotFoundException('Staff member not found');
     if (staff.userId) throw new ConflictException({ code: 'STAFF_ALREADY_HAS_LOGIN', message: 'This staff member already has a login' });
     assertAssignable(staff);
+    const wanted = dto.role ? await this.roleToGive(client, staff, dto.role, dto.schoolId, context) : undefined;
 
     const email = normaliseEmail(staff.email);
     const byEmail = await this.userByEmail(client, email, context);
@@ -109,7 +114,8 @@ export class StaffAccountService {
     if (sameAs) {
       const rebound = await withSamePersonCheck(this.dynamoDBClient, context, ask,
         () => this.rebindLogin(staffId, { action: 'rebind_user', targetUserId: sameAs }, context), () => staffId);
-      return { staffId, userId: sameAs, outcome: 'linked', accessStatus: rebound.accessStatus };
+      const given = wanted ? await this.giveRole(sameAs, wanted, context) : undefined;
+      return { staffId, userId: sameAs, outcome: 'linked', accessStatus: rebound.accessStatus, ...(wanted && { roleGiven: given }) };
     }
     const existing = byEmail;
     if (!existing) assertDeliverableEmail(email);
@@ -131,7 +137,47 @@ export class StaffAccountService {
 
     const outcome = existing ? 'linked' : 'created';
     this.logger.log({ action: 'staff_account.login_given', outcome });
-    return { staffId, userId, outcome, accessStatus: existing ? accessStatusOf(existing) : 'invited' };
+    const roleGiven = wanted ? await this.giveRole(userId, wanted, context) : undefined;
+    return { staffId, userId, outcome, accessStatus: existing ? accessStatusOf(existing) : 'invited', ...(wanted && { roleGiven }) };
+  }
+
+  /** Refuses before anything is written, so a request that names a role never leaves a login without it for a reason known up front. */
+  private async roleToGive(
+    client: DynamoDBDocumentClient,
+    staff: Staff,
+    role: NonNullable<CreateStaffAccountDto['role']>,
+    schoolId: string | undefined,
+    context: RequestContext,
+  ) {
+    if (!(await academicFlagOn('acadLoginRole', context.tenantId))) {
+      throw new BadRequestException({ code: 'LOGIN_ROLE_DISABLED', message: 'Choosing a role with a login is not switched on' });
+    }
+    const assignments = await this.activeAssignments(client, staff as unknown as StaffResponseDto, context);
+    const schools = [...new Set(assignments.map((a) => a.schoolId))];
+    const school = schoolId ?? (schools.length === 1 ? schools[0] : undefined);
+    if (!school) throw new BadRequestException({ code: 'LOGIN_ROLE_SCHOOL_REQUIRED', message: 'Name the school the role applies at' });
+    if (!schools.includes(school)) {
+      throw new BadRequestException({ code: 'LOGIN_ROLE_SCHOOL_NOT_ASSIGNED', message: 'This person has no active assignment at that school' });
+    }
+    const fromJob = assignments.some((a) => a.schoolId === school && staffRoleToSchoolRole(a.role as StaffRole) === role);
+    return { schoolId: school, role, fromJob };
+  }
+
+  private async giveRole(
+    userId: string,
+    wanted: { schoolId: string; role: NonNullable<CreateStaffAccountDto['role']>; fromJob: boolean },
+    context: RequestContext,
+  ): Promise<boolean> {
+    if (wanted.fromJob) return true;
+    try {
+      await this.rolesService.assignRole(userId, { schoolId: wanted.schoolId, role: wanted.role }, context);
+      return true;
+    } catch (err: unknown) {
+      const held = await this.rolesService.getRole(userId, wanted.schoolId, context).catch(() => undefined);
+      if (held?.isActive && effectiveSchoolRoles(held).includes(wanted.role)) return true;
+      this.logger.error({ action: 'staff_account.role_not_given', error: err instanceof Error ? err.name : 'unknown' });
+      return false;
+    }
   }
 
   private async createUser(
@@ -261,6 +307,16 @@ export class StaffAccountService {
 
   /** The staff roles of every active assignment (rows, and legacy embedded ones at schools without a row). */
   async syncActiveAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, userId: string, context: RequestContext, strict = false): Promise<number> {
+    const assignments = await this.activeAssignments(client, staff, context);
+    for (const a of assignments) {
+      const args = [userId, a.schoolId, a.role as StaffRole, context, staff.staffId] as const;
+      if (strict) await this.roleSync.syncRoleAssignmentOrThrow(...args);
+      else await this.roleSync.syncRoleAssignment(...args);
+    }
+    return assignments.length;
+  }
+
+  private async activeAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, context: RequestContext): Promise<AssignmentRow[]> {
     const rows: AssignmentRow[] = [];
     let cursor: Record<string, unknown> | undefined;
     do {
@@ -271,16 +327,10 @@ export class StaffAccountService {
       cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
     } while (cursor);
     const rowSchools = new Set(rows.map((a) => a.schoolId));
-    const assignments = [
+    return [
       ...rows,
       ...(staff.schoolAssignments ?? []).filter((a) => !a.endDate && !rowSchools.has(a.schoolId)),
     ];
-    for (const a of assignments) {
-      const args = [userId, a.schoolId, a.role as StaffRole, context, staff.staffId] as const;
-      if (strict) await this.roleSync.syncRoleAssignmentOrThrow(...args);
-      else await this.roleSync.syncRoleAssignment(...args);
-    }
-    return assignments.length;
   }
 
   /**

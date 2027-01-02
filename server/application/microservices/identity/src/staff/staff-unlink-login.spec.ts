@@ -23,7 +23,7 @@ function setup(opts: { staff?: Record<string, unknown>; user?: Record<string, un
     endSessionsAfterUnlink: jest.fn().mockResolvedValue(undefined),
   };
   const roleSync = new RoleSyncService(table as never);
-  const svc = new StaffAccountService(table as never, {} as never, usersService as never, roleSync);
+  const svc = new StaffAccountService(table as never, {} as never, usersService as never, roleSync, {} as never);
   const row = (key: string) => table.rows.get(`${T}|${key}`) as Record<string, any>;
   const rows = (action: string) => [...table.rows.values()].filter((r) => r.action === action);
   return { svc, table, usersService, row, rows };

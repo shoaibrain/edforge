@@ -46,7 +46,7 @@ function setup() {
     }),
   };
   const roleSync = { syncRoleAssignment: jest.fn().mockResolvedValue(undefined) };
-  const svc = new StaffAccountService(table as never, staffService as never, usersService as never, roleSync as never);
+  const svc = new StaffAccountService(table as never, staffService as never, usersService as never, roleSync as never, {} as never);
   return { svc, table, staffService, usersService, roleSync, staffRow };
 }
 

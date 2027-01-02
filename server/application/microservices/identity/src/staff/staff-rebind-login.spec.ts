@@ -39,7 +39,7 @@ function setup(staff: Record<string, unknown> = {}) {
   const roleSync = { syncRoleAssignmentOrThrow: jest.fn().mockResolvedValue(undefined) };
   const staffService = { getStaffByEmail: jest.fn().mockResolvedValue(null) };
   const usersService = { endUnlinkedStaffLoginAccess: jest.fn().mockResolvedValue(undefined) };
-  const svc = new StaffAccountService(table as never, staffService as never, usersService as never, roleSync as never);
+  const svc = new StaffAccountService(table as never, staffService as never, usersService as never, roleSync as never, {} as never);
   const user = (userId: string, over: Record<string, unknown> = {}) =>
     table.rows.set(`${T}|USER#${userId}`, {
       tenantId: T,
