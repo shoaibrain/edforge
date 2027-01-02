@@ -21,8 +21,12 @@ const doc = (over: Record<string, unknown> = {}) => ({
   fileName: 'face.jpg', createdAt: '2026-12-10T00:00:00Z', storageKey: `tenants/t/documents/${SCHOOL}/student/${STUDENT}/d-new/v1/original`, ...over,
 });
 
-function build(rows: any[], { role = 'Principal', scopeType = 'school', inScope = true, thumb = Buffer.from([1, 2, 3]) as Buffer | null } = {}) {
-  const ddb: any = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn().mockResolvedValue({ items: rows, hasMore: false }) };
+function build(rows: any[], { role = 'Principal', scopeType = 'school', inScope = true, thumb = Buffer.from([1, 2, 3]) as Buffer | null, student = { studentId: STUDENT, guardians: [{ userId: 'u-1' }] } as any } = {}) {
+  const ddb: any = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn().mockResolvedValue(student),
+    query: jest.fn().mockResolvedValue({ items: rows, hasMore: false }),
+  };
   const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: SCHOOL, role }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
   const storage: any = { readSmall: jest.fn().mockResolvedValue(thumb), downloadUrl: jest.fn().mockResolvedValue('https://docs.example.test/signed') };
   const audit: any = { commit: jest.fn().mockResolvedValue(undefined) };
@@ -82,6 +86,20 @@ describe('StudentDocumentPhotoService (#1777)', () => {
     expect(await code(b.service.read(SCHOOL, STUDENT, '96', ctx))).toBe('STUDENT_NOT_IN_SCOPE');
     expect(b.ddb.query).not.toHaveBeenCalled();
     expect(b.storage.readSmall).not.toHaveBeenCalled();
+  });
+
+  it('a contactRestricted or record-blocked guardian (or unreadable student) is refused before reading photo documents (#2842)', async () => {
+    for (const student of [
+      { studentId: STUDENT, guardians: [{ userId: 'u-1', contactRestricted: true }] },
+      { studentId: STUDENT, guardians: [{ userId: 'u-1' }], recordAccessBlocks: [{ userId: 'u-1' }] },
+      null,
+    ]) {
+      const b = build([doc()], { role: 'Parent', scopeType: 'own_children', student });
+      expect(await code(b.service.read(SCHOOL, STUDENT, '96', ctx))).toBe('STUDENT_NOT_IN_SCOPE');
+      expect(b.ddb.query).not.toHaveBeenCalled();
+      expect(b.storage.readSmall).not.toHaveBeenCalled();
+      expect(b.audit.commit).not.toHaveBeenCalled();
+    }
   });
 
   it('no ready photo is 404; documents off is 409', async () => {

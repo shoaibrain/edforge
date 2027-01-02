@@ -1,8 +1,7 @@
 {
   "studentCard": "Student Identity Card",
   "studentNumber": "Student ID",
-  "class": "Class",
-  "roll": "Roll No.",
+  "class": "Grade",
   "validUntil": "Valid until",
   "noPhoto": "Photo",
   "guardian": "Parent / guardian",

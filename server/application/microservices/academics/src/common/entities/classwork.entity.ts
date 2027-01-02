@@ -1,3 +1,4 @@
+import type { AuthorStamp } from '../author-stamp';
 /**
  * Classwork Entity for Academics Service
  *
@@ -66,7 +67,7 @@ export interface ClassworkAttachment {
 /**
  * Classwork item entity — assignment, quiz, material, or question within a section
  */
-export interface ClassworkItem extends BaseEntity {
+export interface ClassworkItem extends BaseEntity, AuthorStamp {
   entityType: 'CLASSWORK';
 
   // Identity

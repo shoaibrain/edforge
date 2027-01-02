@@ -48,10 +48,11 @@ function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeE
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue(scope) };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
+  const identity = { displayNameOf: jest.fn().mockResolvedValue('The Poster') };
   const peopleTags = { schoolToday: jest.fn(async () => new Date().toISOString().slice(0, 10)), tagStudentIds: jest.fn().mockResolvedValue(new Set(opts.tagStudents ?? [])) };
   const peopleGroups = { resolveGroupStudentIds: jest.fn().mockResolvedValue(opts.groupStudents ?? []) };
   const announcer = { announce: jest.fn().mockResolvedValue(undefined) };
-  const service = new NoticesService(dynamoDb as never, dataScope as never, audit as never, peopleTags as never, peopleGroups as never, announcer as never);
+  const service = new NoticesService(dynamoDb as never, dataScope as never, audit as never, peopleTags as never, peopleGroups as never, announcer as never, identity as never);
   return { service, dynamoDb, audit, send, peopleTags, peopleGroups, announcer };
 }
 
@@ -66,6 +67,12 @@ describe('NoticesService (#1779)', () => {
   });
 
   const post = { title: 'Winter break', body: 'School closes on Friday.', audience: 'families' as const, publish: true };
+
+  it('keeps the poster\'s name and role on the notice', async () => {
+    const { service, audit } = setup({ type: 'school', schoolId: SCHOOL, role: 'Principal' });
+    await service.create(SCHOOL, post, { tenantId: 't', userId: 'u', role: 'User', jwtToken: 'j' } as never);
+    expect(audit.commit.mock.calls[0][2][0].Put.Item).toMatchObject({ authorName: 'The Poster', authorRole: 'Principal' });
+  });
 
   it('is 404 while the flag is off', async () => {
     delete process.env.CORE_FLAGS_JSON;

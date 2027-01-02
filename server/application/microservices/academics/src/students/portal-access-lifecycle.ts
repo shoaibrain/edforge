@@ -12,6 +12,7 @@ import {
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { associationPortalItems } from './contacts/association-link';
 import { contactLoginClears } from './contacts/contact-login';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 
@@ -88,7 +89,7 @@ export function transferAccessItems(
     },
   }));
   const changes = users.map((u) => outboxPut(table, newOutboxItem<PortalAccessChangedPayload>(
-    tenantId, PORTAL_ACCESS_CHANGED, { userId: u.userId, studentId: student.studentId, role: u.role, fromSchoolId, toSchoolId }, now,
+    tenantId, PORTAL_ACCESS_CHANGED, { userId: u.userId, studentId: student.studentId, role: u.role, fromSchoolId, toSchoolId, linkedAt: now.toISOString() }, now,
   )));
   return [...linkMoves, ...changes];
 }
@@ -159,7 +160,7 @@ export class PortalAccessChangedPublisher {
         role: p.role,
         fromSchoolId: p.fromSchoolId,
         ...(p.toSchoolId && { toSchoolId: p.toSchoolId }),
-        ...(grantOnly && p.linkedAt && { linkedAt: p.linkedAt }),
+        ...(p.linkedAt && { linkedAt: p.linkedAt }),
         remainingLinkedStudentsAtFromSchool: p.role === 'Parent' && !grantOnly ? await this.remaining(item.tenantId, p.userId, p.fromSchoolId) : 0,
       },
       this.env.JOB_CONTEXT_KEY,
@@ -264,6 +265,7 @@ export class AccessExpiryHandler {
       ...users.map((u) => outboxPut(table, newOutboxItem<PortalAccessChangedPayload>(
         item.tenantId, PORTAL_ACCESS_CHANGED, { userId: u.userId, studentId, role: u.role, fromSchoolId: schoolId }, now,
       ))),
+      ...(await associationPortalItems(this.ddb, client, table, item.tenantId, studentId, student.guardians, guardians, 'system:access-expiry', at)),
       ...loginClears,
     ]);
     this.logger.log({ action: 'access_expiry.ended', users: users.length });

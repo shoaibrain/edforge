@@ -56,6 +56,10 @@ export interface User extends BaseEntity {
   
   // Staff Bridge
   staffId?: string;  // Linked Staff entity ID
+  /** The person this record copies its name, phone and photo from. */
+  personId?: string;
+  /** The student this account was made for by the student login action. */
+  studentLoginFor?: string;
 
   // Authorization
   globalRole: GlobalRole;

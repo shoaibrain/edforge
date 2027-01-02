@@ -1,6 +1,6 @@
 import { localIsoDate } from '@app/common-utils';
 import { financeSwitchOn } from '../common/flags/finance-flags';
-import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -28,6 +28,7 @@ import {
   createAdjustmentIdempotencySentinel,
   type AdjustmentIdempotencySentinel,
 } from '../common/entities/invoice.entity';
+import { PaperCheckService } from '../common/services/paper-check.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
@@ -65,6 +66,7 @@ export class CreditNotesService {
     private readonly eventsService: FinanceEventsService,
     private readonly identityClient: IdentityClientService,
     private readonly invoicesService: InvoicesService,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
 
   async create(
@@ -697,6 +699,8 @@ export class CreditNotesService {
         after: { status: 'cancelled' },
       }, context),
     );
+
+    await this.paperCheck?.withdraw(creditNoteId, context.tenantId);
 
     this.auditLogger.log(
       AuditAction.CREDIT_NOTE_CANCELLED,

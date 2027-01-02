@@ -46,11 +46,11 @@ describe('transfer certificate writes', () => {
 
 describe('StudentDocumentsService', () => {
   const body = { documentType: 'birth_certificate' as const, fileName: 'bc.pdf', fileType: 'application/pdf' as const, fileSize: 1000, issuerDocumentIdentificationCode: '12-34-5678' };
-  function build(row?: any, inScope = true, role = 'Principal', scopeType = 'school', readOnlyGrant?: boolean) {
+  function build(row?: any, inScope = true, role = 'Principal', scopeType = 'school', readOnlyGrant?: boolean, student: any = { studentId: STUDENT, guardians: [{ userId: 'office-1' }] }) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       putItem: jest.fn().mockResolvedValue(undefined),
-      getItem: jest.fn().mockResolvedValue(row ?? null),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === `STUDENT#${STUDENT}` ? student : (row ?? null))),
       updateItem: jest.fn(async (_c: unknown, _t: string, _k: string, _e: string, values: Record<string, unknown>) => ({ ...row, status: values[':status'] ?? row?.status })),
       query: jest.fn().mockResolvedValue({ items: row ? [row] : [], hasMore: false }),
     };
@@ -217,6 +217,21 @@ describe('StudentDocumentsService', () => {
     expect(await ids('Accountant', 'school')).toEqual([]);
     expect(await code(build(undefined, true, 'VicePrincipal').svc.add(SCHOOL, STUDENT, { ...body, documentType: 'medical' }, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
     expect(await code(build(undefined, true, 'Parent', 'student').svc.add(SCHOOL, STUDENT, body, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+  });
+
+  it('a contactRestricted or record-blocked guardian (or unreadable student) is refused before listing documents (#2842)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    for (const student of [
+      { studentId: STUDENT, guardians: [{ userId: 'office-1', contactRestricted: true }] },
+      { studentId: STUDENT, guardians: [{ userId: 'office-1' }], recordAccessBlocks: [{ userId: 'office-1' }] },
+      null,
+    ]) {
+      const b = build({ ...stored, status: 'ready' }, true, 'Parent', 'student', undefined, student);
+      expect(await code(b.svc.list(SCHOOL, STUDENT, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
+      expect(b.ddb.query).not.toHaveBeenCalled();
+      expect(b.audit.commit).not.toHaveBeenCalled();
+      expect(b.storage.downloadUrl).not.toHaveBeenCalled();
+    }
   });
 
   it('replace adds the new file pending beside the live old one, under a check on the old one, and signs the upload after (#1845)', async () => {

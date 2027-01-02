@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 ## [Unreleased]
 
 ### Added
+- Invoices, receipts and credit notes have a new layout: the school and the paper's name at the top, who it is for, one large figure with its state, and, when `data.check` is given, a square code, a typed code and a line barcode at the foot of every page.
+- A statement names the student by student ID instead of the internal account id. A receipt prints a transaction ID only for a gateway or cheque reference. A date outside the Bikram Sambat tables prints as Gregorian instead of failing the paper.
 - `CreditNotePdf` (what was given, why, which bills it came off, what is unused) and `DaySheetPdf` (a day's payments, totals by method, the drawer count and two signatures). Served by `GET finance/schools/{schoolId}/credit-notes/{id}/pdf` and `.../payments/day-sheet?day=YYYY-MM-DD`, finance staff only. The receipt and day sheet say "Received by", as the screens do.
 - Invoices print the school's student number (`studentNumber`), the school's PAN and VAT numbers, and how to pay. Receipts print the balance after the payment (`balanceAfter`).
 - Every page after the first of an invoice, receipt, statement, class list, grade sheet or transcript names the school, the document and "Page N of M".
@@ -18,6 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 - ID cards with a long school name, staff designation or department no longer print one line over another; the photo box gives up the height instead.
 - Grade sheet parent names and invigilation roster columns keep a gap from the next column.
 - `<InvoicePdf>`, `<ReceiptPdf>` and `<StatementPdf>`: with `currencyDisplay: 'iso-code'` or `'name'` (the default) no currency printed anywhere. Totals, the total-due block and the tax figures now carry the ISO code (`NPR 4,100.00`). Table rows stay bare.
+- Printed papers say "Grade", not "Class", for a student's year, and ID cards and admit cards no longer print a roll number.
+- The admit card is titled "Testing ticket", and the line and signature formerly labelled "Class Teacher" read "Homeroom teacher". A title or signatory a school has set in its own words is kept. "Class list" keeps its title.
 - A certificate, grade sheet or transcript from a school with no signatory on file still has a principal's line to sign, and a transcript no longer calls itself a grade-sheet.
 - Nepali words ending in ई or ऐ lost their last glyph or two on every paper (राई printed as राइ). The build fixes the fault in `@react-pdf/textkit` (`scripts/patch-text-layout.js`); an install from npm does not carry the fix, which only the renderer's own build and the service bundles apply.
 - An ordinary invoice fits one page: the invoice and student facts sit in two columns, and a signature image no longer leaves a blank gap above the line. On a longer one the last fee line, totals and signature move to the next page together. While nothing is paid on an invoice with a balance brought forward, it no longer repeats the grand total as "Paid", "Due" and "This invoice".

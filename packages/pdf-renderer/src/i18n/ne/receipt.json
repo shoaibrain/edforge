@@ -36,5 +36,10 @@
   "watermarkVoided": "रद्द",
   "watermarkRefunded": "फिर्ता",
   "balanceAfter": "यो भुक्तानीपछिको बाँकी",
-  "creditAfter": "खातामा जम्मा रहेको"
+  "creditAfter": "खातामा जम्मा रहेको",
+  "amountReceived": "प्राप्त रकम",
+  "statusReceived": "प्राप्त भयो",
+  "studentNumberLine": "विद्यार्थी आईडी {number}",
+  "gradeLine": "कक्षा {grade}",
+  "emisLine": "EMIS आईडी {number}"
 }

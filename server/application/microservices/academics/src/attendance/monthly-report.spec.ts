@@ -312,7 +312,7 @@ describe('GET /academics/attendance/monthly-report role table', () => {
     const run = (route: 'monthly' | 'iemis') => {
       const h = createAccessHarness({ service: 'academics' });
       const monthly = { report: jest.fn().mockResolvedValue({ rows: [] }), iemisExport: jest.fn().mockResolvedValue({ rows: [] }) };
-      const controller = new AttendanceController({} as never, {} as never, {} as never, monthly as never);
+      const controller = new AttendanceController({} as never, {} as never, {} as never, monthly as never, {} as never);
       return route === 'monthly'
         ? roleTable(h, { controller: AttendanceController, handler: AttendanceController.prototype.getMonthlyReport, query: { schoolId: SCHOOL } },
           (tenant, req) => controller.getMonthlyReport(SCHOOL, undefined, '2083-07', tenant as never, req))
@@ -322,10 +322,10 @@ describe('GET /academics/attendance/monthly-report role table', () => {
     const table = await run('monthly');
     expect(table).toEqual(await run('iemis'));
     const h = createAccessHarness({ service: 'academics' });
-    const downloads = new AttendanceController({} as never, {} as never, {} as never, { downloads: jest.fn().mockResolvedValue({ items: [] }) } as never);
+    const downloads = new AttendanceController({} as never, {} as never, {} as never, { downloads: jest.fn().mockResolvedValue({ items: [] }) } as never, {} as never);
     expect(await roleTable(h, { controller: AttendanceController, handler: AttendanceController.prototype.getMonthlyReportDownloads, query: { schoolId: SCHOOL } },
       (tenant, req) => downloads.getMonthlyReportDownloads(SCHOOL, 'ay', tenant as never, req))).toEqual(table);
-    const controller = new AttendanceController({} as never, {} as never, {} as never, { report: jest.fn() } as never);
+    const controller = new AttendanceController({} as never, {} as never, {} as never, { report: jest.fn() } as never, {} as never);
     const tenant = { userId: 'tenant-admin', tenantId: 't', email: '', globalRole: 'TenantAdmin' };
     await expect(controller.getMonthlyReport(SCHOOL, undefined, '2083-07', tenant as never, { headers: {} } as never, 'IEMIS'))
       .rejects.toMatchObject({ status: 400, response: { code: 'INVALID_REPORT_FORMAT' } });

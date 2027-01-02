@@ -3,6 +3,8 @@ import * as React from 'react';
 import { renderToBuffer } from '@react-pdf/renderer';
 import { AdmitCardPdf, ADMIT_CARD_PAPERS_PER_HALF_PAGE, type AdmitCardData, type AdmitCardDocumentData } from '../documents/AdmitCardPdf';
 import type { PdfTemplateConfig } from '../descriptors/types';
+import { registerFonts } from '../core/fonts';
+import { drawnTexts } from './helpers/layout';
 
 const template: PdfTemplateConfig = {
   pageSize: 'A4', orientation: 'portrait', margins: { top: 15, right: 15, bottom: 15, left: 15 },
@@ -42,5 +44,16 @@ describe('AdmitCardPdf', () => {
     const verifyUrl = 'https://check.example.test/verify/AbCdEf0123456789';
     const withCode = [card(1, { verifyUrl, cardNumber: 'A1B2C3D4' }), card(2, { verifyUrl, cardNumber: 'E5F6A7B8' })];
     expect(pages(await render({ papers: papers(ADMIT_CARD_PAPERS_PER_HALF_PAGE), cards: withCode }))).toBe(1);
+  }, 30_000);
+
+  it('is titled "Testing ticket", or what the school calls it', async () => {
+    registerFonts();
+    const textOf = async (over: Partial<PdfTemplateConfig>) => (await drawnTexts(
+      <AdmitCardPdf data={{ examName: 'Final', papers: papers(1), cards: [card(1)] }} template={{ ...template, ...over }} branding={branding} settings={settings} />,
+    )).map((t) => t.text).join('\n');
+    expect(await textOf({})).toContain('Testing ticket');
+    const own = await textOf({ title: 'Admit Card' });
+    expect(own).toContain('Admit Card');
+    expect(own).not.toContain('Testing ticket');
   }, 30_000);
 });

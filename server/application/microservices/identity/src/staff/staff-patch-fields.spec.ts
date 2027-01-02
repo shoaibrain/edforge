@@ -68,6 +68,15 @@ describe('PATCH /staff/:staffId locked fields (CORE-6.B07)', () => {
     for (const f of ['employmentStatus', 'status', 'terminationDate', 'role', 'email', 'hireDate', 'userId']) expect(expr).not.toContain(`${f} =`);
   });
 
+  it('writes a changed preferred name and subjects taught', async () => {
+    const { svc, ddb } = build();
+    await svc.updateStaff(STAFF, { preferredName: 'Ashu', academicSubjects: ['science'] } as never, ctx);
+    const [, , , expr, values] = ddb.updateItem.mock.calls[0] as [unknown, unknown, unknown, string, Record<string, unknown>];
+    expect(expr).toContain('preferredName = :preferredName');
+    expect(expr).toContain('academicSubjects = :academicSubjects');
+    expect(values).toMatchObject({ ':preferredName': 'Ashu', ':academicSubjects': ['science'] });
+  });
+
   it('the shared update schema passes these fields through, so the guard sees them', () => {
     const parsed = updateStaffSchema.parse({ employmentStatus: 'terminated', role: 'principal', email: 'x@example.test', hireDate: '2021-01-01' });
     expect(parsed).toMatchObject({ employmentStatus: 'terminated', role: 'principal', email: 'x@example.test', hireDate: '2021-01-01' });

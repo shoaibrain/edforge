@@ -12,11 +12,12 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { authorStamp, type AuthorStamp } from '../common/author-stamp';
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { CourseSection } from '../common/entities/course.entity';
 import { sectionEnrollmentKey, type SectionEnrollment } from '../common/entities/section-enrollment.entity';
 
-export interface DiaryEntryEntity extends BaseEntity {
+export interface DiaryEntryEntity extends BaseEntity, AuthorStamp {
   entityType: 'DIARY_ENTRY';
   schoolId: string;
   sectionId: string;
@@ -90,8 +91,14 @@ export class DiaryService {
     }
     if (dto.version !== undefined && (!live || live.version !== dto.version)) throw changed(live?.version);
 
+    // A note keeps the name of who first wrote it, as `createdBy` does.
+    const author: AuthorStamp = live
+      ? { ...(live.authorName && { authorName: live.authorName }), ...(live.authorRole && { authorRole: live.authorRole }) }
+      : await authorStamp(this.identityClient, context, async () =>
+        (await this.dataScope.resolveScope(context.userId, schoolId, context)).role ?? context.role);
     const now = new Date().toISOString();
     const row: DiaryEntryEntity = {
+      ...author,
       tenantId: context.tenantId,
       entityKey: key,
       entityType: 'DIARY_ENTRY',

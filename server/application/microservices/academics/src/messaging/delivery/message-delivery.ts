@@ -31,7 +31,7 @@ export const DELIVERY_CHANNELS = ['in_app', 'push', 'whatsapp', 'sms'] as const;
 export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
 
 /** A party key: `staff:{staffId}`, `guardian:{userId}`, `student:{studentId}`, `office:{schoolId}`, or `family:{studentId}` (a family reached only through the WhatsApp tap queue). */
-const PARTY_RE = /^(staff|guardian|student|office|family):[0-9a-f-]{36}$/i;
+const PARTY_RE = /^(staff|guardian|student|office|family|user):[0-9a-f-]{36}$/i;
 export function isPartyKey(v: unknown): v is string {
   return typeof v === 'string' && PARTY_RE.test(v);
 }

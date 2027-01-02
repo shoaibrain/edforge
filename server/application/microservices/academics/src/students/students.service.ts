@@ -26,6 +26,7 @@ import { v4 as uuid } from 'uuid';
 import { maskEmail } from '@app/logger';
 import { PlatformStudentCapReader, StudentCapGate } from '@app/auth';
 import { guardianLinkTransaction } from './guardian-link-transaction';
+import { associationPortalItems } from './contacts/association-link';
 import { contactLoginClears } from './contacts/contact-login';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { guardianGrantItem } from './portal-access-lifecycle';
@@ -37,6 +38,7 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
 import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn, localIsoDate, asked } from '@app/common-utils';
+import { refuseStudentLoginEmails } from './student-login-email';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -177,15 +179,6 @@ function sanitizeForAudit(value: unknown): unknown {
     });
   }
   return value;
-}
-
-/**
- * CORE-11.B06 (GP-10, POL-06) — the email registration creates a student
- * login with: the entered email, or none once `studentLoginExplicit` is on
- * (a login then exists only through `POST /academics/students/:id/account`).
- */
-export async function registrationLoginEmail(email: string | undefined): Promise<string | undefined> {
-  return (await flag('academics', 'studentLoginExplicit')) === 'on' ? undefined : email;
 }
 
 const GROUP_NAMES: Record<string, string> = {
@@ -607,6 +600,7 @@ export class StudentsService {
       }
     );
 
+    await refuseStudentLoginEmails(this.identityClient, createStudentDto.schoolId, guardians.map((g) => g.email), context);
     const contactPlan = await this.contactPlan(client, context, student, [], guardians);
     if (contactPlan) student.guardians = contactPlan.guardians;
     const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, student.guardians, context);
@@ -689,6 +683,40 @@ export class StudentsService {
     return this.auditService;
   }
 
+  /**
+   * A guardian who signs in changes their email on their account, not here: not on this child's row, nor on a
+   * sibling's row sharing the Contact. An invitation not yet taken up stays editable, so a mistyped address can be
+   * fixed and relinked; when identity cannot say which it is, the change is refused.
+   */
+  private async refuseSignedInEmailChange(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    student: Student,
+    stored: Map<string, Guardian>,
+    next: Guardian[],
+  ): Promise<void> {
+    const normalised = (email?: string) => email?.trim().toLowerCase() ?? '';
+    for (const g of next) {
+      const before = stored.get(g.guardianId);
+      if (g.email === undefined || normalised(g.email) === normalised(before?.email)) continue;
+      if (!before) continue;
+      let userId = before.userId;
+      if (!userId && before.contactId && this.contactsService && (await this.contactsService.enabled(context.tenantId))) {
+        userId = (await this.contactsService.loadContact(client, context.tenantId, before.contactId))?.loginUserId
+          ?? (await this.contactsService.linkedRows(client, context.tenantId, before.contactId)).find((r) => r.guardian.userId)?.guardian.userId;
+      }
+      if (!userId) continue;
+      const account = before.email
+        ? await this.identityClient.lookupSchoolUser(student.primarySchoolId, normalised(before.email), {
+          tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
+        }).catch(() => null)
+        : null;
+      // The lookup returns the stored status: 'pending' until the first sign-in.
+      if (account?.userId === userId && account.accountStatus === 'pending') continue;
+      throw new ConflictException({ code: 'CONTACT_EMAIL_ACCOUNT_OWNED', message: 'A linked guardian signs in with this email; change it on their account', meta: { guardianId: g.guardianId } });
+    }
+  }
+
   /** #1625 — the Contact rows a guardian write needs, or nothing when contacts are off or not wired. */
   private async contactPlan(
     client: DynamoDBDocumentClient, context: RequestContext, student: Pick<Student, 'studentId' | 'primarySchoolId'>, before: Guardian[], after: Guardian[],
@@ -727,16 +755,12 @@ export class StudentsService {
       student.status,
     ).catch(err => this.logger.error('Failed to publish StudentCreated event', err));
 
-    // Provision portal accounts for guardians with hasPortalAccess, and the
-    // student's login where registration still creates one (non-blocking).
-    const studentLoginEmail = await registrationLoginEmail(createStudentDto.contactInfo?.email);
+    // Provision portal accounts for guardians with hasPortalAccess (non-blocking).
+    // A student login exists only once the school gives one (createStudentLogin).
     this.provisionPortalAccounts(
       studentId,
       createStudentDto.schoolId,
       queued ? [] : guardians,
-      createStudentDto.firstName,
-      createStudentDto.lastName,
-      studentLoginEmail,
       context,
     ).catch((err: any) => this.logger.error('Failed to provision portal accounts', err));
   }
@@ -1028,7 +1052,7 @@ export class StudentsService {
     const block = phoneView ? await loadContactBlock(this.dynamoDBClient, context.tenantId) : undefined;
     const toItem = (s: Student) => {
       const item = this.toStudentListItem(s, scope.role, phoneView, block);
-      const view = scope.type === 'student' ? forPortalReader(item, s, context.userId) : forStaffReader(item as StudentResponseDto, this.staffReader(scope.role, context));
+      const view = scope.type === 'student' ? forPortalReader(item, s, context.userId, scope.role) : forStaffReader(item as StudentResponseDto, this.staffReader(scope.role, context));
       const readable = readableRecordFields(s, context.userId, context.role, scope);
       return withoutFields(view, RECORD_FIELDS.filter((field) => !readable.has(field)));
     };
@@ -1818,6 +1842,12 @@ export class StudentsService {
             if (!stored) newIds.add(merged.guardianId);
             return merged;
           }));
+          await this.refuseSignedInEmailChange(client, context, student, storedGuardians, mergedGuardians);
+          const storedEmails = new Set((student.guardians ?? []).map((g) => g.email?.trim().toLowerCase()));
+          await refuseStudentLoginEmails(
+            this.identityClient, student.primarySchoolId,
+            mergedGuardians.map((g) => g.email).filter((e) => !storedEmails.has(e?.trim().toLowerCase())), context,
+          );
           const plan = await this.contactPlan(client, context, student, student.guardians ?? [], mergedGuardians);
           const stamped = plan?.guardians ?? mergedGuardians;
           if (plan) contactPlan = plan;
@@ -3468,6 +3498,11 @@ export class StudentsService {
       }
     }
 
+    if (student.portalUserId === userId) {
+      throw new ConflictException({ code: 'EMAIL_IS_STUDENT_LOGIN', message: 'This email is a student\'s login. Use the guardian\'s own email.' });
+    }
+    await refuseStudentLoginEmails(this.identityClient, student.primarySchoolId, [guardianEmail], context);
+
     const guardians = student.guardians || [];
     let targetIdx = -1;
 
@@ -3495,7 +3530,7 @@ export class StudentsService {
     // CORE-5.B03 — the guardian's userId and the link row land together or not
     // at all; a link a stale user held is dropped unless another guardian of
     // this student still names that user.
-    const { items, staleUserId } = guardianLinkTransaction({
+    const { items, staleUserId, guardians: linkedGuardians } = guardianLinkTransaction({
       table: this.dynamoDBClient.getTableName(),
       tenantId: context.tenantId,
       student,
@@ -3505,6 +3540,7 @@ export class StudentsService {
       now: new Date().toISOString(),
       expectVersion: student.version,
     });
+    items.push(...(await associationPortalItems(this.dynamoDBClient, client, this.dynamoDBClient.getTableName(), context.tenantId, studentId, student.guardians, linkedGuardians, context.userId, new Date().toISOString())));
     const unlinked = staleUserId ? this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, [staleUserId]) : [];
     // The Parent grant for this child lands with the link (identity, via the outbox).
     const grant = (await academicFlagOn('acadGuardianLinkGrant', context.tenantId))
@@ -3522,13 +3558,11 @@ export class StudentsService {
   }
 
   /**
-   * Provision portal accounts for guardians and optionally the student.
+   * Provision portal accounts for guardians.
    *
    * For each guardian with hasPortalAccess=true and a valid email, creates a
    * parent user account in the Identity service and links the userId back to
    * the guardian record.
-   *
-   * For the student, creates a student portal account if email is provided.
    *
    * Graceful degradation: errors are logged but never propagated — student
    * creation must succeed even if portal provisioning fails.
@@ -3537,12 +3571,8 @@ export class StudentsService {
     studentId: string,
     schoolId: string,
     guardians: Guardian[],
-    studentFirstName: string,
-    studentLastName: string,
-    studentEmail: string | undefined,
     context: RequestContext,
   ): Promise<void> {
-    // Provision guardian portal accounts
     const invitable = await this.openToInvite(guardians, context.tenantId).catch((err: unknown) => {
       this.logger.error(`portal provisioning: "no contact" could not be checked, no guardian invited (${err instanceof Error ? err.message : String(err)})`);
       return [] as Guardian[];
@@ -3589,48 +3619,6 @@ export class StudentsService {
         );
       }
     }
-
-    // Provision student portal account if email is provided
-    if (studentEmail) {
-      try {
-        const studentAccount = await this.identityClient.createStudentAccount(
-          {
-            email: studentEmail,
-            firstName: studentFirstName,
-            lastName: studentLastName,
-            schoolId,
-            studentId,
-          },
-          {
-            tenantId: context.tenantId,
-            userId: context.userId,
-            jwtToken: context.jwtToken,
-          },
-        );
-
-        if (studentAccount) {
-          // Store the portal userId on the student entity
-          const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-          await this.dynamoDBClient.updateItem(
-            client,
-            context.tenantId,
-            EntityKeyBuilder.student(studentId),
-            'SET portalUserId = :portalUserId, updatedAt = :updatedAt',
-            {
-              ':portalUserId': studentAccount.userId,
-              ':updatedAt': new Date().toISOString(),
-            },
-          );
-          this.logger.log(
-            `Student portal account provisioned for ${studentId} (${maskEmail(studentEmail)}) → userId=${studentAccount.userId}`,
-          );
-        }
-      } catch (error: any) {
-        this.logger.error(
-          `Failed to provision student portal account for ${studentId} (${maskEmail(studentEmail)}): ${error.message}`,
-        );
-      }
-    }
   }
 
   /**
@@ -3650,7 +3638,7 @@ export class StudentsService {
       { email, firstName: student.firstName, lastName: student.lastName, schoolId: student.primarySchoolId, studentId },
       { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken },
     );
-    if (!account) throw new ConflictException({ code: 'STUDENT_ACCOUNT_CONFLICT', message: 'An account with this email already exists' });
+    if (!account) throw new ConflictException({ code: 'STUDENT_ACCOUNT_CONFLICT', message: 'This email is already used by another account. Use an email only this student uses.' });
     try {
       await this.dynamoDBClient.updateItem(
         client, context.tenantId, EntityKeyBuilder.student(studentId),
@@ -3744,6 +3732,7 @@ export class StudentsService {
             : []),
           ...outboxItems.map((item) => this.outbox.transactPut(item)),
           ...loginClears,
+          ...(await associationPortalItems(this.dynamoDBClient, client, table, context.tenantId, studentId, student.guardians, guardians, context.userId, new Date().toISOString())),
         ]);
         await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
         if (guardian.userId) this.dataScopeService.invalidateScope(guardian.userId, schoolId);
@@ -3767,7 +3756,7 @@ export class StudentsService {
     if (!account) return this.recordLinkFailure(client, context, student, index, 'HTTP_409');
 
     const linkStatus = account.reused ? 'linked' : 'invited';
-    const { items, staleUserId } = guardianLinkTransaction({
+    const { items, staleUserId, guardians: linkedGuardians } = guardianLinkTransaction({
       table: this.dynamoDBClient.getTableName(),
       tenantId: context.tenantId,
       student,
@@ -3778,6 +3767,7 @@ export class StudentsService {
       guardianFields: { linkStatus, linkFailureCode: undefined },
       expectVersion: student.version,
     });
+    items.push(...(await associationPortalItems(this.dynamoDBClient, client, this.dynamoDBClient.getTableName(), context.tenantId, studentId, student.guardians, linkedGuardians, context.userId, new Date().toISOString())));
     const unlinked = staleUserId ? this.unlinkedItems(context.tenantId, schoolId, studentId, [staleUserId]) : [];
     await this.dynamoDBClient.transactWrite(client, [...items, ...unlinked.map((item) => this.outbox.transactPut(item))]);
     await Promise.all(unlinked.map((item) => this.outbox.dispatch(item)));
@@ -3797,15 +3787,31 @@ export class StudentsService {
     recordIamFailure('GuardianLinkFailed', 'academics', { code });
     const guardians = [...student.guardians!];
     guardians[index] = { ...guardians[index], linkStatus: 'failed', linkFailureCode: code };
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.student(student.studentId),
-      'SET guardians = :guardians, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
-      { ':guardians': guardians, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1, ':v': student.version },
-      'attribute_exists(entityKey) AND #version = :v',
-      { '#version': 'version' },
-    );
+    const table = this.dynamoDBClient.getTableName();
+    const at = new Date().toISOString();
+    const key = EntityKeyBuilder.student(student.studentId);
+    const update = 'SET guardians = :guardians, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc';
+    const values = { ':guardians': guardians, ':now': at, ':by': context.userId, ':zero': 0, ':inc': 1, ':v': student.version };
+    const condition = 'attribute_exists(entityKey) AND #version = :v';
+    const names = { '#version': 'version' };
+    const links = await associationPortalItems(this.dynamoDBClient, client, table, context.tenantId, student.studentId, student.guardians, guardians, context.userId, at);
+    if (links.length) {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: key },
+            UpdateExpression: update,
+            ExpressionAttributeValues: values,
+            ExpressionAttributeNames: names,
+            ConditionExpression: condition,
+          },
+        },
+        ...links,
+      ]);
+    } else {
+      await this.dynamoDBClient.updateItem(client, context.tenantId, key, update, values, condition, names);
+    }
     this.logger.warn({ action: 'guardian.repair_link', outcome: 'failed', code, studentId: student.studentId });
     const linked = !!guardians[index].userId;
     return { guardianId: guardians[index].guardianId, linkStatus: linked ? guardianLinkFields(guardians[index]).linkStatus ?? 'linked' : 'failed', linkFailureCode: code };
@@ -3903,7 +3909,7 @@ export class StudentsService {
 
   /** The record as this caller receives it, naming what was left out so that no page reads "not shown" as "not set". */
   private recordView<T extends StudentResponseDto>(dto: T, student: Student, context: RequestContext, reader: RecordReader): T {
-    const view = reader.portal ? forPortalReader(dto, student, context.userId) : forStaffReader(dto, this.staffReader(reader.scopeRole, context));
+    const view = reader.portal ? forPortalReader(dto, student, context.userId, reader.scopeRole) : forStaffReader(dto, this.staffReader(reader.scopeRole, context));
     const withheld = this.withheldFields(student, context, reader);
     return { ...withoutFields(view, withheld), withheldFields: withheldNames(withheld) };
   }

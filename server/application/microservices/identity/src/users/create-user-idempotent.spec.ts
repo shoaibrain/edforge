@@ -110,7 +110,7 @@ describe('POST /users with Idempotency-Key (CORE-8.B06)', () => {
       validateKey: (k: string) => { if (k.length < 16) throw new Error('Invalid Idempotency-Key'); return k; },
       runOnce,
     };
-    return { c: new UsersController({ createUser } as never, {} as never, {} as never, idempotency as never), createUser };
+    return { c: new UsersController({ createUser, assertNotUnjoinedStaffEmail: jest.fn() } as never, {} as never, {} as never, idempotency as never), createUser };
   }
 
   it('without a key the user is created directly', async () => {

@@ -40,7 +40,7 @@ describe('FinanceSwitchesService.switchesFor', () => {
     flagOn.mockImplementation(async (key) => key === 'finRemindSend');
     const { service } = build();
     const { switches } = await service.switchesFor('t-1');
-    expect(switches).toEqual({ finRemindSend: true, finDeliveryStatus: false });
+    expect(switches).toEqual({ finRemindSend: true, finDeliveryStatus: false, finCounterMethods: false, finCounterCard: false, finVaryingFees: false });
     expect(flagOn).toHaveBeenCalledWith('finRemindSend', 't-1');
   });
 

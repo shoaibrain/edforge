@@ -184,6 +184,7 @@ export const bulkPublishResultCardsSchema = z.object({
   schoolId: z.string().uuid(),
   examId: z.string().uuid(),
   notes: z.string().max(500).optional(),
+  excludeStudentIds: z.array(z.string()).max(2000).optional(),
 });
 export type BulkPublishResultCardsDto = z.infer<typeof bulkPublishResultCardsSchema>;
 
@@ -191,13 +192,36 @@ export const bulkPublishResultCardsResponseSchema = z.object({
   examId: z.string().uuid(),
   published: z.number().int().min(0),
   alreadyPublished: z.number().int().min(0),
-  failed: z.array(z.object({ cardId: z.string(), errorCode: z.string() })),
+  held: z.boolean(),
+  leftOut: z.number().int().min(0),
+  failed: z.array(z.object({ cardId: z.string(), studentId: z.string(), errorCode: z.string(), courseName: z.string().optional() })),
 });
 export type BulkPublishResultCardsResponseDto = z.infer<typeof bulkPublishResultCardsResponseSchema>;
 
 // ============================================
 // Response (GET)
 // ============================================
+
+/**
+ * The term's attendance as it stood when the card was published; it never
+ * changes afterwards. `endDate` is the term's last day, or the publish day when
+ * that came first. `totalDays` are the days marked, `expectedDays` the school
+ * days the student was enrolled for (absent when that can't be read). `late`
+ * and `halfDay` are days that also count in the other figures.
+ */
+export const resultCardAttendanceSchema = z.object({
+  startDate: z.string(),
+  endDate: z.string(),
+  expectedDays: z.number().int().min(0).optional(),
+  totalDays: z.number().int().min(0),
+  present: z.number().int().min(0),
+  absent: z.number().int().min(0),
+  late: z.number().int().min(0),
+  excused: z.number().int().min(0),
+  halfDay: z.number().int().min(0),
+  attendanceRate: z.number().min(0).max(100),
+});
+export type ResultCardAttendanceDto = z.infer<typeof resultCardAttendanceSchema>;
 
 export const resultCardResponseSchema = z.object({
   cardId: z.string().uuid(),
@@ -257,10 +281,15 @@ export const resultCardResponseSchema = z.object({
   conduct: z.string().max(2000).nullable().optional(),
   classTeacherRemark: z.string().max(2000).nullable().optional(),
 
+  attendance: resultCardAttendanceSchema.optional(),
+
   // Lifecycle
   status: resultCardStatusSchema,
   publishedAt: isoDateSchema.nullable().optional(),
   publishedBy: z.string().nullable().optional(),
+  publishError: z.object({ code: z.string(), courseName: z.string().optional(), at: z.string() }).optional(),
+  leftOutAt: z.string().optional(),
+  gradingKey: z.object({ schemeType: z.string(), letterGrades: z.array(z.record(z.unknown())).optional(), divisions: z.array(z.record(z.unknown())).optional() }).optional(),
 
   // Drives C.9.5 cross-year handoff (`result.published.isTerminal`)
   isTerminalExam: z.boolean(),

@@ -21,10 +21,12 @@ import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, Por
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { RESIDENTIAL_BACK_SAFE, RESIDENTIAL_LATE_BACK, ResidentialLateBackHandler } from './residential/residential-late-back';
+import { RESIDENTIAL_ABSENT_LEADERS, ResidentialAbsentLeadersHandler } from './residential/residential-absence-alert';
 import { MissingLadderHandler, TRANSPORT_MISSING_CLOSED, TRANSPORT_MISSING_STEP } from './transport/missing-ladder';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
 import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler } from './record-documents/paper-expiry-warning';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
+import { isStaffLeaveDecidedEvent, StaffLeaveNotice, type StaffLeaveDecidedEnvelope } from './messaging/staff-leave-notice';
 import { PUSH_HELD, PushAdapter, PushHeldHandler } from './messaging/push/push-adapter';
 import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
@@ -162,13 +164,19 @@ export function createWorkerHandler(deps: WorkerDeps) {
     return 'ran';
   }
 
-  return async (event: SQSEvent | OutboxSweepEvent | UserEmailChangedEnvelope): Promise<SQSBatchResponse> => {
+  return async (event: SQSEvent | OutboxSweepEvent | UserEmailChangedEnvelope | StaffLeaveDecidedEnvelope): Promise<SQSBatchResponse> => {
     // CORE-13.B08 — identity's UserEmailChanged, delivered by its EventBridge
     // rule. A thrown error is retried by EventBridge, then dead-lettered.
     if (isUserEmailChangedEvent(event)) {
       const app = await deps.getApp();
       const outcome = await new GuardianEmailSync(app.get(DynamoDBClientService, { strict: false })).handle(event);
       logger.log({ action: 'worker.user_email_changed', outcome });
+      return { batchItemFailures: [] };
+    }
+    if (isStaffLeaveDecidedEvent(event)) {
+      const app = await deps.getApp();
+      const outcome = await new StaffLeaveNotice(app.get(SystemMessagesService, { strict: false })).handle(event);
+      logger.log({ action: 'worker.staff_leave_decided', outcome });
       return { batchItemFailures: [] };
     }
     if ('outboxSweep' in event && event.outboxSweep === true) {
@@ -224,6 +232,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     app.get(SystemMessagesService, { strict: false }),
   );
   const lateBack = new ResidentialLateBackHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const absentLeaders = new ResidentialAbsentLeadersHandler(ddb);
   const missing = new MissingLadderHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const paperExpiry = new PaperExpiryWarningHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const collectorPhotos = new CollectorPhotoRetention(ddb, app.get(AcademicAuditService, { strict: false }), new S3Client({}));
@@ -271,6 +280,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // #2388 — a paper's owner and its managers are warned 60 and 30 days before it runs out.
     [PAPER_EXPIRY_WARNING]: async (item) => {
       await paperExpiry.handle(item);
+    },
+    // The principal and admins are told when a boarder is marked absent at roll call.
+    [RESIDENTIAL_ABSENT_LEADERS]: async (item) => {
+      await absentLeaders.handle(item);
     },
     // #2439 — wardens and guardians are told when a boarder is not back from a pass.
     [RESIDENTIAL_LATE_BACK]: async (item) => {

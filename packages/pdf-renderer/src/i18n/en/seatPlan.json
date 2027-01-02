@@ -2,7 +2,7 @@
   "title": "Seat Plan",
   "date": "Date",
   "room": "Room",
-  "class": "Class",
+  "class": "Grade",
   "students": "Students",
   "seat": "Seat",
   "studentNumber": "Student ID",

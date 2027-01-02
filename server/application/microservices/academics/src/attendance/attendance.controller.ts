@@ -46,6 +46,7 @@ import {
 import { RequestContext } from '../common/entities';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { StudentDayService } from './student-day.service';
 import { MonthlyReportService } from './monthly-report.service';
 import type { FollowUpsResponse } from './follow-ups';
 
@@ -76,6 +77,7 @@ export class AttendanceController {
     private readonly attendancePolicyResolver: AttendancePolicyResolverService,
     private readonly schoolCalendar: SchoolCalendarService,
     private readonly monthlyReport: MonthlyReportService,
+    private readonly studentDay: StudentDayService,
   ) {}
 
   /**
@@ -99,7 +101,7 @@ export class AttendanceController {
    * instructional status and the school's months (BS for a Bikram Sambat
    * archetype). One of `calendarMonth` (school calendar, e.g. 2083-07), `from`
    * and `to`, or neither for the whole academic year (default: the current one).
-   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks,terms,exams,fees,leave,calendarDates,approvedLeave,gradingPeriods (+partsFrom&partsTo)
+   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks,terms,exams,fees,leave,calendarDates,approvedLeave,gradingPeriods (+partsFrom&partsTo),studentDay (+studentDayDate)
    * R4B-9: each included layer is checked on its own (exams:view, billing:view,
    * staff role for leave); a layer the caller may not see is absent, one that
    * could not be read is null.
@@ -120,6 +122,7 @@ export class AttendanceController {
     @Query('limit') limit?: string,
     @Query('partsFrom') partsFrom?: string,
     @Query('partsTo') partsTo?: string,
+    @Query('studentDayDate') studentDayDate?: string,
   ): Promise<SchoolCalendarResponseDto | SchoolCalendarUpcomingResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
     if (view === 'upcoming') {
@@ -140,7 +143,11 @@ export class AttendanceController {
         meta: { include },
       });
     }
-    return this.schoolCalendar.range(
+    if (studentDayDate && !/^\d{4}-\d{2}-\d{2}$/.test(studentDayDate)) {
+      throw new BadRequestException({ code: 'INVALID_DATE', message: 'studentDayDate must be YYYY-MM-DD', meta: { studentDayDate } });
+    }
+    const context = this.buildContext(tenant, req);
+    const range = this.schoolCalendar.range(
       schoolId,
       {
         academicYearId: academicYearId || undefined,
@@ -158,8 +165,11 @@ export class AttendanceController {
         partsFrom,
         partsTo,
       },
-      this.buildContext(tenant, req),
+      context,
     );
+    if (!includes.has('studentDay')) return range;
+    const [calendar, day] = await Promise.all([range, this.studentDay.read(schoolId, studentDayDate || undefined, context)]);
+    return { ...calendar, ...(day && { studentDay: day.items, studentDayDate: day.date }) };
   }
 
   /**

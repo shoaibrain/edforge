@@ -1,8 +1,7 @@
 {
-  "title": "Admit Card",
+  "title": "Testing ticket",
   "studentNumber": "Student ID",
-  "class": "Class",
-  "roll": "Roll No.",
+  "class": "Grade",
   "exam": "Exam",
   "noPhoto": "Photo",
   "date": "Date",

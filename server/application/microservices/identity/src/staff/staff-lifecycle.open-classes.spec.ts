@@ -15,7 +15,7 @@ function setup(led: unknown) {
     tenantId: T, entityKey: `STAFF#${STAFF}`, entityType: 'STAFF', staffId: STAFF, firstName: 'Asha', lastSurname: 'Rai',
     employmentStatus: 'active', status: 'active', schoolAssignments: [], version: 1,
   });
-  table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-1`, { tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-1`, entityType: 'STAFF_ASSIGNMENT', assignmentId: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' });
+  table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-1`, { tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-1`, entityType: 'STAFF_ASSIGNMENT', id: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' });
   const reader = { openSectionsLedBy: jest.fn().mockResolvedValue(led) };
   const assignments = { endAssignment: jest.fn().mockResolvedValue(undefined) };
   const events = { publish: jest.fn().mockResolvedValue(undefined) };
