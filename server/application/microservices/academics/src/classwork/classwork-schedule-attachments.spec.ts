@@ -39,6 +39,24 @@ describe('scheduleChange', () => {
   });
 });
 
+describe('ClassworkService author', () => {
+  it('keeps the poster\'s name and role on the item, and still posts when the name cannot be read', async () => {
+    flags({});
+    for (const [displayNameOf, kept] of [
+      [jest.fn().mockResolvedValue('The Admin'), { authorName: 'The Admin', authorRole: 'TenantAdmin' }],
+      [jest.fn().mockRejectedValue(new Error('down')), { authorRole: 'TenantAdmin' }],
+    ] as const) {
+      const db: any = { getClient: jest.fn().mockResolvedValue({}), getTableName: () => 'table', putItem: jest.fn(), query: jest.fn().mockResolvedValue({ items: [] }), queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }) };
+      const scope = { checkSectionWrite: jest.fn(), resolveScope: jest.fn().mockResolvedValue({ type: 'school', role: 'TenantAdmin' }) };
+      const events = { publishClassworkItemCreated: jest.fn().mockResolvedValue(undefined) };
+      const svc = new ClassworkService(db, events as never, scope as never, { check: jest.fn() } as never, { displayNameOf } as never);
+      await svc.createItem({ sectionId: SECTION, schoolId: SCHOOL, type: 'material', title: 'Notes', status: 'published' }, ctx);
+      expect(db.putItem.mock.calls[0][1]).toMatchObject(kept);
+      if (!('authorName' in kept)) expect(db.putItem.mock.calls[0][1]).not.toHaveProperty('authorName');
+    }
+  });
+});
+
 describe('ClassworkService scheduling', () => {
   function build() {
     const db: any = {
