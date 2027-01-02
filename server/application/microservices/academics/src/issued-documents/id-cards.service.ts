@@ -7,6 +7,7 @@
  * PDF is rendered on request, and one audit row records who printed which
  * students' cards, written before any photo is read.
  */
+import { schoolHead } from './doc-verify-index.service';
 import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { IdCardData } from '@aibrains/pdf-renderer';
@@ -108,7 +109,7 @@ export class IdCardsService {
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
     const validUntil = query.validUntil ?? years.find((y) => y.yearId === section.academicYearId)?.endDate;
     const checks = await this.checks.issue(client, members.map((m) => ({ studentId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
-      kind: 'student_id_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }),
+      kind: 'student_id_card', schoolId, schoolName: look.branding.schoolName ?? '', head: schoolHead(look.branding), issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }),
     }, context);
     const block = await loadContactBlock(this.dynamoDb, context.tenantId);
     const cards: IdCardData[] = members.map((m) => {
