@@ -4,6 +4,7 @@ import type { SchoolCalendarStudentDay } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+import { userRecordBlocked } from '../common/record-access';
 import type { LiveTrip, Ride, TripStopsRow } from './bus-tracking.service';
 import { BusKeys, STOP_TIMES_TRIPS, lateMinutes, learnStopTimes } from './bus-tracking-rules';
 import { TransportKeys } from './transport-rules';
@@ -26,7 +27,7 @@ export async function busDay(
   const [transport, tracking] = await Promise.all([academicFlagOn('acadTransport', context.tenantId), academicFlagOn('acadBusTracking', context.tenantId)]);
   if (!transport || !tracking) return null;
   const student = await db.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId));
-  if (!student || student.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)) return null;
+  if (!student || userRecordBlocked(student, context.userId) || student.guardians?.some((g) => g.userId === context.userId && g.contactRestricted)) return null;
   const assignment = await db.getItem<TransportAssignment>(client, tenantId, TransportKeys.assignment(schoolId, studentId), true);
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
   if (!assignment || assignment.startsOn > date || (assignment.days && !assignment.days.includes(weekday))) return null;
