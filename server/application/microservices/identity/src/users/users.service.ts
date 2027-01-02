@@ -45,7 +45,7 @@ import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
 import { assertContactable, contactRestricted, tenantSchoolIds } from './contact-allowed';
 import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
-import { SamePersonRefusal, withSamePersonCheck } from '../common/services/same-person-check';
+import { SamePersonRefusal, assertSameParent, withSamePersonCheck } from '../common/services/same-person-check';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
@@ -1763,6 +1763,7 @@ export class UsersService {
           this.logger.warn({ action: 'parent_account.refused', reason: 'STUDENT_LOGIN', schoolId: dto.schoolId, studentId: dto.studentId });
           throw emailIsStudentLogin();
         }
+        await assertSameParent(this.dynamoDBClient, context, dto, existingUser);
         userResponse = this.toUserResponse(existingUser);
         reused = true;
       } else {
