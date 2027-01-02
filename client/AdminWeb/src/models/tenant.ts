@@ -8,6 +8,9 @@ interface Price {
 interface TenantData {
   tenantName?: string | null;
   email?: string | undefined | null;
+  /** The first admin's name: put on their sign-in when the account is set up. */
+  adminFirstName?: string;
+  adminLastName?: string;
   tier?: string | undefined | null;
   country?: string;
   /**

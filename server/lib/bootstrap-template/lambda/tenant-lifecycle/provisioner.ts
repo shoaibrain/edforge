@@ -90,7 +90,11 @@ function errorName(err: unknown): string {
   return (err as { name?: string })?.name ?? '';
 }
 
-async function ensureUser(userPoolId: string, username: string, t: { tenantId: string; tenantName: string; email: string }): Promise<'created' | 'exists'> {
+async function ensureUser(
+  userPoolId: string,
+  username: string,
+  t: { tenantId: string; tenantName: string; email: string; firstName?: string; lastName?: string },
+): Promise<'created' | 'exists'> {
   try {
     await cognito.send(
       new AdminCreateUserCommand({
@@ -104,6 +108,9 @@ async function ensureUser(userPoolId: string, username: string, t: { tenantId: s
           { Name: 'custom:tenantId', Value: t.tenantId },
           { Name: 'custom:tenantTier', Value: 'BASIC' },
           { Name: 'custom:tenantName', Value: t.tenantName },
+          // The identity service copies these onto the login's USER row at first sign-in.
+          ...(t.firstName ? [{ Name: 'given_name', Value: t.firstName }] : []),
+          ...(t.lastName ? [{ Name: 'family_name', Value: t.lastName }] : []),
         ],
       }),
     );
@@ -202,7 +209,13 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
 
     const { userPoolId, appClientId } = await tenantStackOutputs();
     const username = usernameFor(email);
-    const user = await ensureUser(userPoolId, username, { tenantId, tenantName, email });
+    const user = await ensureUser(userPoolId, username, {
+      tenantId,
+      tenantName,
+      email,
+      firstName: String(detail.adminFirstName ?? '').trim(),
+      lastName: String(detail.adminLastName ?? '').trim(),
+    });
     const group = await ensureGroup(userPoolId, tenantId);
     await cognito.send(new AdminAddUserToGroupCommand({ UserPoolId: userPoolId, Username: username, GroupName: tenantId }));
     const alertTopicArn = await ensureAlertTopic(tenantId, email);

@@ -47,6 +47,8 @@ import "../../styles/index.css";
 
 interface FormData {
   tenantName: string;
+  adminFirstName: string;
+  adminLastName: string;
   email: string;
   country: string;
   archetype: ActiveArchetype;
@@ -66,6 +68,8 @@ interface FormData {
 const TenantCreate: React.FC = () => {
   const [formData, setFormData] = useState<FormData>({
     tenantName: "",
+    adminFirstName: "",
+    adminLastName: "",
     email: "",
     country: "",
     archetype: "GENERIC",
@@ -178,6 +182,9 @@ const TenantCreate: React.FC = () => {
     const tenantNameError = validateTenantName(formData.tenantName);
     if (tenantNameError) errors.tenantName = tenantNameError;
 
+    if (!formData.adminFirstName.trim()) errors.adminFirstName = "First name is required";
+    if (!formData.adminLastName.trim()) errors.adminLastName = "Last name is required";
+
     const emailError = validateEmail(formData.email);
     if (emailError) errors.email = emailError;
 
@@ -199,6 +206,8 @@ const TenantCreate: React.FC = () => {
     return Object.keys(errors).length === 0;
   }, [
     formData.tenantName,
+    formData.adminFirstName,
+    formData.adminLastName,
     formData.email,
     formData.country,
     formData.archetype,
@@ -229,6 +238,8 @@ const TenantCreate: React.FC = () => {
         tenantData: {
           tenantName: formData.tenantName,
           email: formData.email,
+          adminFirstName: formData.adminFirstName.trim(),
+          adminLastName: formData.adminLastName.trim(),
           tier: formData.tier,
           country: formData.country !== "OTHER" ? formData.country : undefined,
           archetype: formData.archetype,
@@ -322,6 +333,37 @@ const TenantCreate: React.FC = () => {
                       className="custom-input"
                     />
                   </div> */}
+
+                  {/* The first admin's name */}
+                  <div className="form-section">
+                    <label className="form-label">
+                      Administrator First Name <span className="required-asterisk">*</span>
+                    </label>
+                    <TextField
+                      fullWidth
+                      value={formData.adminFirstName}
+                      onChange={handleChange("adminFirstName")}
+                      error={!!validationErrors.adminFirstName}
+                      helperText={validationErrors.adminFirstName}
+                      required
+                      className="custom-input"
+                    />
+                  </div>
+
+                  <div className="form-section">
+                    <label className="form-label">
+                      Administrator Last Name <span className="required-asterisk">*</span>
+                    </label>
+                    <TextField
+                      fullWidth
+                      value={formData.adminLastName}
+                      onChange={handleChange("adminLastName")}
+                      error={!!validationErrors.adminLastName}
+                      helperText={validationErrors.adminLastName}
+                      required
+                      className="custom-input"
+                    />
+                  </div>
 
                   {/* Administrator Email */}
                   <div className="form-section">
