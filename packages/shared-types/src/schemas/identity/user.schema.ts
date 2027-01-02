@@ -15,7 +15,7 @@ import {
   createPaginatedResponseSchema
 } from '../common';
 import { staffRoleSchema } from './staff.schema';
-import { samePersonAnswerSchema } from './same-person.schema';
+import { samePersonAnswerSchema, samePersonLinkSchema } from './same-person.schema';
 
 // ============================================
 // Enums
@@ -259,7 +259,7 @@ export type UserPreferencesResponseDto = z.infer<typeof userPreferencesResponseS
 // ============================================
 
 export const createParentAccountSchema = z.object({
-  samePerson: samePersonAnswerSchema.optional(),
+  samePerson: samePersonLinkSchema.optional(),
   email: emailSchema,
   firstName: z.string().min(2).max(50),
   lastName: z.string().min(2).max(50),

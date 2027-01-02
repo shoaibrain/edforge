@@ -145,7 +145,8 @@ export class GuardianPortalProvisioner {
     code: string,
     found?: { student: Student; index: number; guardian: Guardian },
   ): Promise<ProvisionOutcome> {
-    recordIamFailure('GuardianProvisionFailed', 'academics', { code });
+    // A guardian who may already be here is a question for an admin, not a failure to page anyone for.
+    if (!code.startsWith('SAME_PERSON_')) recordIamFailure('GuardianProvisionFailed', 'academics', { code });
     this.logger.warn({ action: 'guardian_provision.failed', code, schoolId: p.schoolId });
     const current = found ?? (await this.guardian(client, tenantId, p));
     if (!current || current.guardian.userId) return 'failed';
