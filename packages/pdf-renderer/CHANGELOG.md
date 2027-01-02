@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 ## [Unreleased]
 
 ### Changed
+- A voided invoice prints "VOIDED" in English, the word the app and the receipt use, not "CANCELLED". Credit notes still say "CANCELLED", as the app does.
 - On an English paper a Gregorian-only date prints written out ("Jan 10, 2027"), not as 2027-01-10. Nepali-labelled papers and the Bikram Sambat and dual modes are unchanged.
 
 ### Added
