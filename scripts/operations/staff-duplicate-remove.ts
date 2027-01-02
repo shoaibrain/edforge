@@ -114,6 +114,7 @@ export async function remove(doc: Doc, table: string, tenantId: string, plan: Re
             auditId, occurredAt: at, createdAt: at, action: 'STAFF_ARCHIVED',
             actor: { userId: 'operator', kind: 'system' },
             target: { type: 'STAFF', id: plan.staffId },
+            subject: { staffId: plan.staffId },
             reason: 'Duplicate record from an import removed; the real record is kept',
           },
         },

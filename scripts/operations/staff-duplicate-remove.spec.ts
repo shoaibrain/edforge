@@ -1,3 +1,4 @@
+import { peopleAuditEventSchema } from '../../packages/shared-types/src/schemas/identity/people-audit.schema';
 import { planCode, planRemoval, remove, restore, screenReport } from './staff-duplicate-remove';
 
 const own = [
@@ -41,7 +42,9 @@ describe('removing the empty side of an import duplicate', () => {
     expect(items).toHaveLength(4);
     expect(items[0].Delete.ExpressionAttributeValues).toEqual({ ':g': 'delivered' });
     expect(items[1].Delete.ExpressionAttributeValues).toEqual({ ':g': 't1' });
-    expect(items[3].Put.Item.action).toBe('STAFF_ARCHIVED');
+    // The Activity page reads `subject` unguarded on every row.
+    expect(peopleAuditEventSchema.safeParse(items[3].Put.Item).success).toBe(true);
+    expect(items[3].Put.Item.subject).toEqual({ staffId: 'dup' });
   });
 
   it('puts rows back without overwriting', async () => {
