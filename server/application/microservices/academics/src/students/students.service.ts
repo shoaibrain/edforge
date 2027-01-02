@@ -3637,7 +3637,13 @@ export class StudentsService {
     const account = await this.identityClient.createStudentAccount(
       { email, firstName: student.firstName, lastName: student.lastName, schoolId: student.primarySchoolId, studentId },
       { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken },
-    );
+    ).catch((err: { response?: { status?: number; data?: { code?: string; message?: string } } }) => {
+      // The identity service's "same person?" question reaches the caller as it was asked, not as a server error.
+      if (err.response?.status === 409 && err.response.data?.code) {
+        throw new ConflictException({ code: err.response.data.code, message: err.response.data.message });
+      }
+      throw err;
+    });
     if (!account) throw new ConflictException({ code: 'STUDENT_ACCOUNT_CONFLICT', message: 'This email is already used by another account. Use an email only this student uses.' });
     try {
       await this.dynamoDBClient.updateItem(
