@@ -22,7 +22,7 @@ import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { parseArgs, readOnly } from './person-access-inspect';
 import { loadIdentityRows, previewPeople, type Preview } from './person-record-preview';
 
-const FINANCE_TABLE = 'edforge-finance-basic';
+export const FINANCE_TABLE = 'edforge-finance-basic';
 
 export interface Row {
   entityKey: string;
@@ -101,7 +101,7 @@ export function screenReport(label: string, sides: Array<PairSide & { holds: Hol
   ].join('\n');
 }
 
-async function partition(doc: DynamoDBDocumentClient, table: string, tenantId: string): Promise<Row[]> {
+export async function partition(doc: DynamoDBDocumentClient, table: string, tenantId: string): Promise<Row[]> {
   const rows: Row[] = [];
   let startKey: Record<string, unknown> | undefined;
   do {
