@@ -1,3 +1,4 @@
+import type { AcademicSubjectDescriptor } from '@aibrains/shared-types';
 /**
  * Department Entity for Identity Service
  * 
@@ -25,6 +26,7 @@ export interface Department extends BaseEntity {
   
   // Details
   description?: string;
+  academicSubjects?: AcademicSubjectDescriptor[];
   
   // Head
   headUserId?: string;
@@ -80,6 +82,8 @@ export interface SchoolConfiguration extends BaseEntity {
   endTime: string;         // e.g., "15:30"
   periodDuration: number;  // minutes
   
+  staffEmailDomain?: string;
+
   // Notifications
   notificationsEnabled: boolean;
   emailNotifications: boolean;
