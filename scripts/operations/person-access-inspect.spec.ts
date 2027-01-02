@@ -59,7 +59,7 @@ describe('person access inspection', () => {
       users: [
         user('u1', { status: 'inactive', globalRole: 'TenantAdmin' }),
         user('u2', { status: 'pending', globalRole: 'TenantAdmin' }),
-        user('u3', { globalRole: 'TenantAdmin', lastLoginAt: '2026-12-01' }),
+        user('u3', { globalRole: 'TenantAdmin', lastLoginAt: '2026-12-01', accessEndedAt: 1 }),
       ],
       accounts: [account('u1', { enabled: false, role: 'TenantAdmin' }), account('u2', { role: 'TenantAdmin' }), account('u3', { role: 'TenantAdmin' })],
     });

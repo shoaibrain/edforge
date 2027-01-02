@@ -128,7 +128,7 @@ export function inspectAccess(rows: AccessRows, now = new Date()): { findings: A
         findings.push({ kind: 'role-without-login-record', ...at, fields: names });
         continue;
       }
-      if (OFF.has(user.status) || user.accessEndedAt) findings.push({ kind: 'role-on-disabled-login', ...at, fields: names });
+      if (OFF.has(user.status)) findings.push({ kind: 'role-on-disabled-login', ...at, fields: names });
       const staffRoles = names.filter((n) => STAFF_SCHOOL_ROLES.has(n));
       if (staffRoles.length && !linked.length) findings.push({ kind: 'staff-role-without-staff-record', ...at, fields: [...staffRoles, ...admin(user)] });
       if (staffRoles.length && linked.length && linked.every(jobEnded)) findings.push({ kind: 'staff-role-after-job-ended', ...at, staffId: linked[0].staffId, fields: [...staffRoles, ...admin(user)] });
@@ -143,7 +143,8 @@ export function inspectAccess(rows: AccessRows, now = new Date()): { findings: A
 
   for (const user of rows.users) {
     const account = accountOf.get(user.userId);
-    const off = OFF.has(user.status) || !!user.accessEndedAt;
+    // accessEndedAt only ends earlier sign-ins (a role change sets it), so it does not mean disabled.
+    const off = OFF.has(user.status);
     if (!account) {
       findings.push({ kind: 'login-record-without-sign-in-account', userId: user.userId });
       continue;
