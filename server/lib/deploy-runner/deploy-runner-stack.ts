@@ -4,6 +4,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
+import { TestTenantReset } from './test-tenant-reset';
 import { DeployWebhookBridge } from './webhook-bridge';
 
 export const DEPLOY_RUNNER_PROJECT_NAME = 'edforge-deploy-runner';
@@ -31,6 +32,8 @@ export interface DeployRunnerStackProps extends cdk.StackProps {
     readonly allowedLogin: string;
     readonly controlIssue: number;
   };
+  /** #2394 — test tenants the reset project may write; empty or absent synthesizes nothing for it. */
+  readonly testResetTenantIds?: readonly string[];
 }
 
 export class DeployRunnerStack extends cdk.Stack {
@@ -39,6 +42,7 @@ export class DeployRunnerStack extends cdk.Stack {
   public readonly project?: codebuild.Project;
   public readonly artifactBucket: s3.Bucket;
   public readonly webhookBridge?: DeployWebhookBridge;
+  public readonly testReset?: TestTenantReset;
 
   constructor(scope: Construct, id: string, props: DeployRunnerStackProps) {
     super(scope, id, props);
@@ -229,6 +233,17 @@ export class DeployRunnerStack extends cdk.Stack {
     });
 
     new cdk.CfnOutput(this, 'DeployRunnerRoleName', { value: this.role.roleName });
+
+    if (props.testResetTenantIds?.length) {
+      this.testReset = new TestTenantReset(this, 'TestTenantReset', {
+        profile: props.profile,
+        githubOwner: props.githubOwner,
+        githubRepo: props.githubRepo,
+        connectionArn: props.connectionArn,
+        tenantIds: props.testResetTenantIds,
+        projectEnabled: props.projectEnabled,
+      });
+    }
 
     if (!props.projectEnabled) {
       if (props.webhook?.enabled) {
