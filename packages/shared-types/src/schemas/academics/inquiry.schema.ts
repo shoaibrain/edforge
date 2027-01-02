@@ -219,6 +219,10 @@ export type InquiryPublicLinkCreatedDto = z.infer<typeof inquiryPublicLinkCreate
 export const publicInquiryFormSchema = z.object({
   schoolName: z.string(),
   grades: z.array(z.string()),
+  addressLines: z.array(z.string()).optional(),
+  phone: z.string().optional(),
+  color: z.string().optional(),
+  calendarSystem: z.enum(['gregorian', 'bikram_sambat']).optional(),
 });
 export type PublicInquiryFormDto = z.infer<typeof publicInquiryFormSchema>;
 
