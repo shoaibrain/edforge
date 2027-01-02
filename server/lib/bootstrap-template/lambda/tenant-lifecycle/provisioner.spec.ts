@@ -138,6 +138,12 @@ describe('tenant provisioner', () => {
     expect(calls(snsSend, 'PublishCommand')).toHaveLength(0);
   });
 
+  it('puts the first admin\'s name on their sign-in when the set-up form gave one', async () => {
+    await freshHandler()(onboarding({ adminFirstName: ' Asha ', adminLastName: 'Rai' }));
+    const attrs = calls(cognitoSend, 'AdminCreateUserCommand')[0].input.UserAttributes;
+    expect(attrs).toEqual(expect.arrayContaining([{ Name: 'given_name', Value: 'Asha' }, { Name: 'family_name', Value: 'Rai' }]));
+  });
+
   it('is idempotent: an existing user and group are not errors, and a retry converges', async () => {
     cognitoSend.mockImplementation(async (cmd: Cmd) => {
       if (name(cmd) === 'AdminCreateUserCommand') throw Object.assign(new Error('exists'), { name: 'UsernameExistsException' });
