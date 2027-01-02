@@ -5,6 +5,7 @@
  */
 
 export * from './user.schema';
+export * from './same-person.schema';
 export * from './auth.schema';
 export * from './security.schema';
 export * from './tenant.schema';

@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { localIsoDate } from '@app/common-utils';
+import { withSamePersonCheck } from '../common/services/same-person-check';
 import type { StaffImportDto, StaffImportResultDto } from '@aibrains/shared-types';
 import { classifyStaffRows, staffImportResult } from './staff-import';
 import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
@@ -160,8 +161,23 @@ export class StaffService {
 
   async createStaff(
     createDto: CreateStaffDto,
-    context: RequestContext
+    context: RequestContext,
+    /** The caller has put the same-person question for this human already. */
+    options: { samePersonAsked?: boolean } = {},
   ): Promise<StaffResponseDto> {
+    const create = () => this.writeStaff(createDto, context);
+    if (options.samePersonAsked) return create();
+    return withSamePersonCheck(this.dynamoDBClient, context, {
+      subject: {
+        firstName: createDto.firstName, lastName: createDto.lastSurname, email: createDto.email,
+        phone: createDto.phone, birthDate: createDto.birthDate, staffCode: createDto.staffUniqueId,
+      },
+      differentFrom: createDto.samePerson?.differentFrom,
+      sameAs: createDto.userId,
+    }, create, (staff) => staff.staffId);
+  }
+
+  private async writeStaff(createDto: CreateStaffDto, context: RequestContext): Promise<StaffResponseDto> {
     const now = new Date().toISOString();
     const staffId = uuid();
 

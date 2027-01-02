@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, forwardRef } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, forwardRef } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
 import type { RebindStaffLoginDto, RebindStaffLoginResultDto, UnlinkStaffLoginResultDto } from '../common/dto/zod-dtos';
@@ -17,6 +17,7 @@ import { queryEveryPage } from '../common/services/query-pages';
 import { isStaffOwned, RoleSyncService } from '../roles/role-sync.service';
 import { PEOPLE_AUDIT_PREFIX, type PeopleAuditEntry } from '../common/entities/people-audit.entity';
 import { UsersService } from '../users/users.service';
+import { withSamePersonCheck } from '../common/services/same-person-check';
 import { StaffService } from './staff.service';
 import { assertAssignable } from './staff-assignment.service';
 import { accessStatusOf } from './staff-access-status';
@@ -93,15 +94,42 @@ export class StaffAccountService {
     assertAssignable(staff);
 
     const email = normaliseEmail(staff.email);
-    const existing = await this.userByEmail(client, email, context);
+    const byEmail = await this.userByEmail(client, email, context);
+    const sameAs = dto.samePerson?.sameAs;
+    if (sameAs && context.globalRole !== 'TenantAdmin') {
+      throw new ForbiddenException({ code: 'SAME_PERSON_LINK_NOT_ALLOWED', message: 'Only an account admin can say that a login is this person' });
+    }
+    // The admin's word that a login is this person beats the address on the record.
+    const existing = sameAs
+      ? await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(sameAs), true)
+      : byEmail;
+    if (sameAs && !existing) throw new NotFoundException('User not found');
     if (!existing) assertDeliverableEmail(email);
+    // A login with this address that is someone else's leaves no address to make a new one with.
+    if (existing && dto.samePerson?.differentFrom.includes(existing.userId)) throw emailInUse();
+    if (sameAs && existing?.status === 'inactive') {
+      throw new ConflictException({ code: 'USER_DISABLED', message: 'Cannot link staff to a disabled user account' });
+    }
     if (existing?.staffId && existing.staffId !== staffId) {
-      throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(email)} already signs in as another staff member` });
+      throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(existing.email)} already signs in as another staff member` });
     }
     if (existing && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, existing))) throw emailIsStudentLogin();
-    const userId = existing?.userId
-      ?? await this.createUser({ firstName: staff.firstName, lastSurname: staff.lastSurname, globalRole: 'TenantUser', temporaryPassword: dto.temporaryPassword }, email, context);
-    await this.link(client, staffId, userId, context);
+
+    // With the check on, a login is linked only when the admin names it: a matching email is a question, not an answer.
+    const userId = await withSamePersonCheck(this.dynamoDBClient, context, {
+      subject: {
+        firstName: staff.firstName, lastName: staff.lastSurname, email, phone: staff.phone,
+        birthDate: staff.birthDate, staffCode: staff.staffUniqueId,
+      },
+      subjectId: staffId,
+      differentFrom: dto.samePerson?.differentFrom,
+      sameAs,
+    }, async () => {
+      const id = existing?.userId
+        ?? await this.createUser({ firstName: staff.firstName, lastSurname: staff.lastSurname, globalRole: 'TenantUser', temporaryPassword: dto.temporaryPassword }, email, context);
+      await this.link(client, staffId, id, context);
+      return id;
+    }, () => staffId);
     await this.syncActiveAssignments(client, staff, userId, context);
 
     const outcome = existing ? 'linked' : 'created';
@@ -118,6 +146,9 @@ export class StaffAccountService {
       const user = await this.usersService.createUser(
         { email, firstName: dto.firstName, lastName: dto.lastSurname, globalRole: dto.globalRole, temporaryPassword: dto.temporaryPassword } as never,
         context,
+        {},
+        // Asked when the staff record was made, or by giveLogin.
+        { samePersonAsked: true },
       );
       return user.userId;
     } catch (err: unknown) {
