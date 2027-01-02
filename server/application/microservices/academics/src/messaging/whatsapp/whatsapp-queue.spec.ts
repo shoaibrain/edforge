@@ -375,6 +375,33 @@ describe('WhatsappQueueService.done', () => {
     expect(out).toEqual({ date: '2026-12-19', items: [] });
   });
 
+  it('leaves out a guardian closed for the child the message is about', async () => {
+    const closed = {
+      ...rows,
+      [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: { ...message, studentId: STUDENT },
+      [EntityKeyBuilder.student(STUDENT)]: { ...student(guardian()), recordAccessBlocks: [{ userId: USER }] },
+    };
+    expect((await service(closed).svc.done(SCHOOL, undefined, ctx, NOW)).items).toEqual([]);
+  });
+
+  it('shows a teacher only their own students\' families', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceQueueRoles: 'on' } });
+    const other = '11111111-0000-4000-8000-000000000002';
+    const two = {
+      ...rows,
+      [EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', at, SEND, `family:${STUDENT}`)]: { ...doneRow, party: `family:${STUDENT}` },
+      [EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', at, SEND, `family:${other}`)]: { ...doneRow, party: `family:${other}` },
+      [EntityKeyBuilder.student(other)]: { ...student(guardian({ userId: undefined })), studentId: other },
+    };
+    const s = service(two, 'Teacher', null);
+    (s.svc as any).dataScope.resolveScope.mockResolvedValue({ role: 'Teacher', type: 'section', studentIds: [other] });
+    try {
+      expect((await s.svc.done(SCHOOL, undefined, ctx, NOW)).items.map((i) => i.party)).toEqual([`family:${other}`]);
+    } finally {
+      delete process.env.CORE_FLAGS_JSON;
+    }
+  });
+
   it('refuses a teacher account without queue access', async () => {
     await expect(service(rows, 'Teacher', null).svc.done(SCHOOL, undefined, ctx, NOW)).rejects.toThrow(ForbiddenException);
   });
