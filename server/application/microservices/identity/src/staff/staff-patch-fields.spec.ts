@@ -6,7 +6,7 @@
  * first, so these fields reach the guard as the client sent them.
  */
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { updateStaffSchema } from '@aibrains/shared-types';
+import { employmentTypeSchema, updateStaffSchema } from '@aibrains/shared-types';
 import { LOCKED_STAFF_FIELDS, StaffService } from './staff.service';
 
 const T = 'tenant-1';
@@ -75,6 +75,35 @@ describe('PATCH /staff/:staffId locked fields (CORE-6.B07)', () => {
     expect(expr).toContain('preferredName = :preferredName');
     expect(expr).toContain('academicSubjects = :academicSubjects');
     expect(values).toMatchObject({ ':preferredName': 'Ashu', ':academicSubjects': ['science'] });
+  });
+
+  it.each(employmentTypeSchema.options)('writes a changed employment type: %s', async (employmentType) => {
+    const { svc, ddb } = build({ ...stored, employmentType: 'unset' });
+    await svc.updateStaff(STAFF, updateStaffSchema.parse({ employmentType }) as never, ctx);
+    const [, , , expr, values] = ddb.updateItem.mock.calls[0] as [unknown, unknown, unknown, string, Record<string, unknown>];
+    expect(expr).toContain('employmentType = :employmentType');
+    expect(values[':employmentType']).toBe(employmentType);
+  });
+
+  it('writes every field the update accepts that is not locked', async () => {
+    const samples: Record<string, unknown> = {
+      firstName: 'A', lastSurname: 'B', middleName: 'C', generationCodeSuffix: 'Jr.', maidenName: 'D', preferredName: 'E', birthDate: '1990-01-01',
+      gender: 'female', hispanicLatinoEthnicity: true, employmentType: 'part_time', phone: '5550100', addresses: [{ city: 'F' }],
+      telephones: [{ telephoneNumber: '5550101' }], departmentId: '33333333-3333-4333-8333-333333333333', title: 'G', academicSubjects: ['science'],
+      highlyQualifiedTeacher: true, yearsOfPriorTeachingExperience: 1, yearsOfPriorProfessionalExperience: 2,
+      emergencyContacts: [{ name: 'H', relationship: 'other', phone: '5550102' }], emisStaffId: '1234567890123456', nationality: 'NPL',
+      maritalStatus: 'single', appointmentType: 'permanent', appointmentDate: '2020-04-01',
+    };
+    const notWritten = [...Object.keys(LOCKED_STAFF_FIELDS), 'expectedVersion'];
+    expect(Object.keys(updateStaffSchema.shape).filter((f) => !notWritten.includes(f)).sort()).toEqual(Object.keys(samples).sort());
+    const { svc, ddb } = build({ ...stored, isActive: true, name: 'Science' });
+    await svc.updateStaff(STAFF, updateStaffSchema.parse(samples) as never, ctx);
+    const [, , , expr] = ddb.updateItem.mock.calls[0] as unknown as [unknown, unknown, unknown, string];
+    for (const field of Object.keys(samples)) expect(expr).toContain(`${field} = :${field}`);
+  });
+
+  it('an update that names no employment type is not given the create default', () => {
+    expect(updateStaffSchema.parse({})).toEqual({});
   });
 
   it('the shared update schema passes these fields through, so the guard sees them', () => {

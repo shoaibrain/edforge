@@ -573,7 +573,7 @@ export class StaffService {
     const simpleFields = [
       'firstName', 'lastSurname', 'middleName', 'generationCodeSuffix',
       'maidenName', 'birthDate', 'gender', 'phone', 'title', 'preferredName', 'academicSubjects',
-      'hispanicLatinoEthnicity', 'highlyQualifiedTeacher',
+      'employmentType', 'hispanicLatinoEthnicity', 'highlyQualifiedTeacher',
       'yearsOfPriorTeachingExperience', 'yearsOfPriorProfessionalExperience',
       // ── IEMIS / CEHRD Flash-II Staff register (Sprint 4 S4.1) ──
       'emisStaffId', 'nationality', 'maritalStatus',
