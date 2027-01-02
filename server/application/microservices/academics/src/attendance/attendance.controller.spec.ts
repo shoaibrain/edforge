@@ -13,7 +13,7 @@ const req = { headers: { authorization: 'Bearer jwt' } } as any;
 
 function makeController() {
   const resolver = { resolveEffectivePolicy: jest.fn<any>() };
-  const controller = new AttendanceController({} as any, resolver as any, {} as any, {} as any);
+  const controller = new AttendanceController({} as any, resolver as any, {} as any, {} as any, {} as any);
   return { controller, resolver };
 }
 
@@ -62,7 +62,7 @@ describe('direct school-day writes are retired (ATT-S1.04, #1660)', () => {
 describe('school-level resolution of a direct day (#1660)', () => {
   const SCHOOL = '33333333-3333-3333-3333-333333333333';
   const service = { resolveSchoolDay: jest.fn<any>().mockResolvedValue({ status: 'present' }) };
-  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any);
+  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any, {} as any);
 
   it('validates the decision (400) and passes a valid one to the service', async () => {
     await expect(controller.updateAttendance('2026-12-01', 'st', { resolution: 'maybe', schoolId: SCHOOL, expectedVersion: 1 }, tenant, req))
@@ -92,7 +92,7 @@ describe('school-day rows', () => {
 
 describe('GET attendance/alerts needs both dates', () => {
   const service = { getAttendanceAlerts: jest.fn<any>() };
-  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any);
+  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any, {} as any);
 
   it.each([[undefined, '2026-12-01'], ['2026-12-01', undefined], [undefined, undefined]])('startDate=%s endDate=%s answers 400', async (from, to) => {
     await expect(controller.getAttendanceAlerts('sch', 'y', '', from as any, to as any, '', '', tenant, req))
@@ -103,7 +103,7 @@ describe('GET attendance/alerts needs both dates', () => {
 
 describe('GET attendance passes the student filter on', () => {
   const service = { listAttendance: jest.fn<any>().mockResolvedValue({ items: [], hasMore: false }) };
-  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any);
+  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any, {} as any);
 
   it.each([['st-1', 'st-1'], ['', undefined], [undefined, undefined]])('studentId=%s', async (sent, passed) => {
     await (controller as any).getAttendanceByDate('sch', '2026-12-01', '', tenant, req, undefined, undefined, undefined, undefined, undefined, undefined, sent);
@@ -114,7 +114,7 @@ describe('GET attendance passes the student filter on', () => {
 describe('AttendanceController.getSchoolCalendar extra parts', () => {
   it('passes the three include values and the parts range to the read', async () => {
     const range = jest.fn<any>().mockResolvedValue({});
-    const controller = new AttendanceController({} as any, {} as any, { range } as any, {} as any);
+    const controller = new AttendanceController({} as any, {} as any, { range } as any, {} as any, {} as any);
 
     await controller.getSchoolCalendar('s', undefined, undefined, undefined, undefined, tenant, req,
       'calendarDates,approvedLeave,gradingPeriods', undefined, undefined, '2027-01-01', '2027-01-31');

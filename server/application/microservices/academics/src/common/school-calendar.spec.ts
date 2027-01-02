@@ -163,7 +163,7 @@ describe('GET /academics/attendance/school-calendar include', () => {
   const req = { headers: {} } as never;
   const make = () => {
     const calendar = { range: jest.fn().mockResolvedValue({ days: [] }) };
-    return { calendar, controller: new AttendanceController({} as never, {} as never, calendar as never, {} as never) };
+    return { calendar, controller: new AttendanceController({} as never, {} as never, calendar as never, {} as never, {} as never) };
   };
 
   it('include=blocks asks the calendar for blocks; no include asks for none', async () => {
@@ -191,7 +191,7 @@ describe('GET /academics/attendance/school-calendar role table', () => {
       const h = createAccessHarness({ service: 'academics' });
       const calendar = { range: jest.fn().mockResolvedValue({ days: [] }) };
       const resolver = { resolveEffectivePolicy: jest.fn().mockResolvedValue({}) };
-      const controller = new AttendanceController({} as never, resolver as never, calendar as never, {} as never);
+      const controller = new AttendanceController({} as never, resolver as never, calendar as never, {} as never, {} as never);
       return route === 'school-calendar'
         ? roleTable(h, { controller: AttendanceController, handler: AttendanceController.prototype.getSchoolCalendar, query: { schoolId: SCHOOL } },
           (tenant, req) => controller.getSchoolCalendar(SCHOOL, undefined, '2083-07', undefined, undefined, tenant as never, req))
