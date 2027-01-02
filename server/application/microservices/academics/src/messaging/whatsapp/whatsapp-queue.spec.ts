@@ -38,7 +38,7 @@ function service(rows: Record<string, any>, role = 'Staff', staff: Record<string
   const { ddb, sent } = store(rows);
   const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ role }) };
   const audit: any = { commit: jest.fn().mockResolvedValue(undefined) };
-  const identity: any = { getOwnStaffId: jest.fn().mockResolvedValue({ staffId: staff ? 'st-1' : undefined, failed: false }), getStaffIfExists: jest.fn().mockResolvedValue(staff) };
+  const identity: any = { getOwnStaffId: jest.fn().mockResolvedValue({ staffId: staff ? 'st-1' : undefined, failed: false }), getStaffIfExists: jest.fn().mockResolvedValue(staff), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), getUserDisplayName: jest.fn().mockResolvedValue('Mina Shrestha') };
   return { svc: new WhatsappQueueService(ddb, dataScope, audit, identity), sent, audit, ddb, identity };
 }
 
@@ -184,6 +184,7 @@ describe('WhatsappQueueService.mark', () => {
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[1].Delete.Key.entityKey).toBe(q.entityKey);
     expect(items[1].Delete.ConditionExpression).toBe('attribute_exists(entityKey)');
+    expect(items[2].Put.Item).toMatchObject({ entityType: 'WA_DONE_DAY', entityKey: EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', NOW.toISOString(), SEND, party), by: 'staff-user' });
     expect(events[0]).toMatchObject({ action: 'WHATSAPP_QUEUE_MARKED', after: { status: 'opened', party } });
   });
 
@@ -349,5 +350,59 @@ describe('a mark held on a sibling\'s contact record', () => {
     const { items: [item] } = await svc.list(SCHOOL, undefined, { tenantId: TENANT, userId: 'u', jwtToken: 'j', role: 'User' } as any);
     expect(item.blockedReason).toBe('contact_restricted');
     expect(item.link).toBeUndefined();
+  });
+});
+
+describe('WhatsappQueueService.done', () => {
+  const party = `guardian:${USER}`;
+  const at = NOW.toISOString();
+  const doneRow = { sendId: SEND, party, status: 'opened', by: 'staff-user', at };
+  const rows = {
+    [EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', at, SEND, party)]: doneRow,
+    [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: message,
+    [EntityKeyBuilder.student(STUDENT)]: student(guardian()),
+    [EntityKeyBuilder.guardianLink(USER, STUDENT)]: { studentId: STUDENT },
+  };
+
+  it('lists the marks made today with the family and who did it, and no phone or link', async () => {
+    const out = await service(rows).svc.done(SCHOOL, undefined, ctx, NOW);
+    expect(out).toEqual({ date: '2026-12-18', items: [{ sendId: SEND, party, status: 'opened', at, title: 'Fee reminder', guardianName: 'Sita Rai', studentName: 'Anil Rai', byName: 'Mina Shrestha' }] });
+    expect(JSON.stringify(out)).not.toMatch(/977|wa\.me/);
+  });
+
+  it('takes the day from the school clock', async () => {
+    const out = await service(rows).svc.done(SCHOOL, undefined, ctx, new Date('2026-12-18T20:00:00.000Z'));
+    expect(out).toEqual({ date: '2026-12-19', items: [] });
+  });
+
+  it('leaves out a guardian closed for the child the message is about', async () => {
+    const closed = {
+      ...rows,
+      [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: { ...message, studentId: STUDENT },
+      [EntityKeyBuilder.student(STUDENT)]: { ...student(guardian()), recordAccessBlocks: [{ userId: USER }] },
+    };
+    expect((await service(closed).svc.done(SCHOOL, undefined, ctx, NOW)).items).toEqual([]);
+  });
+
+  it('shows a teacher only their own students\' families', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceQueueRoles: 'on' } });
+    const other = '11111111-0000-4000-8000-000000000002';
+    const two = {
+      ...rows,
+      [EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', at, SEND, `family:${STUDENT}`)]: { ...doneRow, party: `family:${STUDENT}` },
+      [EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', at, SEND, `family:${other}`)]: { ...doneRow, party: `family:${other}` },
+      [EntityKeyBuilder.student(other)]: { ...student(guardian({ userId: undefined })), studentId: other },
+    };
+    const s = service(two, 'Teacher', null);
+    (s.svc as any).dataScope.resolveScope.mockResolvedValue({ role: 'Teacher', type: 'section', studentIds: [other] });
+    try {
+      expect((await s.svc.done(SCHOOL, undefined, ctx, NOW)).items.map((i) => i.party)).toEqual([`family:${other}`]);
+    } finally {
+      delete process.env.CORE_FLAGS_JSON;
+    }
+  });
+
+  it('refuses a teacher account without queue access', async () => {
+    await expect(service(rows, 'Teacher', null).svc.done(SCHOOL, undefined, ctx, NOW)).rejects.toThrow(ForbiddenException);
   });
 });

@@ -100,6 +100,7 @@ export type EntityType =
   | 'DIARY_ENTRY'
   | 'WA_QUEUE'
   | 'WA_DONE'
+  | 'WA_DONE_DAY'
   // #1779 — a school notice; one reader's read/acknowledge receipt
   | 'NOTICE'
   | 'NOTICE_READ'
@@ -622,6 +623,15 @@ export const EntityKeyBuilder = {
   waDone: (schoolId: string, sendId: string, party: string): string => {
     warnIfMissing('waDone', { schoolId, sendId, party });
     return `WA_DONE#${schoolId}#${sendId}#${party}`;
+  },
+  /** The same mark listed under the school day it was made, newest first. Written once with the `waDone` row, never updated. */
+  waDoneDay: (schoolId: string, day: string, at: string, sendId: string, party: string): string => {
+    warnIfMissing('waDoneDay', { schoolId, day, at, sendId, party });
+    return `WA_DONE_DAY#${schoolId}#${day}#${String(9_999_999_999_999 - Date.parse(at)).padStart(13, '0')}#${sendId}#${party}`;
+  },
+  waDoneDayPrefix: (schoolId: string, day: string): string => {
+    warnIfMissing('waDoneDayPrefix', { schoolId, day });
+    return `WA_DONE_DAY#${schoolId}#${day}#`;
   },
   /** #1798 — a conversation (direct or group) at a school. */
   conversation: (schoolId: string, conversationId: string): string => {
