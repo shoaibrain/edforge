@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { academicSubjectSchema } from '../../descriptors/academic-subject';
 import {
   emailSchema,
   phoneSchema,
@@ -16,6 +17,7 @@ import {
   createPaginatedResponseSchema
 } from '../common';
 import { iemisStaffIdSchema } from '../../identity/iemis-codes';
+import { samePersonAnswerSchema } from './same-person.schema';
 
 // ============================================
 // Enums (Ed-Fi aligned where applicable)
@@ -219,6 +221,7 @@ export type StaffEmergencyContact = z.infer<typeof staffEmergencyContactSchema>;
 export const createStaffSchema = z.object({
   // User-Staff Bridge
   userId: z.string().uuid().optional(),                 // Linked Cognito user ID
+  samePerson: samePersonAnswerSchema.optional(),
 
   // Ed-Fi Core Fields
   staffUniqueId: z.string().min(1).max(50),           // Ed-Fi: staffUniqueId (employee number, state ID)
@@ -227,6 +230,8 @@ export const createStaffSchema = z.object({
   middleName: z.string().max(75).optional(),           // Ed-Fi: middleName
   generationCodeSuffix: z.string().max(10).optional(), // Ed-Fi: generationCodeSuffix (Jr., Sr., III)
   maidenName: z.string().max(75).optional(),           // Ed-Fi: maidenName
+  /** The name the person goes by (Ed-Fi: preferredFirstName). */
+  preferredName: z.string().max(75).optional(),
   birthDate: dateSchema.optional(),                    // Ed-Fi: birthDate
   
   // Demographics (Ed-Fi aligned)
@@ -248,6 +253,8 @@ export const createStaffSchema = z.object({
   // Employment Details
   departmentId: z.string().uuid().optional(),   // FK to school's Department entity
   title: z.string().max(100).optional(),
+  /** Subjects the person teaches. */
+  academicSubjects: z.array(academicSubjectSchema).max(20).optional(),
   
   // Professional
   highlyQualifiedTeacher: z.boolean().optional(),      // Ed-Fi compliance
@@ -284,6 +291,7 @@ export type CreateStaffDto = z.infer<typeof createStaffSchema>;
 export const updateStaffSchema = createStaffSchema.partial().omit({
   staffUniqueId: true,  // Cannot change unique ID
   primarySchoolId: true, // Use assignment endpoints
+  samePerson: true,      // Asked when a record is made, not when it is edited
 }).extend({
   employmentStatus: employmentStatusSchema.optional(),
   /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */
@@ -312,6 +320,7 @@ export const staffResponseSchema = z.object({
   firstName: z.string(),
   lastSurname: z.string(),
   middleName: z.string().optional(),
+  preferredName: z.string().optional(),
   generationCodeSuffix: z.string().optional(),
   birthDate: z.string().optional(),
   gender: staffGenderSchema.optional(),
@@ -336,6 +345,7 @@ export const staffResponseSchema = z.object({
   departmentId: z.string().uuid().optional(),
   departmentName: z.string().optional(),         // Denormalized for display
   title: z.string().optional(),
+  academicSubjects: z.array(academicSubjectSchema).optional(),
 
   // Professional
   highlyQualifiedTeacher: z.boolean().optional(),
@@ -388,6 +398,8 @@ export const staffDirectoryItemSchema = staffResponseSchema
     departmentId: true,
     departmentName: true,
     title: true,
+    preferredName: true,
+    academicSubjects: true,
     status: true,
     photoVersion: true,
     photoUrl: true,

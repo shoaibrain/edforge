@@ -52,7 +52,7 @@ describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
     const s = setup();
     await expect(s.svc.giveLogin('s1', { temporaryPassword: 'Temp-pass-1' }, ctx)).resolves.toEqual({ staffId: 's1', userId: 'new-user', outcome: 'created', accessStatus: 'invited' });
     expect(s.usersService.createUser).toHaveBeenCalledWith(
-      { email: 'asha@example.test', firstName: 'Asha', lastName: 'Rai', globalRole: 'TenantUser', temporaryPassword: 'Temp-pass-1' }, ctx);
+      { email: 'asha@example.test', firstName: 'Asha', lastName: 'Rai', globalRole: 'TenantUser', temporaryPassword: 'Temp-pass-1' }, ctx, {}, { samePersonAsked: true });
     expect(s.table.rows.get(`${T}|STAFF#s1`)?.userId).toBe('new-user');
     expect(s.table.rows.get(`${T}|USER#new-user`)?.staffId).toBe('s1');
     expect(s.roleSync.syncRoleAssignment.mock.calls.map((c) => [c[1], c[2]])).toEqual([[SCHOOL, 'teacher'], ['legacy-school', 'librarian']]);
@@ -201,6 +201,16 @@ describe('POST /staff/:staffId/account with a role (acadLoginRole)', () => {
     const s = setup(oneSchool);
     s.rolesService.assignRole.mockRejectedValue(new Error('boom'));
     await expect(s.svc.giveLogin('s1', { role: 'Accountant' }, ctx)).resolves.toMatchObject({ userId: 'new-user', roleGiven: false });
+  });
+
+  it('gives the role to the login an admin says is this person', async () => {
+    const s = setup(oneSchool);
+    const login = '44444444-4444-4444-8444-444444444444';
+    jest.spyOn(s.svc, 'rebindLogin').mockResolvedValue({ accessStatus: 'active' } as never);
+    on.mockImplementation(async (flag: string) => flag === 'acadLoginRole');
+    await expect(s.svc.giveLogin('s1', { role: 'Accountant', samePerson: { differentFrom: [], sameAs: login } }, ctx))
+      .resolves.toMatchObject({ userId: login, outcome: 'linked', roleGiven: true });
+    expect(s.rolesService.assignRole).toHaveBeenCalledWith(login, { schoolId: SCHOOL, role: 'Accountant' }, ctx);
   });
 
   it('a role already held counts as given', async () => {

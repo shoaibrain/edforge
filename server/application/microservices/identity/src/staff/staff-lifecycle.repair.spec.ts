@@ -26,7 +26,7 @@ function setup(opts: { status?: string; userStatus?: string; globalRole?: string
     userId: U, schoolAssignments: [{ schoolId: 'B', role: 'Teacher', startDate: '2025-04-01' }], version: 3,
   });
   table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#a1`, {
-    tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#a1`, entityType: 'STAFF_ASSIGNMENT', assignmentId: 'a1', staffId: STAFF,
+    tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#a1`, entityType: 'STAFF_ASSIGNMENT', id: 'a1', staffId: STAFF,
     schoolId: 'A', role: 'Teacher', assignmentStatus: 'active',
   });
   table.rows.set(`${T}|USER#${U}`, {

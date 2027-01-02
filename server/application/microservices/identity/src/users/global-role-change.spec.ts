@@ -49,7 +49,7 @@ describe('global role change revokes sessions (CORE-8.B10)', () => {
     const { svc, auth, send, ddb } = build(target);
     const res = await svc.changeGlobalRole('u1', 'TenantAdmin', ctx);
     expect(changeGlobalRoleResponseSchema.parse(res)).toEqual({ userId: 'u1', previousRole: 'TenantUser', newRole: 'TenantAdmin', sessionsRevoked: 3 });
-    expect(send.mock.calls[0][0].params).toMatchObject({ Username: 'u1@example.test', UserAttributes: [{ Name: 'custom:userRole', Value: 'TenantAdmin' }] });
+    expect(send.mock.calls.at(-1)![0].params).toMatchObject({ Username: 'u1@example.test', UserAttributes: [{ Name: 'custom:userRole', Value: 'TenantAdmin' }] });
     expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':newRole': 'TenantAdmin' });
     expect(auth.invalidateAllUserSessions).toHaveBeenCalledWith(T, 'u1', 'u1@example.test', expect.stringContaining('TenantUser to TenantAdmin'));
   });
@@ -58,5 +58,30 @@ describe('global role change revokes sessions (CORE-8.B10)', () => {
     await expect(build(target).svc.changeGlobalRole('u1', 'TenantUser', ctx)).rejects.toBeInstanceOf(ConflictException);
     await expect(build({ ...target, status: 'inactive' }).svc.changeGlobalRole('u1', 'TenantAdmin', ctx)).rejects.toBeInstanceOf(BadRequestException);
     await expect(build(target).svc.changeGlobalRole('admin-1', 'TenantUser', ctx)).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it.each(['inactive', 'suspended', 'locked'])('lowers an admin whose login is %s, records it, and never enables it', async (status) => {
+    const { svc, send, ddb } = build({ ...target, globalRole: 'TenantAdmin', status });
+    await expect(svc.changeGlobalRole('u1', 'TenantUser', ctx)).resolves.toMatchObject({ previousRole: 'TenantAdmin', newRole: 'TenantUser' });
+    // one Cognito write, the role attribute: no enable, no read needed
+    expect(send.mock.calls).toHaveLength(1);
+    expect(send.mock.calls[0][0].params).toMatchObject({ UserAttributes: [{ Name: 'custom:userRole', Value: 'TenantUser' }] });
+    expect(ddb.updateItem.mock.calls[0][3]).not.toContain('status');
+    expect((svc as unknown as { peopleAudit: { record: jest.Mock } }).peopleAudit.record)
+      .toHaveBeenCalledWith(ctx, expect.objectContaining({ action: 'USER_GLOBAL_ROLE_CHANGED' }));
+  });
+
+  it.each(['inactive', 'suspended', 'locked'])('never raises the role of a login that is %s', async (status) => {
+    const { svc, send, ddb } = build({ ...target, status });
+    await expect(svc.changeGlobalRole('u1', 'TenantAdmin', ctx)).rejects.toBeInstanceOf(BadRequestException);
+    expect(send.mock.calls.filter((c) => c[0].params.UserAttributes)).toEqual([]);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('never raises a login whose sign-in is off though its record reads active', async () => {
+    const { svc, send, ddb } = build(target);
+    send.mockResolvedValue({ Enabled: false });
+    await expect(svc.changeGlobalRole('u1', 'TenantAdmin', ctx)).rejects.toBeInstanceOf(BadRequestException);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 });

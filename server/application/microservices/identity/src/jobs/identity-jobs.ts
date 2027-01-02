@@ -23,6 +23,7 @@ import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome
 import { isPortalAccessChangedEvent, PortalAccessChangedConsumer, type AccessChangeOutcome } from './portal-access-changed.consumer';
 import { IdentityOutbox } from '../common/services/identity-outbox';
 import { USER_EMAIL_CHANGED, UserEmailChangedPublisher } from '../users/email-change';
+import { STAFF_LEAVE_DECIDED, StaffLeaveDecidedPublisher } from '../leave/leave-decided';
 import { LOGIN_REISSUE_FOLLOW_UP, LOGIN_REISSUE_STRAGGLERS, LoginReissueService } from '../users/login-reissue.service';
 import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects } from '../staff/staff-account-effects';
@@ -74,6 +75,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
     const ddb = app.get(DynamoDBClientService, { strict: false });
     const effects = new StaffAccountEffects(ddb, app.get(UsersService, { strict: false }), app.get(AuthService, { strict: false }));
     const emailChanged = new UserEmailChangedPublisher(env);
+    const leaveDecided = new StaffLeaveDecidedPublisher(env);
     const counts = await new IdentityOutbox(ddb).sweep({
       ...staffLifecycleOutboxHandlers({
         effects: () => effects,
@@ -84,6 +86,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
       }),
       // CORE-13.B08 — a Cognito email change, on to academics' guardian copies.
       [USER_EMAIL_CHANGED]: async (item) => { await emailChanged.handle(item); },
+      [STAFF_LEAVE_DECIDED]: async (item) => { await leaveDecided.handle(item); },
       // A login moved to a new email: the old Cognito user goes, the invitation goes out.
       [LOGIN_REISSUE_FOLLOW_UP]: (item) => runAsJob(item.tenantId, () => app.get(LoginReissueService, { strict: false }).followUp(item)),
       // A login taken off a staff record loses its staff access.
@@ -174,10 +177,11 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
         const body = err.getResponse() as { code?: string } | string;
         const code = typeof body === 'object' && body?.code ? body.code : `HTTP_${status}`;
         // A placeholder guardian email is a data gap the school fixes, not a permissions failure: it must not page anyone.
-        if (code === 'EMAIL_NOT_DELIVERABLE') recordCoreMetric('GuardianProvisionSkipped', { Service: 'identity', code });
+        // So is a guardian who may already be here: a job cannot ask, so an admin invites them from the screen.
+        if (code === 'EMAIL_NOT_DELIVERABLE' || code.startsWith('SAME_PERSON_')) recordCoreMetric('GuardianProvisionSkipped', { Service: 'identity', code });
         else recordIamFailure('GuardianProvisionRefused', 'identity', { code });
         logger.warn({ action: 'identity_job.refused', status, code });
-        return refused(code, status, status >= 500);
+        return refused(code, status, status >= 500 || code === 'SAME_PERSON_BEING_ADDED');
       }
     });
   };

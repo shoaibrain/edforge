@@ -48,6 +48,9 @@ export type EntityType =
   | 'EDUCATION_ORG_NETWORK'
   | 'NETWORK_ASSOCIATION'
   // Staff Management
+  | 'PERSON'
+  | 'PERSON_DIFFERENT'
+  | 'PERSON_LOCK'
   | 'STAFF'
   | 'STAFF_ASSIGNMENT'
   | 'STAFF_EMPLOYMENT_HISTORY'
@@ -148,6 +151,11 @@ export const EntityKeyBuilder = {
    */
   roleAssignment: (userId: string, schoolId: string): string => 
     `USER#${userId}#ROLE#${schoolId}`,
+
+  /**
+   * Person: PERSON#{personId}
+   */
+  person: (personId: string): string => `PERSON#${personId}`,
 
   /**
    * User Preferences: USER#{userId}#PREFS

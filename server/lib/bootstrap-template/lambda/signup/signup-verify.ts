@@ -8,7 +8,7 @@ export function buildVerifyHandler(deps: SignupDeps) {
     try {
       const b = parseBody(event);
       const result = await verifyEmail(String(b.signupId ?? ''), String(b.token ?? ''), deps);
-      return json(200, { status: result.status });
+      return json(200, { status: result.status, schoolName: result.schoolName });
     } catch (e) {
       return failure(e);
     }

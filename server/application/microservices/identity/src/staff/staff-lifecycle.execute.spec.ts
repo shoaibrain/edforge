@@ -25,7 +25,7 @@ function setup(opts: { status?: string; userId?: string | null; grants?: Array<{
     ...(opts.status === 'terminated' && { terminationDate: '2026-01-01', terminationReason: 'left' }),
     userId, schoolAssignments: opts.embedded ?? [], version: 1,
   });
-  table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-1`, { tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-1`, entityType: 'STAFF_ASSIGNMENT', assignmentId: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' });
+  table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-1`, { tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-1`, entityType: 'STAFF_ASSIGNMENT', id: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' });
   if (userId) {
     table.rows.set(`${T}|USER#${userId}`, { tenantId: T, entityKey: `USER#${userId}`, entityType: 'USER', userId, globalRole: 'TenantUser' });
     const bySchool = new Map<string, Array<{ role: string; source: string; sourceId?: string }>>();
@@ -158,7 +158,7 @@ describe('staff lifecycle execution (CORE-6.B03)', () => {
     const { svc, table, assignments } = setup();
     table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-2`, {
       tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-2`, entityType: 'STAFF_ASSIGNMENT',
-      assignmentId: 'as-2', schoolId: 'A', role: 'DepartmentHead', assignmentStatus: 'active',
+      id: 'as-2', schoolId: 'A', role: 'DepartmentHead', assignmentStatus: 'active',
     });
     await svc.execute(STAFF, dto('terminated'), admin, NOW);
     expect(assignments.endAssignment).toHaveBeenCalledTimes(2);

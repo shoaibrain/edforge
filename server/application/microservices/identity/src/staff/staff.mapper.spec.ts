@@ -320,3 +320,21 @@ describe('R4B-6 — staff address landmark and photo', () => {
     expect(staffDirectoryItemSchema.safeParse(dir).success).toBe(true);
   });
 });
+
+describe('preferred name and subjects taught', () => {
+  const entity = makeStaff({ preferredName: 'Ramu', academicSubjects: ['mathematics'] });
+
+  it('are on the full record and the directory, and both pass the response schemas', () => {
+    const dto = staffEntityToDto(entity);
+    const directory = staffDtoToDirectoryItem(dto);
+    for (const out of [dto, directory]) expect(out).toMatchObject({ preferredName: 'Ramu', academicSubjects: ['mathematics'] });
+    expect(staffResponseSchema.shape.academicSubjects.safeParse(dto.academicSubjects).success).toBe(true);
+    expect(staffDirectoryItemSchema.shape.preferredName.safeParse(directory.preferredName).success).toBe(true);
+  });
+
+  it('are left out when not recorded, or cleared', () => {
+    const dto = staffEntityToDto(makeStaff({ academicSubjects: [] }));
+    expect(dto).not.toHaveProperty('preferredName');
+    expect(dto).not.toHaveProperty('academicSubjects');
+  });
+});

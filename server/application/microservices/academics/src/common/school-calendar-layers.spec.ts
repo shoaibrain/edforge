@@ -229,7 +229,7 @@ describe('GET /academics/attendance/school-calendar layer includes', () => {
 
   it('passes each include through as its own flag', async () => {
     const calendar = { range: jest.fn().mockResolvedValue({ days: [] }) };
-    const controller = new AttendanceController({} as never, {} as never, calendar as never, {} as never);
+    const controller = new AttendanceController({} as never, {} as never, calendar as never, {} as never, {} as never);
     await controller.getSchoolCalendar(SCHOOL, undefined, undefined, '2026-11-01', '2026-11-30', tenant, req, 'exams,fees,leave,terms');
     expect(calendar.range.mock.calls[0][1]).toMatchObject({ includeBlocks: false, includeExams: true, includeFees: true, includeLeave: true, includeTerms: true });
   });

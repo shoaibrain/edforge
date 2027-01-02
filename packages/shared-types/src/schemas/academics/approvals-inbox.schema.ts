@@ -40,6 +40,9 @@ export const approvalInboxItemSchema = z.object({
   studentLeave: z.object({
     studentId: z.string(),
     studentName: z.string().optional(),
+    gradeLevel: z.string().optional(),
+    /** Name of the guardian or staff member who filed the request. */
+    requestedByName: z.string().optional(),
     category: z.string(),
     fromDate: z.string(),
     toDate: z.string(),

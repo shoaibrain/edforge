@@ -126,6 +126,8 @@ export function classifyStaffRows(
         ...(phone && { phone }),
         ...(title && { title }),
         ...(gender && { gender }),
+        // The admin's answer for a row that matched someone here.
+        ...(Array.isArray(raw.differentFrom) && { samePerson: { differentFrom: raw.differentFrom.map(String) } }),
       } as CreateStaffDto,
     };
   });
