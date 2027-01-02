@@ -24,6 +24,26 @@ describe('person record preview', () => {
     expect(person.toSettle).toEqual({ firstName: { login: 'Samuel', staff: 'Sam' } });
   });
 
+  it('reads the typed telephone numbers of a staff record', () => {
+    const result = previewPeople(rows({
+      users: [user('u1', { phone: '9800000001', staffId: 's1' }), user('u2', { firstName: 'Bo', phone: '9811111111' })],
+      staff: [staff('s1', { userId: 'u1', telephones: [{ telephoneNumber: '9811111111', telephoneNumberTypeDescriptor: 'mobile' }] })],
+    }));
+    const person = result.people[0];
+    expect(person.toSettle.phone).toEqual({ login: '9800000001', staff: '9811111111' });
+    expect(person.phones).toContainEqual({ number: '9811111111', from: 'staff', type: 'mobile' });
+    expect(result.possiblySame).toEqual([{ a: 'P1', b: 'P2', reasons: ['phone'] }]);
+  });
+
+  it('does not treat two different short numbers as equal', () => {
+    const [person] = previewPeople(rows({
+      users: [user('u1', { phone: '12345', staffId: 's1' })],
+      staff: [staff('s1', { userId: 'u1', phone: '54321' })],
+    })).people;
+    expect(person.phone).toBeUndefined();
+    expect(person.toSettle.phone).toEqual({ login: '12345', staff: '54321' });
+  });
+
   it('does not join on a one-sided pointer', () => {
     const result = previewPeople(rows({
       users: [user('u1'), user('u2', { staffId: 'gone' })],

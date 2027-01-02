@@ -42,6 +42,8 @@ export interface ProposedPerson {
   lastName?: string;
   birthDate?: string;
   phone?: string;
+  /** Every number either record holds, with where it came from. */
+  phones: Array<{ number: string; from: 'login' | 'staff'; type?: string }>;
   photoKey?: string;
   /** The sign-in email stays on the login; this is every address typed for the person. */
   emails: string[];
@@ -66,10 +68,20 @@ export interface Preview {
 }
 
 const text = (v?: string) => (v ?? '').trim().replace(/\s+/g, ' ');
-const digits = (v?: string) => {
+/** Numbers too short to carry a country code are compared as typed. */
+const phoneKey = (v?: string) => {
   const d = (v ?? '').replace(/\D/g, '');
-  return d.length >= 7 ? d.slice(-10) : '';
+  return d.length >= 7 ? d.slice(-10) : text(v);
 };
+
+function phonesOf(user?: User, staff?: Staff): ProposedPerson['phones'] {
+  const all: ProposedPerson['phones'] = [
+    { number: text(user?.phone), from: 'login' },
+    { number: text(staff?.phone), from: 'staff' },
+    ...(staff?.telephones ?? []).map((t) => ({ number: text(t.telephoneNumber), from: 'staff' as const, type: t.telephoneNumberTypeDescriptor })),
+  ];
+  return all.filter((p) => p.number);
+}
 const nameKey = (first?: string, last?: string) => (text(first) && text(last) ? `${text(first)} ${text(last)}`.toLowerCase() : '');
 
 interface Source {
@@ -83,13 +95,18 @@ function propose(ref: string, user?: User, staff?: Staff): Source {
   const pick = (field: SharedField, login?: string, record?: string) => {
     const a = text(login);
     const b = text(record);
-    const same = field === 'phone' ? digits(a) === digits(b) : a === b;
+    const same = field === 'phone' ? phoneKey(a) === phoneKey(b) : a === b;
     if (a && b && !same) {
       toSettle[field] = { login: a, staff: b };
       return undefined;
     }
     return b || a || undefined;
   };
+  const phones = phonesOf(user, staff);
+  const staffNumbers = phones.filter((p) => p.from === 'staff').map((p) => p.number);
+  const loginPhone = text(user?.phone);
+  // With no main number on the staff record, its typed numbers stand in for it.
+  const staffPhone = text(staff?.phone) || (staffNumbers.some((n) => phoneKey(n) === phoneKey(loginPhone)) ? loginPhone : staffNumbers.join(', '));
   const emails = [...new Set([user?.email, staff?.email].map((e) => text(e).toLowerCase()).filter(Boolean))];
   return {
     user,
@@ -102,7 +119,8 @@ function propose(ref: string, user?: User, staff?: Staff): Source {
       middleName: text(staff?.middleName) || undefined,
       lastName: pick('lastName', user?.lastName, staff?.lastSurname),
       birthDate: staff?.birthDate || undefined,
-      phone: pick('phone', user?.phone, staff?.phone),
+      phone: pick('phone', loginPhone, loginPhone ? staffPhone : staff?.phone),
+      phones,
       photoKey: pick('photoKey', user?.photoKey, staff?.photoKey),
       emails,
       toSettle,
@@ -113,7 +131,7 @@ function propose(ref: string, user?: User, staff?: Staff): Source {
 function matches(a: Source, b: Source): MatchReason[] {
   const keys = (s: Source) => ({
     email: s.person.emails,
-    phone: [digits(s.user?.phone), digits(s.staff?.phone)].filter(Boolean),
+    phone: s.person.phones.map((p) => phoneKey(p.number)),
     name: [nameKey(s.user?.firstName, s.user?.lastName), nameKey(s.staff?.firstName, s.staff?.lastSurname)].filter(Boolean),
   });
   const left = keys(a);
