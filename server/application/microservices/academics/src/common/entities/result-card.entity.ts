@@ -1,3 +1,4 @@
+import type { ResultCardAttendanceDto } from '@aibrains/shared-types';
 /**
  * ResultCard Entity — Sprint A.4.2
  *
@@ -112,6 +113,9 @@ export interface ResultCard extends BaseEntity {
     emisStudentId?: string;
     photoUrl?: string;
   };
+
+  // The term's attendance, set once when the card is published.
+  attendance?: ResultCardAttendanceDto;
 
   // Aggregated per-course results (denormalized academicSubject)
   courseScores: ResultCardCourseScore[];

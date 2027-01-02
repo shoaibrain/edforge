@@ -595,3 +595,26 @@ describe('the switch is the emergency stop at fire time (#2381)', () => {
     expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.status).toBe('published');
   });
 });
+
+describe('the scheduled publish keeps the term attendance (acadCardAttendance)', () => {
+  it('reads the term when the time is set, and hands it to the run that has no token', async () => {
+    const { table, cards, publisher, at } = setup();
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadResultsSchedule: 'on', acadCardAttendance: 'on' } });
+    const basis = { startDate: '2026-11-01', endDate: '2027-03-01', counting: {}, schoolDays: ['2027-01-05'] };
+    const attendance = { termBasis: jest.fn(async () => basis) };
+    const schedules = new ResultsScheduleService(table as never, new AcademicAuditService(table as never), undefined, attendance as never);
+    table.row(`EXAM#${SCHOOL}#${EXAM}`)!.termId = 'term-1';
+    table.row(`EXAM#${SCHOOL}#${EXAM}`)!.academicYearId = 'year-1';
+    const out = await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    expect(out).not.toHaveProperty('attendanceBasis');
+    expect(attendance.termBasis).toHaveBeenCalledWith(SCHOOL, 'year-1', 'term-1', ctx, new Date(AT));
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))).toMatchObject({ attendanceBasis: basis });
+
+    const publish = jest.spyOn(cards, 'publishExamCards');
+    at(AT);
+    await expect(publisher.handle(table.outbox()[0])).resolves.toBe('published');
+    expect(publish).toHaveBeenCalledWith(
+      { schoolId: SCHOOL, examId: EXAM }, expect.objectContaining({ jwtToken: '' }), expect.anything(), basis,
+    );
+  });
+});

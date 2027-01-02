@@ -29,12 +29,12 @@ import { randomUUID } from 'crypto';
 import {
   Injectable,
   Logger,
-  NotFoundException,
+  NotFoundException, Optional,
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
 import {
-  trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage,
+  academicFlagOn, trackPendingWork, decodeKey, decodeOffset, encodeKey, queryEveryPage,
   VERSION_CONFLICT, versionConflictOr, versionGuard, withGuard, type VersionGuard,
 } from '@app/common-utils';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -51,6 +51,7 @@ import {
   PaginatedResult,
 } from '../common/entities/base.entity';
 import type {
+  ResultCardAttendanceDto,
   UpdateResultCardConductDto,
   UpdateResultCardRemarkDto,
   ResultCardPublishDto,
@@ -62,6 +63,7 @@ import type {
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
 import { withPositions } from './card-positions';
+import { AttendanceService, type TermAttendanceBasis } from '../attendance/attendance.service';
 import { cardsOfStudent } from './student-cards';
 import { asReleased, isUnreleased, readRun, RESULT_RUN_OPEN, RUN_STALE_MS, type ResultPublishRun } from './publish-run';
 import { isAtCheckedSchool } from '../common/school-boundary';
@@ -83,6 +85,7 @@ export class ResultCardsService {
     // publish + event-emit succeed. Errors are swallowed inside the
     // handler so they never poison the publish path.
     private readonly transitionHandler: EnrollmentTransitionHandlerService,
+    @Optional() private readonly attendanceService?: AttendanceService,
   ) {}
 
   // ==========================================================================
@@ -376,7 +379,8 @@ export class ResultCardsService {
       throw new ConflictException({ errorCode: RESULT_RUN_OPEN, message: 'The exam’s results are being published; try again when that finishes' });
     }
     assertExpectedVersion(entity, expectedVersion);
-    await this.writePublished(client, entity, context);
+    const attendance = (await this.attendanceFor([entity], context, client))?.get(entity.studentId);
+    await this.writePublished(client, entity, context, undefined, attendance);
     void trackPendingWork(this.announce(entity, context, dto.notes));
     return resultCardEntityToDto(entity);
   }
@@ -391,6 +395,8 @@ export class ResultCardsService {
     dto: BulkPublishResultCardsDto,
     context: RequestContext,
     systemClient?: DynamoDBDocumentClient,
+    // Read with the operator's token when the publish time was set.
+    scheduledBasis?: TermAttendanceBasis,
   ): Promise<BulkPublishResultCardsResponseDto> {
     const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const exam = await this.dynamoDBClient.getItem<Exam>(
@@ -436,13 +442,14 @@ export class ResultCardsService {
 
     const written: ResultCard[] = [...resumed];
     const failed: Array<{ card: ResultCard; errorCode: string }> = [];
+    const attendance = await this.attendanceFor(chosen, context, client, scheduledBasis);
     for (let i = 0; i < chosen.length; i += 5) {
       await Promise.all(chosen.slice(i, i + 5).map(async (card) => {
         // A save that lands while its card is being published is kept: the card is read again and then published.
         for (let attempt = 1; ; attempt++) {
           try {
             const entity = await this.draftCard(client, card.cardId, card.enrollmentId, context, dto.schoolId);
-            await this.writePublished(client, entity, context, run.runId);
+            await this.writePublished(client, entity, context, run.runId, attendance?.get(entity.studentId));
             written.push(entity);
           } catch (err) {
             const code = publishErrorCode(err);
@@ -500,7 +507,32 @@ export class ResultCardsService {
     return entity;
   }
 
-  private async writePublished(client: DynamoDBDocumentClient, entity: ResultCard, context: RequestContext, runId?: string): Promise<void> {
+  /**
+   * `acadCardAttendance`: what to keep on the cards of one exam as they are
+   * published. Undefined when off, or when a scheduled publish has no term
+   * read from when its time was set. A failed read never holds results back.
+   */
+  private async attendanceFor(
+    cards: ResultCard[], context: RequestContext, client: DynamoDBDocumentClient, scheduledBasis?: TermAttendanceBasis,
+  ): Promise<Map<string, ResultCardAttendanceDto> | undefined> {
+    const [first] = cards;
+    if (!this.attendanceService || !first || !(context.jwtToken || scheduledBasis)) return undefined;
+    if (!(await academicFlagOn('acadCardAttendance', context.tenantId))) return undefined;
+    try {
+      const basis = scheduledBasis ?? await this.attendanceService.termBasis(first.schoolId, first.academicYearId, first.termId, context);
+      if (!basis) return new Map();
+      return await this.attendanceService.termAttendance(
+        basis, first.schoolId, first.academicYearId, cards.map((c) => c.studentId), context, client,
+      );
+    } catch (err) {
+      this.logger.warn(`Published without attendance for exam ${first.examId}: ${(err as Error).message}`);
+      return new Map();
+    }
+  }
+
+  private async writePublished(
+    client: DynamoDBDocumentClient, entity: ResultCard, context: RequestContext, runId?: string, attendance?: ResultCardAttendanceDto,
+  ): Promise<void> {
     const guard = versionGuard(entity);
     const now = new Date().toISOString();
     entity.status = 'published';
@@ -511,6 +543,8 @@ export class ResultCardsService {
     entity.version = (entity.version ?? 1) + 1;
     const key = await this.gradingKey(client, entity, context);
     if (key) entity.gradingKey = key;
+    if (attendance) entity.attendance = attendance;
+    else delete entity.attendance;
     if (runId) entity.publishRunId = runId;
     else delete entity.publishRunId;
     delete entity.publishError;
@@ -594,7 +628,7 @@ export class ResultCardsService {
         if (stored?.status !== 'published' || !isUnreleased(run, stored.publishRunId)) return true;
         await this.dynamoDBClient.putItem(
           client,
-          { ...stored, status: 'draft', publishedAt: null, publishedBy: null, publishRunId: undefined, version: (stored.version ?? 1) + 1 },
+          { ...stored, status: 'draft', publishedAt: null, publishedBy: null, publishRunId: undefined, attendance: undefined, version: (stored.version ?? 1) + 1 },
           '#status = :published AND publishRunId = :run',
           { '#status': 'status' },
           { ':published': 'published', ':run': run.runId },
