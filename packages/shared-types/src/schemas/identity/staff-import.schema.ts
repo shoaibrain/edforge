@@ -5,6 +5,7 @@
  * logins are created; each staff member gets one later from their profile.
  */
 import { z } from 'zod';
+import { samePersonCandidateSchema } from './same-person.schema';
 
 export const STAFF_IMPORT_MAX_ROWS = 200;
 
@@ -38,6 +39,7 @@ export const STAFF_IMPORT_REASON_CODES = [
   /** The staff id is used by another staff member or an earlier row. */
   'staff_id_taken',
   'create_failed',
+  'same_person',
 ] as const;
 export type StaffImportReasonCode = (typeof STAFF_IMPORT_REASON_CODES)[number];
 
@@ -48,6 +50,8 @@ export const staffImportRowResultSchema = z.object({
   reasons: z.array(z.object({
     code: z.enum(STAFF_IMPORT_REASON_CODES),
     field: z.string().optional(),
+    /** With `same_person`: who the row could be. Answer in the row's `differentFrom`. */
+    candidates: z.array(samePersonCandidateSchema).optional(),
     message: z.string(),
     otherRow: z.number().int().optional(),
   })),

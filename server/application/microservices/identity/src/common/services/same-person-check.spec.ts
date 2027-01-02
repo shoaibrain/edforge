@@ -12,7 +12,10 @@ function store(staff: object[] = [sam]) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: () => 'identity',
-    query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: prefix === 'STAFF#' ? staff : [] })),
+    query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
+      items: prefix === 'STAFF#' ? staff
+        : prefix === 'USER#admin#ROLE#' ? [{ schoolId: 'school-1', role: 'Principal', isActive: true }] : [],
+    })),
     transactWrite: jest.fn().mockResolvedValue(undefined),
     putItem: jest.fn().mockResolvedValue(undefined),
   };
@@ -49,11 +52,21 @@ describe('withSamePersonCheck', () => {
   });
 
   it('keeps birth date and personal phone from anyone but an account admin', async () => {
-    const { service } = store([{ ...sam, birthDate: '1990-02-03' }]);
+    const { service } = store([{ ...sam, birthDate: '1990-02-03', primarySchoolId: 'school-1' }]);
     const refused = await run(service, {}, undefined, { ...context, globalRole: 'TenantUser' } as RequestContext).catch((e: SamePersonRefusal) => e);
     const [shown] = ((refused as SamePersonRefusal).getResponse() as { candidates: object[] }).candidates;
     expect(shown).not.toHaveProperty('phone');
     expect(shown).not.toHaveProperty('birthDate');
+  });
+
+  it('tells anyone else to ask an account admin about a match at another school, and takes no answer from them', async () => {
+    const { service } = store([{ ...sam, primarySchoolId: 'school-2' }]);
+    const create = jest.fn(async () => 'new-id');
+    const refused = await run(service, { differentFrom: [sam.staffId] }, create, { ...context, globalRole: 'TenantUser' } as RequestContext)
+      .catch((e: SamePersonRefusal) => e);
+    expect((refused as SamePersonRefusal).getResponse()).toEqual(expect.not.objectContaining({ candidates: expect.anything() }));
+    expect((refused as SamePersonRefusal).getResponse()).toMatchObject({ code: 'SAME_PERSON_NEEDS_ADMIN' });
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('refuses the second of two creates of one person at once, and frees the lock after a create', async () => {

@@ -99,32 +99,29 @@ export class StaffAccountService {
     if (sameAs && context.globalRole !== 'TenantAdmin') {
       throw new ForbiddenException({ code: 'SAME_PERSON_LINK_NOT_ALLOWED', message: 'Only an account admin can say that a login is this person' });
     }
-    // The admin's word that a login is this person beats the address on the record.
-    const existing = sameAs
-      ? await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(sameAs), true)
-      : byEmail;
-    if (sameAs && !existing) throw new NotFoundException('User not found');
+    const subject = {
+      firstName: staff.firstName, lastName: staff.lastSurname, email, phone: staff.phone,
+      birthDate: staff.birthDate, staffCode: staff.staffUniqueId,
+    };
+    const ask = { subject, subjectId: staffId, differentFrom: dto.samePerson?.differentFrom, sameAs };
+    // The admin's word that a login is this person beats the address on the record, which rebind moves to
+    // the login's, so that no other login reads this record as its own by email.
+    if (sameAs) {
+      const rebound = await withSamePersonCheck(this.dynamoDBClient, context, ask,
+        () => this.rebindLogin(staffId, { action: 'rebind_user', targetUserId: sameAs }, context), () => staffId);
+      return { staffId, userId: sameAs, outcome: 'linked', accessStatus: rebound.accessStatus };
+    }
+    const existing = byEmail;
     if (!existing) assertDeliverableEmail(email);
     // A login with this address that is someone else's leaves no address to make a new one with.
     if (existing && dto.samePerson?.differentFrom.includes(existing.userId)) throw emailInUse();
-    if (sameAs && existing?.status === 'inactive') {
-      throw new ConflictException({ code: 'USER_DISABLED', message: 'Cannot link staff to a disabled user account' });
-    }
     if (existing?.staffId && existing.staffId !== staffId) {
       throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(existing.email)} already signs in as another staff member` });
     }
     if (existing && (await isStudentOnlyLogin(this.dynamoDBClient, client, context.tenantId, existing))) throw emailIsStudentLogin();
 
     // With the check on, a login is linked only when the admin names it: a matching email is a question, not an answer.
-    const userId = await withSamePersonCheck(this.dynamoDBClient, context, {
-      subject: {
-        firstName: staff.firstName, lastName: staff.lastSurname, email, phone: staff.phone,
-        birthDate: staff.birthDate, staffCode: staff.staffUniqueId,
-      },
-      subjectId: staffId,
-      differentFrom: dto.samePerson?.differentFrom,
-      sameAs,
-    }, async () => {
+    const userId = await withSamePersonCheck(this.dynamoDBClient, context, ask, async () => {
       const id = existing?.userId
         ?? await this.createUser({ firstName: staff.firstName, lastSurname: staff.lastSurname, globalRole: 'TenantUser', temporaryPassword: dto.temporaryPassword }, email, context);
       await this.link(client, staffId, id, context);

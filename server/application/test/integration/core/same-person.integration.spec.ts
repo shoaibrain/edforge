@@ -108,8 +108,13 @@ describe('same-person check (DynamoDB Local + fake Cognito)', () => {
     const file = { schoolId: SCHOOL, rows: [row, { ...row, email: 'ira.two@example.test' }] } as never;
     await doc.send(new PutCommand({ TableName: table, Item: { tenantId: T1, entityKey: `SCHOOL#${SCHOOL}`, entityType: 'SCHOOL', schoolId: SCHOOL, isActive: true } }));
     const before = await staffCount();
+    const first = await staffService.importStaff(file, ctx);
+    expect(first.rows.map((r) => [r.outcome, r.reasons[0]?.code])).toEqual([['new', undefined], ['fix', 'same_person']]);
     await staffService.importStaff(file, ctx);
-    await staffService.importStaff(file, ctx);
+    expect(await staffCount()).toBe(before + 1);
+    // The preview puts the question before anything is saved.
+    const preview = await staffService.importStaff({ ...(file as object), dryRun: true } as never, ctx);
+    expect(preview.rows[1].reasons[0]).toMatchObject({ code: 'same_person', candidates: [{ id: first.rows[0].staffId, matchedOn: ['phone', 'name_birth_date'].slice(0, 1) }] });
     expect(await staffCount()).toBe(before + 1);
   });
 
@@ -123,5 +128,32 @@ describe('same-person check (DynamoDB Local + fake Cognito)', () => {
     });
     const linked = await accounts.giveLogin(staff.staffId, { samePerson: { differentFrom: [], sameAs: login.userId } }, ctx);
     expect(linked).toMatchObject({ userId: login.userId, outcome: 'linked' });
+  });
+
+  it('a taken email is refused as taken even when a staff record holds the login, so a parent account can reuse it', async () => {
+    const teacher = await users.createUser({ email: 'both@example.test', firstName: 'Nima', lastName: 'Tamang' } as never, ctx);
+    await staffService.createStaff(person(7, { email: 'both@example.test', userId: teacher.userId }), ctx, { samePersonAsked: true });
+    await expect(users.createUser({ email: 'both@example.test', firstName: 'Nima', lastName: 'Tamang' } as never, ctx))
+      .rejects.toMatchObject({ response: { code: 'EMAIL_IN_USE' } });
+  });
+
+  it('Give a login for a login on another address moves the staff email to it', async () => {
+    const admin = await users.createUser({ email: 'office@example.test', firstName: 'Sana', lastName: 'Gurung' } as never, ctx);
+    const staff = await staffService.createStaff(person(8, { firstName: 'Sana', lastSurname: 'Gurung' }), ctx, { samePersonAsked: true });
+    const other = await users.createUser({ email: 'mina8@example.test', firstName: 'Other', lastName: 'Person', samePerson: { differentFrom: [staff.staffId] } } as never, ctx);
+    await accounts.giveLogin(staff.staffId, { samePerson: { differentFrom: [other.userId], sameAs: admin.userId } }, ctx);
+    expect(await staffService.getStaffByEmail('mina8@example.test', ctx)).toBeFalsy();
+    expect((await staffService.getStaffByEmail('office@example.test', ctx))?.staffId).toBe(staff.staffId);
+  });
+
+  it('a named admin login is offered by name, and someone who may not read a match is told to ask an admin', async () => {
+    const admin = await users.createUser({ email: 'head@example.test', firstName: 'Dipa', lastName: 'Karki' } as never, ctx);
+    const again = person(9, { firstName: 'Dipa', lastSurname: 'Karki' });
+    await expect(staffService.createStaff(again, ctx)).rejects.toMatchObject({
+      response: { code: 'SAME_PERSON_UNANSWERED', candidates: [{ id: admin.userId, matchedOn: ['name'] }] },
+    });
+    const principal = { ...(ctx as object), userId: 'principal-1', globalRole: 'TenantUser' } as never;
+    await expect(staffService.createStaff({ ...(again as object), samePerson: { differentFrom: [admin.userId] } } as never, principal))
+      .rejects.toMatchObject({ response: { code: 'SAME_PERSON_NEEDS_ADMIN' } });
   });
 });

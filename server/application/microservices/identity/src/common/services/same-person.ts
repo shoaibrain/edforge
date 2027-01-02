@@ -2,7 +2,7 @@
  * "Is this the same person?" — which existing records could be the human that a
  * create is about to add. Pure: the caller reads the records and asks the admin.
  */
-export type MatchReason = 'email' | 'phone' | 'name_birth_date' | 'staff_code' | 'unnamed_login';
+export type MatchReason = 'email' | 'phone' | 'name_birth_date' | 'staff_code' | 'name' | 'unnamed_login';
 
 export interface PersonFacts {
   firstName?: string;
@@ -19,6 +19,8 @@ export interface ExistingRecord extends PersonFacts {
   /** For a staff record, the login it has; for a login, the staff record it has. */
   linkedId?: string;
   archived?: boolean;
+  /** A staff record's schools: who besides an account admin may be shown it. */
+  schoolIds?: string[];
 }
 
 export interface SamePersonCandidate extends ExistingRecord {
@@ -33,11 +35,13 @@ const digits = (v: string | undefined) => {
   return d.length >= 7 ? d.slice(-10) : '';
 };
 
+const fullName = (p: PersonFacts) => (words(p.firstName) && words(p.lastName) ? `${words(p.firstName)}|${words(p.lastName)}` : '');
+
 const nameAndBirth = (p: PersonFacts) =>
   words(p.firstName) && words(p.lastName) && p.birthDate ? `${words(p.firstName)}|${words(p.lastName)}|${p.birthDate.slice(0, 10)}` : '';
 
 /** Each way two records are compared: equal non-empty values match. */
-const KEYS: Array<[Exclude<MatchReason, 'unnamed_login'>, (p: PersonFacts) => string]> = [
+const KEYS: Array<[Exclude<MatchReason, 'name' | 'unnamed_login'>, (p: PersonFacts) => string]> = [
   ['email', (p) => words(p.email)],
   ['phone', (p) => digits(p.phone)],
   ['name_birth_date', nameAndBirth],
@@ -51,14 +55,17 @@ export function matchKeys(subject: PersonFacts): string[] {
 
 /**
  * The records the admin has to answer for, archived ones included. A login with
- * no name and no staff record (a school's first admin) cannot be matched, so it
- * is always offered. A login and the staff record that holds it are one answer,
+ * no staff record has no birth date, so its name alone is a match; one with no
+ * name either (a school's first admin) is always offered. A login and the staff record that holds it are one answer,
  * given on the staff record.
  */
 export function samePersonCandidates(subject: PersonFacts, records: ExistingRecord[]): SamePersonCandidate[] {
   const found = records.map((record): SamePersonCandidate => {
     const matchedOn: MatchReason[] = KEYS.flatMap(([reason, key]) => (key(subject) && key(subject) === key(record) ? [reason] : []));
-    if (record.kind === 'login' && !record.linkedId && !words(record.firstName) && !words(record.lastName)) matchedOn.push('unnamed_login');
+    if (record.kind === 'login' && !record.linkedId) {
+      if (fullName(subject) && fullName(subject) === fullName(record)) matchedOn.push('name');
+      if (!words(record.firstName) && !words(record.lastName)) matchedOn.push('unnamed_login');
+    }
     return { ...record, matchedOn };
   }).filter((c) => c.matchedOn.length > 0);
 

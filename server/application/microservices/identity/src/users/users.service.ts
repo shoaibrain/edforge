@@ -156,9 +156,17 @@ export class UsersService {
     return withSamePersonCheck(this.dynamoDBClient, context, {
       subject: { firstName: createUserDto.firstName, lastName: createUserDto.lastName, email, phone: createUserDto.phone },
       differentFrom: createUserDto.samePerson?.differentFrom,
-      // A login with this email is refused as taken (EMAIL_IN_USE), not asked about.
-      ignore: (c) => c.kind === 'login' && c.email?.toLowerCase() === email,
+      // A taken email is refused as taken, not asked about, so a teacher's parent account reuses their login.
+      createsNobody: async () => !!(await this.loginWithEmail(email, context)),
     }, create, (user) => user.userId);
+  }
+
+  private async loginWithEmail(email: string, context: RequestContext): Promise<User | undefined> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const found = await this.dynamoDBClient.queryGSI<User>(
+      client, 'GSI1', GSIKeyBuilder.emailLookup(email), `TENANT#${context.tenantId}`, 'eq',
+    );
+    return found.items[0];
   }
 
   private async writeUser(
@@ -175,16 +183,7 @@ export class UsersService {
     }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Check if user already exists in DynamoDB
-    const existingUser = await this.dynamoDBClient.queryGSI<User>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.emailLookup(email),
-      `TENANT#${tenantId}`,
-      'eq'
-    );
-
-    if (existingUser.items.length > 0) {
+    if (await this.loginWithEmail(email, context)) {
       throw emailInUse();
     }
     await assertContactable(this.contactMarks, this.dynamoDBClient, client, tenantId, {
