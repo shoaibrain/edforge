@@ -501,10 +501,12 @@ export class UsersService {
 
     // A login joined to a person is not the only place its name and phone are
     // kept, so those are written with the person or not at all.
+    // Forms send unchanged values. The login's copy can be behind the person, so
+    // only what differs from it is a change.
     const change: PersonChange = {
-      ...(updateUserDto.firstName ? { firstName: updateUserDto.firstName } : {}),
-      ...(updateUserDto.lastName ? { lastName: updateUserDto.lastName } : {}),
-      ...(updateUserDto.phone !== undefined ? { phone: updateUserDto.phone } : {}),
+      ...(updateUserDto.firstName && updateUserDto.firstName !== user.firstName ? { firstName: updateUserDto.firstName } : {}),
+      ...(updateUserDto.lastName && updateUserDto.lastName !== user.lastName ? { lastName: updateUserDto.lastName } : {}),
+      ...(updateUserDto.phone !== undefined && updateUserDto.phone !== (user.phone ?? '') ? { phone: updateUserDto.phone } : {}),
     };
     let person: Person | undefined;
     if (user.personId && Object.keys(change).length > 0) {
@@ -512,8 +514,7 @@ export class UsersService {
       if (!person) {
         throw new ConflictException({ code: 'PERSON_MISSING', message: 'This account points to a person record that does not exist' });
       }
-      const renames = (change.firstName && change.firstName !== user.firstName) || (change.lastName && change.lastName !== user.lastName);
-      if (renames && person.staffId && context.globalRole !== 'TenantAdmin') {
+      if ((change.firstName || change.lastName) && person.staffId && context.globalRole !== 'TenantAdmin') {
         throw new ForbiddenException({ code: 'NAME_ON_STAFF_RECORD', message: 'Your name comes from your staff record; ask an administrator to change it' });
       }
     }

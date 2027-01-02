@@ -317,10 +317,20 @@ describe('UsersService', () => {
       expect(mockDynamoDBClientService.transactWrite).not.toHaveBeenCalled();
     });
 
-    it('lets them send their unchanged name with a new phone', async () => {
+    it('never writes an unchanged name over the person, even when the login is behind', async () => {
+      mockDynamoDBClientService.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        key === 'PERSON#p1' ? { ...person, firstName: 'Legal' } : joined);
       const self = { ...mockContext, userId: 'user-123', globalRole: 'TenantUser' as GlobalRole };
+
       await service.updateUser('user-123', dto({ firstName: 'John', phone: '981' }), self);
+
       expect(items()).toHaveLength(3);
+      for (const item of items().slice(1)) expect(Object.values(item.Update.ExpressionAttributeValues)).not.toContain('John');
+    });
+
+    it('writes no person when nothing differs from the login', async () => {
+      await service.updateUser('user-123', dto({ firstName: 'John', lastName: 'Doe' }), mockContext);
+      expect(mockDynamoDBClientService.transactWrite).not.toHaveBeenCalled();
     });
 
     it('answers 409 when any record changed underneath', async () => {
