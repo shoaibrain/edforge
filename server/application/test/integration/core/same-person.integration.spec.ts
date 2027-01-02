@@ -168,4 +168,17 @@ describe('same-person check (DynamoDB Local + fake Cognito)', () => {
     const sibling = { ...yes, samePerson: undefined, studentId: '5c000000-0000-4000-8000-000000000002' };
     expect(await users.createParentAccount(sibling as never, ctx)).toMatchObject({ userId: teacher.userId, reused: true });
   });
+
+  it('the import preview gives someone who may not read one match nothing to answer on that row', async () => {
+    await doc.send(new PutCommand({ TableName: table, Item: { tenantId: T1, entityKey: 'USER#principal-2#ROLE#' + SCHOOL, entityType: 'ROLE_ASSIGNMENT', schoolId: SCHOOL, role: 'Principal', isActive: true } }));
+    const shared = { phone: '9822222222' };
+    await staffService.createStaff(person(10, { ...shared, primarySchoolId: SCHOOL }), ctx, { samePersonAsked: true });
+    await staffService.createStaff(person(11, { ...shared, primarySchoolId: 'b0000000-0000-4000-8000-0000000000ff' }), ctx, { samePersonAsked: true });
+    const principal = { ...(ctx as object), userId: 'principal-2', globalRole: 'TenantUser' } as never;
+    const row = { firstName: 'New', lastName: 'Row', email: 'new10@example.test', role: 'teacher', ...shared };
+    const preview = await staffService.importStaff({ schoolId: SCHOOL, rows: [row], dryRun: true } as never, principal);
+    expect(preview.rows[0].reasons[0]).toMatchObject({ code: 'same_person', candidates: [] });
+    const admin = await staffService.importStaff({ schoolId: SCHOOL, rows: [row], dryRun: true } as never, ctx);
+    expect(admin.rows[0].reasons[0].candidates).toHaveLength(2);
+  });
 });
