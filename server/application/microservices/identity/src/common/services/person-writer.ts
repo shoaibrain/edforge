@@ -65,8 +65,10 @@ export function personWrite(input: {
   change: PersonChange;
   now: string;
   by: string;
+  /** The record whose update the caller writes itself, in the same transaction, on condition of `personId`. */
+  except?: 'user' | 'staff';
 }) {
-  const { table, person, change, now, by } = input;
+  const { table, person, change, now, by, except } = input;
   const passed = PERSON_FIELDS.filter((f) => change[f] !== undefined);
   if (!passed.length) return [];
   const at = { now, by };
@@ -86,7 +88,7 @@ export function personWrite(input: {
     update(table, person.tenantId, EntityKeyBuilder.person(person.personId), passed.map((f): [string, unknown] => [f, change[f]]), at, {
       expression: '#expect = :expect', name: 'version', value: person.version,
     }),
-    ...(person.userId ? copy(EntityKeyBuilder.user(person.userId), USER_COPIES) : []),
-    ...(person.staffId ? copy(StaffKeyBuilder.staff(person.staffId), STAFF_COPIES, staffExtra) : []),
+    ...(person.userId && except !== 'user' ? copy(EntityKeyBuilder.user(person.userId), USER_COPIES) : []),
+    ...(person.staffId && except !== 'staff' ? copy(StaffKeyBuilder.staff(person.staffId), STAFF_COPIES, staffExtra) : []),
   ];
 }
