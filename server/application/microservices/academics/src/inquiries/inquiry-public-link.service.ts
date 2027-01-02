@@ -81,9 +81,8 @@ export interface IdentityRow {
   phone?: string;
   address?: { street1?: string; street2?: string; city?: string; state?: string; zipCode?: string; municipality?: string; wardNumber?: string; district?: string };
   branding?: { addressLines?: string[]; phone?: string; colorPalette?: { primary?: string } };
-  calendarSystem?: 'gregorian' | 'bikram_sambat';
   archetype?: string;
-  regional?: { defaultTimezone?: string };
+  regional?: { defaultTimezone?: string; defaultCalendarSystem?: 'gregorian' | 'bikram_sambat' };
 }
 /** One GetItem on the identity table (the function role already holds it); undefined when the row is missing. */
 export type IdentityRead = (tenantId: string, entityKey: string) => Promise<IdentityRow | undefined>;
@@ -95,7 +94,7 @@ function defaultIdentityRead(): IdentityRead {
     const out = await doc.send(new GetCommand({
       TableName: process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
       Key: { tenantId, entityKey },
-      ProjectionExpression: '#s, archivedAt, archetype, regional, #p, #a, branding, calendarSystem',
+      ProjectionExpression: '#s, archivedAt, archetype, regional, #p, #a, branding',
       ExpressionAttributeNames: { '#s': 'status', '#p': 'phone', '#a': 'address' },
     }));
     return out.Item as IdentityRow | undefined;
@@ -110,7 +109,7 @@ const linkKey = (schoolId: string) => `INQUIRY_LINK#${schoolId}`;
 const hourBucket = (now: Date) => now.toISOString().slice(0, 13);
 
 /** The school's head for the form: what its letterhead says, or else the school record. */
-function formHead(school: IdentityRow): Omit<PublicInquiryFormDto, 'schoolName' | 'grades'> {
+function formHead(school: IdentityRow): Omit<PublicInquiryFormDto, 'schoolName' | 'grades' | 'calendarSystem'> {
   const a = school.address;
   const addressLines = school.branding?.addressLines?.length
     ? school.branding.addressLines
@@ -121,7 +120,6 @@ function formHead(school: IdentityRow): Omit<PublicInquiryFormDto, 'schoolName' 
     ...(addressLines.length && { addressLines }),
     ...(phone && { phone }),
     ...(color && { color }),
-    ...(school.calendarSystem && { calendarSystem: school.calendarSystem }),
   };
 }
 
@@ -192,7 +190,11 @@ export class InquiryPublicLinkService {
   /** The form's school name and grades, or `null` for anything that must read as not found. */
   async form(token: string): Promise<PublicInquiryFormDto | null> {
     const link = await this.resolve(token);
-    return link && { schoolName: link.schoolName, grades: link.grades, ...formHead(link.school) };
+    if (!link) return null;
+    // The calendar is the workspace's setting; a school does not keep its own.
+    const settings = await this.identityRead(link.linkTenantId, 'SETTINGS#WORKSPACE').catch(() => undefined);
+    const calendarSystem = settings?.regional?.defaultCalendarSystem;
+    return { schoolName: link.schoolName, grades: link.grades, ...formHead(link.school), ...(calendarSystem && { calendarSystem }) };
   }
 
   /**

@@ -411,9 +411,9 @@ describe('#1938 public inquiry link', () => {
   it('gives the form the school head: the letterhead first, else the school record, and nothing it does not have', async () => {
     flags(ON);
     const key = `${INQLINK_PARTITION}|TOKEN#${hashToken(TOKEN)}`;
-    const formWith = (school: Record<string, unknown>) => build({ [key]: tokenRow() }, { identity: { [`SCHOOL#${SCHOOL}`]: { status: 'active', ...school } } }).svc.form(TOKEN);
+    const formWith = (school: Record<string, unknown>, regional?: Record<string, unknown>) => build({ [key]: tokenRow() }, { identity: { [`SCHOOL#${SCHOOL}`]: { status: 'active', ...school }, 'SETTINGS#WORKSPACE': { regional } } }).svc.form(TOKEN);
     const base = { schoolName: 'Scoggins', grades: ['1', '2', '3'] };
-    expect(await formWith({ phone: '111', address: { street1: '4 Mill Road', city: 'Ashford', state: 'OH' }, calendarSystem: 'gregorian' }))
+    expect(await formWith({ phone: '111', address: { street1: '4 Mill Road', city: 'Ashford', state: 'OH' }, calendarSystem: 'bikram_sambat' }, { defaultCalendarSystem: 'gregorian' }))
       .toEqual({ ...base, addressLines: ['4 Mill Road', 'Ashford', 'OH'], phone: '111', calendarSystem: 'gregorian' });
     expect(await formWith({ phone: '111', address: { street1: 'x' }, branding: { addressLines: ['Ward 4, Sample Town'], phone: '222', colorPalette: { primary: '#1D4ED8', accent: '#000000' } } }))
       .toEqual({ ...base, addressLines: ['Ward 4, Sample Town'], phone: '222', color: '#1D4ED8' });
