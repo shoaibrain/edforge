@@ -49,7 +49,7 @@ function make(opts: { staffId?: string; classworkFails?: boolean; periods?: any[
     ]),
   };
   const calendar = { range: jest.fn().mockResolvedValue({ days: [{ date: DATE, isInstructionalDay: true }] }) };
-  const svc = new SectionsSummaryService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, dataScope as any, identity as any, calendar as any);
+  const svc = new SectionsSummaryService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, dataScope as any, identity as any, calendar as any, {} as any);
   return { svc, queryGSI, identity };
 }
 

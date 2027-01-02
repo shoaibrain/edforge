@@ -29,9 +29,10 @@ function make(
     isStudentInScope: (sc: any, id: string) => sc.type === 'school' || sc.studentIds.includes(id),
   };
   const identity = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
-  const calendar = { range: calendarRange };
-  const svc = new SectionsSummaryService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, dataScope as any, identity as any, calendar as any);
-  return { svc, queryGSI, identity, calendar };
+  const calendar = { range: calendarRange, schoolWeek: jest.fn().mockResolvedValue([0, 1, 2, 3, 4, 5]) };
+  const policy = { resolveEffectivePolicy: jest.fn().mockResolvedValue({ effectiveMode: 'daily_presence' }) };
+  const svc = new SectionsSummaryService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, dataScope as any, identity as any, calendar as any, policy as any);
+  return { svc, queryGSI, identity, calendar, policy };
 }
 
 describe('SectionsSummaryService (NET-1)', () => {
@@ -198,6 +199,47 @@ describe('SectionsSummaryService (NET-1)', () => {
       sectionName: 'Class 5 A', sectionNumber: '001', courseId: 'c-1', courseName: 'Mathematics', courseCode: 'MATH-5', primaryTeacherId: 'st-1', primaryTeacherName: 'Teacher One',
     });
     expect(Object.keys(out.items[1]).sort()).toEqual(['attendance', 'courseId', 'gradebook', 'primaryTeacherId', 'sectionId', 'sectionNumber', 'studentCount']);
+  });
+
+  it('passes on the classroom\'s daily-register setting, and leaves it out when never set', async () => {
+    const { svc } = make({ sections: [{ ...section('a'), keepsDailyRegister: true }, { ...section('b'), keepsDailyRegister: false }, section('c')] });
+    const out = await svc.summary({ schoolId: 's', date: '2026-12-04' }, ctx);
+    expect(out.items.map((i) => i.keepsDailyRegister)).toEqual([true, false, undefined]);
+    expect(out.items[2]).not.toHaveProperty('keepsDailyRegister');
+  });
+
+  describe('include=expected', () => {
+    const rooms = { sections: [{ ...section('a'), keepsDailyRegister: true }, section('b')] };
+    const query = { schoolId: 's', date: '2026-12-04', include: 'expected' };
+    const flags = async (made: ReturnType<typeof make>) => (await made.svc.summary(query, ctx)).items.map((i) => i.expected);
+
+    it('marks the register classrooms of the whole school, also for a teacher who has none', async () => {
+      expect(await flags(make(rooms))).toEqual([true, false]);
+      expect(await flags(make(rooms, { type: 'sections', sectionIds: ['b'], studentIds: [] }))).toEqual([false]);
+    });
+
+    it('follows the mode, and owes nothing on a day off', async () => {
+      const every = make(rooms);
+      every.policy.resolveEffectivePolicy.mockResolvedValue({ effectiveMode: 'per_section_granular' });
+      expect(await flags(every)).toEqual([true, true]);
+      expect(await flags(make(rooms, undefined, jest.fn().mockResolvedValue({ days: [{ date: '2026-12-04', isInstructionalDay: false }] })))).toEqual([false, false]);
+    });
+
+    it('is left out when the day, the school week or the policy cannot be read', async () => {
+      const noDay = make(rooms, undefined, jest.fn().mockRejectedValue(new Error('down')));
+      const noWeek = make(rooms);
+      noWeek.calendar.schoolWeek.mockRejectedValue(new Error('down'));
+      const noPolicy = make(rooms);
+      noPolicy.policy.resolveEffectivePolicy.mockRejectedValue(new Error('down'));
+      for (const made of [noDay, noWeek, noPolicy]) expect(await flags(made)).toEqual([undefined, undefined]);
+    });
+
+    it('reads nothing extra unless asked', async () => {
+      const made = make(rooms);
+      await made.svc.summary({ schoolId: 's', date: '2026-12-04' }, ctx);
+      expect(made.calendar.schoolWeek).not.toHaveBeenCalled();
+      expect(made.policy.resolveEffectivePolicy).not.toHaveBeenCalled();
+    });
   });
 
   it('says whether the day is a school day from a one-day calendar read, and null when that read fails', async () => {

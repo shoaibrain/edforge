@@ -16,6 +16,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import type { AuthorStamp } from '../common/author-stamp';
 import { assertSectionOpen } from '../common/section-state';
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { ClassworkItem } from '../common/entities/classwork.entity';
@@ -103,9 +104,10 @@ export class ClassroomStreamService {
     // The same comments the caller would list, so a count never hints at comments they cannot read.
     const counts = await Promise.all(page.map(async (p) =>
       (await this.commentRows(client, query.schoolId, sectionId, p.kind, p.postId, context)).filter((c) => visibleTo(c, caller)).length));
+    const names = await this.authorNames(page.filter((p) => !p.authorName).map((p) => p.authorId), context);
     return {
       sectionId,
-      items: page.map((p, i) => ({ ...p, commentCount: counts[i], canComment: p.commentsOpen && caller.member })),
+      items: page.map((p, i) => ({ ...p, ...(!p.authorName && names.get(p.authorId) && { authorName: names.get(p.authorId) }), commentCount: counts[i], canComment: p.commentsOpen && caller.member })),
       ...(posts.length > page.length && { nextCursor: encodeCursor(positionOf(page[page.length - 1])) }),
     };
   }
@@ -216,6 +218,12 @@ export class ClassroomStreamService {
       throw error;
     });
     return toCommentDto({ ...comment, hidden }, caller, context);
+  }
+
+  /** Posts written before the name was kept: one read per person on the page, not per post. */
+  private async authorNames(authorIds: string[], context: RequestContext): Promise<Map<string, string | undefined>> {
+    return new Map(await Promise.all([...new Set(authorIds)].map(async (id) =>
+      [id, await this.identityClient.displayNameOf(id, context)] as const)));
   }
 
   private async assertOn(context: RequestContext): Promise<void> {
@@ -357,6 +365,10 @@ function familySees(caller: Caller, n: NoticeEntity, grades: Set<string>): boole
   return !caller.family || !!n.sectionIds?.includes(caller.section.sectionId) || !!n.gradeLevels?.some((g) => grades.has(g));
 }
 
+function authorOf(row: AuthorStamp): AuthorStamp {
+  return { ...(row.authorName && { authorName: row.authorName }), ...(row.authorRole && { authorRole: row.authorRole }) };
+}
+
 function classworkPost(i: ClassworkItem): Post {
   const attachments = readyAttachments(i.attachments);
   return {
@@ -364,6 +376,7 @@ function classworkPost(i: ClassworkItem): Post {
     postId: i.itemId,
     postedAt: new Date(i.publishedAt ?? i.createdAt).toISOString(),
     authorId: i.createdBy,
+    ...authorOf(i),
     title: i.title,
     ...(i.description && { text: i.description }),
     classwork: {
@@ -383,6 +396,7 @@ function noticePost(n: NoticeEntity): Post {
     postId: n.noticeId,
     postedAt: new Date(n.publishAt!).toISOString(),
     authorId: n.createdBy,
+    ...authorOf(n),
     title: n.title,
     text: n.body,
     notice: { requiresAck: n.requiresAck },
@@ -396,6 +410,7 @@ function diaryPost(e: DiaryEntryEntity): Post {
     postId: e.date,
     postedAt: new Date(e.createdAt).toISOString(),
     authorId: e.createdBy,
+    ...authorOf(e),
     text: e.note,
     diary: { date: e.date, ...(e.homework && { homework: e.homework }) },
     commentsOpen: true,

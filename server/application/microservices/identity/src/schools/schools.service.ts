@@ -1918,7 +1918,7 @@ export class SchoolsService {
     const simpleFields = [
       'academicCalendarType', 'attendanceRequired', 'attendancePolicy', 'startTime', 'endTime',
       'periodDuration', 'notificationsEnabled', 'emailNotifications', 'smsNotifications',
-      'attendanceBacklogDays', 'attendanceCounting',
+      'attendanceBacklogDays', 'attendanceCounting', 'staffEmailDomain',
     ];
 
     for (const field of simpleFields) {
@@ -2256,6 +2256,7 @@ export class SchoolsService {
       // Sprint E.0.2 — surface per-school municipality binding when set.
       municipalityConfig: config.municipalityConfig,
       attendanceBacklogDays: config.attendanceBacklogDays ?? DEFAULT_ATTENDANCE_BACKLOG_DAYS,
+      ...(config.staffEmailDomain && { staffEmailDomain: config.staffEmailDomain }),
       ...(config.attendanceCounting && { attendanceCounting: config.attendanceCounting }),
       createdAt: config.createdAt,
       updatedAt: config.updatedAt,
@@ -2304,6 +2305,7 @@ export class SchoolsService {
         code: createDto.code.toUpperCase(),
         name: createDto.name,
         description: createDto.description,
+        academicSubjects: createDto.academicSubjects,
         headUserId: createDto.headUserId,
         isActive: true,
         createdAt: now,
@@ -2399,6 +2401,10 @@ export class SchoolsService {
       updates.push('description = :description');
       values[':description'] = updateDto.description;
     }
+    if (updateDto.academicSubjects !== undefined) {
+      updates.push('academicSubjects = :academicSubjects');
+      values[':academicSubjects'] = updateDto.academicSubjects;
+    }
     if (updateDto.headUserId !== undefined) {
       updates.push('headUserId = :headUserId');
       values[':headUserId'] = updateDto.headUserId;
@@ -2471,6 +2477,7 @@ export class SchoolsService {
       code: department.code,
       name: department.name,
       description: department.description,
+      ...(department.academicSubjects?.length && { academicSubjects: department.academicSubjects }),
       headUserId: department.headUserId,
       headName: department.headName,
       isActive: department.isActive,

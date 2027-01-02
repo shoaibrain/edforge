@@ -25,8 +25,10 @@ import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { noticeGoLiveItem } from './notice-go-live';
 import { onlyOwnClassrooms, ownClassItem, teacherNoticesOn } from '../common/teacher-class-audience';
 import { reviewLocked } from '../common/guards/read-only-access.guard';
+import { authorStamp, type AuthorStamp } from '../common/author-stamp';
+import { IdentityClientService } from '../common/services/identity-client.service';
 
-export interface NoticeEntity extends BaseEntity {
+export interface NoticeEntity extends BaseEntity, AuthorStamp {
   entityType: 'NOTICE';
   gsi1pk: string;
   /** `NOTICE#{publishAt ?? createdAt}#{noticeId}`: readers' lists are one range up to now. */
@@ -110,6 +112,7 @@ export class NoticesService {
     private readonly peopleTags: PeopleTagsService,
     private readonly peopleGroups: PeopleGroupsService,
     private readonly announcer: NoticeAnnouncerService,
+    private readonly identityClient?: IdentityClientService,
   ) {}
 
   /** #2395 — not injected; tests replace it. */
@@ -129,7 +132,9 @@ export class NoticesService {
     const noticeId = randomUUID();
     const status: NoticeStatus = dto.publish ? 'published' : 'draft';
     const publishAt = dto.publishAt ?? (dto.publish ? now : undefined);
+    const stamp = await authorStamp(this.identityClient, context, () => author.role ?? context.role);
     const row: NoticeEntity = {
+      ...stamp,
       tenantId: context.tenantId,
       entityKey: EntityKeyBuilder.notice(schoolId, noticeId),
       entityType: 'NOTICE',

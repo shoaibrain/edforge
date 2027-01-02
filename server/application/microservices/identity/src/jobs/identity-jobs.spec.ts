@@ -12,6 +12,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { UsersService } from '../users/users.service';
 import { LOGIN_REISSUE_FOLLOW_UP, LOGIN_REISSUE_STRAGGLERS, LoginReissueService } from '../users/login-reissue.service';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
+import { STAFF_LEAVE_DECIDED, StaffLeaveDecidedPublisher } from '../leave/leave-decided';
 import { REPAIR_ACTOR, isRepairStaffLifecycleJob } from '../staff/staff-lifecycle-repair';
 import { captureEmf } from '../../../../test/emf-capture';
 
@@ -179,6 +180,28 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     expect(reissue.followUp).toHaveBeenCalledWith(expect.objectContaining({ kind: LOGIN_REISSUE_FOLLOW_UP }));
     expect(reissue.moveStragglers).toHaveBeenCalledWith(expect.objectContaining({ kind: LOGIN_REISSUE_STRAGGLERS }));
     expect(scopes).toEqual([T, T]);
+  });
+});
+
+describe('identity jobs: staff leave decision', () => {
+  it('{ outboxSweep: true } publishes a due StaffLeaveDecided item', async () => {
+    const publish = jest.spyOn(StaffLeaveDecidedPublisher.prototype, 'handle').mockResolvedValue(undefined);
+    const item = {
+      tenantId: T, entityKey: 'OUTBOX#l1', entityType: 'OUTBOX', outboxId: 'l1', kind: STAFF_LEAVE_DECIDED, status: 'pending', attempts: 0,
+      createdAt: '2026-12-10T00:00:00.000Z', nextAttemptAt: '2026-12-10T00:00:00.000Z',
+      payload: { schoolId: SCHOOL, staffId: 's1', leaveId: 'l1', decision: 'approved' },
+    };
+    const ddb = {
+      getTableName: () => 'edforge-identity-basic',
+      getSystemClient: () => ({ send: jest.fn().mockResolvedValue({ Items: [item] }) }),
+      getItem: jest.fn(async () => item),
+      updateItem: jest.fn(async () => undefined),
+    };
+    const app = { get: (token: unknown) => (token === DynamoDBClientService ? ddb : {}) };
+    const handler = createIdentityJobsHandler({ getApp: async () => app as never, env: { JOB_CONTEXT_KEY: KEY } });
+    await expect(handler({ outboxSweep: true })).resolves.toMatchObject({ delivered: 1 });
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ kind: STAFF_LEAVE_DECIDED }));
+    publish.mockRestore();
   });
 });
 

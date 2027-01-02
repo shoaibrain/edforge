@@ -116,3 +116,20 @@ export interface UserEmailChangedDetail extends Record<string, unknown> {
   email: string;
   signature: string;
 }
+
+/**
+ * Identity → academics: a staff leave request was approved or declined;
+ * academics tells the person. Signed with the shared job key (`signDetail`).
+ */
+export const STAFF_LEAVE_DECIDED_DETAIL_TYPE = 'StaffLeaveDecided';
+
+export interface StaffLeaveDecidedDetail extends Record<string, unknown> {
+  eventType: typeof STAFF_LEAVE_DECIDED_DETAIL_TYPE;
+  timestamp: string;
+  tenantId: string;
+  schoolId: string;
+  staffId: string;
+  leaveId: string;
+  decision: 'approved' | 'declined';
+  signature: string;
+}
