@@ -177,10 +177,11 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
         const body = err.getResponse() as { code?: string } | string;
         const code = typeof body === 'object' && body?.code ? body.code : `HTTP_${status}`;
         // A placeholder guardian email is a data gap the school fixes, not a permissions failure: it must not page anyone.
-        if (code === 'EMAIL_NOT_DELIVERABLE') recordCoreMetric('GuardianProvisionSkipped', { Service: 'identity', code });
+        // So is a guardian who may already be here: a job cannot ask, so an admin invites them from the screen.
+        if (code === 'EMAIL_NOT_DELIVERABLE' || code.startsWith('SAME_PERSON_')) recordCoreMetric('GuardianProvisionSkipped', { Service: 'identity', code });
         else recordIamFailure('GuardianProvisionRefused', 'identity', { code });
         logger.warn({ action: 'identity_job.refused', status, code });
-        return refused(code, status, status >= 500);
+        return refused(code, status, status >= 500 || code === 'SAME_PERSON_BEING_ADDED');
       }
     });
   };
