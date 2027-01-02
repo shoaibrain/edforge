@@ -109,7 +109,6 @@ function Card({ card, data, template, branding, lang, half }: { card: AdmitCardD
   const rows: Array<[string, string | undefined]> = [
     [label('studentNumber', lang), card.studentNumber],
     [label('class', lang), card.className],
-    [label('roll', lang), card.rollNumber],
     [label('exam', lang), data.examName],
   ];
   return (
