@@ -69,6 +69,14 @@ describe('StaffIdCardsService', () => {
     expect(await code(build({ role: 'Teacher' }).svc.render(q(), ctx))).toBe('ID_CARDS_FORBIDDEN');
   });
 
+  it('prints nothing and cancels nothing when the school year cannot be read', async () => {
+    flags({ acadIdCards: 'enforce' });
+    const { svc, identity, checks } = build();
+    identity.getAcademicYears.mockRejectedValue(new Error('down'));
+    expect(await code(svc.render(q({ staff: T1 }), ctx))).toBe('CARD_EXPIRY_UNAVAILABLE');
+    expect(checks.issue).not.toHaveBeenCalled();
+  });
+
   it('gives each card a check code, keyed by the staff member, and cancels only chosen lost cards', async () => {
     flags({ acadIdCards: 'enforce' });
     const { svc, checks } = build();
