@@ -16,7 +16,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
-import { DocVerifyIndexService, schoolHead } from './doc-verify-index.service';
+import { DocVerifyIndexService } from './doc-verify-index.service';
 import { HttpClientService } from '@app/http-client';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { StudentDuesReader, transferCertificateDues, type TransferCertificateDuesNote } from '../enrollment/transfer-certificate-dues';
@@ -347,7 +347,7 @@ export class IssuedDocumentsService {
       const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn, ...(body.documentType === 'grade_sheet' && body.resultCardId && { resultCardId: body.resultCardId }) }, issuedDocumentId, mark);
       if (mark) {
         // Indexed before the commit, so a paper that exists always verifies; an issue that fails removes it again.
-        await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', ...schoolHead(look.branding), documentType: body.documentType, issuedOn, contentHash: mark.contentHash, ...(withCheck && checkFields(student, serialNumber)) });
+        await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: body.documentType, issuedOn, contentHash: mark.contentHash, ...(withCheck && checkFields(student, serialNumber)) });
         indexed = true;
       }
       const isTc = body.documentType === 'transfer_certificate';
@@ -419,7 +419,7 @@ export class IssuedDocumentsService {
       serialNumber: original.serialNumber, issuedOn: original.issuedOn, duplicateOf: original.issuedDocumentId, duplicateNumber, reissueReason: body.reason,
     }, duplicateId, mark);
     if (mark) {
-      await this.verify.put(duplicateId, context.tenantId, { schoolName: look.branding.schoolName ?? '', ...schoolHead(look.branding), documentType: original.documentType, issuedOn: original.issuedOn, duplicateNumber, contentHash: mark.contentHash, ...(withCheck && checkFields(student, original.serialNumber)) });
+      await this.verify.put(duplicateId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: original.documentType, issuedOn: original.issuedOn, duplicateNumber, contentHash: mark.contentHash, ...(withCheck && checkFields(student, original.serialNumber)) });
     }
     const table = this.dynamoDb.getTableName();
     try {
