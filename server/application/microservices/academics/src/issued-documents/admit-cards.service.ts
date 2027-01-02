@@ -22,7 +22,7 @@ import { ExamProgressService } from '../exams/exam-progress.service';
 import type { ExamTimetableDto } from '../exams/exam-timetable';
 import { IssuedDocumentsService, schoolToday } from './issued-documents.service';
 import { CardCheckService } from './card-check.service';
-import { IdCardsService, PRINTERS, studentName } from './id-cards.service';
+import { IdCardsService, PRINTERS, assertReplaceChosen, studentName } from './id-cards.service';
 
 export interface AdmitCardsPdf {
   buffer: Buffer;
@@ -67,7 +67,7 @@ export class AdmitCardsService {
     private readonly checks: CardCheckService,
   ) {}
 
-  async render(examId: string, query: AdmitCardsQueryDto, context: RequestContext): Promise<AdmitCardsPdf> {
+  async render(examId: string, query: AdmitCardsQueryDto, context: RequestContext, replace = false): Promise<AdmitCardsPdf> {
     const { schoolId, sectionId } = query;
     const scope = await this.assertPrinter(schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
@@ -102,6 +102,7 @@ export class AdmitCardsService {
       throw new ConflictException({ code: 'NO_PAPERS_FOR_GRADE', message: 'The exam has no papers for this classroom\'s grade yet', meta: { gradeLevel: grade } });
     }
 
+    assertReplaceChosen(replace, query.students);
     const members = await this.idCards.members(client, schoolId, sectionId, query.students, context);
     const students = new Map((await this.dynamoDb.batchGetItems<Student>(client, members.map((m) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(m.studentId) }))))
       .map((s) => [s.studentId, s]));
@@ -117,8 +118,8 @@ export class AdmitCardsService {
     ]);
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
     const validUntil = lastSittingDay(papers);
-    const checks = await this.checks.issue(client, members.map((m) => ({ studentId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
-      kind: 'admit_card', schoolId, schoolName: look.branding.schoolName ?? '', head: schoolHead(look.branding), issuedOn: schoolToday(look.timezone), scope: examId, ...(validUntil && { validUntil }),
+    const checks = await this.checks.issue(client, members.map((m) => ({ holderId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
+      kind: 'admit_card', schoolId, schoolName: look.branding.schoolName ?? '', head: schoolHead(look.branding), issuedOn: schoolToday(look.timezone), scope: examId, ...(validUntil && { validUntil }), replace,
     }, context);
     const cards: AdmitCardData[] = members.map((m) => {
       const s = students.get(m.studentId);

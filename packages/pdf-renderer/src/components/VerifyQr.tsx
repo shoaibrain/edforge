@@ -41,7 +41,7 @@ export const VerifyQr: React.FC<VerifyQrProps> = ({ url, size = 64, lang = 'en' 
   const caption = t('common', 'scanToVerify', lang);
   return (
     <View style={styles.box} wrap={false}>
-      <Svg width={size} height={size} viewBox={`-2 -2 ${modules + 4} ${modules + 4}`}>
+      <Svg width={size} height={size} viewBox={`-4 -4 ${modules + 8} ${modules + 8}`}>
         <Path d={d} fill={DEFAULT_COLORS.text} />
       </Svg>
       <Text style={[styles.caption, { fontFamily: pickFontFamily(caption) }]}>{caption}</Text>

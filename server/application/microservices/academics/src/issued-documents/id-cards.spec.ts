@@ -87,7 +87,7 @@ describe('IdCardsService', () => {
       getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'y1', endDate: '2027-04-13' }]),
     };
     const issued = new IssuedDocumentsService(ddb, scope, storage, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any, {} as any, {} as never);
-    return { svc: new IdCardsService(ddb, scope, storage, audit, identity, issued, opts.checks ?? NO_CHECKS), ddb, scope, storage, audit };
+    return { svc: new IdCardsService(ddb, scope, storage, audit, identity, issued, opts.checks ?? NO_CHECKS), ddb, scope, storage, audit, identity };
   }
   const q = (over: Record<string, unknown> = {}) => idCardsQuerySchema.parse({ schoolId: SCHOOL, ...over });
 
@@ -145,10 +145,19 @@ describe('IdCardsService', () => {
     const out = await build({ checks }).svc.render(SECTION, q(), ctx);
     expect(out.buffer.subarray(0, 5).toString()).toBe('%PDF-');
     const [, holders, batch] = checks.issue.mock.calls[0];
-    expect(holders.map((h: { studentId: string }) => h.studentId)).toEqual([S1, S2]);
+    expect(holders.map((h: { holderId: string }) => h.holderId)).toEqual([S1, S2]);
     expect(batch).toMatchObject({ kind: 'student_id_card', schoolId: SCHOOL, validUntil: '2027-04-13' });
     expect(batch.issuedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   }, 30_000);
+
+  it('prints nothing and cancels nothing when the school year cannot be read', async () => {
+    flags({ acadIdCards: 'enforce' });
+    const checks: any = { issue: jest.fn() };
+    const { svc, identity } = build({ checks });
+    identity.getAcademicYears.mockRejectedValue(new Error('down'));
+    expect(await code(svc.render(SECTION, q(), ctx))).toBe('CARD_EXPIRY_UNAVAILABLE');
+    expect(checks.issue).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['the next one', [{ firstName: 'No', lastName: 'Contact', phone: '1', isPrimary: true, contactRestricted: true }, { firstName: 'Sita', lastName: 'Rai', phone: '2' }], 'Sita Rai', '2'],

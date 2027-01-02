@@ -17,6 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 - Receipts set their facts in two columns and fold the payment details into them, so an ordinary receipt is one page. Narrow pages stack them.
 
 ### Fixed
+- The square check code prints large enough for a phone camera (about 0.35 mm a square or more) with a full quiet border, on ID cards, admit cards and the foot of money papers.
 - Printed papers say "Grade", not "Class", for a student's year, and ID cards and admit cards no longer print a roll number.
 - The admit card is titled "Testing ticket", and the line and signature formerly labelled "Class Teacher" read "Homeroom teacher". A title or signatory a school has set in its own words is kept. "Class list" keeps its title.
 - A certificate, grade sheet or transcript from a school with no signatory on file still has a principal's line to sign, and a transcript no longer calls itself a grade-sheet.

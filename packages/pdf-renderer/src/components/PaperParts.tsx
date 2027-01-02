@@ -17,7 +17,9 @@ export interface PaperCheck {
 }
 
 /** Room the check area takes above the page's bottom margin, in millimetres. */
-export const CHECK_FOOTER_MARGIN_MM = 21;
+export const CHECK_FOOTER_MARGIN_MM = 24;
+/** Big enough that a phone camera reads it: about 0.35 mm a square for a signed check address. */
+export const CHECK_CODE_PT = 60;
 
 const styles = StyleSheet.create({
   subject: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: DEFAULT_SPACING.sm },
@@ -151,7 +153,7 @@ export const CheckFooter: React.FC<{ check: PaperCheck; number?: string; langs: 
   return (
     <View style={styles.check} fixed>
       <View style={styles.checkLeft}>
-        <Svg width={52} height={52} viewBox={`-4 -4 ${qr.modules + 8} ${qr.modules + 8}`}>
+        <Svg width={CHECK_CODE_PT} height={CHECK_CODE_PT} viewBox={`-4 -4 ${qr.modules + 8} ${qr.modules + 8}`}>
           <Path d={qr.d} fill="#000000" />
         </Svg>
         <View style={styles.checkText}>
