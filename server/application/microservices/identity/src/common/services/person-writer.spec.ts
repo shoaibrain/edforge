@@ -42,7 +42,30 @@ describe('personWrite', () => {
     expect(write({ phone: '980' }, { userId: undefined }).map((i) => i.Update.Key.entityKey)).toEqual(['PERSON#p1', 'STAFF#s1']);
   });
 
-  it('writes nothing when nothing differs', () => {
-    expect(write({ firstName: 'Sam', phone: undefined })).toEqual([]);
+  it('writes the copies of any field passed, and nothing when none is', () => {
+    expect(write({ firstName: 'Sam' }).map((i) => i.Update.Key.entityKey)).toEqual(['PERSON#p1', 'USER#u1', 'STAFF#s1']);
+    expect(write({ phone: undefined })).toEqual([]);
+  });
+
+  it('removes a cleared field from the person and every copy', () => {
+    const items = write({ photoKey: null, photoVersion: null });
+    for (const item of items) {
+      const names = item.Update.ExpressionAttributeNames as Record<string, string>;
+      expect(item.Update.UpdateExpression).toContain(' REMOVE #r0, #r1');
+      expect([names['#r0'], names['#r1']]).toEqual(['photoKey', 'photoVersion']);
+      expect(Object.values(item.Update.ExpressionAttributeValues)).not.toContain(null);
+    }
+    expect(items).toHaveLength(3);
+  });
+
+  it('copies typed telephones and the work email to the staff record only', () => {
+    const telephones = [{ telephoneNumber: '980', telephoneNumberTypeDescriptor: 'mobile' as const }];
+    const items = write({ telephones, emails: [{ address: 'home@x.test', type: 'home' }, { address: ' Work@X.test ', type: 'work' }] });
+    expect(items.map((i) => i.Update.Key.entityKey)).toEqual(['PERSON#p1', 'STAFF#s1']);
+    expect(set(items[1])).toMatchObject({ telephones, email: 'work@x.test', gsi2pk: expect.stringContaining('work@x.test') });
+  });
+
+  it('refuses to leave a staff record without a work email', () => {
+    expect(() => write({ emails: [{ address: 'home@x.test', type: 'home' }] })).toThrow('work email');
   });
 });

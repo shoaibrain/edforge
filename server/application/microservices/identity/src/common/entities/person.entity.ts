@@ -1,4 +1,11 @@
 import type { BaseEntity } from './base.entity';
+import type { StaffTelephone } from './staff.entity';
+
+/** A contact address. The sign-in email belongs to the login, not here. */
+export interface PersonEmail {
+  address: string;
+  type: 'work' | 'home';
+}
 
 /**
  * One human in one school account. A login and a staff record that belong to the
@@ -16,6 +23,8 @@ export interface Person extends BaseEntity {
   lastName: string;
   birthDate?: string;
   phone?: string;
+  telephones?: StaffTelephone[];
+  emails?: PersonEmail[];
   photoKey?: string;
   photoVersion?: string;
 
