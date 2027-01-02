@@ -142,7 +142,7 @@ it('repeats the roster heading only over the roster, and never splits a sitting 
       const here = onPage(texts, page);
       const hasRooms = here.some((t) => t.startsWith('Room '));
       expect({ days, page, heading: here.includes('Invigilators') }).toEqual({ days, page, heading: hasRooms });
-      if (hasRooms) expect(here.some((t) => /^2026-12-/.test(t))).toBe(true);
+      if (hasRooms) expect(here.some((t) => /^Dec \d+, 2026/.test(t))).toBe(true);
     }
   }
 }, 180_000);

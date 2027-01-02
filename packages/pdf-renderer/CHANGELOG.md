@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Changed
+- A Gregorian-only date prints written out ("Jan 10, 2027") on every paper, not as 2027-01-10. Nepali-language papers and the Bikram Sambat modes are unchanged.
+
 ### Added
 - Invoices, receipts and credit notes have a new layout: the school and the paper's name at the top, who it is for, one large figure with its state, and, when `data.check` is given, a square code, a typed code and a line barcode at the foot of every page.
 - A statement names the student by student ID instead of the internal account id. A receipt prints a transaction ID only for a gateway or cheque reference. A date outside the Bikram Sambat tables prints as Gregorian instead of failing the paper.

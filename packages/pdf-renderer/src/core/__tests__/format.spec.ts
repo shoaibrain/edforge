@@ -4,8 +4,8 @@ describe('formatDate', () => {
   // 2026-04-28 Gregorian = BS 2083-01-15 (Baisakh 15, 2083)
   const sampleIso = '2026-04-28T00:00:00Z';
 
-  it('gregorian mode returns ISO YYYY-MM-DD', () => {
-    expect(formatDate(sampleIso, 'gregorian')).toBe('2026-04-28');
+  it('gregorian mode writes the date out', () => {
+    expect(formatDate(sampleIso, 'gregorian')).toBe('Apr 28, 2026');
   });
 
   it('bikram_sambat mode returns "B.S. YYYY-MM-DD"', () => {
@@ -19,10 +19,8 @@ describe('formatDate', () => {
     );
   });
 
-  it('pads single-digit months and days to 2 chars', () => {
-    // 2026-01-15 → BS 2082-10-02 (Magh 2, 2082) — but we just need to assert
-    // padding works on the gregorian side
-    expect(formatDate('2026-01-05T00:00:00Z', 'gregorian')).toBe('2026-01-05');
+  it('writes a single-digit day without a leading zero', () => {
+    expect(formatDate('2026-01-05T00:00:00Z', 'gregorian')).toBe('Jan 5, 2026');
   });
 
   it('does not throw on invalid date input — surfaces the input instead', () => {
@@ -31,10 +29,8 @@ describe('formatDate', () => {
     expect(formatDate(invalid, 'gregorian')).toBe(invalid);
   });
 
-  it('locale parameter is accepted but not yet differentiating in V1', () => {
-    expect(formatDate(sampleIso, 'gregorian', 'en-US')).toBe(
-      formatDate(sampleIso, 'gregorian', 'ne-NP'),
-    );
+  it('keeps a Nepali paper in ISO rather than English month names', () => {
+    expect(formatDate(sampleIso, 'gregorian', 'ne-NP')).toBe('2026-04-28');
   });
 });
 
