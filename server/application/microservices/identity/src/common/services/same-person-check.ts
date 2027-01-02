@@ -2,10 +2,12 @@ import { createHash, randomUUID } from 'crypto';
 import { ConflictException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { flag } from '@app/common-utils';
+import { emailInUse } from '../errors/email-in-use';
 import type { RequestContext } from '../entities/base.entity';
 import type { Staff } from '../entities/staff.entity';
 import type { User } from '../entities/user.entity';
 import type { DynamoDBClientService } from './dynamodb-client.service';
+import { effectiveSchoolRoles, type RoleAssignment } from '../entities/role-assignment.entity';
 import { queryEveryPage } from './query-pages';
 import { StaffReadScopeService } from './staff-read-scope.service';
 import { matchKeys, samePersonCandidates, type ExistingRecord, type PersonFacts, type SamePersonCandidate } from './same-person';
@@ -162,4 +164,32 @@ export async function withSamePersonCheck<T>(
   } finally {
     await release();
   }
+}
+
+/**
+ * A parent account for an email that already signs in gives that login a
+ * child, so it is asked about too: a mistyped or shared address must not do it
+ * silently. A parent under the same name (a second child, or a retry) is the
+ * same person already.
+ */
+export async function assertSameParent(
+  ddb: DynamoDBClientService,
+  context: RequestContext,
+  request: { firstName: string; lastName: string; samePerson?: { differentFrom: string[]; sameAs?: string } },
+  login: User,
+): Promise<void> {
+  if (!(await enabled()) || request.samePerson?.sameAs === login.userId) return;
+  if (request.samePerson?.differentFrom.includes(login.userId)) throw emailInUse();
+  const name = (first?: string, last?: string) => `${first ?? ''} ${last ?? ''}`.normalize('NFC').trim().toLocaleLowerCase();
+  if (name(request.firstName, request.lastName) === name(login.firstName, login.lastName)) {
+    const client = await ddb.getClient(context.tenantId, context.jwtToken);
+    const roles = await ddb.query<RoleAssignment>(client, context.tenantId, `USER#${login.userId}#ROLE#`, 'isActive = :a', { ':a': true });
+    if (roles.items.some((r) => effectiveSchoolRoles(r).includes('Parent'))) return;
+  }
+  // Only an account admin is shown another person's login.
+  if (context.globalRole !== 'TenantAdmin') {
+    throw new SamePersonRefusal({ code: 'SAME_PERSON_NEEDS_ADMIN', message: 'Someone in this school account may already be this person. Ask an account admin to add them' });
+  }
+  const { userId, firstName, lastName, email } = login;
+  throw unanswered([{ kind: 'login', id: userId, firstName, lastName, email, matchedOn: ['email'] }]);
 }

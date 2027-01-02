@@ -9,12 +9,14 @@ const PLATFORM_TABLE = () => process.env.PLATFORM_TABLE_NAME || 'edforge-platfor
 /**
  * #2386 — what the public check shows, and nothing more (owner's ruling, 23
  * Dec): whether the paper stands, the school, the kind, the printed number
- * and the shortened name the row was written with. Built field by field, so
+ * and the shortened name the row was written with. The school's colour
+ * is how the school is shown on the approved page; no address or phone. Built field by field, so
  * nothing else on the row can reach the answer.
  */
 export interface DocVerifyAnswer {
   status: DocVerifyRow['status'] | 'expired';
   schoolName: string;
+  schoolColor?: string;
   documentType: string;
   paperNumber?: string;
   holderName?: string;
@@ -55,6 +57,7 @@ export class DocVerifyService {
     return {
       status: expired ? 'expired' : row.status,
       schoolName: row.schoolName,
+      ...(row.schoolColor && { schoolColor: row.schoolColor }),
       documentType: row.documentType,
       ...(row.paperNumber && { paperNumber: row.paperNumber }),
       ...(row.holderName && { holderName: row.holderName }),

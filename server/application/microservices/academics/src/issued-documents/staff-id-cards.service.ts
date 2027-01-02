@@ -18,6 +18,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { IdentityClientService, type StaffResponse } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
 import { CardCheckService } from './card-check.service';
+import { schoolHead } from './doc-verify-index.service';
 import { IssuedDocumentsService, schoolToday } from './issued-documents.service';
 import { assertReplaceChosen, yearUnread, type IdCardsPdf } from './id-cards.service';
 
@@ -91,7 +92,7 @@ export class StaffIdCardsService {
     ]);
     const validUntil = query.validUntil ?? years.find((y) => y.isCurrent)?.endDate;
     const checks = await this.checks.issue(client, staff.map((s) => ({ holderId: s.staffId, firstName: s.firstName, lastName: s.lastSurname })), {
-      kind: 'staff_id_card', schoolId, scope: schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }), replace,
+      kind: 'staff_id_card', schoolId, scope: schoolId, schoolName: look.branding.schoolName ?? '', head: schoolHead(look.branding), issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }), replace,
     }, context);
     const cards: IdCardData[] = staff.map((s) => {
       const check = checks.get(s.staffId);

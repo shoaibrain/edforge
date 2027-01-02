@@ -4,7 +4,7 @@ import { academicFlagOn, shortHolderName } from '@app/common-utils';
 import type { CheckablePaperType } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
-import { DocVerifyIndexService } from './doc-verify-index.service';
+import { DocVerifyIndexService, type SchoolHead } from './doc-verify-index.service';
 
 type DdbClient = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
 type CardKind = Extract<CheckablePaperType, 'student_id_card' | 'staff_id_card' | 'admit_card'>;
@@ -25,6 +25,7 @@ export interface CardBatch {
   kind: CardKind;
   schoolId: string;
   schoolName: string;
+  head?: SchoolHead;
   issuedOn: string;
   /** An admit card is per exam; an ID card has no scope. */
   scope?: string;
@@ -143,6 +144,7 @@ export class CardCheckService {
     });
     await this.verify.put(paperId, context.tenantId, {
       schoolName: batch.schoolName,
+      ...batch.head,
       documentType: batch.kind,
       issuedOn: batch.issuedOn,
       contentHash: mark.contentHash,

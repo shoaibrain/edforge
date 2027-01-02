@@ -38,6 +38,7 @@ export interface DataExportRow {
   state: 'building' | 'ready' | 'failed';
   requestId: string;
   startedAt: string;
+  updatedAt?: string;
   readyAt?: string;
   expiresAt?: string;
   archiveKey?: string;
@@ -50,6 +51,8 @@ export interface DataExportRow {
 export interface DataExportView {
   state: 'none' | 'building' | 'ready' | 'failed' | 'expired';
   startedAt?: string;
+  failedAt?: string;
+  fileName?: string;
   readyAt?: string;
   expiresAt?: string;
   nextAllowedAt?: string;
@@ -168,10 +171,13 @@ export class DataExportsService {
     if (!row) return { state: 'none' };
     const nextAllowedAt = cooldownUntil(row, now) ?? undefined;
     const base = { startedAt: row.startedAt, nextAllowedAt };
-    if (row.state !== 'ready') return { state: effectiveState(row, now), ...base };
+    if (row.state !== 'ready') {
+      // A run that was killed never wrote its failure, so it has no time to give.
+      return { state: effectiveState(row, now), ...base, ...(row.state === 'failed' && { failedAt: row.updatedAt }) };
+    }
     const view = {
       ...base, readyAt: row.readyAt, expiresAt: row.expiresAt,
-      sha256: row.sha256, bytes: row.bytes, rows: row.rows, documents: row.documents,
+      fileName: row.archiveKey?.split('/').pop(), sha256: row.sha256, bytes: row.bytes, rows: row.rows, documents: row.documents,
     };
     if (!row.expiresAt || new Date(row.expiresAt).getTime() <= now.getTime()) return { state: 'expired', ...view };
     const prefix = `tenants/${caller.tenantId}/data-export/`;

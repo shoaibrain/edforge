@@ -93,12 +93,15 @@ describe('DataExportsService.latest', () => {
     });
     const failed = await setup({ state: 'failed', startedAt: '2026-12-16T04:00:00.000Z' }).svc.latest(CALLER);
     expect(failed).toEqual({ state: 'failed', startedAt: '2026-12-16T04:00:00.000Z', nextAllowedAt: undefined });
+    const recorded = await setup({ state: 'failed', startedAt: '2026-12-16T04:00:00.000Z', updatedAt: '2026-12-16T04:02:00.000Z' }).svc.latest(CALLER);
+    expect(recorded.failedAt).toBe('2026-12-16T04:02:00.000Z');
   });
 
   it('ready: a 10-minute link signed with the caller tenant credentials for the archive key', async () => {
     const { svc, deps, presign } = setup(ready());
     const view = await svc.latest(CALLER);
     expect(view).toMatchObject({ state: 'ready', downloadUrl: 'https://signed.example/x', downloadUrlExpiresAt: '2026-12-16T05:10:00.000Z', sha256: 'abc', rows: 5 });
+    expect(view.fileName).toMatch(/\.zip$/);
     expect(deps.s3Client).toHaveBeenCalledWith('jwt');
     const [, cmd, opts] = presign.mock.calls[0] as unknown as [unknown, { input: { Bucket: string; Key: string } }, { expiresIn: number }];
     expect(cmd.input).toEqual({ Bucket: 'pdfs-bucket', Key: `${PREFIX}e1/edforge-export-2026-12-16.zip` });

@@ -5,7 +5,7 @@
 
 import { z } from 'zod';
 import { employmentStatusSchema, employmentTypeSchema, staffAccessStatusSchema, staffRoleSchema } from './staff.schema';
-import { samePersonAnswerSchema } from './same-person.schema';
+import { samePersonLinkSchema } from './same-person.schema';
 
 const count = z.number().int().min(0);
 const countsBy = <T extends [string, ...string[]]>(values: z.ZodEnum<T>) =>
@@ -63,10 +63,7 @@ export type StaffSummaryDto = z.infer<typeof staffSummarySchema>;
  */
 export const createStaffAccountSchema = z.object({
   temporaryPassword: z.string().min(8).max(256).optional(),
-  samePerson: samePersonAnswerSchema.extend({
-    /** The existing login that is this staff member's, to link instead of making one. */
-    sameAs: z.string().uuid().optional(),
-  }).optional(),
+  samePerson: samePersonLinkSchema.optional(),
 }).strict();
 export type CreateStaffAccountDto = z.infer<typeof createStaffAccountSchema>;
 
