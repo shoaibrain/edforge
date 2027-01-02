@@ -6,7 +6,7 @@
  * classroom for the same figures.
  */
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import {
   markState,
   type SectionClassworkSummaryDto,
@@ -16,6 +16,9 @@ import {
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { sectionOperational } from '../common/section-operational';
+import { meetsOn } from '../common/school-calendar';
+import { attendanceDue } from '../attendance/attendance-due';
+import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
@@ -100,6 +103,7 @@ export class SectionsSummaryService {
     private readonly dataScope: DataScopeService,
     private readonly identityClient: IdentityClientService,
     private readonly schoolCalendar: SchoolCalendarService,
+    private readonly policyResolver: AttendancePolicyResolverService,
   ) {}
 
   async summary(query: SectionsSummaryQueryDto, context: RequestContext): Promise<SectionsSummaryResponseDto> {
@@ -137,6 +141,8 @@ export class SectionsSummaryService {
     const recordsBySection = groupBy(records.filter((r) => (r as { isActive?: boolean }).isActive !== false), (r) => r.sectionId);
     const gradesBySection = groupBy(grades, (g) => g.sectionId);
 
+    const expected = includes.has('expected') ? await this.expectedToday(schoolId, sections, date, isSchoolDay, context) : undefined;
+
     const roleOf = (s: CourseSection) => (staffId ? teachingRoleOnDate(s, staffId, date) : null);
     const visible = sections
       .filter((s) => this.dataScope.isSectionInScope(scope, s.sectionId))
@@ -156,7 +162,9 @@ export class SectionsSummaryService {
         return {
           sectionId: s.sectionId,
           ...sectionNames(s),
+          ...(s.keepsDailyRegister !== undefined && { keepsDailyRegister: s.keepsDailyRegister }),
           studentCount: roster.size,
+          ...(expected && { expected: expected.has(s.sectionId) }),
           attendance: { recordedCount: recorded.size, byStatus, state: dayState(roster.size, recorded.size) },
           gradebook: termId ? this.gradebook(roster, gradesBySection.get(s.sectionId) ?? []) : null,
           ...(query.teacher === 'me' ? { teachingRole: roleOf(s)! } : {}),
@@ -176,6 +184,32 @@ export class SectionsSummaryService {
       });
 
     return { schoolId, date, termId: termId ?? null, isSchoolDay, items };
+  }
+
+  /**
+   * The classrooms that owe attendance on `date`, by the overview's rule, with
+   * register classrooms designated across the whole school; undefined when a
+   * read it needs is unavailable.
+   */
+  private async expectedToday(schoolId: string, sections: CourseSection[], date: string, isSchoolDay: boolean | null, context: RequestContext): Promise<Set<string> | undefined> {
+    if (isSchoolDay === null) return undefined;
+    try {
+      const [schoolWeek, flagOn, mode] = await Promise.all([
+        this.schoolCalendar.schoolWeek(schoolId, context.tenantId, context),
+        academicFlagOn('acadRegisterSections', context.tenantId),
+        this.policyResolver.resolveEffectivePolicy(schoolId, context, { strict: true }).then((p) => p.effectiveMode),
+      ]);
+      const due = attendanceDue(
+        sections.map((s) => ({ keepsDailyRegister: s.keepsDailyRegister, meetsToday: meetsOn(s, date, schoolWeek, undefined) })),
+        { isInstructionalDay: isSchoolDay },
+        flagOn,
+        mode,
+      );
+      return due && new Set(sections.filter((_, i) => due[i]).map((s) => s.sectionId));
+    } catch (err) {
+      this.logger.warn(`sections summary expected registers unavailable for ${schoolId} ${date}: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   /** #1628 R4B-1: the caller's staff record; none (an admin who teaches nothing) means no classrooms. */

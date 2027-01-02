@@ -1,10 +1,10 @@
-import { Body, Controller, Get, HttpCode, Logger, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Logger, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StrictBody } from '../common/dto/strict-body';
-import { bulkGradeSheetsSchema, type BulkGradeSheetsResponseDto } from '@aibrains/shared-types';
+import { bulkGradeSheetsSchema, type BulkGradeSheetsResponseDto, type AdmitCardPrintStatusDto } from '@aibrains/shared-types';
 import { BulkGradeSheetsDtoZ, ClassGradeSheetsQueryDtoZ, IssuedDocumentQueryDtoZ, AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, ExamRoutineQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
@@ -136,6 +136,19 @@ export class AdmitCardsController {
   private readonly logger = new Logger(AdmitCardsController.name);
 
   constructor(private readonly cards: AdmitCardsService) {}
+
+  /** GET /academics/exams/:examId/admit-cards/status?schoolId — #2689, the school administration only. */
+  @Get(':examId/admit-cards/status')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getPrintStatus(
+    @Param('examId') examId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AdmitCardPrintStatusDto> {
+    if (!schoolId) throw new BadRequestException('schoolId is required');
+    return this.cards.printStatus(examId, schoolId, contextOf(tenant, req));
+  }
 
   /** GET /academics/exams/:examId/admit-cards.pdf?schoolId&sectionId&students=<ids> (send `Accept: application/pdf`). */
   @Get(':examId/admit-cards.pdf')

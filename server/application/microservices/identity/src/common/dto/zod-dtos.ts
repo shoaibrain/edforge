@@ -288,7 +288,7 @@ export const rebindStaffLoginSchema = z.object({
 export type RebindStaffLoginDto = z.infer<typeof rebindStaffLoginSchema>;
 
 export const staffAccountPatchSchema = z.object({
-  action: z.enum(['change_email', 'rebind_user']),
+  action: z.enum(['change_email', 'rebind_user', 'unlink']),
   email: z.string().email().optional(),
   targetUserId: z.string().min(1).optional(),
   reason: z.string().trim().min(1).max(500).optional(),
@@ -299,6 +299,10 @@ export const staffAccountPatchSchema = z.object({
     if (!parsed.success) {
       for (const issue of parsed.error.issues) ctx.addIssue(issue);
     }
+  } else if (val.action === 'unlink') {
+    if (val.email || val.targetUserId || val.confirmUnlinkActive !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'unlink takes only a reason' });
+    }
   } else {
     const parsed = rebindStaffLoginSchema.safeParse(val);
     if (!parsed.success) {
@@ -306,6 +310,14 @@ export const staffAccountPatchSchema = z.object({
     }
   }
 });
+
+export interface UnlinkStaffLoginResultDto {
+  staffId: string;
+  userId: string;
+  outcome: 'unlinked';
+  /** False for a join made before joins were audited: its staff grants are removed and nothing else is restored. */
+  joinRecorded: boolean;
+}
 
 export interface RebindStaffLoginResultDto {
   staffId: string;

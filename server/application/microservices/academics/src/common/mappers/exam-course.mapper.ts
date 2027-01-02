@@ -24,6 +24,7 @@ export function examCourseEntityToDto(entity: ExamCourse): ExamCourseResponseDto
     ...(entity.sittingDate && { sittingDate: entity.sittingDate }),
     ...(entity.startTime && { startTime: entity.startTime }),
     ...(entity.endTime && { endTime: entity.endTime }),
+    ...(entity.setterStaffId && { setterStaffId: entity.setterStaffId }),
     version: entity.version,
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,

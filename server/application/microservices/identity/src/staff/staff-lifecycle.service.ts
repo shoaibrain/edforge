@@ -147,7 +147,7 @@ export const POL02_OPTION: Pol02Option = 'A';
 
 /** A STAFF_ASSIGNMENT row, as the lifecycle reads it. */
 interface AssignmentRow {
-  assignmentId: string;
+  id: string;
   schoolId: string;
   role: string;
   endDate?: string;
@@ -318,7 +318,9 @@ export class StaffLifecycleService {
         if (!(err instanceof BadRequestException)) throw err;
       });
     }
-    if (subject.account && plan.effects.some((e) => e.kind === 'remove_staff_grant')) {
+    // The plan lists live grants only. A login already switched off still holds the staff roles that
+    // switching it on would restore, so ended employment always runs the removal.
+    if (subject.account && ENDED_EMPLOYMENT.has(plan.to)) {
       await this.roleSync.endStaffRolesForUser(subject.account.userId, reason, context);
     }
   }
@@ -668,7 +670,7 @@ export class StaffLifecycleService {
       .filter((a) => a.assignmentStatus === 'active');
     const rowSchools = new Set(rows.map((a) => a.schoolId));
     const assignments = [
-      ...rows.map((a) => ({ assignmentId: a.assignmentId, schoolId: a.schoolId, role: a.role, endDate: a.endDate })),
+      ...rows.map((a) => ({ assignmentId: a.id, schoolId: a.schoolId, role: a.role, endDate: a.endDate })),
       ...(staff.schoolAssignments ?? [])
         .filter((a) => !rowSchools.has(a.schoolId))
         .map((a) => ({ schoolId: a.schoolId, role: a.role, endDate: a.endDate })),

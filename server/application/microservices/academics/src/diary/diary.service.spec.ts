@@ -40,7 +40,7 @@ function setup(scope: DataScope, opts: { existing?: DiaryEntryEntity; listed?: D
     resolveScope: jest.fn().mockResolvedValue(scope),
     isSectionInScope: jest.fn().mockImplementation((s: DataScope, id: string) => s.type === 'school' || (s.sectionIds ?? []).includes(id)),
   };
-  const identityClient = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+  const identityClient = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), displayNameOf: jest.fn().mockResolvedValue('The Writer') };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
   const service = new DiaryService(dynamoDb as never, dataScope as never, identityClient as never, audit as never);
   return { service, audit, send };
@@ -61,6 +61,12 @@ describe('DiaryService (#1779)', () => {
   it('is 404 while the flag is off', async () => {
     delete process.env.CORE_FLAGS_JSON;
     await expect(setup(teacherScope).service.save(SCHOOL, SECTION, '2026-12-17', note, ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'DIARY_DISABLED' } });
+  });
+
+  it('keeps the writer\'s name and role on a new note', async () => {
+    const { service, audit } = setup(teacherScope);
+    await service.save(SCHOOL, SECTION, '2026-12-17', note, ctx('User', 'teacher-1'));
+    expect(audit.commit.mock.calls[0][2][0].Put.Item).toMatchObject({ authorName: 'The Writer', authorRole: 'Teacher' });
   });
 
   it('lets a teacher of the classroom write the day\'s note once, keyed by classroom and date, audited', async () => {

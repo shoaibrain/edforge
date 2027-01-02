@@ -59,6 +59,26 @@ describe('guardian email sync (CORE-13.B08)', () => {
     expect((q.input ?? q.params)!.ExpressionAttributeValues).toEqual({ ':t': T, ':p': 'GUARDIAN_LINK#u1#' });
   });
 
+  it('the family the guardian pays for gets the new email in the same write as the contact', async () => {
+    const rows: Record<string, unknown> = {
+      'STUDENT#s1': { studentId: 's1', version: 1, guardians: [g({ userId: 'u1', contactId: 'c1', email: 'old@example.test' })] },
+      'CONTACT#c1': { tenantId: T, entityKey: 'CONTACT#c1', contactId: 'c1', firstName: 'G', lastName: 'One', email: 'old@example.test', version: 2, isActive: true },
+      'FAMILY#f1': { tenantId: T, entityKey: 'FAMILY#f1', familyId: 'f1', payerContactId: 'c1', version: 4, isActive: true },
+    };
+    const db = {
+      getTableName: () => 'table',
+      getSystemClient: () => ({ send: jest.fn().mockResolvedValue({ Items: [{ studentId: 's1' }] }) }),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
+      queryGSI: jest.fn().mockResolvedValue({ items: [{ familyId: 'f1' }] }),
+      updateItem: jest.fn().mockResolvedValue({}),
+      transactWrite: jest.fn().mockResolvedValue(undefined),
+    };
+    await new GuardianEmailSync(db as never, { JOB_CONTEXT_KEY: KEY }).handle(envelope(detail()));
+    const family = db.transactWrite.mock.calls[0][1].map((i: any) => i.Update).find((u: any) => u?.Key.entityKey === 'FAMILY#f1');
+    expect(family.ExpressionAttributeValues[':f_primaryContact']).toEqual({ name: 'G One', email: 'new@example.test' });
+    expect(family.ConditionExpression).toContain('payerContactId = :payer');
+  });
+
   it('a forged event changes nothing; a missing key throws so it is retried', async () => {
     const db = ddb({ s1: { studentId: 's1', guardians: [g({ userId: 'u1', email: 'old@example.test' })] } });
     await expect(new GuardianEmailSync(db as never, { JOB_CONTEXT_KEY: KEY }).handle(envelope({ ...detail(), userId: 'u9' }))).resolves.toBe('refused');

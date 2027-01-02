@@ -5,6 +5,7 @@
 import { queryEveryPage } from '../common/services/query-pages';
 import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
+  ForbiddenException,
   Injectable,
   Logger,
   Inject,
@@ -29,7 +30,9 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
+import type { Person } from '../common/entities/person.entity';
+import { personWrite, type PersonChange } from '../common/services/person-writer';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { AcademicsContactMarksReaderService } from '../common/services/academics-contact-marks-reader.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
@@ -44,10 +47,12 @@ import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/erro
 import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
 import { assertContactable, contactRestricted, tenantSchoolIds } from './contact-allowed';
-import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import {
+  VERSION_CONFLICT, localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
+import { versionCondition } from '../profile-photos/photo-link-policy';
 import { StaffService } from '../staff/staff.service';
 import {
   User,
@@ -62,7 +67,7 @@ import {
   GlobalRole,
   SchoolRole,
 } from '../common/entities/base.entity';
-import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
+import { RoleAssignment, effectiveSchoolRoles, USER_DEACTIVATED_REASON } from '../common/entities/role-assignment.entity';
 import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { liveGrants, RoleSyncService } from '../roles/role-sync.service';
@@ -70,7 +75,7 @@ import {
   academicFlagOn, clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
-import { StaffRole } from '../common/entities/staff.entity';
+import { StaffRole, StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
 import type {
   CreateUserDto,
   CreateParentAccountDto,
@@ -92,7 +97,8 @@ import type {
   UserSchoolRolesDto,
   UserSummaryDto,
 } from '@aibrains/shared-types';
-import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
+import { PeopleAuditService,
+  peopleAuditRow, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 import { photoFieldsOf } from '../profile-photos/photo-url';
 
 /** Schools a user no longer works in; left out of `GET /users/me` (#1628 R4B-1). */
@@ -443,6 +449,32 @@ export class UsersService {
     );
   }
 
+  private async updateUserWithPerson(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    person: Person,
+    change: PersonChange,
+    userId: string,
+    own: Pick<
+      NonNullable<NonNullable<TransactWriteCommandInput['TransactItems']>[number]['Update']>,
+      'UpdateExpression' | 'ConditionExpression' | 'ExpressionAttributeNames' | 'ExpressionAttributeValues'
+    >,
+  ): Promise<User> {
+    const table = this.dynamoDBClient.getTableName();
+    const key = EntityKeyBuilder.user(userId);
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: key }, ...own } },
+        ...personWrite({ table, person, change, now: new Date().toISOString(), by: context.userId, except: 'user' }),
+      ]);
+    } catch (err: unknown) {
+      const reasons = (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons;
+      if (!reasons?.some((r) => r.Code === 'ConditionalCheckFailed')) throw err;
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
+    }
+    return (await this.dynamoDBClient.getItem<User>(client, context.tenantId, key, true))!;
+  }
+
   /**
    * Update user
    */
@@ -465,6 +497,26 @@ export class UsersService {
     }
     if (updateUserDto.status === 'inactive' || updateUserDto.status === 'suspended') {
       await this.assertAdminRemains(client, context, user);
+    }
+
+    // A login joined to a person is not the only place its name and phone are
+    // kept, so those are written with the person or not at all.
+    // Forms send unchanged values. The login's copy can be behind the person, so
+    // only what differs from it is a change.
+    const change: PersonChange = {
+      ...(updateUserDto.firstName && updateUserDto.firstName !== user.firstName ? { firstName: updateUserDto.firstName } : {}),
+      ...(updateUserDto.lastName && updateUserDto.lastName !== user.lastName ? { lastName: updateUserDto.lastName } : {}),
+      ...(updateUserDto.phone !== undefined && updateUserDto.phone !== (user.phone ?? '') ? { phone: updateUserDto.phone } : {}),
+    };
+    let person: Person | undefined;
+    if (user.personId && Object.keys(change).length > 0) {
+      person = (await this.dynamoDBClient.getItem<Person>(client, context.tenantId, EntityKeyBuilder.person(user.personId), true)) ?? undefined;
+      if (!person) {
+        throw new ConflictException({ code: 'PERSON_MISSING', message: 'This account points to a person record that does not exist' });
+      }
+      if ((change.firstName || change.lastName) && person.staffId && context.globalRole !== 'TenantAdmin') {
+        throw new ForbiddenException({ code: 'NAME_ON_STAFF_RECORD', message: 'Your name comes from your staff record; ask an administrator to change it' });
+      }
     }
 
     const updates: string[] = [];
@@ -557,15 +609,22 @@ export class UsersService {
     // Update DynamoDB. CORE-13.B02 (DATA-08) — with `versionCheck` on, only
     // over the version read above.
     const guard = await versionGuardIfOn('identity', user);
-    const updatedUser = await this.dynamoDBClient.updateItem<User>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.user(userId),
-      `SET ${updates.join(', ')}`,
-      { ...values, ...guard?.values },
-      withGuard(undefined, guard),
-      names
-    ).catch((err: unknown) => versionConflictOr(err, guard));
+    const updatedUser = person
+      ? await this.updateUserWithPerson(client, context, person, change, userId, {
+          UpdateExpression: `SET ${updates.join(', ')}`,
+          ConditionExpression: withGuard('personId = :personId', guard)!,
+          ExpressionAttributeNames: names,
+          ExpressionAttributeValues: { ...values, ...guard?.values, ':personId': person.personId },
+        })
+      : await this.dynamoDBClient.updateItem<User>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.user(userId),
+          `SET ${updates.join(', ')}`,
+          { ...values, ...guard?.values },
+          withGuard(undefined, guard),
+          names
+        ).catch((err: unknown) => versionConflictOr(err, guard));
 
     // S2 — reactivate the roles that THIS user's deactivation cascaded off.
     // deleteUser() flips every active role to isActive:false with
@@ -662,7 +721,7 @@ export class UsersService {
         context.tenantId,
         `USER#${userId}#ROLE#`,
         'isActive = :isActive AND deactivationReason = :reason',
-        { ':isActive': false, ':reason': 'User deactivated' }
+        { ':isActive': false, ':reason': USER_DEACTIVATED_REASON }
       );
 
       const now = new Date().toISOString();
@@ -757,7 +816,7 @@ export class UsersService {
             ':isActive': false,
             ':deactivatedAt': now,
             ':deactivatedBy': context.userId,
-            ':reason': 'User deactivated',
+            ':reason': USER_DEACTIVATED_REASON,
             ':updatedAt': now,
           }
         );
@@ -766,7 +825,7 @@ export class UsersService {
           ...roleAuditTarget(userId, role.schoolId),
           before: roleAuditSnapshot(role),
           after: roleAuditSnapshot(deactivated),
-          reason: 'User deactivated',
+          reason: USER_DEACTIVATED_REASON,
         });
       }
 
@@ -847,40 +906,139 @@ export class UsersService {
         message: 'Disable this user account before permanently removing it',
       });
     }
-    if (user.staffId) {
+    const table = this.dynamoDBClient.getTableName();
+    const linkedToStaff = () => new ConflictException({
+      code: 'USER_LINKED_TO_STAFF',
+      message: 'Unlink or rebind this user from their staff record before removing it',
+    });
+    if (user.staffId) throw linkedToStaff();
+    const namedBy = await this.dynamoDBClient.firstMatch(client, context.tenantId, 'STAFF#', {
+      filterExpression: 'entityType = :entityType AND userId = :userId',
+      expressionAttributeValues: { ':entityType': 'STAFF', ':userId': userId },
+    });
+    if (namedBy) throw linkedToStaff();
+
+    const childRows = await queryEveryPage<{ entityKey: string; role?: string; roles?: string[]; grants?: Array<{ role: string }> }>(
+      this.dynamoDBClient, client, context.tenantId, `USER#${userId}#`, undefined, undefined, 500, true,
+    );
+    // A student record and guardian links point at a portal login; removing it would leave them dangling.
+    const portal = childRows.some((r) =>
+      [r.role, ...(r.roles ?? []), ...(r.grants ?? []).map((g) => g.role)].some((role) => role === 'Parent' || role === 'Student'));
+    if (user.studentLoginFor || portal) {
       throw new ConflictException({
-        code: 'USER_LINKED_TO_STAFF',
-        message: 'Unlink or rebind this user from their staff record before removing it',
+        code: 'USER_HAS_PORTAL_ACCESS',
+        message: 'This login gives parent or student access; disable it instead',
       });
     }
-
-    try {
-      await this.cognitoClient.send(new AdminDeleteUserCommand({
-        UserPoolId: this.userPoolId,
-        Username: user.cognitoUsername,
-      }));
-    } catch (err: unknown) {
-      if ((err as { name?: string }).name !== 'UserNotFoundException') throw err;
+    // One transaction with the USER row and the audit row; an unused login is far below this.
+    if (childRows.length > 98) {
+      throw new ConflictException({ code: 'USER_HAS_HISTORY', message: 'This account has records; disable it instead' });
     }
 
-    const childRows = await queryEveryPage<{ entityKey: string }>(
-      this.dynamoDBClient,
-      client,
-      context.tenantId,
-      `USER#${userId}#`,
-    );
-    for (const row of childRows) {
-      await this.dynamoDBClient.deleteItem(client, context.tenantId, row.entityKey);
-    }
-    await this.dynamoDBClient.deleteItem(client, context.tenantId, EntityKeyBuilder.user(userId));
+    await this.deleteUnusedCognitoUser(user, context.tenantId);
 
-    await this.peopleAudit.record(context, {
-      action: 'USER_DEACTIVATED',
-      ...userAuditTarget(userId),
-      before: userAuditSnapshot(user),
-      reason: 'User purged (unused account)',
+    const version = versionCondition(user.version, 'p');
+    await this.dynamoDBClient.transactWrite(client, [
+      {
+        Delete: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+          ConditionExpression: `attribute_not_exists(lastLoginAt) AND attribute_not_exists(staffId) AND ${version.ConditionExpression}`,
+          ExpressionAttributeNames: version.ExpressionAttributeNames,
+          ExpressionAttributeValues: version.ExpressionAttributeValues,
+        },
+      },
+      ...childRows.map((row) => ({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: row.entityKey } } })),
+      {
+        Put: {
+          TableName: table,
+          Item: peopleAuditRow(context, {
+            action: 'USER_PURGED',
+            ...userAuditTarget(userId),
+            before: userAuditSnapshot(user),
+            reason: 'User purged (unused account)',
+          }),
+        },
+      },
+    ]).catch((err: unknown) => {
+      if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;
+      throw new ConflictException({ code: 'USER_CHANGED', message: 'The account changed while it was being removed; try again' });
     });
     this.logger.log(`User purged (unused): ${userId}`);
+  }
+
+  /**
+   * The Cognito user is deleted only when it is this row's own (the pool is
+   * shared and the username is an email) and nobody has set a password. It is
+   * disabled first, so a first sign-in cannot land in between.
+   */
+  private async deleteUnusedCognitoUser(user: User, tenantId: string): Promise<void> {
+    const target = { UserPoolId: this.userPoolId, Username: user.cognitoUsername };
+    const read = async () => {
+      try {
+        return await this.cognitoClient.send(new AdminGetUserCommand(target));
+      } catch (err: unknown) {
+        if ((err as { name?: string }).name === 'UserNotFoundException') return undefined;
+        throw err;
+      }
+    };
+    const signedIn = () => new ConflictException({
+      code: 'USER_ALREADY_SIGNED_IN',
+      message: 'Cannot permanently remove a user who has already signed in; disable them instead',
+    });
+    const account = await read();
+    if (!account) return;
+    const attr = (name: string) => account.UserAttributes?.find((a) => a.Name === name)?.Value;
+    if (attr('sub') !== (user.cognitoSub ?? user.userId) || attr('custom:tenantId') !== tenantId) {
+      throw new ConflictException({ code: 'USER_LOGIN_MISMATCH', message: 'The sign-in account does not match this user; it was not removed' });
+    }
+    if (account.UserStatus !== 'FORCE_CHANGE_PASSWORD') throw signedIn();
+    const wasEnabled = account.Enabled !== false;
+    if (wasEnabled) await this.cognitoClient.send(new AdminDisableUserCommand(target));
+    try {
+      const now = await read();
+      if (now && now.UserStatus !== 'FORCE_CHANGE_PASSWORD') throw signedIn();
+      if (now) await this.cognitoClient.send(new AdminDeleteUserCommand(target));
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'UserNotFoundException') return;
+      if (wasEnabled) await this.cognitoClient.send(new AdminEnableUserCommand(target));
+      throw err;
+    }
+  }
+
+  /** A login taken off a staff record loses its staff roles and its sessions; parent and student access stay. */
+  async endUnlinkedStaffLoginAccess(userId: string, context: RequestContext): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId), true);
+    // Linked again since: its access now follows that record.
+    if (user?.staffId) return;
+    await this.roleSyncService.endStaffRolesForUser(userId, 'staff_login_unlinked', context);
+    if (user) await this.authService.invalidateAllUserSessions(context.tenantId, userId, user.cognitoUsername, 'staff_login_unlinked');
+  }
+
+  /** A login taken off a staff record signs in again, so its token carries no old access. */
+  async endSessionsAfterUnlink(user: Pick<User, 'userId' | 'cognitoUsername'>, context: RequestContext): Promise<void> {
+    await this.authService.invalidateAllUserSessions(context.tenantId, user.userId, user.cognitoUsername, 'staff_login_unlinked');
+  }
+
+  /**
+   * With `inviteRefusesStaffEmail` on, an invite does not make a second record
+   * for someone employed here: their staff record gives them the login.
+   */
+  async assertNotUnjoinedStaffEmail(email: string, context: RequestContext): Promise<void> {
+    if ((await flag('identity', 'inviteRefusesStaffEmail')) !== 'on') return;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // GSI2's partition is not tenant-scoped, so the tenant is a filter.
+    const staff = await this.dynamoDBClient.queryGSI<Staff>(
+      client, 'GSI2', StaffKeyBuilder.emailLookup(normaliseEmail(email)), 'STAFF#', 'begins_with',
+      'entityType = :entityType AND tenantId = :tenantId', { ':entityType': 'STAFF', ':tenantId': context.tenantId },
+    );
+    if (staff.items.some((s) => !s.userId && (s.employmentStatus === 'active' || s.employmentStatus === 'on_leave'))) {
+      throw new ConflictException({
+        code: 'EMAIL_IS_STAFF_RECORD',
+        message: 'This email is on a staff record. Give that staff member a login from their staff page',
+      });
+    }
   }
 
   /**
@@ -1483,9 +1641,10 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
-    // 3. Validate: not inactive
-    if (user.status === 'inactive' || user.status === 'suspended') {
-      throw new BadRequestException(`Cannot change role of ${user.status} user`);
+    // 3. A disabled login keeps its role, so it can be lowered but never raised.
+    // Nothing here enables it.
+    if (newRole !== 'TenantUser' && accountStatusOf(user, await this.cognitoState(user)) === 'disabled') {
+      throw new BadRequestException('Cannot raise the role of a disabled user');
     }
 
     const previousRole = user.globalRole as GlobalRole;
@@ -1816,11 +1975,13 @@ export class UsersService {
     context: RequestContext,
   ): Promise<string | null> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const user = await this.dynamoDBClient.getItem<User>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.user(userId),
-    );
+    const read = (id: string) => this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(id));
+    let user = await read(userId);
+    if (!user) {
+      // A replaced or retired login is still named on past records.
+      const alias = await this.dynamoDBClient.getItem<{ userId: string }>(client, context.tenantId, `USER_ALIAS#${userId}`);
+      if (alias) user = await read(alias.userId);
+    }
 
     if (!user) return null;
 

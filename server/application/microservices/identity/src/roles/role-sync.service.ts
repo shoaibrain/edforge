@@ -22,6 +22,7 @@ import {
   STAFF_SCHOOL_ROLES,
   createRoleAssignment,
   effectiveGrants,
+  USER_DEACTIVATED_REASON,
   effectiveSchoolRoles,
   replaceGrants,
   rolesFromGrants,
@@ -101,6 +102,24 @@ export class RoleSyncService {
     context: RequestContext,
     staffId?: string,
   ): Promise<void> {
+    try {
+      await this.syncRoleAssignmentOrThrow(userId, schoolId, staffRole, context, staffId);
+    } catch (error: any) {
+      this.logger.error(
+        `Failed to sync role assignment for user ${userId} at school ${schoolId}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** `syncRoleAssignment` for a caller that must tell the operator the role was not written. */
+  async syncRoleAssignmentOrThrow(
+    userId: string,
+    schoolId: string,
+    staffRole: StaffRole,
+    context: RequestContext,
+    staffId?: string,
+  ): Promise<void> {
     const seen: WriteCapture = {};
     await this.writeStaffSync(userId, schoolId, staffRole, context, staffId, seen);
     await this.recordIfChanged(seen, context, { action: 'ROLE_SYNCED_FROM_STAFF', subject: staffId ? { staffId } : {} });
@@ -114,34 +133,52 @@ export class RoleSyncService {
     staffId: string | undefined,
     seen: WriteCapture,
   ): Promise<void> {
-    try {
-      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-      const schoolRole = await this.seniorStaffRole(client, context.tenantId, schoolId, staffRole, staffId);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const schoolRole = await this.seniorStaffRole(client, context.tenantId, schoolId, staffRole, staffId);
 
-      await onRecordAsRead(async () => {
-        const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
-          client,
-          context.tenantId,
-          EntityKeyBuilder.roleAssignment(userId, schoolId),
-          true,
-        );
-        Object.assign(seen, { client, userId, schoolId, existing });
-
-        const grants = replaceGrants(liveGrants(existing), isStaffOwned, {
-          role: schoolRole,
-          source: 'staff',
-          ...(staffId && { sourceId: staffId }),
-          grantedBy: context.userId,
-          grantedAt: new Date().toISOString(),
-        });
-        await this.writeFromGrants(client, userId, schoolId, existing, grants, context, 'staff_sync');
-      });
-    } catch (error: any) {
-      this.logger.error(
-        `Failed to sync role assignment for user ${userId} at school ${schoolId}: ${error.message}`,
-        error.stack,
+    await onRecordAsRead(async () => {
+      const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.roleAssignment(userId, schoolId),
+        true,
       );
-    }
+      Object.assign(seen, { client, userId, schoolId, existing });
+
+      const grants = replaceGrants(liveGrants(existing), isStaffOwned, {
+        role: schoolRole,
+        source: 'staff',
+        ...(staffId && { sourceId: staffId }),
+        grantedBy: context.userId,
+        grantedAt: new Date().toISOString(),
+      });
+      await this.writeFromGrants(client, userId, schoolId, existing, grants, context, 'staff_sync');
+    });
+  }
+
+  /**
+   * Undo of a staff join at one school: drops the grants this staff record
+   * gave and puts back the ones the join replaced. Hand-given, guardian and
+   * student grants are left alone. Throws, so the unlink can be sent again.
+   */
+  async undoStaffJoin(userId: string, schoolId: string, staffId: string, prior: RoleGrant[], context: RequestContext): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const seen: WriteCapture = {};
+    await onRecordAsRead(async () => {
+      const existing = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId), true);
+      Object.assign(seen, { client, userId, schoolId, existing });
+      const fromThisStaff = (g: RoleGrant) => g.source === 'staff' && g.sourceId === staffId;
+      // An inactive row is not revived, but one that re-enabling the login would restore loses these grants too.
+      if (!existing?.isActive) {
+        if (existing?.deactivationReason === USER_DEACTIVATED_REASON) await this.dropStaffRolesFromRestore(client, existing, 'staff_unlinked', context, fromThisStaff);
+        return;
+      }
+      const kept = liveGrants(existing).filter((g) => !fromThisStaff(g));
+      const grants = prior.reduce((all, g) => (all.some((h) => sameGrants([h], [g])) ? all : [...all, g]), kept);
+      if (sameGrants(liveGrants(existing), grants)) return;
+      await this.writeFromGrants(client, userId, schoolId, existing, grants, context, 'staff_unlinked');
+    });
+    await this.recordIfChanged(seen, context, { action: 'ROLE_REMOVED_BY_UNLINK', subject: { staffId } });
   }
 
   /**
@@ -366,9 +403,10 @@ export class RoleSyncService {
     let cursor: Record<string, unknown> | undefined;
     do {
       const page = await this.dynamoDBClient.query<RoleAssignment>(
-        client, context.tenantId, `USER#${userId}#ROLE#`, 'isActive = :isActive', { ':isActive': true }, undefined, 500, cursor,
+        client, context.tenantId, `USER#${userId}#ROLE#`, undefined, undefined, undefined, 500, cursor,
       );
-      rows.push(...page.items);
+      // A deactivated user's rows are restored on re-enable, so their staff grants end too.
+      rows.push(...page.items.filter((r) => r.isActive || r.deactivationReason === USER_DEACTIVATED_REASON));
       cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
     } while (cursor);
     for (const row of rows) {
@@ -379,10 +417,46 @@ export class RoleSyncService {
         );
         listed = undefined;
         if (current?.isActive) await this.endStaffRoles(client, current, reason, context);
+        else if (current?.deactivationReason === USER_DEACTIVATED_REASON) await this.dropStaffRolesFromRestore(client, current, reason, context);
       });
     }
     if (rows.length) this.logger.log(`Ended staff roles on ${rows.length} role row(s) for user ${userId} (reason: ${reason})`);
     return rows.length;
+  }
+
+  /** Takes the staff roles out of a row that re-enabling its user would restore. */
+  private async dropStaffRolesFromRestore(
+    client: DynamoDBDocumentClient,
+    row: RoleAssignment,
+    reason: string,
+    context: RequestContext,
+    drop: (g: RoleGrant) => boolean = isStaffRole,
+  ): Promise<void> {
+    const held = effectiveGrants(row);
+    const grants = replaceGrants(held, drop);
+    if (grants.length === held.length) return;
+    const derived = rolesFromGrants(grants);
+    const guard = versionGuard(row);
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.roleAssignment(row.userId, row.schoolId),
+      (derived ? 'SET #role = :role, #roles = :roles, gsi3sk = :gsi3sk, ' : 'SET deactivationReason = :reason, ') +
+      'grants = :grants, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+      {
+        ...(derived
+          ? { ':role': derived.role, ':roles': derived.roles, ':gsi3sk': GSIKeyBuilder.schoolUserRole(derived.role, row.userId) }
+          : { ':reason': reason }),
+        ':grants': grants, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1, ...guard.values,
+      },
+      guard.condition,
+      { ...(derived && { '#role': 'role', '#roles': 'roles' }), '#version': 'version' },
+    );
+    await this.recordIfChanged(
+      { client, userId: row.userId, schoolId: row.schoolId, existing: row },
+      context,
+      { action: 'ROLE_ENDED_WITH_STAFF', subject: {}, reason },
+    );
   }
 
   /**

@@ -24,6 +24,7 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { photoSnapshotCondition, reconcilePhotoForLink, versionCondition } from '../profile-photos/photo-link-policy';
+import { joinSnapshot, rolesBeforeJoin, staffLoginLinkedRow } from './staff-login-link';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
   clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, VERSION_CONFLICT, versionGuard, versionGuardIfOn, withGuard,
@@ -75,6 +76,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     firstName: staff.firstName,
     lastSurname: staff.lastSurname,
     middleName: staff.middleName,
+    ...(staff.preferredName && { preferredName: staff.preferredName }),
     generationCodeSuffix: staff.generationCodeSuffix,
     birthDate: staff.birthDate,
     gender: staff.gender,
@@ -94,6 +96,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     departmentId: staff.departmentId,
     departmentName: staff.departmentName,
     title: staff.title,
+    ...(staff.academicSubjects?.length && { academicSubjects: staff.academicSubjects }),
     highlyQualifiedTeacher: staff.highlyQualifiedTeacher,
     yearsOfPriorTeachingExperience: staff.yearsOfPriorTeachingExperience,
     status: staff.status,
@@ -130,6 +133,8 @@ export function staffDtoToDirectoryItem(staff: StaffResponseDto): StaffDirectory
     departmentId: staff.departmentId,
     departmentName: staff.departmentName,
     title: staff.title,
+    ...(staff.preferredName && { preferredName: staff.preferredName }),
+    ...(staff.academicSubjects && { academicSubjects: staff.academicSubjects }),
     status: staff.status,
     ...(staff.photoVersion && { photoVersion: staff.photoVersion, photoUrl: staff.photoUrl }),
     projection: 'directory',
@@ -217,6 +222,7 @@ export class StaffService {
         firstName: createDto.firstName,
         lastSurname: createDto.lastSurname,
         middleName: createDto.middleName,
+        preferredName: createDto.preferredName,
         generationCodeSuffix: createDto.generationCodeSuffix,
         maidenName: createDto.maidenName,
         birthDate: createDto.birthDate,
@@ -238,6 +244,7 @@ export class StaffService {
         departmentId: createDto.departmentId,
         departmentName,
         title: createDto.title,
+        academicSubjects: createDto.academicSubjects,
         emergencyContacts: createDto.emergencyContacts as any,
         status: 'active',
         // ── IEMIS / CEHRD Flash-II Staff register (Sprint 4 S4.1) ──
@@ -258,7 +265,7 @@ export class StaffService {
       ? { ...staffCandidate, photoKey: photoSync.photoKey, photoVersion: photoSync.photoVersion }
       : staffCandidate;
 
-    await this.putStaffWithPrimary(client, staff, assignmentWrites, linkedUser, context);
+    await this.putStaffWithPrimary(client, staff, assignmentWrites, linkedUser, context, photoSync.target === 'staff' ? staffCandidate : undefined);
 
     this.logger.log(`Staff created: ${staffId}`);
     this.staffAssignmentService.announceCreated(assignment, context);
@@ -551,7 +558,7 @@ export class StaffService {
 
     const simpleFields = [
       'firstName', 'lastSurname', 'middleName', 'generationCodeSuffix',
-      'maidenName', 'birthDate', 'gender', 'phone', 'title',
+      'maidenName', 'birthDate', 'gender', 'phone', 'title', 'preferredName', 'academicSubjects',
       'hispanicLatinoEthnicity', 'highlyQualifiedTeacher',
       'yearsOfPriorTeachingExperience', 'yearsOfPriorProfessionalExperience',
       // ── IEMIS / CEHRD Flash-II Staff register (Sprint 4 S4.1) ──
@@ -767,6 +774,7 @@ export class StaffService {
     assignmentWrites: NonNullable<TransactWriteCommandInput['TransactItems']>,
     linkedUser: User | undefined,
     context: RequestContext,
+    staffBeforePhoto?: Staff,
   ): Promise<void> {
     const table = this.dynamoDBClient.getTableName();
     let link: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
@@ -792,11 +800,23 @@ export class StaffService {
         },
       }];
     }
+    const roles = linkedUser ? await rolesBeforeJoin(this.dynamoDBClient, client, context.tenantId, linkedUser.userId) : [];
     try {
       await this.dynamoDBClient.transactWrite(client, [
         { Put: { TableName: table, Item: staff, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         ...link,
         ...assignmentWrites,
+        ...(linkedUser
+          ? [{
+              Put: {
+                TableName: table,
+                Item: staffLoginLinkedRow(context, staff.staffId, linkedUser, joinSnapshot(
+                  { userId: null, staffId: null, roles },
+                  staffBeforePhoto && staff.photoKey ? { side: 'staff', was: staffBeforePhoto, copied: staff.photoKey } : undefined,
+                )),
+              },
+            }]
+          : []),
       ]);
     } catch (err: unknown) {
       if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;

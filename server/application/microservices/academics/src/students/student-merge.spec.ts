@@ -138,6 +138,7 @@ describe('StudentMergeService write', () => {
       [`STUDENT#${A}`]: student(A, { guardians: [g(mother)], notes: 'first' }),
       [`STUDENT#${B}`]: student(B, { guardians: [g({ ...mother, contactRestricted: true, canPickup: false })], notes: 'second' }),
       [`STUDENT_CONTACT#${A}#c1`]: { entityKey: `STUDENT_CONTACT#${A}#c1` },
+      [`STUDENT_CONTACT#${B}#c1`]: { entityKey: `STUDENT_CONTACT#${B}#c1`, isActive: true },
     };
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
@@ -160,6 +161,8 @@ describe('StudentMergeService write', () => {
     expect(survivor.ConditionExpression).toContain('#version = :readVersion');
     const association = updates.find((u: any) => u.Key.entityKey === `STUDENT_CONTACT#${A}#c1`);
     expect(association.ExpressionAttributeValues).toMatchObject({ ':pickup': false, ':restricted': true });
+    const ended = updates.find((u: any) => u.Key.entityKey === `STUDENT_CONTACT#${B}#c1`);
+    expect(ended.ExpressionAttributeValues).toMatchObject({ ':false': false });
   });
 });
 
