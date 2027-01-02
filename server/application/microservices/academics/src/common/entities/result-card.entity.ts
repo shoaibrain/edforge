@@ -1,3 +1,4 @@
+import type { ResultCardAttendanceDto } from '@aibrains/shared-types';
 /**
  * ResultCard Entity — Sprint A.4.2
  *
@@ -113,6 +114,9 @@ export interface ResultCard extends BaseEntity {
     photoUrl?: string;
   };
 
+  // The term's attendance, set once when the card is published.
+  attendance?: ResultCardAttendanceDto;
+
   // Aggregated per-course results (denormalized academicSubject)
   courseScores: ResultCardCourseScore[];
 
@@ -146,6 +150,12 @@ export interface ResultCard extends BaseEntity {
   status: ResultCardStatus;                     // 'draft' | 'published'
   publishedAt?: string | null;
   publishedBy?: string | null;
+  /** The bulk run that wrote this card; hidden from everyone while that run is open. */
+  publishRunId?: string;
+  publishError?: { code: string; courseName?: string; at: string };
+  leftOutAt?: string;
+  /** The policy's bands as they were when the card was published, so a reprint does not change. */
+  gradingKey?: { schemeType: string; letterGrades?: Record<string, unknown>[]; divisions?: Record<string, unknown>[] };
 
   // Drives C.9.5 cross-year handoff (`result.published.isTerminal`)
   isTerminalExam: boolean;

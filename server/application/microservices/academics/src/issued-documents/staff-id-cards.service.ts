@@ -19,7 +19,7 @@ import { IdentityClientService, type StaffResponse } from '../common/services/id
 import type { RequestContext } from '../common/entities/base.entity';
 import { CardCheckService } from './card-check.service';
 import { IssuedDocumentsService, schoolToday } from './issued-documents.service';
-import { assertReplaceChosen, type IdCardsPdf } from './id-cards.service';
+import { assertReplaceChosen, yearUnread, type IdCardsPdf } from './id-cards.service';
 
 const PRINTERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 const PHOTO_READS_AT_ONCE = 5;
@@ -54,7 +54,7 @@ export class StaffIdCardsService {
     private readonly checks: CardCheckService,
   ) {}
 
-  async render(query: StaffIdCardsQueryDto, context: RequestContext): Promise<IdCardsPdf> {
+  async render(query: StaffIdCardsQueryDto, context: RequestContext, replace = false): Promise<IdCardsPdf> {
     const { schoolId } = query;
     if (!(await academicFlagOn('acadIdCards', context.tenantId))) {
       throw new ConflictException({ code: 'ID_CARDS_DISABLED', message: 'ID cards are not turned on for this tenant', meta: { flag: 'acadIdCards' } });
@@ -77,21 +77,21 @@ export class StaffIdCardsService {
     }
     staff.sort((a, b) => `${a.firstName} ${a.lastSurname}`.localeCompare(`${b.firstName} ${b.lastSurname}`));
 
-    assertReplaceChosen(query.replace, query.staff);
+    assertReplaceChosen(replace, query.staff);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     await this.audit.commit(client, context, [], [{
       schoolId, action: 'STAFF_ID_CARDS_PRINTED', target: { type: 'school', id: schoolId },
-      after: { staffIds: staff.map((s) => s.staffId), layout: query.layout },
+      after: { staffIds: staff.map((s) => s.staffId), layout: query.layout, ...(replace && { replaced: true }) },
     }]);
 
     const photos = await this.photos(staff, context);
     const [look, years] = await Promise.all([
       this.documents.look(schoolId, context, 'STAFF_ID_CARD'),
-      this.identity.getAcademicYears(schoolId, context).catch(() => []),
+      query.validUntil ? [] : this.identity.getAcademicYears(schoolId, context).catch(yearUnread),
     ]);
     const validUntil = query.validUntil ?? years.find((y) => y.isCurrent)?.endDate;
     const checks = await this.checks.issue(client, staff.map((s) => ({ holderId: s.staffId, firstName: s.firstName, lastName: s.lastSurname })), {
-      kind: 'staff_id_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }), replace: query.replace,
+      kind: 'staff_id_card', schoolId, scope: schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }), replace,
     }, context);
     const cards: IdCardData[] = staff.map((s) => {
       const check = checks.get(s.staffId);

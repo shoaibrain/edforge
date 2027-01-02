@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { isoDateSchema } from '../common';
 import { classworkAttachmentSchema, classworkItemTypeSchema } from './classwork.schema';
+import { noticeAudienceSchema } from './notice.schema';
 
 export const STREAM_POST_KINDS = ['classwork', 'notice', 'diary'] as const;
 export const streamPostKindSchema = z.enum(STREAM_POST_KINDS);
@@ -39,6 +40,12 @@ export const streamPostSchema = z.object({
   postId: z.string(),
   postedAt: isoDateSchema,
   authorId: z.string(),
+  /** Who posted it; kept after they leave. */
+  authorName: z.string().optional(),
+  /** Their role when they posted; absent on posts written before it was kept. */
+  authorRole: z.string().optional(),
+  /** The classroom's course; absent when it has none. */
+  courseName: z.string().optional(),
   /** Classwork and notices. */
   title: z.string().optional(),
   /** The classwork description, the notice body or the diary note. */
@@ -50,7 +57,7 @@ export const streamPostSchema = z.object({
     topicName: z.string().optional(),
     attachments: z.array(classworkAttachmentSchema).optional(),
   }).optional(),
-  notice: z.object({ requiresAck: z.boolean() }).optional(),
+  notice: z.object({ requiresAck: z.boolean(), audience: noticeAudienceSchema.optional() }).optional(),
   diary: z.object({ date: z.string(), homework: z.string().optional() }).optional(),
   /** Whether this kind of post takes comments, and whether the caller may write one. */
   commentsOpen: z.boolean(),

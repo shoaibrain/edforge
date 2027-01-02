@@ -91,7 +91,7 @@ describe('attendance RBAC matrix (#1688)', () => {
 
   it('the tenant is the token\'s: a query naming another tenant changes nothing', async () => {
     const report = jest.fn().mockResolvedValue({ rows: [] });
-    const controller = new AttendanceController({} as never, {} as never, {} as never, { report } as never);
+    const controller = new AttendanceController({} as never, {} as never, {} as never, { report } as never, {} as never);
     const tenant = { userId: 'u', tenantId: 'tenant-a', email: '', globalRole: 'TenantAdmin' };
     await controller.getMonthlyReport(SCHOOL, undefined, '2083-07', tenant as never, { headers: {}, query: { tenantId: 'tenant-b' } } as never);
     expect(report.mock.calls[0][2]).toMatchObject({ tenantId: 'tenant-a' });

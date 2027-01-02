@@ -1,10 +1,10 @@
-import { Body, Controller, Get, HttpCode, Logger, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Logger, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StrictBody } from '../common/dto/strict-body';
-import { bulkGradeSheetsSchema, type BulkGradeSheetsResponseDto } from '@aibrains/shared-types';
+import { bulkGradeSheetsSchema, type BulkGradeSheetsResponseDto, type AdmitCardPrintStatusDto } from '@aibrains/shared-types';
 import { BulkGradeSheetsDtoZ, ClassGradeSheetsQueryDtoZ, IssuedDocumentQueryDtoZ, AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, ExamRoutineQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
@@ -44,6 +44,22 @@ export class IdCardsController {
   ): Promise<void> {
     this.logger.log(`GET /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
     const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+
+  /** Lost cards: a new card for each chosen holder, cancelling the one before. A POST, so read-only access cannot do it. */
+  @Post(':id/id-cards.pdf')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async replaceIdCards(
+    @Param('id') sectionId: string,
+    @Query() query: IdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`POST /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req), true);
     sendPdf(res, buffer, fileName);
   }
 
@@ -113,6 +129,21 @@ export class StaffIdCardsController {
     const { buffer, fileName } = await this.cards.render(query, contextOf(tenant, req));
     sendPdf(res, buffer, fileName);
   }
+
+  /** Lost cards: a new card for each chosen holder, cancelling the one before. A POST, so read-only access cannot do it. */
+  @Post('staff-id-cards.pdf')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'teachers', action: 'view' })
+  async replaceStaffIdCards(
+    @Query() query: StaffIdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`POST /academics/staff-id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(query, contextOf(tenant, req), true);
+    sendPdf(res, buffer, fileName);
+  }
 }
 
 export function sendPdf(res: Response, buffer: Buffer, fileName: string): void {
@@ -137,6 +168,19 @@ export class AdmitCardsController {
 
   constructor(private readonly cards: AdmitCardsService) {}
 
+  /** GET /academics/exams/:examId/admit-cards/status?schoolId — #2689, the school administration only. */
+  @Get(':examId/admit-cards/status')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getPrintStatus(
+    @Param('examId') examId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AdmitCardPrintStatusDto> {
+    if (!schoolId) throw new BadRequestException('schoolId is required');
+    return this.cards.printStatus(examId, schoolId, contextOf(tenant, req));
+  }
+
   /** GET /academics/exams/:examId/admit-cards.pdf?schoolId&sectionId&students=<ids> (send `Accept: application/pdf`). */
   @Get(':examId/admit-cards.pdf')
   @RequirePermission({ resource: 'students', action: 'view' })
@@ -149,6 +193,22 @@ export class AdmitCardsController {
   ): Promise<void> {
     this.logger.log(`GET /academics/exams/${examId}/admit-cards.pdf — schoolId=${query.schoolId} sectionId=${query.sectionId}`);
     const { buffer, fileName } = await this.cards.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+
+  /** Lost cards: a new card for each chosen holder, cancelling the one before. A POST, so read-only access cannot do it. */
+  @Post(':examId/admit-cards.pdf')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async replaceAdmitCards(
+    @Param('examId') examId: string,
+    @Query() query: AdmitCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`POST /academics/exams/${examId}/admit-cards.pdf — schoolId=${query.schoolId} sectionId=${query.sectionId}`);
+    const { buffer, fileName } = await this.cards.render(examId, query, contextOf(tenant, req), true);
     sendPdf(res, buffer, fileName);
   }
 }

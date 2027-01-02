@@ -47,9 +47,10 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 // per [[feedback-module-wiring-invariant]]).
 import { EnrollmentTransitionHandlerService } from '../enrollment/enrollment-transition-handler.service';
 import { EnrollmentFlipService } from '../enrollment/enrollment-flip.service';
+import { AttendanceModule } from '../attendance/attendance.module';
 
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, AttendanceModule],
   controllers: [ResultCardsController, ResultsScheduleController],
   providers: [
     ResultCardsService,

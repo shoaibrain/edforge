@@ -6,9 +6,9 @@
  * (marks merge); the sheet's version refuses a save made from a stale read.
  *
  * Under `acadRollCallAlerts`, a save that marks a boarder absent with no
- * leave covering the night tells the residence's wardens at once: a staff
- * inbox row each, and a messaging fan-out (#2164) for their devices, in the
- * same transaction as the sheet. Families are not messaged: a night absence is
+ * leave covering the night tells the residence's wardens at once, and the
+ * school's principal, vice principal and admins right after
+ * (residential-absence-alert.ts). Families are not messaged: a night absence is
  * checked by the warden first, who then calls home.
  *
  * Row (academics table, tenant partition):
@@ -27,9 +27,9 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
-import { MessagingQueue, fanoutItem, fanoutTransactPut, isPartyKey } from '../messaging/delivery/message-delivery';
+import { MessagingQueue } from '../messaging/delivery/message-delivery';
 import { sendIdFor } from '../messaging/messaging-common';
-import type { MessageInboxEntity } from '../messaging/staff-messages.service';
+import { absenceAlertItems, absentLeadersItem } from './residential-absence-alert';
 import { ResidentialKeys, ResidentialService, failedAt, type Client, type ResidenceRoomRow, type ResidenceRow, type ResidencyRow } from './residential.service';
 import type { ResidentialLeaveRow } from './residential-leave.service';
 
@@ -132,7 +132,7 @@ export class ResidentialRollCallService {
     const absentNow = (r: RollCallRow['marks']) => new Set(Object.entries(r).filter(([id, m]) => m.mark === 'absent' && !leaves.has(id)).map(([id]) => id));
     const before = absentNow(current?.marks ?? {});
     const newlyAbsent = [...absentNow(marks)].filter((id) => !before.has(id));
-    const alert = newlyAbsent.length ? await this.alertWardens(client, residence, row, newlyAbsent, context) : undefined;
+    const alert = newlyAbsent.length ? await this.alertStaff(client, residence, row, newlyAbsent, context) : undefined;
     await this.audit.commit(client, context, [
       {
         Put: {
@@ -154,7 +154,7 @@ export class ResidentialRollCallService {
     if (newlyAbsent.length) {
       this.logger.warn({ action: 'residential.roll_call_absent', schoolId, residenceId, date, session, absent: newlyAbsent.length, wardensTold: alert?.told ?? 0 });
     }
-    if (alert?.fanout) await this.queue.dispatch(alert.fanout);
+    for (const item of alert?.dispatch ?? []) await this.queue.dispatch(item);
     return this.view(client, schoolId, residenceId, date, session, roster, leaves, row, context);
   }
 
@@ -192,33 +192,24 @@ export class ResidentialRollCallService {
 
   // ── helpers ─────────────────────────────────────────────────────────
 
-  /** The wardens' inbox rows and their device fan-out for boarders newly marked absent, for the save's transaction. */
-  private async alertWardens(client: Client, residence: ResidenceRow, row: RollCallRow, absent: string[], context: RequestContext) {
-    const wardens = residence.wardenStaffIds ?? [];
-    if (!wardens.length || !(await academicFlagOn('acadRollCallAlerts', context.tenantId))) return undefined;
+  /** The wardens' alert and the job that tells the school's leaders, for the save's transaction. */
+  private async alertStaff(client: Client, residence: ResidenceRow, row: RollCallRow, absent: string[], context: RequestContext) {
+    if (!(await academicFlagOn('acadRollCallAlerts', context.tenantId))) return undefined;
     const { schoolId, residenceId, date, session } = row;
-    const sendId = sendIdFor(context.tenantId, schoolId, 'roll-call-absent', `${residenceId}#${date}#${session}#${row.version}`);
+    const alertKey = `${residenceId}#${date}#${session}#${row.version}`;
+    const sendId = sendIdFor(context.tenantId, schoolId, 'roll-call-absent', alertKey);
     const names = await this.residential.studentNames(client, absent, context);
     const who = absent.map((id) => names.get(id) ?? 'a boarder').join(', ');
     const subject = `Absent at ${session} roll call: ${residence.name}`;
     const body = `${absent.length} boarder${absent.length === 1 ? '' : 's'} marked absent on ${date} with no leave covering the night: ${who}. Check on them and call home if needed.`;
     const table = this.dynamoDb.getTableName();
-    const at = row.updatedAt;
-    const inbox: MessageInboxEntity[] = wardens.map((staffId) => ({
-      tenantId: context.tenantId, entityKey: EntityKeyBuilder.messageInbox(schoolId, staffId, at, sendId), entityType: 'MESSAGE_INBOX',
-      staffId, sendId, schoolId, subject, body, sectionIds: [], sentAt: at, sentBy: context.userId,
-      createdAt: at, createdBy: context.userId, updatedAt: at, updatedBy: context.userId, version: 1,
-    }) as MessageInboxEntity);
-    const parties = wardens.map((id) => `staff:${id}`).filter(isPartyKey);
-    const fanout = parties.length
-      ? fanoutItem(context.tenantId, { schoolId, sendRef: `send:${sendId}`, recipients: parties, channels: ['push'] }, new Date(at))
-      : undefined;
+    const wardens = residence.wardenStaffIds ?? [];
+    const toWardens = absenceAlertItems(table, context.tenantId, { schoolId, sendId, subject, body, at: row.updatedAt, by: context.userId }, wardens);
+    const leaders = absentLeadersItem(context.tenantId, { schoolId, alertKey, subject, body, at: row.updatedAt, by: context.userId, toldStaffIds: wardens });
     return {
-      sendId, told: wardens.length, fanout,
-      items: [
-        ...inbox.map((Item) => ({ Put: { TableName: table, Item, ConditionExpression: 'attribute_not_exists(entityKey)' } })),
-        ...(fanout ? [fanoutTransactPut(table, fanout)] : []),
-      ],
+      sendId, told: wardens.length,
+      dispatch: [leaders, ...(toWardens.fanout ? [toWardens.fanout] : [])],
+      items: [...toWardens.items, { Put: { TableName: table, Item: leaders, ConditionExpression: 'attribute_not_exists(entityKey)' } }],
     };
   }
 

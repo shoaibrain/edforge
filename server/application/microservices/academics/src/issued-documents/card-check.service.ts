@@ -37,6 +37,8 @@ export interface CardBatch {
 interface ActiveCard {
   paperId: string;
   contentHash?: string;
+  /** Being cancelled: never printed again. */
+  cancelling?: boolean;
 }
 
 const WRITES_AT_ONCE = 10;
@@ -81,7 +83,7 @@ export class CardCheckService {
     if (!holders.length) return out;
     if (!(await academicFlagOn('acadPaperCheckCodes', context.tenantId)) || !(await this.verify.docVerifyOn(context.tenantId))) return out;
     const previous = new Map((await this.dynamoDb.batchGetItems<ActiveCard & { entityKey: string }>(
-      client, holders.map((h) => ({ tenantId: context.tenantId, entityKey: activeCardKey(batch.kind, h.holderId, batch.scope) })),
+      client, holders.map((h) => ({ tenantId: context.tenantId, entityKey: activeCardKey(batch.kind, h.holderId, batch.scope) })), true,
     )).map((r) => [r.entityKey, r]));
     const written: Written[] = [];
     let failure: string | undefined;
@@ -89,7 +91,7 @@ export class CardCheckService {
       await Promise.all(holders.slice(i, i + WRITES_AT_ONCE).map(async (h) => {
         try {
           const before = previous.get(activeCardKey(batch.kind, h.holderId, batch.scope));
-          const standing = before && !batch.replace ? await this.standing(h, batch, before) : undefined;
+          const standing = before && !batch.replace && !before.cancelling ? await this.standing(h, batch, before) : undefined;
           if (standing) out.set(h.holderId, standing);
           else written.push(await this.index(client, h, batch, before, context));
         } catch (error) {
@@ -103,19 +105,19 @@ export class CardCheckService {
       throw new ServiceUnavailableException({ code: 'CHECK_CODE_UNAVAILABLE', message: 'The cards could not be given their check codes, so none were printed. Try again.' });
     }
     // Every code exists: now these prints stand and the cards before them are cancelled.
-    let notCancelled = 0;
+    // A failed one's new row is kept: its pointer write may have committed.
     for (let i = 0; i < written.length; i += WRITES_AT_ONCE) {
       await Promise.all(written.slice(i, i + WRITES_AT_ONCE).map(async (w) => {
         try {
           await this.supersede(client, w, batch, context);
         } catch (error) {
-          notCancelled++;
-          this.logger.warn(`card check: an earlier card may still check as valid (${(error as { name?: string }).name ?? 'error'})`);
+          failure = (error as { name?: string }).name ?? 'error';
         }
       }));
     }
-    if (batch.replace && notCancelled) {
-      throw new ServiceUnavailableException({ code: 'CARD_NOT_CANCELLED', message: 'The lost card could not be cancelled, so no new card was printed. Try again.' });
+    if (failure) {
+      this.logger.error(`card check: print refused, an earlier card could not be replaced (${failure})`);
+      throw new ServiceUnavailableException({ code: 'CARD_NOT_CANCELLED', message: 'An earlier card could not be cancelled, so no cards were printed. Try again.' });
     }
     for (const w of written) out.set(w.holderId, { verifyUrl: w.verifyUrl, cardNumber: w.cardNumber });
     return out;
@@ -152,11 +154,13 @@ export class CardCheckService {
   }
 
   /**
-   * Points the holder at the new card, then cancels the one before. If the
-   * cancel fails for a lost card, the pointer goes back so a retry finds it.
+   * Marks the earlier card, cancels it, then points the holder at the new one.
+   * The mark comes first so a cancel that commits but errors is never
+   * reprinted; each write names the card it replaces, so of two prints at once
+   * only one stands.
    */
   private async supersede(client: DdbClient, w: Written, batch: CardBatch, context: RequestContext): Promise<void> {
-    const point = (card: ActiveCard) => this.dynamoDb.putItem(client, {
+    const point = (card: ActiveCard, previous: string | undefined) => this.dynamoDb.putItem(client, {
       tenantId: context.tenantId,
       entityKey: activeCardKey(batch.kind, w.holderId, batch.scope),
       entityType: 'PAPER_CHECK_ACTIVE',
@@ -164,20 +168,14 @@ export class CardCheckService {
       holderId: w.holderId,
       kind: batch.kind,
       paperId: card.paperId,
-      contentHash: card.contentHash,
+      ...(card.contentHash && { contentHash: card.contentHash }),
+      ...(card.cancelling && { cancelling: true }),
       updatedAt: new Date().toISOString(),
       updatedBy: context.userId,
-    });
-    await point(w);
-    if (!w.before) return;
-    try {
-      await this.verify.setStatus([w.before.paperId], context.tenantId, 'revoked');
-    } catch (error) {
-      if (batch.replace) {
-        await point(w.before);
-        await this.verify.discard(w.paperId, context.tenantId);
-      }
-      throw error;
-    }
+    }, previous ? 'paperId = :previous' : 'attribute_not_exists(entityKey)', undefined, previous ? { ':previous': previous } : undefined);
+    if (!w.before) return point(w, undefined);
+    await point({ ...w.before, cancelling: true }, w.before.paperId);
+    await this.verify.setStatus([w.before.paperId], context.tenantId, 'revoked');
+    await point(w, w.before.paperId);
   }
 }

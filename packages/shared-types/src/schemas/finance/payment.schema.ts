@@ -871,6 +871,8 @@ export const receiptSchema = z.object({
   }),
   paidBy: z.string(),
   notes: z.string().optional(),
+  /** The account's balance just after this payment. Absent when it spans several accounts or cannot be read. */
+  balanceAfter: z.number().optional(),
   /**
    * The payment's state now. A receipt exists for every payment that
    * completed: `cancelled` is a voided payment, `refunded` /

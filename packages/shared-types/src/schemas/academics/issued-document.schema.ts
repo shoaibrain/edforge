@@ -105,13 +105,10 @@ export type IssuedDocumentDownloadDto = z.infer<typeof issuedDocumentDownloadSch
 /** #1858 B6 — the most cards one request prints (about eleven A4 sheets). */
 export const ID_CARDS_MAX = 100;
 
-/** A card was lost: cancel it and print a new one, for the chosen holders only. */
-const replaceLost = z.enum(['true', 'false']).transform((v) => v === 'true').optional();
 
 /** #1858 B6: student ID cards for a classroom, as a PDF. */
 export const idCardsQuerySchema = z.object({
   schoolId: z.string().uuid(),
-  replace: replaceLost,
   /** Comma-separated student ids: print only these. */
   students: z
     .string()
@@ -128,7 +125,6 @@ export type IdCardsQueryDto = z.infer<typeof idCardsQuerySchema>;
 /** #1777: staff ID cards for a school, as a PDF; active staff of the school unless chosen. */
 export const staffIdCardsQuerySchema = z.object({
   schoolId: z.string().uuid(),
-  replace: replaceLost,
   /** Comma-separated staff ids: print only these. */
   staff: z
     .string()
@@ -146,7 +142,6 @@ export type StaffIdCardsQueryDto = z.infer<typeof staffIdCardsQuerySchema>;
 /** #1782: admit cards for one classroom sitting a school exam, as a PDF. */
 export const admitCardsQuerySchema = z.object({
   schoolId: z.string().uuid(),
-  replace: replaceLost,
   sectionId: z.string().uuid(),
   /** Comma-separated student ids: print only these. */
   students: z

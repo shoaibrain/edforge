@@ -542,6 +542,8 @@ export const conversationSummarySchema = z.object({
   lastSeq: z.number().int(),
   lastMessageAt: isoDateSchema,
   lastMessagePreview: z.string(),
+  /** Who sent the last message: the caller, the school office, or another member (by the name already in `members`). Absent on a system line and on conversations last written before it was recorded. */
+  lastSender: z.object({ kind: z.enum(['you', 'office', 'member']), name: z.string().optional() }).optional(),
   /** Messages the caller has not read. */
   unread: z.number().int(),
   createdAt: isoDateSchema,

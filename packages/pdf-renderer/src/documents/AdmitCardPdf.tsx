@@ -91,6 +91,9 @@ const styles = StyleSheet.create({
 });
 
 const label = (key: string, lang: Lang) => t('admitCard', key, lang);
+/** The school's own title where it has one; the built-in one otherwise. */
+const titleOf = (template: PdfTemplateConfig, lang: Lang) =>
+  (lang === 'ne' ? template.titleNe ?? template.title : template.title ?? template.titleNe) ?? label('title', lang);
 const font = (text: string) => ({ fontFamily: pickFontFamily(text) });
 
 type Props = DocumentComponentProps<AdmitCardDocumentData, PdfTemplateConfig>;
@@ -105,11 +108,11 @@ function Card({ card, data, template, branding, lang, half }: { card: AdmitCardD
   const school = schoolNameIn(branding, lang);
   const dateFormat = template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat';
   const signatory = data.signatoryTitle ?? label('principal', lang);
+  const heading = titleOf(template, lang);
   const instructions = data.instructions ?? [label('instruction1', lang), label('instruction2', lang), label('instruction3', lang)];
   const rows: Array<[string, string | undefined]> = [
     [label('studentNumber', lang), card.studentNumber],
     [label('class', lang), card.className],
-    [label('roll', lang), card.rollNumber],
     [label('exam', lang), data.examName],
   ];
   return (
@@ -121,7 +124,7 @@ function Card({ card, data, template, branding, lang, half }: { card: AdmitCardD
           {address && <Text style={[styles.address, font(address)]}>{toPrintable(address)}</Text>}
         </View>
         <View style={styles.titleBox}>
-          <Text style={[styles.title, font(label('title', lang))]}>{label('title', lang)}</Text>
+          <Text style={[styles.title, font(heading)]}>{toPrintable(heading)}</Text>
           <Text style={[styles.exam, font(data.examName)]}>{toPrintable(data.examName)}</Text>
         </View>
       </View>
@@ -179,7 +182,7 @@ function Card({ card, data, template, branding, lang, half }: { card: AdmitCardD
 export const AdmitCardPdf: React.FC<Props> = (props) => {
   const { data, template } = props;
   const lang = resolveLabelLanguages(template.labelLanguages)[0];
-  const title = `${label('title', lang)} – ${data.examName}`;
+  const title = `${titleOf(template, lang)} – ${data.examName}`;
   const perPage = data.papers.length <= ADMIT_CARD_PAPERS_PER_HALF_PAGE ? 2 : 1;
   const pages: AdmitCardData[][] = [];
   for (let i = 0; i < data.cards.length; i += perPage) pages.push(data.cards.slice(i, i + perPage));

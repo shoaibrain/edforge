@@ -4,6 +4,7 @@
  * the unrestricted guardians after 20, unless the case is closed first. Each is
  * told once, and whoever was alerted hears when it closes.
  */
+import { tenantAdminParties, type AdminPartiesRead } from '../messaging/system/admin-parties';
 import { Logger } from '@nestjs/common';
 import { academicFlagOn, newOutboxItem, type OutboxItem } from '@app/common-utils';
 import type { MissingCaseResponseDto } from '@aibrains/shared-types';
@@ -76,6 +77,7 @@ export class MissingLadderHandler {
     private readonly messages: Pick<SystemMessagesService, 'send'>,
     private readonly now: () => Date = () => new Date(),
     private readonly staffRoles: StaffRolesRead = identityStaffRoles(ddb),
+    private readonly admins: AdminPartiesRead = tenantAdminParties(ddb),
   ) {}
 
   async step(item: OutboxItem): Promise<'told' | 'skipped'> {
@@ -149,8 +151,16 @@ export class MissingLadderHandler {
     const staffIds = step === 'crew' ? row.crewStaffIds : role ? await this.holding(tenantId, row.schoolId, role) : [];
     const recipients = step === 'family'
       ? (student ? family(student) : [])
-      : staffIds.map((id) => `staff:${id}`);
+      : [...new Set([...staffIds.map((id) => `staff:${id}`), ...(step === 'principal' ? await this.adminsOrNone(tenantId) : [])])];
     return { name: student?.firstName ?? 'A student', recipients };
+  }
+
+  /** A failed read of the admins never holds back the principal's alert. */
+  private adminsOrNone(tenantId: string): Promise<string[]> {
+    return this.admins(tenantId).catch((err: unknown) => {
+      this.logger.error({ action: 'transport.missing.admins_unread', error: (err as { name?: string }).name ?? 'unknown' });
+      return [];
+    });
   }
 
   private async holding(tenantId: string, schoolId: string, role: string): Promise<string[]> {

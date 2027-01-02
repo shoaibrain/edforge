@@ -72,10 +72,10 @@ describe('StaffIdCardsService', () => {
   it('gives each card a check code, keyed by the staff member, and cancels only chosen lost cards', async () => {
     flags({ acadIdCards: 'enforce' });
     const { svc, checks } = build();
-    await svc.render(q({ staff: T1, replace: 'true' }), ctx);
+    await svc.render(q({ staff: T1 }), ctx, true);
     expect(checks.issue.mock.calls[0][1]).toEqual([{ holderId: T1, firstName: 'Anil', lastName: 'KC' }]);
-    expect(checks.issue.mock.calls[0][2]).toMatchObject({ kind: 'staff_id_card', replace: true, validUntil: '2027-04-13' });
-    expect(await code(svc.render(q({ replace: 'true' }), ctx))).toBe('REPLACE_NEEDS_CHOICE');
+    expect(checks.issue.mock.calls[0][2]).toMatchObject({ kind: 'staff_id_card', replace: true, scope: SCHOOL, validUntil: '2027-04-13' });
+    expect(await code(svc.render(q({}), ctx, true))).toBe('REPLACE_NEEDS_CHOICE');
   });
 
   it('never prints an internal id as the staff number', () => {

@@ -13,6 +13,8 @@ import {
   Optional,
   ConflictException,
 } from '@nestjs/common';
+import { newOutboxItem } from '@app/common-utils';
+import { STAFF_LEAVE_DECIDED, type StaffLeaveDecidedPayload } from './leave-decided';
 import { v5 as uuidv5 } from 'uuid';
 import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -465,6 +467,7 @@ export class LeaveService {
     const updatedLeave = answered.leave;
 
     this.logger.log(`Leave approved: ${leaveId}`);
+    if (!own) await this.queueDecisionNotice(client, context, updatedLeave, 'approved');
 
     // Publish event
     this.eventsService.publishEvent({
@@ -524,6 +527,7 @@ export class LeaveService {
     const updatedLeave = answered.leave;
 
     this.logger.log(`Leave rejected: ${leaveId}`);
+    await this.queueDecisionNotice(client, context, updatedLeave, 'declined');
 
     return this.toLeaveResponse(updatedLeave);
   }
@@ -792,6 +796,21 @@ export class LeaveService {
   }
 
   /** Writes an answer only if the request is still pending; otherwise returns it as it now is. */
+  /** Queued for the outbox sweep, which tells academics. The decision stands if this fails. */
+  private async queueDecisionNotice(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    leave: Leave,
+    decision: 'approved' | 'declined',
+  ): Promise<void> {
+    try {
+      const { schoolId, staffId, leaveId } = leave;
+      await this.dynamoDBClient.putItem(client, newOutboxItem<StaffLeaveDecidedPayload>(context.tenantId, STAFF_LEAVE_DECIDED, { schoolId, staffId, leaveId, decision }, new Date()));
+    } catch (err) {
+      this.logger.error('Failed to queue the leave decision notice', err);
+    }
+  }
+
   private async answerPending(
     client: DynamoDBDocumentClient,
     context: RequestContext,

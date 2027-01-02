@@ -57,6 +57,7 @@ export const BASELINE: Exemption[] = [
   { file: 'server/application/microservices/identity/src/common/entities/calendar-date.entity.ts', value: 'CalendarDateKeyBuilder.academicYearLookup(data.academicYearId),', category: 'uuid-unique' },
   { file: 'server/application/microservices/identity/src/common/entities/session.entity.ts', value: '`TOKEN#${accessTokenHash}`,', category: 'login-lookup' },
   { file: 'server/application/microservices/identity/src/common/entities/staff.entity.ts', value: 'StaffKeyBuilder.emailLookup(data.email.trim()),', category: 'login-lookup' },
+  { file: 'server/application/microservices/identity/src/staff/staff-account.service.ts', value: 'StaffKeyBuilder.emailLookup(email),', category: 'login-lookup' },
   { file: 'server/application/microservices/identity/src/common/entities/tenant.entity.ts', value: 'GSIKeyBuilder.subdomain(data.subdomain),', category: 'login-lookup' },
   { file: 'server/application/microservices/identity/src/common/entities/user.entity.ts', value: '`EMAIL#${data.email.toLowerCase()}`,', category: 'login-lookup' },
   { file: 'server/application/microservices/identity/src/schools/schools.service.ts', value: 'emisSchoolCode,', category: 'external-code' },

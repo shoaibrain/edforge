@@ -189,11 +189,18 @@ describe('sending, reading and the inbox', () => {
   }
 
   it('numbers messages one after another, and the sender has read their own', async () => {
-    const { svc, conversationId } = await seeded();
+    const { svc, conversationId, as, rows } = await seeded();
     const m = await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);
     expect(m.seq).toBe(2);
     const list = await svc.list({ schoolId: SCHOOL }, context(), T0);
     expect(list.items[0]).toMatchObject({ lastSeq: 2, unread: 0, lastMessagePreview: 'Second' });
+    expect(list.items[0].lastSender).toEqual({ kind: 'you' });
+    const name = list.items[0].members.find((x) => x.party.id === list.items[0].members[0].party.id)!.label;
+    as(`staff:${sid(2)}`);
+    expect((await svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).items[0].lastSender).toEqual({ kind: 'member', name });
+    // A row written before the sender was recorded, or since by older code, names no one.
+    (rows.get(`${TENANT}|${EntityKeyBuilder.conversation(SCHOOL, conversationId)}`) as unknown as { lastSeq: number }).lastSeq += 1;
+    expect((await svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).items[0].lastSender).toBeUndefined();
   });
 
   it('the other person sees the unread count, reads up to a message, and a stale read never moves it back', async () => {
@@ -511,6 +518,7 @@ describe('the supervised view for school leaders', () => {
     const list = await h.svc.supervisedList({ schoolId: SCHOOL }, context(), T0);
     expect(list.items.map((c) => c.conversationId)).toEqual([h.id]);
     expect(list.items[0]).toMatchObject({ studentId: STUDENT, unread: 0, lastMessagePreview: '' });
+    expect(list.items[0].lastSender).toBeUndefined();
     const page = await h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context());
     expect(page.items.map((m) => m.text)).toEqual(['Hello sir']);
     expect(h.audit.commit).toHaveBeenCalledTimes(1);
@@ -605,7 +613,14 @@ describe('the school office inbox for families', () => {
     const mine = await h.svc.messages(id, { schoolId: SCHOOL }, context());
     expect(mine.items[0]).toMatchObject({ sender: { kind: 'office', id: SCHOOL } });
     expect(mine.items[0].sentBy).toBeUndefined();
-    expect((await h.svc.list({ schoolId: SCHOOL }, context(), T0)).items[0].unread).toBe(1);
+    const seen = (await h.svc.list({ schoolId: SCHOOL }, context(), T0)).items[0];
+    expect(seen.unread).toBe(1);
+    expect(seen.lastSender).toEqual({ kind: 'office' });
+    h.as(`staff:${sid(2)}`);
+    h.scope.role = 'Staff';
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s2'), T0)).items[0].lastSender).toEqual({ kind: 'you' });
+    h.as(`staff:${sid(3)}`);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0)).items[0].lastSender).toEqual({ kind: 'office' });
   });
 
   it('one office reader marking read clears it for the whole office', async () => {
@@ -838,6 +853,7 @@ describe('muting and leaving (#2424)', () => {
     h.as(S3);
     const item = (await h.svc.list({ schoolId: SCHOOL }, context('u-3'), T0)).items[0];
     expect(item).toMatchObject({ lastSeq: 2, unread: 2, lastMessagePreview: 'Name02 Teacher left' });
+    expect(item.lastSender).toBeUndefined();
     expect(item.members.map((m) => m.party.id)).toEqual([sid(1), sid(3)]);
     const page = await h.svc.messages(id, { schoolId: SCHOOL }, context('u-3'));
     expect(page.items[0]).toMatchObject({ seq: 2, sender: { kind: 'staff', id: sid(2) }, text: 'Name02 Teacher left', event: 'left' });

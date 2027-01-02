@@ -31,7 +31,7 @@ describe('messaging and the all-on list', () => {
     expect(queueing).toEqual([
       'messaging/delivery/message-delivery.ts',
       'messaging/system/system-messages.service.ts',
-      'residential/residential-roll-call.service.ts',
+      'residential/residential-absence-alert.ts',
     ]);
   });
 });

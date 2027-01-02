@@ -28,6 +28,7 @@ function build(opts: { user?: Record<string, unknown> | null; legacyStaff?: Reco
       (':userId' in o.expressionAttributeValues ? opts.legacyStaff : undefined)),
     getItem: jest.fn(async () => (opts.user === undefined ? { userId: U } : opts.user)),
     putItem: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ items: [{ entityType: 'ROLE_ASSIGNMENT', schoolId: 'school-9', role: 'Parent', isActive: true }] }),
     transactWrite: jest.fn(async () => {
       if (opts.linkFails) throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' });
     }),
@@ -70,19 +71,33 @@ describe('createStaff validates userId (CORE-7.B03)', () => {
     expect(assignments.announceCreated).not.toHaveBeenCalled();
   });
 
+  it('stores the preferred name and the subjects taught', async () => {
+    const { svc, ddb } = build();
+    await svc.createStaff({ ...(dto() as object), preferredName: 'Ramu', academicSubjects: ['mathematics'] } as never, ctx);
+    const [, [put]] = ddb.transactWrite.mock.calls[0] as unknown as [unknown, Array<Record<string, any>>];
+    expect(put.Put.Item).toMatchObject({ preferredName: 'Ramu', academicSubjects: ['mathematics'] });
+  });
+
   it('a valid user: the staff row, the user\'s back link and the primary assignment are written together, then the role is synced', async () => {
     const { svc, ddb, roleSync, assignments } = build();
     const staff = await svc.createStaff(dto(), ctx);
     expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
-    const [, [put, update, assignment, marker]] = ddb.transactWrite.mock.calls[0] as unknown as [unknown, Array<Record<string, any>>];
+    const [, [put, update, assignment, marker, audit]] = ddb.transactWrite.mock.calls[0] as unknown as [unknown, Array<Record<string, any>>];
     expect(put.Put.Item).toMatchObject({ entityType: 'STAFF', userId: U, staffUniqueId: 'EMP-7' });
     expect(put.Put.Item.schoolAssignments).toEqual([expect.objectContaining({ schoolId: '33333333-3333-4333-8333-333333333333', isPrimary: true })]);
     expect(put.Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(update.Update.Key).toEqual({ tenantId: T, entityKey: `USER#${U}` });
     expect(update.Update.ExpressionAttributeValues[':staffId']).toBe(staff.staffId);
-    expect(update.Update.ConditionExpression).toBe('attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)');
+    expect(update.Update.ConditionExpression).toBe(
+      'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId) AND attribute_not_exists(#ver_cu) AND attribute_not_exists(#pk_cu) AND attribute_not_exists(#pv_cu)',
+    );
     expect(assignment.Put.Item).toMatchObject({ entityType: 'STAFF_ASSIGNMENT', isPrimary: true });
     expect(marker.Put.Item).toMatchObject({ assignmentId: 'a1' });
+    expect(audit.Put.Item).toMatchObject({
+      action: 'STAFF_LOGIN_LINKED',
+      subject: { userId: U, staffId: staff.staffId },
+      before: { userId: null, staffId: null, roles: [{ schoolId: 'school-9', grants: [expect.objectContaining({ role: 'Parent', source: 'legacy' })] }] },
+    });
     expect(ddb.putItem).not.toHaveBeenCalled();
     expect(assignments.createAssignment).not.toHaveBeenCalled();
     expect(assignments.announceCreated).toHaveBeenCalledTimes(1);

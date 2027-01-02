@@ -22,6 +22,7 @@ import { ClassFixService } from './class-fix.service';
 import { CoverOffersController } from './cover-offers.controller';
 import { CoverOffersService } from './cover-offers.service';
 import { MessagingModule } from '../messaging/messaging.module';
+import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -57,6 +58,7 @@ import { AuthModule } from '@app/auth';
     DataScopeService,
     SchoolCalendarService,
     TenantMetadataReaderService,
+    AttendancePolicyResolverService,
     PermissionGuard,
     AcademicAggregatesStaffOnlyGuard,
   ],

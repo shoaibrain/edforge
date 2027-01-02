@@ -2179,6 +2179,7 @@ export class PaymentsService {
     const recordedBy = await recorderName(this.identityClient, payment.paidBy, context);
 
     const credited = creditedAtReceipt(invoice, payment);
+    const balanceAfter = await this.balanceAfter(payment, context);
     const receipt: Receipt = {
       receiptNumber: payment.receiptNumber || `RCP-${paymentId.substring(0, 8)}`,
       paymentId: payment.id,
@@ -2211,6 +2212,7 @@ export class PaymentsService {
         taxAmount: invoice.taxTotal,
       },
       paidBy: recordedBy,
+      ...(balanceAfter !== undefined ? { balanceAfter } : {}),
       ...state,
       ...(payment.discounts ? { discounts: payment.discounts } : {}),
     };
@@ -2260,6 +2262,7 @@ export class PaymentsService {
       })),
     ];
     const allocated = lineItems.reduce((sum, line) => sum + line.amount, 0);
+    const balanceAfter = await this.balanceAfter(payment, context);
 
     const receipt: Receipt = {
       receiptNumber: payment.receiptNumber || `RCP-${payment.id.substring(0, 8)}`,
@@ -2284,10 +2287,26 @@ export class PaymentsService {
         taxAmount: 0,
       },
       paidBy: recordedBy,
+      ...(balanceAfter !== undefined ? { balanceAfter } : {}),
       ...state,
       ...(payment.discounts ? { discounts: payment.discounts } : {}),
     };
     return { receipt, ownershipStudentIds: withDiscountStudents(sources.studentIds, payment) };
+  }
+
+  /** The screen receipt prints the same balance the PDF does. */
+  private async balanceAfter(payment: Payment, context: RequestContext): Promise<number | undefined> {
+    if (!payment.studentAccountId) return undefined;
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      return await balanceAfterPayment(this.dynamoDBClient, client, {
+        tenantId: context.tenantId,
+        paymentId: payment.id,
+        studentAccountId: payment.studentAccountId,
+      });
+    } catch {
+      return undefined;
+    }
   }
 
   /** How `loadReceiptSources` reads the rows a receipt is drawn from. */
@@ -4790,8 +4809,9 @@ export class PaymentsService {
       EntityKeyBuilder.payment(schoolId, row.paymentId),
       { consistentRead: true },
     );
-    // A voided, refunded or bounced payment is no longer the money: record it anew.
-    const stands = payment?.status === 'completed' && payment.clearance !== 'bounced';
+    // A partial refund leaves money on the books, just as it does for a same-key retry.
+    const stands = (payment?.status === 'completed' || payment?.status === 'partially_refunded')
+      && payment.clearance !== 'bounced';
     return stands ? { ...seen, first: payment } : seen;
   }
 
