@@ -5,7 +5,6 @@
 import { queryEveryPage } from '../common/services/query-pages';
 import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
-  ForbiddenException,
   Injectable,
   Logger,
   Inject,
@@ -30,9 +29,7 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import type { Person } from '../common/entities/person.entity';
-import { personWrite, type PersonChange } from '../common/services/person-writer';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { AcademicsContactMarksReaderService } from '../common/services/academics-contact-marks-reader.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
@@ -47,8 +44,7 @@ import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/erro
 import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
 import { assertContactable, contactRestricted, tenantSchoolIds } from './contact-allowed';
-import {
-  VERSION_CONFLICT, localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
@@ -449,32 +445,6 @@ export class UsersService {
     );
   }
 
-  private async updateUserWithPerson(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    context: RequestContext,
-    person: Person,
-    change: PersonChange,
-    userId: string,
-    own: Pick<
-      NonNullable<NonNullable<TransactWriteCommandInput['TransactItems']>[number]['Update']>,
-      'UpdateExpression' | 'ConditionExpression' | 'ExpressionAttributeNames' | 'ExpressionAttributeValues'
-    >,
-  ): Promise<User> {
-    const table = this.dynamoDBClient.getTableName();
-    const key = EntityKeyBuilder.user(userId);
-    try {
-      await this.dynamoDBClient.transactWrite(client, [
-        { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: key }, ...own } },
-        ...personWrite({ table, person, change, now: new Date().toISOString(), by: context.userId, except: 'user' }),
-      ]);
-    } catch (err: unknown) {
-      const reasons = (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons;
-      if (!reasons?.some((r) => r.Code === 'ConditionalCheckFailed')) throw err;
-      throw new ConflictException({ code: VERSION_CONFLICT, message: 'This record changed after it was read; reload and try again' });
-    }
-    return (await this.dynamoDBClient.getItem<User>(client, context.tenantId, key, true))!;
-  }
-
   /**
    * Update user
    */
@@ -497,26 +467,6 @@ export class UsersService {
     }
     if (updateUserDto.status === 'inactive' || updateUserDto.status === 'suspended') {
       await this.assertAdminRemains(client, context, user);
-    }
-
-    // A login joined to a person is not the only place its name and phone are
-    // kept, so those are written with the person or not at all.
-    // Forms send unchanged values. The login's copy can be behind the person, so
-    // only what differs from it is a change.
-    const change: PersonChange = {
-      ...(updateUserDto.firstName && updateUserDto.firstName !== user.firstName ? { firstName: updateUserDto.firstName } : {}),
-      ...(updateUserDto.lastName && updateUserDto.lastName !== user.lastName ? { lastName: updateUserDto.lastName } : {}),
-      ...(updateUserDto.phone !== undefined && updateUserDto.phone !== (user.phone ?? '') ? { phone: updateUserDto.phone } : {}),
-    };
-    let person: Person | undefined;
-    if (user.personId && Object.keys(change).length > 0) {
-      person = (await this.dynamoDBClient.getItem<Person>(client, context.tenantId, EntityKeyBuilder.person(user.personId), true)) ?? undefined;
-      if (!person) {
-        throw new ConflictException({ code: 'PERSON_MISSING', message: 'This account points to a person record that does not exist' });
-      }
-      if ((change.firstName || change.lastName) && person.staffId && context.globalRole !== 'TenantAdmin') {
-        throw new ForbiddenException({ code: 'NAME_ON_STAFF_RECORD', message: 'Your name comes from your staff record; ask an administrator to change it' });
-      }
     }
 
     const updates: string[] = [];
@@ -609,14 +559,7 @@ export class UsersService {
     // Update DynamoDB. CORE-13.B02 (DATA-08) — with `versionCheck` on, only
     // over the version read above.
     const guard = await versionGuardIfOn('identity', user);
-    const updatedUser = person
-      ? await this.updateUserWithPerson(client, context, person, change, userId, {
-          UpdateExpression: `SET ${updates.join(', ')}`,
-          ConditionExpression: withGuard('personId = :personId', guard)!,
-          ExpressionAttributeNames: names,
-          ExpressionAttributeValues: { ...values, ...guard?.values, ':personId': person.personId },
-        })
-      : await this.dynamoDBClient.updateItem<User>(
+    const updatedUser = await this.dynamoDBClient.updateItem<User>(
           client,
           context.tenantId,
           EntityKeyBuilder.user(userId),
