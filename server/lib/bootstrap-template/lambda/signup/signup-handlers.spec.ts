@@ -57,6 +57,17 @@ describe('verification subject', () => {
   it('names the school on one line', () => {
     expect(verificationSubject('Alder Ridge\r\nBcc: x\tSchool')).toBe('Confirm Alder Ridge Bcc: x School');
   });
+
+  it('leaves nothing a mail client would turn into a link or an address', () => {
+    expect(verificationSubject('Pay at http://evil.example/x or www.evil.example, me@evil.example')).not.toMatch(/:\/\/|@|\w\.\w/);
+    expect(verificationSubject('evil\uFF0Eexample')).toBe('Confirm evil. example');
+    expect(verificationSubject('St. Mary\u2019s School')).toBe('Confirm St. Mary\u2019s School');
+    expect(verificationSubject('//\\')).toBe('Confirm your EdForge sign-up');
+  });
+
+  it('keeps at most 80 characters of the school name', () => {
+    expect(verificationSubject('a'.repeat(200))).toBe(`Confirm ${'a'.repeat(80)}`);
+  });
 });
 
 describe('verify handler', () => {

@@ -47,7 +47,7 @@ describe('SignupService', () => {
   it('the worker may put only UUID-shaped plan keys and touch only sign-up and e-mail-lock rows otherwise', () => {
     const s = statements('edforge-signup-worker');
     expect(s.find((x) => x.Sid === 'WriteTrialPlanRow').Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys']).toEqual(['????????-????-????-????-????????????']);
-    expect(s.find((x) => x.Sid === 'ApplySignupResults').Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys']).toEqual(['SIGNUP#*', 'LOCK#email#*', 'PLATFORM#CAPS']);
+    expect(s.find((x) => x.Sid === 'ApplySignupResults').Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys']).toEqual(['SIGNUP#*', 'LOCK#email#*', 'LOCK#emis#*', 'PLATFORM#CAPS']);
   });
 
   it('writes access logs for the public stage', () => {

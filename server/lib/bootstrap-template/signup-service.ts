@@ -117,7 +117,7 @@ export class SignupService extends Construct {
       sid: 'ApplySignupResults',
       actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'],
       resources: [props.table.tableArn],
-      conditions: keys('SIGNUP#*', 'LOCK#email#*', 'PLATFORM#CAPS'),
+      conditions: keys('SIGNUP#*', 'LOCK#email#*', 'LOCK#emis#*', 'PLATFORM#CAPS'),
     }));
     // The trial PLAN row's key is a bare tenant id. The provisioner derives UUID-shaped ids, so only that shape may be put: no sign-up, lock, cap or rate row.
     this.workerFn.addToRolePolicy(new iam.PolicyStatement({
