@@ -158,6 +158,7 @@ export const ACADEMIC_FLAGS = {
   acadWatchList: 'academics',
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
+  acadCardExamName: 'academics',
   acadClassDay: 'academics',
   acadAttendanceDaySheets: 'academics',
   acadFamilyHomeroomName: 'academics',
