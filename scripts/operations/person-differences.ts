@@ -29,7 +29,6 @@ import {
   USER_COPIES,
   type PersonField,
 } from '../../server/application/microservices/identity/src/common/services/person-writer';
-import { isPlaceholderEmail } from '../../server/application/libs/common-utils/src/email';
 import { queryAll } from './academics-edfi-contacts-backfill';
 import { parseArgs, readOnly } from './person-access-inspect';
 
@@ -93,9 +92,7 @@ export function differences(rows: PersonCopies): Difference[] {
       // The staff record holds one address: the person's work email.
       if (side.record === 'staff') {
         const work = person.emails?.find((e) => e.type === 'work')?.address;
-        const held = (copy as Staff).email?.trim().toLowerCase();
-        // An import placeholder is no address, so a person is not given it.
-        compare('emails', work?.trim().toLowerCase(), isPlaceholderEmail(held) ? undefined : held);
+        compare('emails', work?.trim().toLowerCase(), (copy as Staff).email?.trim().toLowerCase());
       }
     }
 
