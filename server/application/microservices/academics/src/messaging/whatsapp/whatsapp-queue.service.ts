@@ -1,8 +1,8 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
-import { decodeKey } from '@app/common-utils';
+import { decodeKey, localIsoDate, TABLE_KEY_NAMES } from '@app/common-utils';
 import { createHash } from 'crypto';
 import { PutCommand } from '@aws-sdk/lib-dynamodb';
-import type { MarkWhatsappDto, WhatsappQueueDto, WhatsappQueueItemDto } from '@aibrains/shared-types';
+import type { MarkWhatsappDto, WhatsappDoneItemDto, WhatsappDoneListDto, WhatsappQueueDto, WhatsappQueueItemDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { DataScopeService } from '../../common/services/data-scope.service';
 import { IdentityClientService } from '../../common/services/identity-client.service';
@@ -38,6 +38,9 @@ const TAPPERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 const FAMILY_RE = /^family:[0-9a-f-]{36}$/i;
 /** #2373: queue rows a teacher's read looks through to find their own students' families. */
 const TEACHER_SCAN_ROWS = 500;
+const DONE_PAGE = 50;
+/** The day list is only read on its own day; the `waDone` row keeps the record. */
+const WHATSAPP_DONE_DAY_RETENTION_DAYS = 7;
 const expiresAt = (at: Date, days: number) => Math.floor(at.getTime() / 1000) + days * 86_400;
 
 export interface WhatsappQueueEntity {
@@ -62,6 +65,10 @@ export interface WhatsappDoneEntity {
   by: string;
   at: string;
   ttl: number;
+}
+
+export interface WhatsappDoneDayEntity extends Omit<WhatsappDoneEntity, 'entityType'> {
+  entityType: 'WA_DONE_DAY';
 }
 
 /** The `whatsapp` channel: puts the family on the school's tap queue. A send with no phone-based reach is skipped here, not at the door. */
@@ -199,6 +206,38 @@ export class WhatsappQueueService {
     return { items, ...(!access.send && { readOnly: true }) };
   }
 
+  /** What staff did today, on the school's clock. A teacher sees their own students' families only. */
+  async done(schoolId: string, cursor: string | undefined, context: RequestContext, now = new Date()): Promise<WhatsappDoneListDto> {
+    const access = await this.queueAccess(schoolId, context, 'read');
+    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
+    const date = await this.schoolDate(context, now);
+    const page = await this.ddb.query<WhatsappDoneDayEntity>(client, context.tenantId, EntityKeyBuilder.waDoneDayPrefix(schoolId, date), undefined, undefined, undefined, DONE_PAGE, decodeKey(cursor, { keys: TABLE_KEY_NAMES, expected: { tenantId: context.tenantId } }));
+    const items: WhatsappDoneItemDto[] = [];
+    const names = new Map<string, Promise<string | undefined>>();
+    let block: ContactBlock | undefined;
+    for (const row of page.items) {
+      const message = await this.ddb.getItem<SystemMessageEntity>(client, context.tenantId, EntityKeyBuilder.systemMessage(schoolId, row.sendId));
+      if (message && await this.closedToParty(client, context.tenantId, message.studentId, row.party)) continue;
+      block ??= await loadContactBlock(this.ddb, context.tenantId);
+      const found = await this.family(client, context.tenantId, schoolId, row.party, block);
+      if (access.students && !(found && access.students.has(found.student.studentId))) continue;
+      if (!names.has(row.by)) names.set(row.by, Promise.resolve(this.identityClient?.getUserDisplayName(row.by, context)));
+      const byName = await names.get(row.by);
+      items.push({
+        sendId: row.sendId, party: row.party, status: row.status, at: row.at,
+        ...(message && { title: message.title }),
+        ...(found && { guardianName: `${found.guardian.firstName} ${found.guardian.lastName}`.trim(), studentName: `${found.student.firstName ?? ''} ${found.student.lastName ?? ''}`.trim() }),
+        ...(byName && { byName }),
+      });
+    }
+    return { date, items, ...(page.lastEvaluatedKey && { nextCursor: page.lastEvaluatedKey }) };
+  }
+
+  private async schoolDate(context: RequestContext, now: Date): Promise<string> {
+    const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null;
+    return localIsoDate(timeZone, now);
+  }
+
   private async itemFor(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     row: WhatsappQueueEntity,
@@ -263,10 +302,16 @@ export class WhatsappQueueService {
       const item = message ? await this.itemFor(client, row, message, context.tenantId, await loadContactBlock(this.ddb, context.tenantId)) : undefined;
       if (!item?.link) throw new ConflictException({ code: 'WHATSAPP_NOT_LINKABLE', message: 'This family cannot be messaged on WhatsApp; skip it instead', meta: { blockedReason: item?.blockedReason } });
     }
+    const day = await this.schoolDate(context, now);
+    const dayRow: WhatsappDoneDayEntity = {
+      ...done, entityType: 'WA_DONE_DAY', entityKey: EntityKeyBuilder.waDoneDay(dto.schoolId, day, done.at, dto.sendId, dto.party),
+      ttl: expiresAt(now, WHATSAPP_DONE_DAY_RETENTION_DAYS),
+    };
     try {
       await this.audit.commit(client, context, [
         { Put: { TableName: this.ddb.getTableName(), Item: done, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         { Delete: { TableName: this.ddb.getTableName(), Key: { tenantId: context.tenantId, entityKey: queueKey }, ConditionExpression: 'attribute_exists(entityKey)' } },
+        { Put: { TableName: this.ddb.getTableName(), Item: dayRow } },
       ], [{ schoolId: dto.schoolId, action: 'WHATSAPP_QUEUE_MARKED', target: { type: 'whatsapp_queue', id: dto.sendId }, after: { status: dto.status, party: dto.party } }]);
     } catch (err) {
       const name = (err as { name?: string }).name;

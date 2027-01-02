@@ -624,6 +624,29 @@ export const whatsappQueueSchema = z.object({
 });
 export type WhatsappQueueDto = z.infer<typeof whatsappQueueSchema>;
 
+export const whatsappDoneQuerySchema = z.object({ schoolId: z.string().uuid(), cursor: z.string().max(2000).optional() });
+export type WhatsappDoneQueryDto = z.infer<typeof whatsappDoneQuerySchema>;
+
+/** A family staff have already dealt with today (the school's day). Never a phone number or a chat link. */
+export interface WhatsappDoneItemDto {
+  sendId: string;
+  party: string;
+  status: 'opened' | 'skipped';
+  at: string;
+  title?: string;
+  guardianName?: string;
+  studentName?: string;
+  /** Who did it; absent when the name cannot be read. */
+  byName?: string;
+}
+
+export interface WhatsappDoneListDto {
+  /** The school's date the list is for, `yyyy-mm-dd`. */
+  date: string;
+  items: WhatsappDoneItemDto[];
+  nextCursor?: string;
+}
+
 export const markWhatsappSchema = z.object({
   schoolId: z.string().uuid(),
   sendId: z.string().regex(/^[0-9a-f]{32}$/),

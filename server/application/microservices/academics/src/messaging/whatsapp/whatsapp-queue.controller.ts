@@ -2,11 +2,11 @@ import { Body, Controller, Get, HttpCode, Post, Query, Req, UseGuards } from '@n
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
-import { markWhatsappSchema, type WhatsappQueueDto } from '@aibrains/shared-types';
+import { markWhatsappSchema, type WhatsappDoneListDto, type WhatsappQueueDto } from '@aibrains/shared-types';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { AbsenceQueueAccess } from '../../common/decorators/absence-queue-access.decorator';
 import { StrictBody } from '../../common/dto/strict-body';
-import { MarkWhatsappDtoZ, WhatsappQueueQueryDtoZ } from '../../common/dto/zod-dtos';
+import { MarkWhatsappDtoZ, WhatsappDoneQueryDtoZ, WhatsappQueueQueryDtoZ } from '../../common/dto/zod-dtos';
 import type { RequestContext } from '../../common/entities';
 import { WhatsappQueueFlagGuard } from './whatsapp-queue-flag.guard';
 import { WhatsappQueueService } from './whatsapp-queue.service';
@@ -23,6 +23,13 @@ export class WhatsappQueueController {
   @AbsenceQueueAccess(['Staff', 'Teacher'])
   list(@Query() q: WhatsappQueueQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<WhatsappQueueDto> {
     return this.queue.list(q.schoolId, q.limit, contextOf(tenant, req));
+  }
+
+  /** GET /messages/whatsapp/queue/done?schoolId=&cursor= — families already marked today, newest first. */
+  @Get('queue/done')
+  @AbsenceQueueAccess(['Staff', 'Teacher'])
+  done(@Query() q: WhatsappDoneQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<WhatsappDoneListDto> {
+    return this.queue.done(q.schoolId, q.cursor, contextOf(tenant, req));
   }
 
   /** POST /messages/whatsapp/queue/mark — what staff did with one family: `opened` or `skipped`. */

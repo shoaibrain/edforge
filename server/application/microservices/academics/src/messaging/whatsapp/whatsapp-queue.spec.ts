@@ -38,7 +38,7 @@ function service(rows: Record<string, any>, role = 'Staff', staff: Record<string
   const { ddb, sent } = store(rows);
   const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ role }) };
   const audit: any = { commit: jest.fn().mockResolvedValue(undefined) };
-  const identity: any = { getOwnStaffId: jest.fn().mockResolvedValue({ staffId: staff ? 'st-1' : undefined, failed: false }), getStaffIfExists: jest.fn().mockResolvedValue(staff) };
+  const identity: any = { getOwnStaffId: jest.fn().mockResolvedValue({ staffId: staff ? 'st-1' : undefined, failed: false }), getStaffIfExists: jest.fn().mockResolvedValue(staff), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), getUserDisplayName: jest.fn().mockResolvedValue('Mina Shrestha') };
   return { svc: new WhatsappQueueService(ddb, dataScope, audit, identity), sent, audit, ddb, identity };
 }
 
@@ -184,6 +184,7 @@ describe('WhatsappQueueService.mark', () => {
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[1].Delete.Key.entityKey).toBe(q.entityKey);
     expect(items[1].Delete.ConditionExpression).toBe('attribute_exists(entityKey)');
+    expect(items[2].Put.Item).toMatchObject({ entityType: 'WA_DONE_DAY', entityKey: EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', NOW.toISOString(), SEND, party), by: 'staff-user' });
     expect(events[0]).toMatchObject({ action: 'WHATSAPP_QUEUE_MARKED', after: { status: 'opened', party } });
   });
 
@@ -349,5 +350,32 @@ describe('a mark held on a sibling\'s contact record', () => {
     const { items: [item] } = await svc.list(SCHOOL, undefined, { tenantId: TENANT, userId: 'u', jwtToken: 'j', role: 'User' } as any);
     expect(item.blockedReason).toBe('contact_restricted');
     expect(item.link).toBeUndefined();
+  });
+});
+
+describe('WhatsappQueueService.done', () => {
+  const party = `guardian:${USER}`;
+  const at = NOW.toISOString();
+  const doneRow = { sendId: SEND, party, status: 'opened', by: 'staff-user', at };
+  const rows = {
+    [EntityKeyBuilder.waDoneDay(SCHOOL, '2026-12-18', at, SEND, party)]: doneRow,
+    [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: message,
+    [EntityKeyBuilder.student(STUDENT)]: student(guardian()),
+    [EntityKeyBuilder.guardianLink(USER, STUDENT)]: { studentId: STUDENT },
+  };
+
+  it('lists the marks made today with the family and who did it, and no phone or link', async () => {
+    const out = await service(rows).svc.done(SCHOOL, undefined, ctx, NOW);
+    expect(out).toEqual({ date: '2026-12-18', items: [{ sendId: SEND, party, status: 'opened', at, title: 'Fee reminder', guardianName: 'Sita Rai', studentName: 'Anil Rai', byName: 'Mina Shrestha' }] });
+    expect(JSON.stringify(out)).not.toMatch(/977|wa\.me/);
+  });
+
+  it('takes the day from the school clock', async () => {
+    const out = await service(rows).svc.done(SCHOOL, undefined, ctx, new Date('2026-12-18T20:00:00.000Z'));
+    expect(out).toEqual({ date: '2026-12-19', items: [] });
+  });
+
+  it('refuses a teacher account without queue access', async () => {
+    await expect(service(rows, 'Teacher', null).svc.done(SCHOOL, undefined, ctx, NOW)).rejects.toThrow(ForbiddenException);
   });
 });
