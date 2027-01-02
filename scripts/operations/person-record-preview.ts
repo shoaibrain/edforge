@@ -8,6 +8,10 @@
  * other. A one-sided pointer is listed, not joined. Every other record gets its
  * own person. Parents and students are not covered.
  *
+ * An imported staff record can carry a placeholder address that reaches nobody.
+ * It is not listed as the person's email, and a pair where one side is a staff
+ * record with only that address is marked as a likely import duplicate.
+ *
  * The screen shows counts only. The detailed list (ids, names, emails, phones,
  * birth dates) goes to a new file readable by its owner alone.
  *
@@ -26,6 +30,7 @@ import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import type { Staff } from '../../server/application/microservices/identity/src/common/entities/staff.entity';
 import type { User } from '../../server/application/microservices/identity/src/common/entities/user.entity';
 import { queryAll } from './academics-edfi-contacts-backfill';
+import { isPlaceholderEmail } from '../../server/application/libs/common-utils/src/email';
 import { parseArgs, readOnly } from './person-access-inspect';
 
 export interface IdentityRows {
@@ -47,6 +52,8 @@ export interface ProposedPerson {
   photoKey?: string;
   /** The sign-in email stays on the login; this is every address typed for the person. */
   emails: string[];
+  /** A staff record with no login whose only address is an import placeholder. */
+  placeholderOnly?: boolean;
   /** Fields the two records disagree on. Left unfilled until someone picks. */
   toSettle: Partial<Record<SharedField, { login: string; staff: string }>>;
 }
@@ -64,7 +71,7 @@ export type MatchReason = 'email' | 'phone' | 'name';
 export interface Preview {
   people: ProposedPerson[];
   oneSided: OneSided[];
-  possiblySame: Array<{ a: string; b: string; reasons: MatchReason[] }>;
+  possiblySame: Array<{ a: string; b: string; reasons: MatchReason[]; likelyImportDuplicate?: boolean }>;
 }
 
 const text = (v?: string) => (v ?? '').trim().replace(/\s+/g, ' ');
@@ -107,7 +114,8 @@ function propose(ref: string, user?: User, staff?: Staff): Source {
   const loginPhone = text(user?.phone);
   // With no main number on the staff record, its typed numbers stand in for it.
   const staffPhone = text(staff?.phone) || (staffNumbers.some((n) => phoneKey(n) === phoneKey(loginPhone)) ? loginPhone : staffNumbers.join(', '));
-  const emails = [...new Set([user?.email, staff?.email].map((e) => text(e).toLowerCase()).filter(Boolean))];
+  const typed = [...new Set([user?.email, staff?.email].map((e) => text(e).toLowerCase()).filter(Boolean))];
+  const emails = typed.filter((e) => !isPlaceholderEmail(e));
   return {
     user,
     staff,
@@ -123,6 +131,7 @@ function propose(ref: string, user?: User, staff?: Staff): Source {
       phones,
       photoKey: pick('photoKey', user?.photoKey, staff?.photoKey),
       emails,
+      ...(!user && typed.length && !emails.length ? { placeholderOnly: true } : {}),
       toSettle,
     },
   };
@@ -170,7 +179,10 @@ export function previewPeople(rows: IdentityRows): Preview {
   const possiblySame = sources.flatMap((a, i) =>
     sources.slice(i + 1).flatMap((b) => {
       const reasons = matches(a, b);
-      return reasons.length ? [{ a: a.person.ref, b: b.person.ref, reasons }] : [];
+      // Only against a record that has a real address: two placeholders prove neither is the original.
+      const likelyImportDuplicate = reasons.includes('name')
+        && [[a, b], [b, a]].some(([dup, real]) => dup.person.placeholderOnly && real.person.staffId && real.person.emails.length);
+      return reasons.length ? [{ a: a.person.ref, b: b.person.ref, reasons, ...(likelyImportDuplicate && { likelyImportDuplicate }) }] : [];
     }),
   );
 
@@ -202,6 +214,7 @@ export function screenReport(label: string, preview: Preview): string {
     ...section('one-sided pointers', oneSided.map((o) => o.kind)),
     `  pairs that may be the same person: ${possiblySame.length}`,
     ...section('matched on', possiblySame.flatMap((m) => m.reasons)),
+    `  likely import duplicates: ${possiblySame.filter((m) => m.likelyImportDuplicate).length}`,
   ].join('\n');
 }
 
