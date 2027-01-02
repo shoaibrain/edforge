@@ -5,6 +5,7 @@
  * classroom's grade sits, from the exam's timetable. Nothing is stored; one
  * audit row records who printed which students' cards, before any photo read.
  */
+import { schoolHead } from './doc-verify-index.service';
 import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { AdmitCardData, AdmitCardPaper } from '@aibrains/pdf-renderer';
@@ -117,7 +118,7 @@ export class AdmitCardsService {
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
     const validUntil = lastSittingDay(papers);
     const checks = await this.checks.issue(client, members.map((m) => ({ studentId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
-      kind: 'admit_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), scope: examId, ...(validUntil && { validUntil }),
+      kind: 'admit_card', schoolId, schoolName: look.branding.schoolName ?? '', head: schoolHead(look.branding), issuedOn: schoolToday(look.timezone), scope: examId, ...(validUntil && { validUntil }),
     }, context);
     const cards: AdmitCardData[] = members.map((m) => {
       const s = students.get(m.studentId);

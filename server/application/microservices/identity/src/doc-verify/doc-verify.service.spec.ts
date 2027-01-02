@@ -43,6 +43,11 @@ describe('DocVerifyService', () => {
     expect(cmd.input ?? cmd.params).toMatchObject({ TableName: 'edforge-platform-basic', Key: { pk: `DOC_VERIFY#${ID}`, sk: 'DOC' } });
   });
 
+  it('adds the school head a paper was indexed with', async () => {
+    const { svc } = build(row({ schoolAddress: ['4 Mill Road'], schoolColor: '#1D4ED8' }));
+    expect(await svc.verify(signDocToken(ID, hash, 1, pair.privateKey))).toMatchObject({ schoolAddress: ['4 Mill Road'], schoolColor: '#1D4ED8' });
+  });
+
   it('leaves out number and name on a paper indexed before they were stored', async () => {
     const out = await build(row()).svc.verify(signDocToken(ID, hash, 1, pair.privateKey));
     expect(out).toEqual({ status: 'valid', schoolName: 'Scoggins Middle School', documentType: 'transfer_certificate' });

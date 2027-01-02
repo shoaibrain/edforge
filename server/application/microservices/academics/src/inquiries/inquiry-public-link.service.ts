@@ -78,6 +78,10 @@ export interface InquiryLinkRow {
 export interface IdentityRow {
   status?: string;
   archivedAt?: string;
+  phone?: string;
+  address?: { street1?: string; street2?: string; city?: string; state?: string; zipCode?: string; municipality?: string; wardNumber?: string; district?: string };
+  branding?: { addressLines?: string[]; phone?: string; colorPalette?: { primary?: string } };
+  calendarSystem?: 'gregorian' | 'bikram_sambat';
   archetype?: string;
   regional?: { defaultTimezone?: string };
 }
@@ -91,8 +95,8 @@ function defaultIdentityRead(): IdentityRead {
     const out = await doc.send(new GetCommand({
       TableName: process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
       Key: { tenantId, entityKey },
-      ProjectionExpression: '#s, archivedAt, archetype, regional',
-      ExpressionAttributeNames: { '#s': 'status' },
+      ProjectionExpression: '#s, archivedAt, archetype, regional, #p, #a, branding, calendarSystem',
+      ExpressionAttributeNames: { '#s': 'status', '#p': 'phone', '#a': 'address' },
     }));
     return out.Item as IdentityRow | undefined;
   };
@@ -104,6 +108,22 @@ export const hashToken = (token: string): string => createHash('sha256').update(
 const tokenKey = (hash: string) => `TOKEN#${hash}`;
 const linkKey = (schoolId: string) => `INQUIRY_LINK#${schoolId}`;
 const hourBucket = (now: Date) => now.toISOString().slice(0, 13);
+
+/** The school's head for the form: what its letterhead says, or else the school record. */
+function formHead(school: IdentityRow): Omit<PublicInquiryFormDto, 'schoolName' | 'grades'> {
+  const a = school.address;
+  const addressLines = school.branding?.addressLines?.length
+    ? school.branding.addressLines
+    : [a?.street1, a?.street2, [a?.municipality ?? a?.city, a?.wardNumber].filter(Boolean).join(' '), a?.district ?? a?.state].filter((line): line is string => !!line);
+  const phone = school.branding?.phone || school.phone;
+  const color = school.branding?.colorPalette?.primary;
+  return {
+    ...(addressLines.length && { addressLines }),
+    ...(phone && { phone }),
+    ...(color && { color }),
+    ...(school.calendarSystem && { calendarSystem: school.calendarSystem }),
+  };
+}
 
 @Injectable()
 export class InquiryPublicLinkService {
@@ -172,7 +192,7 @@ export class InquiryPublicLinkService {
   /** The form's school name and grades, or `null` for anything that must read as not found. */
   async form(token: string): Promise<PublicInquiryFormDto | null> {
     const link = await this.resolve(token);
-    return link && { schoolName: link.schoolName, grades: link.grades };
+    return link && { schoolName: link.schoolName, grades: link.grades, ...formHead(link.school) };
   }
 
   /**
@@ -247,14 +267,15 @@ export class InquiryPublicLinkService {
     return { today: schoolToday(tz, now), timeZone: tz };
   }
 
-  private async resolve(token: string): Promise<InquiryLinkTokenRow | null> {
+  private async resolve(token: string): Promise<(InquiryLinkTokenRow & { school: IdentityRow }) | null> {
     if (!PUBLIC_TOKEN.test(token)) return null;
     const row = await this.dynamoDb.getItem<InquiryLinkTokenRow>(this.dynamoDb.getSystemClient(), INQLINK_PARTITION, tokenKey(hashToken(token)));
     if (!row || row.revokedAt || !row.linkTenantId || !row.schoolId) return null;
     // The verified tenant here is the one our own token row names; the request carries none.
     const tenant = { tenantId: row.linkTenantId };
     if (!(await academicFlagOn('acadInquiries', tenant.tenantId)) || !(await academicFlagOn('acadInquiryPublicLink', tenant.tenantId))) return null;
-    return (await this.schoolOpen(tenant.tenantId, row.schoolId)) ? row : null;
+    const school = await this.openSchool(tenant.tenantId, row.schoolId);
+    return school ? { ...row, school } : null;
   }
 
   /**
@@ -263,10 +284,10 @@ export class InquiryPublicLinkService {
    * refuses (the controller answers 503), so a family never writes into a school
    * that may be closed.
    */
-  private async schoolOpen(tenantId: string, schoolId: string): Promise<boolean> {
+  private async openSchool(tenantId: string, schoolId: string): Promise<IdentityRow | null> {
     const [school, tenant] = await Promise.all([this.identityRead(tenantId, `SCHOOL#${schoolId}`), this.identityRead(tenantId, 'METADATA')]);
-    if (!school || !tenant) return false;
-    return !RETIRED_SCHOOL_STATUSES.has(String(school.status)) && !school.archivedAt;
+    if (!school || !tenant) return null;
+    return !RETIRED_SCHOOL_STATUSES.has(String(school.status)) && !school.archivedAt ? school : null;
   }
 
   /** One count per link, per school (a rotated link does not reset it) and per caller per hour; the rows expire a day later. */

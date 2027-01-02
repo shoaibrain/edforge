@@ -104,6 +104,9 @@ export interface DocVerifyRow {
   sk: 'DOC';
   tenantId: string;
   schoolName: string;
+  /** The letterhead address and colour, for the head of the public check. */
+  schoolAddress?: string[];
+  schoolColor?: string;
   documentType: string;
   issuedOn: string;
   duplicateNumber?: number;
