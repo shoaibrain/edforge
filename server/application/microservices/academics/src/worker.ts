@@ -24,6 +24,7 @@ import { RESIDENTIAL_BACK_SAFE, RESIDENTIAL_LATE_BACK, ResidentialLateBackHandle
 import { RESIDENTIAL_ABSENT_LEADERS, ResidentialAbsentLeadersHandler } from './residential/residential-absence-alert';
 import { MissingLadderHandler, TRANSPORT_MISSING_CLOSED, TRANSPORT_MISSING_STEP } from './transport/missing-ladder';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
+import { ABSENCE_AUTO_NOTICE, AbsenceAutoNoticeHandler } from './messaging/absence-notices/absence-auto-notice';
 import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler } from './record-documents/paper-expiry-warning';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { isStaffLeaveDecidedEvent, StaffLeaveNotice, type StaffLeaveDecidedEnvelope } from './messaging/staff-leave-notice';
@@ -225,6 +226,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   const pushHeld = new PushHeldHandler(ddb, new PushAdapter(ddb, vapidKeyStore));
   const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const absenceAutoNotice = new AbsenceAutoNoticeHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const scheduledResults = new ScheduledResultsPublisher(
     ddb,
     app.get(ResultCardsService, { strict: false }),
@@ -274,6 +276,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
       await missing.closed(item);
     },
     // #1938 — the assigned staff member is reminded on an inquiry's follow-up day.
+    // #2498 — at the school's send time, families of students still absent are told; a late arrival gets a correction.
+    [ABSENCE_AUTO_NOTICE]: async (item) => {
+      await absenceAutoNotice.handle(item);
+    },
     [INQUIRY_FOLLOW_UP]: async (item) => {
       await inquiryFollowUp.handle(item);
     },
