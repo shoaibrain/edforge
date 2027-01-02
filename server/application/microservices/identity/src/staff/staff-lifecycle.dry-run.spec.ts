@@ -25,8 +25,8 @@ function table(over: Record<string, unknown> = {}) {
   };
   const lists: Record<string, unknown[]> = {
     [`STAFF#${STAFF}#ASSIGN#`]: [
-      { assignmentId: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' },
-      { assignmentId: 'as-2', schoolId: 'B', role: 'Counselor', assignmentStatus: 'ended', endDate: '2026-05-01' },
+      { id: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' },
+      { id: 'as-2', schoolId: 'B', role: 'Counselor', assignmentStatus: 'ended', endDate: '2026-05-01' },
     ],
     'USER#u1#ROLE#': [
       { userId: 'u1', schoolId: 'A', role: 'Teacher', roles: ['Teacher', 'Parent'], isActive: true,

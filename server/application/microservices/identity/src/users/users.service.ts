@@ -1584,9 +1584,10 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
-    // 3. Validate: not inactive
-    if (user.status === 'inactive' || user.status === 'suspended') {
-      throw new BadRequestException(`Cannot change role of ${user.status} user`);
+    // 3. A disabled login keeps its role, so it can be lowered but never raised.
+    // Nothing here enables it.
+    if (newRole !== 'TenantUser' && accountStatusOf(user, await this.cognitoState(user)) === 'disabled') {
+      throw new BadRequestException('Cannot raise the role of a disabled user');
     }
 
     const previousRole = user.globalRole as GlobalRole;
