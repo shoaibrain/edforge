@@ -46,15 +46,15 @@ describe('transfer certificate writes', () => {
 
 describe('StudentDocumentsService', () => {
   const body = { documentType: 'birth_certificate' as const, fileName: 'bc.pdf', fileType: 'application/pdf' as const, fileSize: 1000, issuerDocumentIdentificationCode: '12-34-5678' };
-  function build(row?: any, inScope = true, role = 'Principal', scopeType = 'school') {
+  function build(row?: any, inScope = true, role = 'Principal', scopeType = 'school', readOnlyGrant?: boolean, student: any = { studentId: STUDENT, guardians: [{ userId: 'office-1' }] }) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       putItem: jest.fn().mockResolvedValue(undefined),
-      getItem: jest.fn().mockResolvedValue(row ?? null),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === `STUDENT#${STUDENT}` ? student : (row ?? null))),
       updateItem: jest.fn(async (_c: unknown, _t: string, _k: string, _e: string, values: Record<string, unknown>) => ({ ...row, status: values[':status'] ?? row?.status })),
       query: jest.fn().mockResolvedValue({ items: row ? [row] : [], hasMore: false }),
     };
-    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: SCHOOL, role }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: SCHOOL, role, readOnlyGrant }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
     const storage: any = {
       uploadUrl: jest.fn().mockResolvedValue('https://upload.example.test/put'),
       downloadUrl: jest.fn().mockResolvedValue('https://upload.example.test/get'),
@@ -135,6 +135,17 @@ describe('StudentDocumentsService', () => {
     expect(await code(build({ ...stored, schoolId: 'other' }).svc.remove(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_NOT_FOUND');
   });
 
+  it('a view-only review grant is shown no care document', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    for (const documentType of ['medical', 'counselor_note']) {
+      const row = { ...stored, documentType, status: 'ready' };
+      expect((await build(row).svc.list(SCHOOL, STUDENT, ctx)).items).toHaveLength(1);
+      const reviewer = build(row, true, 'Principal', 'school', true);
+      expect((await reviewer.svc.list(SCHOOL, STUDENT, ctx)).items).toEqual([]);
+      expect(reviewer.audit.commit).not.toHaveBeenCalled();
+    }
+  });
+
   it('#1850 removing a document records when, for the retention sweep', async () => {
     flags({ acadStudentDocuments: 'on' });
     const b = build({ ...stored, status: 'ready' });
@@ -206,6 +217,21 @@ describe('StudentDocumentsService', () => {
     expect(await ids('Accountant', 'school')).toEqual([]);
     expect(await code(build(undefined, true, 'VicePrincipal').svc.add(SCHOOL, STUDENT, { ...body, documentType: 'medical' }, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
     expect(await code(build(undefined, true, 'Parent', 'student').svc.add(SCHOOL, STUDENT, body, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+  });
+
+  it('a contactRestricted or record-blocked guardian (or unreadable student) is refused before listing documents (#2842)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    for (const student of [
+      { studentId: STUDENT, guardians: [{ userId: 'office-1', contactRestricted: true }] },
+      { studentId: STUDENT, guardians: [{ userId: 'office-1' }], recordAccessBlocks: [{ userId: 'office-1' }] },
+      null,
+    ]) {
+      const b = build({ ...stored, status: 'ready' }, true, 'Parent', 'student', undefined, student);
+      expect(await code(b.svc.list(SCHOOL, STUDENT, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
+      expect(b.ddb.query).not.toHaveBeenCalled();
+      expect(b.audit.commit).not.toHaveBeenCalled();
+      expect(b.storage.downloadUrl).not.toHaveBeenCalled();
+    }
   });
 
   it('replace adds the new file pending beside the live old one, under a check on the old one, and signs the upload after (#1845)', async () => {

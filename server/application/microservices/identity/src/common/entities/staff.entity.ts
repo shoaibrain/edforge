@@ -1,3 +1,4 @@
+import type { AcademicSubjectDescriptor } from '@aibrains/shared-types';
 /**
  * Staff Entity - Identity Service
  *
@@ -130,11 +131,14 @@ export interface Staff extends BaseEntity {
   staffId: string;
   staffUniqueId: string;  // Ed-Fi unique ID (employee number, state ID)
   userId?: string;  // Linked Cognito user ID (User-to-Staff bridge)
+  /** The person this record copies its name, phone and photo from. */
+  personId?: string;
   
   // Ed-Fi Core Demographics
   firstName: string;
   lastSurname: string;
   middleName?: string;
+  preferredName?: string;
   generationCodeSuffix?: string;
   maidenName?: string;
   birthDate?: string;
@@ -161,6 +165,8 @@ export interface Staff extends BaseEntity {
   role: StaffRole;
   employmentType: EmploymentType;
   employmentStatus: EmploymentStatus;
+  /** Transition id of the most recent lifecycle change; fences stale outbox retries. */
+  employmentTransitionId?: string;
   hireDate: string;
   terminationDate?: string;
   /** CORE-6.B08 (POL-07) — archived instead of deleted; only after employment ended. */
@@ -170,6 +176,7 @@ export interface Staff extends BaseEntity {
   departmentId?: string;
   departmentName?: string;  // Denormalized for display
   title?: string;
+  academicSubjects?: AcademicSubjectDescriptor[];
   
   // Emergency Contacts
   emergencyContacts?: StaffEmergencyContact[];

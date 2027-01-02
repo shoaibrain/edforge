@@ -95,7 +95,7 @@ export function assertTenant(metadata: { name?: string; tenantTag?: string } | u
   if (metadata.tenantTag === 'production' && !args.production) throw new Error('Refusing --apply: a production tenant also needs --production');
 }
 
-async function queryAll<T>(doc: DynamoDBDocumentClient, table: string, tenantId: string, prefix: string, entityType: string): Promise<T[]> {
+export async function queryAll<T>(doc: DynamoDBDocumentClient, table: string, tenantId: string, prefix: string, entityType: string): Promise<T[]> {
   const out: T[] = [];
   let startKey: Record<string, unknown> | undefined;
   do {

@@ -29,12 +29,15 @@ import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
+import { CHECK_FOOTER_MARGIN_MM, CheckFooter, FigureBox, PaperSubject, type PaperCheck } from '../components/PaperParts';
+import { rupeesInWords } from '../core/words';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency } from '../core/format';
+import { academicYearLabel, formatDate, formatCurrency, formatNamedAmount } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { toPrintable } from '../core/text';
@@ -131,6 +134,8 @@ export interface ReceiptDocumentData {
    */
   paidAmount: number;
   currency: string;
+  /** The student account's balance just after this payment; negative is credit held. */
+  balanceAfter?: number;
   /**
    * Tax-compliance block. PAN/VAT come from `branding` (school-level); the
    * `taxableAmount` + `taxAmount` are receipt-level. All four are required
@@ -146,22 +151,12 @@ export interface ReceiptDocumentData {
    * document as no-longer-the-source-of-truth.
    */
   status: 'paid' | 'voided' | 'refunded';
+  check?: PaperCheck;
 }
 
 const styles = StyleSheet.create({
   metaBlock: {
     marginTop: DEFAULT_SPACING.md,
-    marginBottom: DEFAULT_SPACING.sm,
-  },
-  sectionTitle: {
-    fontSize: DEFAULT_FONT_SIZE.md,
-    fontWeight: 700,
-    color: DEFAULT_COLORS.text,
-    marginBottom: DEFAULT_SPACING.xs,
-  },
-  sectionTitleSecondary: {
-    fontSize: DEFAULT_FONT_SIZE.sm,
-    color: DEFAULT_COLORS.textMuted,
     marginBottom: DEFAULT_SPACING.sm,
   },
   subsectionTitle: {
@@ -237,10 +232,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   // Rows use the totals' formatter without the symbol, so they add up to the
   // subtotal printed under them (and carry paisa, which formatNumber drops).
   const renderMoney = (v: number): string =>
@@ -256,35 +248,47 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         ? t('receipt', 'watermarkRefunded', langs[0])
         : undefined;
 
-  // Primary metadata block — receipt-specific keys (no due-date concept).
-  const metadataEntries: KeyValueEntry[] = [
-    { label: buildPrimary('receiptNumber', langs), value: data.receiptNumber },
+  const receiptEntries: KeyValueEntry[] = [
     { label: buildPrimary('paymentDate', langs), value: formatDate(data.paidDate, template.dateFormat) },
     { label: buildPrimary('invoiceRef', langs), value: data.invoiceNumber },
-    { label: buildPrimary('studentName', langs), value: data.studentName },
-    // Governance-correct identifiers replace the raw studentId UUID: school
-    // roll number primary, EMIS id as a secondary line for official
-    // reconciliation. KeyValueTable skips rows whose value is empty, so the
-    // internal UUID (`data.studentId`) never reaches the document.
-    { label: buildPrimary('studentNumber', langs), value: data.studentNumber },
-    { label: buildPrimary('emisStudentId', langs), value: data.emisStudentId },
-    { label: buildPrimary('gradeLevel', langs), value: data.gradeLevel },
-    { label: buildPrimary('academicYear', langs), value: data.academicYear },
-    { label: buildPrimary('billingPeriod', langs), value: data.billingPeriod },
   ];
-
-  // Payment-channel block — entries collapse to [] when all toggles are off,
-  // so an operator who wants a minimal receipt drops the whole sub-section.
-  const paymentEntries: KeyValueEntry[] = [];
   if (template.paymentDetails.showPaymentMethod) {
-    paymentEntries.push({ label: buildPrimary('paymentMethod', langs), value: data.paymentMethod });
+    receiptEntries.push({ label: buildPrimary('paymentMethod', langs), value: data.paymentMethod });
   }
   if (template.paymentDetails.showTransactionId && data.transactionId) {
-    paymentEntries.push({ label: buildPrimary('transactionId', langs), value: data.transactionId });
+    receiptEntries.push({ label: buildPrimary('transactionId', langs), value: data.transactionId });
   }
   if (template.paymentDetails.showPaidBy) {
-    paymentEntries.push({ label: buildPrimary('paidBy', langs), value: data.paidBy });
+    receiptEntries.push({ label: buildPrimary('paidBy', langs), value: data.paidBy });
   }
+
+  receiptEntries.push(
+    {
+      label: buildPrimary('academicYear', langs),
+      value: academicYearLabel(data.academicYear, template.dateFormat !== 'gregorian'),
+    },
+    { label: buildPrimary('billingPeriod', langs), value: data.billingPeriod },
+  );
+
+  const balanceLabel =
+    data.status === 'paid' && data.balanceAfter !== undefined
+      ? t('receipt', data.balanceAfter < 0 ? 'creditAfter' : 'balanceAfter', langs[0])
+      : undefined;
+  const number = `${buildPrimary('receiptNumber', langs)} ${data.receiptNumber}`;
+  const titles = langs.slice(0, 2).map((lang) => t('receipt', 'title', lang));
+  const statusWord = {
+    paid: t('receipt', 'statusReceived', langs[0]),
+    voided: t('receipt', 'watermarkVoided', langs[0]),
+    refunded: t('receipt', 'watermarkRefunded', langs[0]),
+  }[data.status];
+  // KeyValueTable skips empty rows. The internal `studentId` is never printed.
+  const studentDetails = [
+    [
+      data.gradeLevel && t('receipt', 'gradeLine', langs[0], { grade: data.gradeLevel }),
+      data.studentNumber && t('receipt', 'studentNumberLine', langs[0], { number: data.studentNumber }),
+    ].filter(Boolean).join(' · '),
+    data.emisStudentId && t('receipt', 'emisLine', langs[0], { number: data.emisStudentId }),
+  ];
 
   // Tax-breakdown block — PABSON VAT-compliance requirement. PAN/VAT come from
   // branding (school-level); taxableAmount/taxAmount are receipt-level. The
@@ -338,14 +342,13 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
   // bottom). Watermark remains (semantic) so a voided / refunded receipt
   // still shows the legal-status overlay.
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
-  const margins = hasLetterhead
-    ? {
-        top: template.margins.top + 40,
-        right: template.margins.right,
-        bottom: template.margins.bottom + 20,
-        left: template.margins.left,
-      }
-    : template.margins;
+  const margins = {
+    top: template.margins.top + (hasLetterhead ? 40 : 0),
+    right: template.margins.right,
+    bottom: template.margins.bottom + (hasLetterhead ? 20 : 0) + (data.check ? CHECK_FOOTER_MARGIN_MM : 0),
+    left: template.margins.left,
+  };
+  const width = contentWidthPt(template.pageSize, template.orientation, margins);
 
   return (
     <Document title={`Receipt ${data.receiptNumber}`} subject="Payment Receipt">
@@ -357,42 +360,32 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         typeface={branding.typeface}
       >
         {watermarkLabel && <Watermark text={watermarkLabel} />}
+        <ContinuationLine
+          school={schoolNameIn(branding, langs[0])}
+          parts={[`${buildPrimary('receiptNumber', langs)} ${data.receiptNumber}`]}
+          margins={margins}
+          lang={langs[0]}
+        />
 
         {!hasLetterhead && (
-          <BrandedHeader branding={headerBranding} config={headerConfig} />
+          <BrandedHeader branding={headerBranding} config={headerConfig} title={{ names: titles, number }} />
         )}
 
-        {/* Title — bilingual when dual-lang. */}
-        <View style={styles.metaBlock}>
-          <Text style={[styles.sectionTitle, { fontFamily: pickFontFamily(buildPrimary('title', langs)) }]}>
-            {buildPrimary('title', langs)}
-          </Text>
-          {isDualLang && (
-            <Text
-              style={[
-                styles.sectionTitleSecondary,
-                { fontFamily: pickFontFamily(buildSecondary('title', langs) ?? '') },
-              ]}
-            >
-              {buildSecondary('title', langs)}
-            </Text>
-          )}
-          <KeyValueTable entries={metadataEntries} />
-        </View>
+        {hasLetterhead && <Text style={{ fontWeight: 700, fontFamily: pickFontFamily(titles[0]) }}>{`${titles.join(' · ')} · ${number}`}</Text>}
 
-        {/* Payment-channel block — only rendered when the operator has at
-            least one of the three sub-toggles on AND the corresponding data
-            is present. Section title is dual-language for parity with the
-            primary metadata block. */}
-        {paymentEntries.length > 0 && (
-          <View style={styles.metaBlock} wrap={false}>
-            <DualLabel
-              primary={buildPrimary('paymentDetailsTitle', langs)}
-              secondary={buildSecondary('paymentDetailsTitle', langs)}
-            />
-            <KeyValueTable entries={paymentEntries} />
-          </View>
-        )}
+        <PaperSubject label={buildPrimary('studentName', langs)} name={data.studentName} details={studentDetails} stacked={width < 450}>
+          <KeyValueTable entries={receiptEntries} columnRatios={[1, 1.5]} />
+        </PaperSubject>
+
+        <FigureBox
+          label={langs.slice(0, 2).map((lang) => t('receipt', 'amountReceived', lang))}
+          figure={template.currencyDisplay === 'symbol' ? renderCurrency(data.paidAmount) : `${data.currency} ${renderMoney(data.paidAmount)}`}
+          words={rupeesInWords(data.paidAmount, data.currency)}
+          status={statusWord}
+          sideLabel={balanceLabel ? [balanceLabel] : undefined}
+          side={balanceLabel ? renderCurrency(Math.abs(data.balanceAfter ?? 0)) : undefined}
+          stacked={width < 400}
+        />
 
         {/* Line items — receipt simplifies to description / amount / tax / total. */}
         <LineItemTable
@@ -411,6 +404,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
           contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
           contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
           footer={
+            <>
             <TotalsBlock
               entries={{
                 subtotal: data.subtotal,
@@ -441,6 +435,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
               }}
               renderCurrency={renderCurrency}
             />
+            </>
           }
         />
 
@@ -498,6 +493,8 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
             />
           )}
         </View>
+
+        {data.check && <CheckFooter check={data.check} number={data.receiptNumber} langs={langs} />}
 
         {!hasLetterhead && (
           <BrandedFooter

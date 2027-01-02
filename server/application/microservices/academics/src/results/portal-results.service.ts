@@ -16,6 +16,7 @@ import type { ResultCard } from '../common/entities/result-card.entity';
 import { resultCardEntityToDto } from '../common/mappers/result-card.mapper';
 import { classTeachers } from '../sections/class-teachers';
 import { withPositions } from './card-positions';
+import { asReleased } from './publish-run';
 import { cardsAt, cardsOfStudent } from './student-cards';
 
 interface Readable {
@@ -38,7 +39,8 @@ export class PortalResultsService {
 
   async get(cardId: string, enrollmentId: string, schoolId: string, scope: DataScope, context: RequestContext): Promise<ResultCardResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const card = await this.dynamoDBClient.getItem<ResultCard>(client, context.tenantId, EntityKeyBuilder.resultCard(enrollmentId, cardId));
+    const stored = await this.dynamoDBClient.getItem<ResultCard>(client, context.tenantId, EntityKeyBuilder.resultCard(enrollmentId, cardId));
+    const [card] = stored ? await asReleased(this.dynamoDBClient, client, context.tenantId, [stored]) : [];
     const readable = card && card.schoolId === schoolId ? await this.readable(client, scope, schoolId, context) : undefined;
     const [positioned] = readable ? await this.positionedForClass(client, [card!], readable, context) : [];
     const dto = positioned ? this.visible(positioned, readable!) : undefined;
@@ -68,6 +70,7 @@ export class PortalResultsService {
       }
     }
 
+    cards = await asReleased(this.dynamoDBClient, client, context.tenantId, cards);
     const wanted = new Set(students);
     const matching = cards
       .filter((c) =>

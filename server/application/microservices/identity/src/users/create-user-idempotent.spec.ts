@@ -24,6 +24,7 @@ function build(opts: { existsIn?: string; failPut?: string; failInvite?: boolean
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+    query: jest.fn().mockResolvedValue({ items: [] }),
     getItem: jest.fn().mockResolvedValue({ tier: 'basic', name: 'Test School Group' }),
     putItem: jest.fn(async (_c: unknown, item: Record<string, unknown>) => {
       if (item.entityType === opts.failPut) throw new Error('throttled');
@@ -109,7 +110,7 @@ describe('POST /users with Idempotency-Key (CORE-8.B06)', () => {
       validateKey: (k: string) => { if (k.length < 16) throw new Error('Invalid Idempotency-Key'); return k; },
       runOnce,
     };
-    return { c: new UsersController({ createUser } as never, {} as never, {} as never, idempotency as never), createUser };
+    return { c: new UsersController({ createUser, assertNotUnjoinedStaffEmail: jest.fn() } as never, {} as never, {} as never, idempotency as never), createUser };
   }
 
   it('without a key the user is created directly', async () => {

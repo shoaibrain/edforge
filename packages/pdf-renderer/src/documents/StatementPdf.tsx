@@ -35,6 +35,8 @@ import { Page } from '../primitives/Page';
 import { footerTextOf, letterheadOf, principalSignatureOf, schoolNameIn } from '../core/school-paper';
 import { BrandedHeader, headerTextLines } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
+import { CHECK_FOOTER_MARGIN_MM, CheckFooter, type PaperCheck } from '../components/PaperParts';
+import { ContinuationLine } from '../primitives/ContinuationLine';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
 import {
@@ -47,7 +49,7 @@ import {
 } from '../components/ledger-layout';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency, type DateFormat } from '../core/format';
+import { formatDate, formatCurrency, formatNamedAmount, type DateFormat } from '../core/format';
 import { contentHeightPt, contentWidthPt, textWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
@@ -83,6 +85,8 @@ export interface StatementLineItem {
   date: string;
   /** The day the amount belongs to when it is not `date`, e.g. a previous balance's as-of date. */
   effectiveDate?: string;
+  /** The day a payment was received, when it was recorded on a later day (`date`). */
+  receivedDate?: string;
   description: string;
   debit: number;
   credit: number;
@@ -92,6 +96,8 @@ export interface StatementLineItem {
 
 export interface StatementDocumentData {
   accountId: string;
+  /** Printed in place of the account id, which means nothing to a family. */
+  studentNumber?: string;
   studentName: string;
   gradeLevel?: string;
   periodFrom: string;
@@ -114,6 +120,7 @@ export interface StatementDocumentData {
   /** Period activity exceeded the server's page ceiling; `lines` is incomplete. */
   truncated: boolean;
   currency: string;
+  check?: PaperCheck;
 }
 
 export interface StatementBreakdown {
@@ -266,10 +273,7 @@ export const StatementPdf: React.FC<
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>
-    formatCurrency(v, data.currency, {
-      locale: settings.defaultLocale,
-      showSymbol: template.currencyDisplay === 'symbol',
-    });
+    formatNamedAmount(v, data.currency, template.currencyDisplay, settings.defaultLocale);
   const renderMoney = (v: number): string =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
@@ -277,8 +281,12 @@ export const StatementPdf: React.FC<
 
   const fmt = (d: string) => formatDate(d, template.dateFormat);
 
+  const reference = data.studentNumber
+    ? { label: primary('studentId', langs), value: data.studentNumber }
+    : { label: primary('accountNumber', langs), value: data.accountId };
+
   const metadataEntries: KeyValueEntry[] = [
-    { label: primary('accountNumber', langs), value: data.accountId },
+    reference,
     { label: primary('studentName', langs), value: data.studentName },
     { label: primary('gradeLevel', langs), value: data.gradeLevel },
     {
@@ -295,14 +303,12 @@ export const StatementPdf: React.FC<
   // the school's header/footer chrome, so the renderer must not paint its own
   // on top of it.
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
-  const margins = hasLetterhead
-    ? {
-        top: template.margins.top + 40,
-        right: template.margins.right,
-        bottom: template.margins.bottom + 20,
-        left: template.margins.left,
-      }
-    : template.margins;
+  const margins = {
+    top: template.margins.top + (hasLetterhead ? 40 : 0),
+    right: template.margins.right,
+    bottom: template.margins.bottom + (hasLetterhead ? 20 : 0) + (data.check ? CHECK_FOOTER_MARGIN_MM : 0),
+    left: template.margins.left,
+  };
 
   const columns: LedgerColumn[] = [
     {
@@ -324,7 +330,9 @@ export const StatementPdf: React.FC<
       primary: line.description,
       ...(line.effectiveDate && line.effectiveDate !== line.date
         ? { secondary: t('statement', 'effectiveAsOf', langs[0], { date: fmt(line.effectiveDate) }) }
-        : {}),
+        : line.receivedDate
+          ? { secondary: t('statement', 'receivedRecorded', langs[0], { received: fmt(line.receivedDate), recorded: fmt(line.date) }) }
+          : {}),
     },
     charges: line.debit ? { primary: renderMoney(line.debit) } : undefined,
     payments: line.credit ? { primary: renderMoney(line.credit) } : undefined,
@@ -497,7 +505,7 @@ export const StatementPdf: React.FC<
   );
 
   return (
-    <Document title={`Statement ${data.accountId}`} subject="Statement of Account">
+    <Document title={`Statement ${reference.value}`} subject="Statement of Account">
       {pages.map((pageRows, pageIndex) => (
         <Page
           key={pageIndex}
@@ -507,6 +515,12 @@ export const StatementPdf: React.FC<
           letterheadBackgroundSrc={branding.letterheadBackgroundSrc}
           typeface={branding.typeface}
         >
+          <ContinuationLine
+            school={schoolNameIn(branding, langs[0])}
+            parts={[`${reference.label} ${reference.value}`]}
+            margins={margins}
+            lang={langs[0]}
+          />
           {pageIndex === 0 && (
             <>
               {!hasLetterhead && <BrandedHeader branding={headerBranding} config={headerConfig} />}
@@ -564,6 +578,7 @@ export const StatementPdf: React.FC<
 
           {pageIndex === lastPage && notices}
 
+          {data.check && <CheckFooter check={data.check} langs={langs} />}
           {!hasLetterhead && (
             <BrandedFooter
               text={footerTextOf(branding, template)}

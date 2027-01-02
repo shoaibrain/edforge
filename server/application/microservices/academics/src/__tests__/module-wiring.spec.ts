@@ -59,6 +59,7 @@ import { MessagePrefsFlagGuard } from '../messaging/prefs/message-prefs-flag.gua
 import { SystemInboxController } from '../messaging/system/system-inbox.controller';
 import { SystemMessagesFlagGuard } from '../messaging/system/system-messages-flag.guard';
 import { TransportModule } from '../transport/transport.module';
+import { HealthAlertModule } from '../health-alerts/health-alert.module';
 import { BusAlertsService } from '../transport/bus-alerts.service';
 import { TransportService } from '../transport/transport.service';
 import { TransportFeesService } from '../transport/transport-fees.service';
@@ -163,6 +164,7 @@ import { SectionsModule } from '../sections/sections.module';
 import { SectionAttendanceModule } from '../section-attendance/section-attendance.module';
 import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
 import { ClassworkModule } from '../classwork/classwork.module';
+import { ClassworkDueService } from '../classwork/classwork-due.service';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
@@ -211,6 +213,8 @@ import { SharedContactsService } from '../students/shared-contacts';
 import { ContactsService } from '../students/contacts/contacts.service';
 import { SharedContactsController } from '../students/shared-contacts.controller';
 import { ImportMappingsService } from '../students/import-mappings';
+import { RecordAccessController } from '../students/record-access.controller';
+import { RecordAccessService } from '../students/record-access.service';
 import { ImportUndoService } from '../students/import-undo.service';
 import { IemisImportJobsService } from '../students/iemis-import-jobs.service';
 import { HttpClientModule, HttpClientService } from '@app/http-client';
@@ -299,6 +303,7 @@ const consumerModules = [
   // #1935 — transport; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: TransportModule, name: 'TransportModule' },
+  { module: HealthAlertModule, name: 'HealthAlertModule' },
   // #1936 — the library; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: LibraryModule, name: 'LibraryModule' },
@@ -383,7 +388,7 @@ describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
     ]));
   });
 
-  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, SectionAttentionService, SectionAddClassService, SchoolCalendarService, AcademicAggregatesStaffOnlyGuard])(
+  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, SectionAttentionService, SectionAddClassService, SchoolCalendarService, AttendancePolicyResolverService, AcademicAggregatesStaffOnlyGuard])(
     'every constructor dependency of %p is provided by SectionsModule',
     (provider) => {
       const providers = getModuleProviders(SectionsModule);
@@ -391,6 +396,16 @@ describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
       for (const dep of deps) expect(providers).toContain(dep);
     },
   );
+});
+
+describe('HealthAlertModule wiring', () => {
+  it('provides every constructor dependency of the health alert service', () => {
+    const providers = getModuleProviders(HealthAlertModule);
+    const service = providers.find((p) => p.name === 'HealthAlertService');
+    const deps: unknown[] = Reflect.getMetadata('design:paramtypes', service) ?? [];
+    expect(deps.length).toBeGreaterThan(0);
+    for (const dep of deps) expect(providers).toContain(dep);
+  });
 });
 
 describe('Section-staff write authority wiring (ACAD-4.B01)', () => {
@@ -597,6 +612,10 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
   // Sprint 2 — AttendancePolicyResolverService injects IdentityClientService +
   // TenantMetadataReaderService; both must be declared on AttendanceModule.
   // ============================================================================
+  it('EnrollmentModule provides the reader for another school\'s year end', () => {
+    expect(getModuleProviders(EnrollmentModule)).toEqual(expect.arrayContaining([EnrollmentService, TenantMetadataReaderService]));
+  });
+
   describe('Attendance policy resolver wiring (Sprint 2)', () => {
     it('AttendanceModule.providers includes the resolver + its TenantMetadataReaderService dep', () => {
       const providers = getModuleProviders(AttendanceModule);
@@ -743,18 +762,25 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     });
   });
 
+  describe('RecordAccessService wiring', () => {
+    it('StudentsModule provides RecordAccessService, its controller and its dependencies', () => {
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(RecordAccessController);
+      expect(getModuleProviders(StudentsModule)).toEqual(expect.arrayContaining([RecordAccessService, DataScopeService, DynamoDBClientService, AcademicAuditService, IdentityClientService]));
+    });
+  });
+
   describe('SharedContactsService wiring (ACAD-6.B02)', () => {
     it('StudentsModule provides SharedContactsService, its controller and its dependencies', () => {
       const providers = getModuleProviders(StudentsModule);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(SharedContactsController);
-      for (const dep of [SharedContactsService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      for (const dep of [SharedContactsService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('design:paramtypes', SharedContactsService)).toEqual([DynamoDBClientService, ContactsService]);
-      expect(Reflect.getMetadata('design:paramtypes', ContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService]);
+      expect(Reflect.getMetadata('design:paramtypes', ContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService, IdentityClientService]);
     });
 
     it('FamiliesModule provides ContactsService and every dependency it injects (#1625)', () => {
       const providers = getModuleProviders(FamiliesModule);
-      for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService, IdentityClientService]) expect(providers).toContain(dep);
     });
   });
 
@@ -1006,8 +1032,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IssuedDocumentsService);
-      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService, ResultPapersService]);
-      for (const dep of deps) {
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService, ResultPapersService, HttpClientService]);
+      expect(Reflect.getMetadata('imports', IssuedDocumentsModule)).toContain(HttpClientModule);
+      for (const dep of deps.filter((d) => d !== HttpClientService)) {
         if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
         else expect(providers).toContain(dep);
       }
@@ -1155,6 +1182,13 @@ describe('AcademicsSearchModule wiring (#2401)', () => {
     expect(Reflect.getMetadata('exports', SectionsModule)).toContain(SectionsService);
     expect(Reflect.getMetadata('design:paramtypes', AcademicsSearchService))
       .toEqual([DataScopeService, IdentityClientService, StudentsService, SectionsService, GuardianDirectoryService]);
+  });
+});
+
+describe('ClassworkModule due-work wiring (#2679)', () => {
+  it('provides what ClassworkDueService asks for', () => {
+    const providers = Reflect.getMetadata('providers', ClassworkModule) as unknown[];
+    for (const dep of Reflect.getMetadata('design:paramtypes', ClassworkDueService) as unknown[]) expect(providers).toContain(dep);
   });
 });
 

@@ -1,0 +1,121 @@
+name: Feature switch (one tenant)
+
+# Turns one listed feature switch on or off for one tenant. The preview job
+# changes nothing and prints the way back; the apply job writes. Each job waits
+# for a required reviewer of the `feature-switches` environment, so approving
+# the second job is approving what the first one printed.
+# Environment secrets: AWS_ROLE_ARN, TENANT_ID_TEST, TENANT_ID_PILOT.
+# Environment variable: AWS_REGION.
+
+on:
+  workflow_dispatch:
+    inputs:
+      switch:
+        description: 'Switch (the last two are for the test workspace only)'
+        required: true
+        type: choice
+        options:
+          - finPageReads
+          - finApprovalsRead
+          - finCreditNoteHistory
+          - finOwedBySection
+          - acadSchoolSearch
+          - acadAttendanceMarkerName
+          - acadCalendarEventDetail
+          - acadClassDay
+          - acadClassTeacherRead
+          - acadClassroomMarksLeft
+          - acadFamilyCount
+          - acadFamilyDueWork
+          - acadFamilyHomeroomName
+          - acadLeaveSheetReads
+          - acadResultsRead
+          - acadStaffCoverRead
+          - acadStaffNamesRead
+          - acadStudentClassSection
+          - acadStudentEntrySource
+          - acadStudentListPhone
+          # A teacher's own class, either tenant (CLASS_SWITCHES in the script).
+          - acadSectionStaffWrite
+          - acadClassroomStream
+          # Student leave, either tenant (LEAVE_SWITCHES in the script).
+          - acadStudentLeave
+          - acadApprovalsInbox
+          - acadStaffSelfLeave
+          # Test workspace only (TEST_ONLY_SWITCHES in the script).
+          - acadTransportTripEvents
+      value:
+        description: 'on, off, or unset (back to the default for every tenant)'
+        required: true
+        type: choice
+        options: ['on', 'off', 'unset']
+      tenant:
+        description: 'Which tenant'
+        required: true
+        default: test
+        type: choice
+        options: [test, pilot]
+
+concurrency:
+  group: feature-switches
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  preview:
+    name: 1 · preview (changes nothing)
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main' && github.actor == 'shoaibrain'
+    environment: feature-switches
+    outputs:
+      versions: ${{ steps.run.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - id: run
+        env:
+          TENANT_ID: ${{ secrets[format('TENANT_ID_{0}', inputs.tenant)] }}
+          SWITCH: ${{ inputs.switch }}
+          VALUE: ${{ inputs.value }}
+          WHICH: ${{ inputs.tenant }}
+          PILOT_TENANT_ID: ${{ secrets.TENANT_ID_PILOT }}
+        run: npx ts-node --transpile-only --compiler-options '{"module":"commonjs"}' scripts/operations/feature-switch.ts preview --switch "$SWITCH" --value "$VALUE" --which "$WHICH"
+
+  apply:
+    name: 2 · apply ${{ inputs.switch }} = ${{ inputs.value }} (${{ inputs.tenant }})
+    needs: preview
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main' && github.actor == 'shoaibrain'
+    environment: feature-switches
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - env:
+          TENANT_ID: ${{ secrets[format('TENANT_ID_{0}', inputs.tenant)] }}
+          SWITCH: ${{ inputs.switch }}
+          VALUE: ${{ inputs.value }}
+          WHICH: ${{ inputs.tenant }}
+          PILOT_TENANT_ID: ${{ secrets.TENANT_ID_PILOT }}
+          EXPECT: ${{ needs.preview.outputs.versions }}
+        run: npx ts-node --transpile-only --compiler-options '{"module":"commonjs"}' scripts/operations/feature-switch.ts apply --switch "$SWITCH" --value "$VALUE" --which "$WHICH" --expect "$EXPECT"

@@ -53,6 +53,7 @@
  *   - Total: ~160-180 MB realistic peak, with headroom
  */
 
+import { pdfRenderer } from '@app/common-utils/lazy-pdf';
 import { Injectable, Logger, Inject } from '@nestjs/common';
 import { createHash } from 'crypto';
 // archiver@7 is a CJS module exporting `module.exports = archiver` (a callable
@@ -88,7 +89,7 @@ import {
 } from '../../invoices/invoice-pdf.renderer';
 import { PassThrough } from 'stream';
 import type { InvoiceTemplateConfig } from '@aibrains/pdf-renderer';
-import { mergePdfBuffers } from '@aibrains/pdf-renderer';
+
 import type { RequestContext } from '../../common/entities/base.entity';
 
 /**
@@ -427,14 +428,21 @@ export class BulkInvoicePdfExportWorker {
                   context,
                 );
                 const invoice = (await this.invoicesService.inCurrentYearNames?.(input.schoolId, [stored], context))?.[0] ?? stored;
+                const student = await this.identityClient.getStudentInfo(invoice.studentId, {
+                  ...context,
+                  schoolId: input.schoolId,
+                });
+                const printed = currentSchoolName
+                  ? { ...invoice, schoolName: currentSchoolName }
+                  : invoice;
                 const pdfBuffer = await renderInvoiceToPdfBuffer({
-                  invoice: currentSchoolName
-                    ? { ...invoice, schoolName: currentSchoolName }
-                    : invoice,
+                  verifyUrl: await this.invoicesService.invoiceCheckAddress?.(printed, context),
+                  invoice: printed,
                   branding: brandingWithOptimizedLogo.branding,
                   urls: brandingWithOptimizedLogo.urls,
                   templateConfig,
                   locale,
+                  studentNumber: student?.studentNumber,
                 });
                 if (isMerged) {
                   // Sprint H.3 — merged-PDF path: stash the buffer keyed by
@@ -555,7 +563,7 @@ export class BulkInvoicePdfExportWorker {
           'MergePdfLatencyMs',
           { schoolId: input.schoolId, jobId },
           () =>
-            mergePdfBuffers(orderedBuffers, {
+            pdfRenderer().mergePdfBuffers(orderedBuffers, {
               title: `EdForge Invoices — ${succeeded} document(s)`,
             }),
         );

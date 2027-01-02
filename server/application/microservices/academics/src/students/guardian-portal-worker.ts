@@ -13,8 +13,10 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { JobRunner } from '../common/services/job-runner';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { loadContactBlock } from '../messaging/contact-block';
 import type { ProvisionGuardianPortalPayload } from './guardian-portal-provisioning';
 import { guardianLinkTransaction } from './guardian-link-transaction';
+import { associationPortalItems } from './contacts/association-link';
 
 export const IDENTITY_JOBS_FUNCTION_ENV = 'IDENTITY_JOBS_FUNCTION_NAME';
 
@@ -85,6 +87,8 @@ export class GuardianPortalProvisioner {
     const { student, index, guardian } = found;
     if (guardian.userId) return 'already-linked';
     if (!guardian.email) return this.fail(client, item.tenantId, p, 'NO_EMAIL', found);
+    // The invitation waits in the outbox, so a "no contact" mark set since it was queued counts.
+    if ((await loadContactBlock(this.ddb, item.tenantId)).person(guardian)) return this.fail(client, item.tenantId, p, 'CONTACT_RESTRICTED', found);
 
     const result = await this.identity.provisionGuardianPortal({
       version: 1,
@@ -106,7 +110,7 @@ export class GuardianPortalProvisioner {
     }
 
     const status = result.reused ? 'linked' : 'invited';
-    const { items } = guardianLinkTransaction({
+    const { items, guardians: linkedGuardians } = guardianLinkTransaction({
       table: this.ddb.getTableName(),
       tenantId: item.tenantId,
       student,
@@ -117,6 +121,7 @@ export class GuardianPortalProvisioner {
       guardianFields: { linkStatus: status, linkFailureCode: undefined },
       expectVersion: student.version,
     });
+    items.push(...(await associationPortalItems(this.ddb, client, this.ddb.getTableName(), item.tenantId, student.studentId, student.guardians, linkedGuardians, p.job.actorUserId, new Date().toISOString())));
     await this.ddb.transactWrite(client, items);
     this.logger.log({ action: 'guardian_provision.done', outcome: status, schoolId: p.schoolId });
     return status;
@@ -146,15 +151,31 @@ export class GuardianPortalProvisioner {
     if (!current || current.guardian.userId) return 'failed';
     const guardians = [...(current.student.guardians ?? [])];
     guardians[current.index] = { ...current.guardian, linkStatus: 'failed', linkFailureCode: code };
-    await this.ddb.updateItem(
-      client,
-      tenantId,
-      EntityKeyBuilder.student(p.studentId),
-      'SET guardians = :guardians, updatedAt = :now, #version = if_not_exists(#version, :zero) + :inc',
-      { ':guardians': guardians, ':now': new Date().toISOString(), ':zero': 0, ':inc': 1, ':v': current.student.version },
-      'attribute_exists(entityKey) AND #version = :v',
-      { '#version': 'version' },
-    );
+    const table = this.ddb.getTableName();
+    const at = new Date().toISOString();
+    const key = EntityKeyBuilder.student(p.studentId);
+    const update = 'SET guardians = :guardians, updatedAt = :now, #version = if_not_exists(#version, :zero) + :inc';
+    const values = { ':guardians': guardians, ':now': at, ':zero': 0, ':inc': 1, ':v': current.student.version };
+    const condition = 'attribute_exists(entityKey) AND #version = :v';
+    const names = { '#version': 'version' };
+    const links = await associationPortalItems(this.ddb, client, table, tenantId, p.studentId, current.student.guardians, guardians, 'system:guardian-provision', at);
+    if (links.length) {
+      await this.ddb.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId, entityKey: key },
+            UpdateExpression: update,
+            ExpressionAttributeValues: values,
+            ExpressionAttributeNames: names,
+            ConditionExpression: condition,
+          },
+        },
+        ...links,
+      ]);
+    } else {
+      await this.ddb.updateItem(client, tenantId, key, update, values, condition, names);
+    }
     return 'failed';
   }
 }

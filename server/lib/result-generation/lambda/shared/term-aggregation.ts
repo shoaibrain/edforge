@@ -19,7 +19,7 @@
  * Sync anchor: `aggregateTermResults` in academics src ~line 165.
  */
 
-import { letterBandFor, notGradedFloor, numericBands, roundPercent, subjectPassed, type LetterGradeEntryDto, type RoundingRule } from '@aibrains/shared-types';
+import { letterBandFor, numericBands, roundPercent, subjectPassed, type LetterGradeEntryDto, type RoundingRule } from '@aibrains/shared-types';
 
 // ============================================================================
 // Local types (decoupled from NestJS / academics service)
@@ -366,18 +366,13 @@ function buildCourseScore(
     : score.rawScore >= (ec.passingMarks ?? 0);
 
   const percentage = ec.maxMarks > 0 ? (score.rawScore / ec.maxMarks) * 100 : 0;
-  // Where NG has a range (`notGradedFloor`), a failed part is NG too, and an
-  // NG paper never counts as passed, whatever its pass mark says.
-  const ng = notGradedFloor(letterGrades);
-  const banded = deriveLetterForPercentage(percentage, letterGrades, roundingRule);
-  const notGraded = !!ng && (banded.letter === ng.letter || (!!components?.length && !subjectPass));
-  const letter = notGraded ? ng : banded;
+  const letter = deriveLetterForPercentage(percentage, letterGrades, roundingRule);
 
   return {
     ...subjectIdentity,
     rawScore: score.rawScore,
     components,
-    pass: subjectPass && !notGraded,
+    pass: subjectPass,
     grade: letter.letter,
     gpa: letter.gpaPoints,
     isPassing: letter.isPassing,

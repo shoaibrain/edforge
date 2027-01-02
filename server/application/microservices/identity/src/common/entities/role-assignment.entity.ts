@@ -145,11 +145,14 @@ export const ROLE_SENIORITY: Record<string, number> = {
   Parent: 10,
   // Below Parent: a parent who is also a bus aide keeps Parent as the main role, so the family view's data scope still resolves.
   TransportCrew: 5,
+  // Below Parent for the same reason; TransportCrew stays last.
+  Librarian: 7,
+  Support: 6,
 };
 
 /** Roles only staff hold; ending a staff assignment or employment ends them, whatever granted them. */
 export const STAFF_SCHOOL_ROLES: ReadonlySet<SchoolRole> = new Set<SchoolRole>([
-  'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'TransportCrew',
+  'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'TransportCrew', 'Librarian', 'Support',
 ]);
 
 const grantKey = (g: RoleGrant) => `${g.role}|${g.source}|${g.sourceId ?? ''}`;
@@ -162,6 +165,9 @@ export function replaceGrants(grants: RoleGrant[], drop: (g: RoleGrant) => boole
   const kept = grants.filter((g) => !drop(g) || (add !== undefined && grantKey(g) === grantKey(add)));
   return add && !kept.some((g) => grantKey(g) === grantKey(add)) ? [...kept, add] : kept;
 }
+
+/** `deactivationReason` on the rows that re-enabling the user restores. */
+export const USER_DEACTIVATED_REASON = 'User deactivated';
 
 /** Same grants by role, source and sourceId, in any order. */
 export function sameGrants(a: RoleGrant[] | undefined, b: RoleGrant[] | undefined): boolean {
@@ -302,6 +308,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Teacher: [
     'calendar:view',
+    'calendar-events:create',  // #2682 own class activities and deadlines, limited in the service
     'classwork:view',
     'students:view',
     'grades:view,create,edit',
@@ -337,7 +344,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'gradelevels:view',  // Phase 1 — Staff reads grade levels for filters
     'inquiries:view,create,edit',  // #1938 — the front office keeps the leads
     'transport:view,edit',  // #1935 — the transport office assigns riders
-    'library:view,edit',  // #1936 — the librarian is usually Staff; edit = issue and return
+    'library:view,edit',  // #1936 — edit = issue and return
     'incidents:view,create,edit',  // #2419 — own reports only, in the service
   ],
   Counselor: [
@@ -350,6 +357,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Nurse: [
     'calendar:view',
+    'calendar-events:create',  // #2682 health events, limited in the service
     'students:view',
     'health-records:*',
     'incidents:view,create,edit',  // #2419 — own reports only, in the service
@@ -360,6 +368,15 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   TransportCrew: [
     'calendar:view',
     'transport-crew:view,enter',
+  ],
+  // Least access until the school grants more: no students, fees or contacts.
+  Librarian: [
+    'calendar:view',
+    'library:view,edit',  // edit = issue and return
+  ],
+  // Support, IT and contractor job titles.
+  Support: [
+    'calendar:view',
   ],
   Student: [
     'calendar:view',

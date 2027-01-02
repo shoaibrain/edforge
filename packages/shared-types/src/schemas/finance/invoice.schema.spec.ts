@@ -452,3 +452,20 @@ describe('invoice totals', () => {
     expect(invoiceTotalsResponseSchema.safeParse({ ...parsed, byStatus: [{ status: 'late', ...zero }] }).success).toBe(false);
   });
 });
+
+describe('a charge-only bill', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const lines = [{ name: 'School picnic', amount: 500, feeType: 'miscellaneous' }];
+  const single = { studentId: id, academicYear: '2025-2026', feeStructureIds: [] };
+  const bulk = { studentIds: [id], academicYear: '2025-2026', feeStructureIds: [] };
+
+  it.each([[generateInvoiceSchema, single], [bulkGenerateInvoiceSchema, bulk]] as const)(
+    'needs a charge and a billing period',
+    (schema, base) => {
+      expect(schema.safeParse({ ...base, billingPeriod: 'April', customLineItems: lines }).success).toBe(true);
+      expect(schema.safeParse({ ...base, billingPeriod: 'April' }).success).toBe(false);
+      expect(schema.safeParse({ ...base, customLineItems: lines }).success).toBe(false);
+      expect(schema.safeParse({ ...base, billingPeriod: ' ', customLineItems: lines }).success).toBe(false);
+    },
+  );
+});

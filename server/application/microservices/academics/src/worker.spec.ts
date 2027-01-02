@@ -5,6 +5,8 @@ import { IemisImportStagingService } from './students/iemis-import-staging.servi
 import { HttpClientService } from '@app/http-client';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { newOutboxItem } from '@app/common-utils';
+import { StaffLeaveNotice } from './messaging/staff-leave-notice';
+import { SystemMessagesService } from './messaging/system/system-messages.service';
 
 const body = (over: Record<string, unknown> = {}) => JSON.stringify({
   version: 1, jobId: 'j1', jobType: 'iemis_import', tenantId: 'tenant-1', schoolId: 's1', stagingKey: 'tenant=tenant-1/iemis-import/j1.json', enrollInAcademicYearId: 'ay1',
@@ -155,9 +157,9 @@ describe('academics workerHandler — outbox (CORE-5.B00)', () => {
 });
 
 describe('academics workerHandler — production outbox handlers (CORE-5.B08, 5.B14, 11.B01)', () => {
-  it('delivers PROVISION_GUARDIAN_PORTAL, GUARDIAN_UNLINKED, PORTAL_ACCESS_CHANGED, GUARDIAN_ACCESS_EXPIRY, REDERIVE_GRADE_LETTERS (ACAD-4.B06), PUBLISH_SCHEDULED_CLASSWORK (ACAD-8.B08), ABSENCE_WHATSAPP_QUEUE, NOTICE_GO_LIVE, INQUIRY_FOLLOW_UP (#1938), PAPER_EXPIRY_WARNING (#2388), MESSAGE_FANOUT (#1798), PUSH_HELD, PUBLISH_SCHEDULED_RESULTS (#2381) and COLLECTOR_PHOTO_CHECK (#2431), nothing else', () => {
+  it('delivers PROVISION_GUARDIAN_PORTAL, GUARDIAN_UNLINKED, PORTAL_ACCESS_CHANGED, GUARDIAN_ACCESS_EXPIRY, REDERIVE_GRADE_LETTERS (ACAD-4.B06), PUBLISH_SCHEDULED_CLASSWORK (ACAD-8.B08), ABSENCE_WHATSAPP_QUEUE, NOTICE_GO_LIVE, TRANSPORT_MISSING_STEP, TRANSPORT_MISSING_CLOSED (#2434), INQUIRY_FOLLOW_UP (#1938), PAPER_EXPIRY_WARNING (#2388), RESIDENTIAL_ABSENT_LEADERS, RESIDENTIAL_LATE_BACK (#2439), MESSAGE_FANOUT (#1798), PUSH_HELD, PUBLISH_SCHEDULED_RESULTS (#2381) and COLLECTOR_PHOTO_CHECK (#2431), nothing else', () => {
     const app = { get: () => ({ getTableName: () => 't', getSystemClient: () => ({}) }) };
-    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL', 'GUARDIAN_UNLINKED', 'PORTAL_ACCESS_CHANGED', 'GUARDIAN_ACCESS_EXPIRY', 'REDERIVE_GRADE_LETTERS', 'PUBLISH_SCHEDULED_CLASSWORK', 'ABSENCE_WHATSAPP_QUEUE', 'NOTICE_GO_LIVE', 'INQUIRY_FOLLOW_UP', 'PAPER_EXPIRY_WARNING', 'MESSAGE_FANOUT', 'PUSH_HELD', 'PUBLISH_SCHEDULED_RESULTS', 'COLLECTOR_PHOTO_CHECK']);
+    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL', 'GUARDIAN_UNLINKED', 'PORTAL_ACCESS_CHANGED', 'GUARDIAN_ACCESS_EXPIRY', 'REDERIVE_GRADE_LETTERS', 'PUBLISH_SCHEDULED_CLASSWORK', 'ABSENCE_WHATSAPP_QUEUE', 'NOTICE_GO_LIVE', 'TRANSPORT_MISSING_STEP', 'TRANSPORT_MISSING_CLOSED', 'INQUIRY_FOLLOW_UP', 'PAPER_EXPIRY_WARNING', 'RESIDENTIAL_ABSENT_LEADERS', 'RESIDENTIAL_LATE_BACK', 'RESIDENTIAL_BACK_SAFE', 'MESSAGE_FANOUT', 'PUSH_HELD', 'PUBLISH_SCHEDULED_RESULTS', 'COLLECTOR_PHOTO_CHECK']);
   });
 });
 
@@ -181,7 +183,7 @@ describe('academics workerHandler — messaging chunks (#1798)', () => {
         return {};
       }),
     };
-    const ddb = { getTableName: () => 't', getSystemClient: () => system };
+    const ddb = { getTableName: () => 't', getSystemClient: () => system, query: async () => ({ items: [] }) };
     return { app: { get: jest.fn((t: unknown) => (t === DynamoDBClientService ? ddb : undefined)) }, marks };
   }
 
@@ -205,5 +207,17 @@ describe('academics workerHandler — messaging chunks (#1798)', () => {
     expect(await handler(event(chunkBody({ recipients: Array.from({ length: 26 }, (_, i) => G(i)) }), 'm9'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm9' }] });
     const down = appWithTable(new Error('throttled'));
     expect(await createWorkerHandler({ getApp: async () => down.app as never, logger })(event(chunkBody(), 'm10'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm10' }] });
+  });
+});
+
+describe('academics workerHandler — staff leave decision', () => {
+  it('hands identity StaffLeaveDecided to the leave notice', async () => {
+    const handle = jest.spyOn(StaffLeaveNotice.prototype, 'handle').mockResolvedValue('queued');
+    const app = { get: jest.fn() };
+    const decided = { source: 'edforge.identity-service', 'detail-type': 'StaffLeaveDecided', detail: {} };
+    expect(await createWorkerHandler({ getApp: async () => app as never, logger })(decided as never)).toEqual({ batchItemFailures: [] });
+    expect(app.get).toHaveBeenCalledWith(SystemMessagesService, { strict: false });
+    expect(handle).toHaveBeenCalledWith(decided);
+    handle.mockRestore();
   });
 });

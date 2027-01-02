@@ -339,7 +339,7 @@ describe('IncidentsService (#2419)', () => {
       const { service, systemMessages } = setup();
       await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Counselor'));
       const [, msg] = systemMessages.send.mock.calls[0];
-      expect(msg).toMatchObject({ recipients: ['guardian:parent-1'], title: 'A note from school about Asha', channels: ['in_app', 'push'] });
+      expect(msg).toMatchObject({ studentId: ASHA, recipients: ['guardian:parent-1'], title: 'A note from school about Asha', channels: ['in_app', 'push'] });
       expect(JSON.stringify(msg)).not.toContain(MESSAGE_A);
       expect(JSON.stringify(msg)).not.toContain('Blake');
       await expect(service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: CARO, message: MESSAGE_A }, ctx('Counselor'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_ON_INCIDENT' } });

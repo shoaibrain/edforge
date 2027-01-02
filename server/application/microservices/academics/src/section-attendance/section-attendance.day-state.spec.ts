@@ -115,7 +115,7 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
   it('correction: keeps the fields it does not change, sends the loaded version, and returns the saved mark', async () => {
     const h = build();
     h.writer.write.mockResolvedValue([{ studentId: S1, result: 'updated', version: 3 }]);
-    const res = await h.service.updateSectionAttendance(DATE, SECTION, S1, { excuseReason: 'late bus', expectedVersion: 2 } as any, context);
+    const res = await h.service.updateSectionAttendance(DATE, SECTION, S1, { excuseReason: 'late bus', expectedVersion: 2 } as any, context, SCHOOL);
     expect(h.writer.write.mock.calls[0][2].rows).toEqual([{ studentId: S1, op: 'set', status: 'present', reason: 'late bus', note: 'n', checkInTime: '08:00', expectedVersion: 2 }]);
     expect(res).toMatchObject({ studentId: S1 });
   });
@@ -123,9 +123,9 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
   it('correction: a stale version is 409 with the current one; a mark change mixed with other fields is 400', async () => {
     const h = build();
     h.writer.write.mockResolvedValue([{ studentId: S1, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: 3 }]);
-    await expect(h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', expectedVersion: 2 } as any, context))
+    await expect(h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', expectedVersion: 2 } as any, context, SCHOOL))
       .rejects.toMatchObject({ status: 409, response: { code: 'ATTENDANCE_VERSION_CONFLICT', meta: { currentVersion: 3 } } });
-    await expect(h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', parentNotified: true } as any, context))
+    await expect(h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', parentNotified: true } as any, context, SCHOOL))
       .rejects.toMatchObject({ status: 400, response: { code: 'ATTENDANCE_PATCH_MIXED' } });
   });
 
@@ -145,7 +145,7 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
     await h.service.recordSectionAttendance({ schoolId: SCHOOL, sectionId: SECTION, date: DATE, studentId: S1, status: 'present', expectedVersion: 0, mutationId: MUTATION } as any, context);
     expect(h.writer.write.mock.calls[0][2]).toMatchObject({ mutationId: MUTATION, rows: [expect.objectContaining({ expectedVersion: 0 })] });
     h.writer.write.mockResolvedValue([{ studentId: S1, result: 'updated', version: 3 }]);
-    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', expectedVersion: 2, mutationId: MUTATION } as any, context);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', expectedVersion: 2, mutationId: MUTATION } as any, context, SCHOOL);
     expect(h.writer.write.mock.calls[1][2]).toMatchObject({ mutationId: MUTATION });
     h.writer.write.mockResolvedValue([{ studentId: S1, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: 4 }]);
     await expect(h.service.clearSectionAttendance(DATE, SECTION, S1, SCHOOL, context, { expectedVersion: 2, mutationId: MUTATION }))
@@ -178,7 +178,7 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
 describe('a PATCH of times or notified flags only (#1661 review)', () => {
   it.each([true, false])('updates the mark without re-deriving the day (day-state path: %s)', async (dayState) => {
     const h = build(dayState);
-    await h.service.updateSectionAttendance(DATE, SECTION, S1, { checkOutTime: '14:00', parentNotified: true } as any, context);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { checkOutTime: '14:00', parentNotified: true } as any, context, SCHOOL);
     expect(h.ddb.transactWrite.mock.calls.length + h.ddb.updateItem.mock.calls.length).toBeGreaterThan(0);
     expect(h.writer.write).not.toHaveBeenCalled();
     expect(h.derivation.deriveSchoolAttendance).not.toHaveBeenCalled();
@@ -186,7 +186,7 @@ describe('a PATCH of times or notified flags only (#1661 review)', () => {
 
   it('a status change on the legacy path still re-derives the day', async () => {
     const h = build(false);
-    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', excuseReason: 'sick' } as any, context);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', excuseReason: 'sick' } as any, context, SCHOOL);
     expect(h.derivation.deriveSchoolAttendance).toHaveBeenCalledTimes(1);
   });
 });

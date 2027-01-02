@@ -294,3 +294,60 @@ describe('homeroom teacher name on the guardian leave list', () => {
     expect(await s.list()).toEqual({ items: [] });
   });
 });
+
+describe('the queue names its students (#2696)', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  async function queue(flags: Record<string, string>) {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentLeave: 'on', ...flags } });
+    const built = setup(principalScope, { queueItems: [leaveRow()] });
+    Object.assign(built.identityClient, { getAcademicYears: jest.fn().mockResolvedValue([]) });
+    const batchGetItems = jest.fn().mockResolvedValue([{ studentId: CHILD, firstName: 'Asha', lastName: 'Rai', currentGradeLevel: '6' }]);
+    Object.assign(built.dynamoDb, { batchGetItems });
+    const out = await built.service.queue({ schoolId: SCHOOL, from: '2026-12-01', to: '2026-12-31' }, ctx('Principal'));
+    return { item: out.items[0], batchGetItems };
+  }
+
+  it('adds name and grade while the switch is on', async () => {
+    expect((await queue({ acadLeaveSheetReads: 'on' })).item).toMatchObject({ studentName: 'Asha Rai', gradeLevel: '6' });
+  });
+
+  it('reads no student while it is off', async () => {
+    const { item, batchGetItems } = await queue({});
+    expect(item).not.toHaveProperty('studentName');
+    expect(batchGetItems).not.toHaveBeenCalled();
+  });
+});
+
+describe('a guardian marked contact-restricted', () => {
+  beforeEach(() => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentLeave: 'on' } });
+    jest.useFakeTimers({ now: new Date('2026-12-17T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    delete process.env.CORE_FLAGS_JSON;
+    jest.useRealTimers();
+  });
+
+  function restricted(stored?: StudentLeaveEntity) {
+    const s = setup(guardianScope, { stored });
+    const getItem = s.dynamoDb.getItem.getMockImplementation()!;
+    s.dynamoDb.getItem.mockImplementation(async (c: unknown, t: string, key: string) =>
+      key.startsWith('STUDENT#') ? { studentId: CHILD, status: 'active', guardians: [{ userId: 'parent-1', contactRestricted: true }] } : getItem(c, t, key));
+    return s;
+  }
+
+  it('cannot ask for leave', async () => {
+    const { service, audit } = restricted();
+    await expect(service.create(SCHOOL, CHILD, { fromDate: '2026-12-20', toDate: '2026-12-21', category: 'family', reason: 'Wedding' }, ctx('Parent', 'parent-1')))
+      .rejects.toMatchObject({ response: { code: 'LEAVE_REQUEST_NOT_ALLOWED' } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('cannot cancel a request', async () => {
+    const { service, audit } = restricted(leaveRow());
+    await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'cancel', version: 1 }, ctx('Parent', 'parent-1')))
+      .rejects.toMatchObject({ response: { code: 'LEAVE_CANCEL_NOT_ALLOWED' } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+});

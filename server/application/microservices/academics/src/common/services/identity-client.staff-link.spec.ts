@@ -83,6 +83,15 @@ describe('IdentityClientService.getUserRole: Teacher staff link (FIN-H.4)', () =
     expect(fallbackLines(stdout)).toHaveLength(0);
   });
 
+  it('marks an unread link, and caches nothing, when there is no other', async () => {
+    const routes: Routes = { ownStatus: 500, byEmail: null };
+    const svc = new IdentityClientService(http(routes));
+    await expect(svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true)).resolves.toMatchObject({ role: 'Teacher', staffLinkUnread: true });
+    delete routes.ownStatus;
+    routes.ownStaffId = 'staff-own';
+    await expect(svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true)).resolves.toMatchObject({ staffId: 'staff-own' });
+  });
+
   it('refuses the email fallback for an unverified email, and counts the refusal', async () => {
     const client = http({ ownStaffId: null, byEmail: 'staff-by-email' });
     const svc = new IdentityClientService(client);

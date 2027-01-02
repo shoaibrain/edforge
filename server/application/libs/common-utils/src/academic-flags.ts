@@ -42,6 +42,7 @@ export const ACADEMIC_FLAGS = {
   acadResultPapers: 'academics',
   acadIdCards: 'academics',
   acadAdmitCards: 'academics',
+  acadExamPaperSetters: 'academics',
   acadSeatPlans: 'academics',
   acadExamRoutinePdf: 'academics',
   acadInvigilationRoster: 'academics',
@@ -88,6 +89,15 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  acadWardenDecides: 'academics',
+  /** A bus whose paper on file has lapsed cannot start a trip. */
+  acadVehiclePaperGate: 'academics',
+  /** The student's own room and passes, and a family asking for a pass. */
+  acadResidentialFamily: 'academics',
+  /** Wardens and guardians are told when a boarder is not back; a pass names a listed collector. */
+  acadResidentialLateBack: 'academics',
+  /** A child on a trip who is not accounted for: the Missing case and its ladder. */
+  acadTransportMissing: 'academics',
   acadResidenceRoomRules: 'academics',
   acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',
@@ -95,6 +105,7 @@ export const ACADEMIC_FLAGS = {
   acadInquiryPublicLink: 'academics',
   acadGuardianLinkGrant: 'academics',
   acadTransport: 'academics',
+  acadTransportRules: 'academics',
   acadBusTracking: 'academics',
   acadTransportTripEvents: 'academics',
   acadTransportFees: 'academics',
@@ -102,6 +113,8 @@ export const ACADEMIC_FLAGS = {
   acadTransportStopTimes: 'academics',
   acadTransportRiderDays: 'academics',
   acadBusAides: 'academics',
+  acadTransportHandovers: 'academics',
+  acadTransportGateBoarding: 'academics',
   acadTransportPlanChanges: 'academics',
   acadTransportPush: 'academics',
   acadQrScan: 'academics',
@@ -111,21 +124,28 @@ export const ACADEMIC_FLAGS = {
   acadRolloverSections: 'academics',
   /** `POST /academics/sections?mode=add-class`: a whole class in one save. */
   acadAddClass: 'academics',
+  /** Class move and grade correction from the Classes "To fix" sheet. */
+  acadClassFix: 'academics',
   acadRolloverOfferings: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
   acadStudentListPhone: 'academics',
+  acadHealthAlert: 'academics',
   acadStudentEntrySource: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
   // Exams and classroom data lane (#2380)
   acadScoreSheets: 'academics',
+  // A teacher shares a gradebook score with students and families before the term grade is final
+  acadScoreSharing: 'academics',
   // Families, students and class teachers read published result cards
   acadResultsRead: 'academics',
   acadCoverOffers: 'academics',
   // Cover: assign at once, ask again, and tell the teacher asked (with acadCoverOffers)
   acadCoverAssign: 'academics',
+  // Staff are told when their leave is approved or declined
+  acadLeaveNotice: 'academics',
   // Lane 4 (exams and classroom data)
   acadResultsSchedule: 'academics',
   acadClassroomStream: 'academics',
@@ -137,14 +157,20 @@ export const ACADEMIC_FLAGS = {
   acadSchoolSearch: 'academics',
   acadClassTeacherRead: 'academics',
   acadClassDay: 'academics',
+  acadAttendanceDaySheets: 'academics',
   acadFamilyHomeroomName: 'academics',
+  acadFamilyDueWork: 'academics',
   acadFamilyCount: 'academics',
+  acadAttendanceMarkerName: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
   acadAttendanceNudge: 'academics',
   acadStaffSelfLeave: 'identity',
+  // #2696 — Leave sheets: reopen an answered staff request and name cover per period.
+  acadStaffLeaveSheets: 'identity',
+  acadLeaveSheetReads: 'academics',
   acadStaffCoverRead: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
@@ -154,6 +180,7 @@ export const ACADEMIC_FLAGS = {
   acadCalendarEventDetail: 'identity',
   acadStaffNamesRead: 'identity',
   acadCalendarAddEvent: 'identity',
+  acadCalendarStaffAdd: 'identity',
   acadCalendarFamilyVisibility: 'identity',
 } as const;
 
@@ -202,6 +229,12 @@ export function listedAllOn(flags: Record<string, unknown>, tenantId: string): b
  * can still turn one on.
  */
 export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
+  // Alerts to people. Every system message goes through `acadSystemMessages`, except
+  // roll-call alerts, which queue their own delivery.
+  'acadSystemMessages',
+  'acadRollCallAlerts',
+  'acadTransportPush',
+  'acadTransportHandovers',
   'acadSmsWallet',
   'acadWhatsappQueue',
   'acadAbsenceTexts',

@@ -1,6 +1,6 @@
 import { localIsoDate } from '@app/common-utils';
 import { financeSwitchOn } from '../common/flags/finance-flags';
-import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -28,10 +28,23 @@ import {
   createAdjustmentIdempotencySentinel,
   type AdjustmentIdempotencySentinel,
 } from '../common/entities/invoice.entity';
+import { PaperCheckService } from '../common/services/paper-check.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
 import type { CreditNote, CreditNoteHistory, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
+
+/**
+ * A create without an idempotency key that repeats, field for field, what the
+ * same person made this recently is that send again: a double press, or a
+ * press after an answer that never arrived.
+ */
+const SAME_SEND_MS = 2 * 60 * 1000;
+
+interface CreditNoteSend {
+  creditNoteId: string;
+  sentAtMs: number;
+}
 
 const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
 const NEW_REASONS: ReadonlySet<string> = new Set(['sibling_discount', 'charged_in_error']);
@@ -53,6 +66,7 @@ export class CreditNotesService {
     private readonly eventsService: FinanceEventsService,
     private readonly identityClient: IdentityClientService,
     private readonly invoicesService: InvoicesService,
+    @Optional() private readonly paperCheck?: PaperCheckService,
   ) {}
 
   async create(
@@ -111,26 +125,28 @@ export class CreditNotesService {
     );
     if (bodyHash) entity.bodyHash = bodyHash;
 
-    try {
-      await this.dynamoDBClient.putItemWithAudit(
-      client,
-      entity,
-      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
-        action: 'credit_note.created',
-        subjectType: 'CREDIT_NOTE',
-        subjectId: entity.creditNoteId,
-        schoolId,
-        studentId: dto.studentId,
-        reason: dto.description,
-        amount: entity.amount,
-        after: { status: entity.status, type: entity.type },
-      }, context),
-      'attribute_not_exists(entityKey)',
-      );
-    } catch (err) {
-      const replayed = bodyHash && (await this.replayCreate(client, context, schoolId, creditNoteId!, bodyHash));
-      if (replayed) return replayed;
-      throw err;
+    const audit = buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+      action: 'credit_note.created',
+      subjectType: 'CREDIT_NOTE',
+      subjectId: entity.creditNoteId,
+      schoolId,
+      studentId: dto.studentId,
+      reason: dto.description,
+      amount: entity.amount,
+      after: { status: entity.status, type: entity.type },
+    }, context);
+
+    if (creditNoteId) {
+      try {
+        await this.dynamoDBClient.putItemWithAudit(client, entity, audit, 'attribute_not_exists(entityKey)');
+      } catch (err) {
+        const replayed = bodyHash && (await this.replayCreate(client, context, schoolId, creditNoteId, bodyHash));
+        if (replayed) return replayed;
+        throw err;
+      }
+    } else {
+      const first = await this.putUnlessJustSent(client, context, schoolId, requestHash([context.userId, dto]), entity, audit);
+      if (first) return first;
     }
 
     this.auditLogger.log(
@@ -141,6 +157,54 @@ export class CreditNotesService {
     );
 
     return creditNoteEntityToDto(entity);
+  }
+
+  /**
+   * Writes the note with the record of its send, in one transaction. Returns
+   * the note an identical send made moments ago instead of writing, unless
+   * that one has been cancelled since.
+   */
+  private async putUnlessJustSent(
+    client: any,
+    context: RequestContext,
+    schoolId: string,
+    sendHash: string,
+    entity: CreditNoteEntity,
+    audit: ReturnType<typeof buildAuditPut>,
+  ): Promise<CreditNote | null> {
+    const entityKey = EntityKeyBuilder.creditNoteSend(schoolId, sendHash);
+    for (let attempt = 1; ; attempt++) {
+      const sent = await this.dynamoDBClient.getItem<CreditNoteSend>(client, context.tenantId, entityKey, { consistentRead: true });
+      if (sent && Date.now() - sent.sentAtMs < SAME_SEND_MS) {
+        const note = await this.dynamoDBClient.getItem<CreditNoteEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.creditNote(schoolId, sent.creditNoteId),
+          { consistentRead: true },
+        );
+        if (note && note.status !== 'cancelled') {
+          this.logger.log({ action: 'credit_note.create_repeat_answered', schoolId, creditNoteId: sent.creditNoteId });
+          return creditNoteEntityToDto(note);
+        }
+      }
+      try {
+        await this.dynamoDBClient.putItemWithAudit(client, entity, audit, 'attribute_not_exists(entityKey)', [
+          {
+            Put: {
+              TableName: this.dynamoDBClient.getTableName(),
+              Item: { tenantId: context.tenantId, entityKey, creditNoteId: entity.creditNoteId, sentAtMs: Date.now() },
+              ...(sent
+                ? { ConditionExpression: 'creditNoteId = :seen', ExpressionAttributeValues: { ':seen': sent.creditNoteId } }
+                : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
+            },
+          },
+        ]);
+        return null;
+      } catch (err) {
+        // Lost the write to a concurrent send: read again and answer with its note.
+        if (attempt === 3) throw err;
+      }
+    }
   }
 
   private noteIdFor(context: RequestContext, schoolId: string, key: string): string {
@@ -635,6 +699,8 @@ export class CreditNotesService {
         after: { status: 'cancelled' },
       }, context),
     );
+
+    await this.paperCheck?.withdraw(creditNoteId, context.tenantId);
 
     this.auditLogger.log(
       AuditAction.CREDIT_NOTE_CANCELLED,

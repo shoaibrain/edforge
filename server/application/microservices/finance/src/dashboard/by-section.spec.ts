@@ -20,6 +20,7 @@ type Sections = Map<string, string> | null;
 function service(invoices: Partial<InvoiceEntity>[], sections: Sections) {
   const ddb = {
     getClient: jest.fn<() => Promise<unknown>>().mockResolvedValue({}),
+    writeStamp: jest.fn(async () => null),
     queryGSI: jest.fn(async (...args: unknown[]) => ({ items: args[3] === 'INVOICE' ? invoices : [], hasMore: false })),
   };
   const identity = {
@@ -114,8 +115,7 @@ describe('dashboard bySection (#2365)', () => {
     ]);
   });
 
-  // Flips the switch and changes the caller inside the 5-minute cache window.
-  it('a switch flipped inside the cache window changes the shape at once', async () => {
+  it('a switch flipped between two calls changes the shape at once', async () => {
     const { svc } = service([inv({})], new Map([['s1', 'A']]));
     flagOn.mockResolvedValue(false);
     expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toBeUndefined();
@@ -133,7 +133,7 @@ describe('dashboard bySection (#2365)', () => {
     expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toHaveLength(1);
     expect((await svc.getSummary(SCHOOL, narrow, { academicYearId: 'y2' })).bySection).toBeUndefined();
     expect((await svc.getSummary(SCHOOL, CTX, { academicYearId: 'y2' })).bySection).toHaveLength(1);
-    expect(identity.getStudentClassSections).toHaveBeenCalledTimes(2);
+    expect(identity.getStudentClassSections).toHaveBeenCalledTimes(3);
   });
 
   describe('with the switch off', () => {

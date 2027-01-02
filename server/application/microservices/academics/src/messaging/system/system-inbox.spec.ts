@@ -50,6 +50,16 @@ describe('SystemInboxService party', () => {
     expect(staff.messages.inbox).not.toHaveBeenCalled();
   });
 
+  it('an admin with no staff record reads the inbox of their account; with one, the staff inbox', async () => {
+    const admin = { ...(context as object), role: 'TenantAdmin' } as never;
+    const without = build({ role: 'TenantAdmin', staff: { failed: false } });
+    await without.svc.inbox({ schoolId: SCHOOL }, admin);
+    expect(without.messages.inbox).toHaveBeenCalledWith(TENANT, 'user:user-1', SCHOOL, undefined);
+    const linked = build({ role: 'TenantAdmin' });
+    await linked.svc.inbox({ schoolId: SCHOOL }, admin);
+    expect(linked.messages.inbox).toHaveBeenCalledWith(TENANT, 'staff:staff-1', SCHOOL, undefined);
+  });
+
   it('staff read their staff inbox; a failed staff link read is a 503, not an empty inbox', async () => {
     const ok = build({ role: 'Teacher' });
     await ok.svc.inbox({ schoolId: SCHOOL }, context);

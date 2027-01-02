@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { academicSubjectSchema } from '../../descriptors/academic-subject';
 import { isoDateSchema, createPaginatedResponseSchema } from '../common';
 import { attendancePolicySchema, schoolAttendanceCountingSchema } from '../common-policies';
 import { academicCalendarTypeSchema, calendarSystemSchema } from './school.schema';
@@ -17,6 +18,7 @@ export const createDepartmentSchema = z.object({
   code: z.string().min(2).max(10),
   name: z.string().min(2).max(100),
   description: z.string().max(500).optional(),
+  academicSubjects: z.array(academicSubjectSchema).max(20).optional(),
   headUserId: z.string().optional(),
 });
 
@@ -25,6 +27,7 @@ export type CreateDepartmentDto = z.infer<typeof createDepartmentSchema>;
 export const updateDepartmentSchema = z.object({
   name: z.string().min(2).max(100).optional(),
   description: z.string().max(500).optional(),
+  academicSubjects: z.array(academicSubjectSchema).max(20).optional(),
   headUserId: z.string().optional(),
   isActive: z.boolean().optional(),
 });
@@ -37,6 +40,7 @@ export const departmentResponseSchema = z.object({
   code: z.string(),
   name: z.string(),
   description: z.string().optional(),
+  academicSubjects: z.array(academicSubjectSchema).optional(),
   headUserId: z.string().optional(),
   headName: z.string().optional(),
   isActive: z.boolean(),
@@ -123,12 +127,19 @@ export const municipalityConfigSchema = z.object({
 export type MunicipalityConfigDto = z.infer<typeof municipalityConfigSchema>;
 
 export const updateSchoolConfigSchema = z.object({
+  /** The version the page read; a later one refuses the write with VERSION_CONFLICT. */
+  expectedVersion: z.number().int().min(0).optional(),
   academicCalendarType: academicCalendarTypeSchema.optional(),
   gradingScale: schoolGradingScaleSchema.optional(),
   attendanceRequired: z.boolean().optional(),
   // Attendance Domain epic (S2.T1): per-school attendance mode override.
   attendancePolicy: attendancePolicySchema.optional(),
   schoolDays: z.array(z.number().int().min(0).max(6)).optional(),
+  /**
+   * The first day (AD) a new school week applies, after today. Allows the
+   * change while a school year is open; earlier days keep their record.
+   */
+  schoolDaysFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be YYYY-MM-DD').optional(),
   startTime: z.string().regex(timeRegex, 'Must be HH:MM format').optional(),
   endTime: z.string().regex(timeRegex, 'Must be HH:MM format').optional(),
   periodDuration: z.number().int().min(15).max(120).optional(),
@@ -140,6 +151,8 @@ export const updateSchoolConfigSchema = z.object({
   municipalityConfig: municipalityConfigSchema.optional(),
   /** #1628 R4B-4: school days before today checked for missing attendance. The one field a Principal may edit. */
   attendanceBacklogDays: z.number().int().min(1).max(30).optional(),
+  /** The domain of staff work email addresses, to suggest one; '' clears it. */
+  staffEmailDomain: z.union([z.literal(''), z.string().max(253).regex(/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i, 'Must be a domain such as school.example')]).optional(),
   /** #1791: how excused absences and half days count for this school (replaces the whole object). */
   attendanceCounting: schoolAttendanceCountingSchema.optional(),
 });
@@ -148,6 +161,7 @@ export type UpdateSchoolConfigDto = z.infer<typeof updateSchoolConfigSchema>;
 
 export const schoolConfigResponseSchema = z.object({
   schoolId: z.string(),
+  version: z.number().int().optional(),
   // S0.4: calendarSystem is the school's primary calendar system (bikram_sambat
   // for PABSON, gregorian otherwise). It lives on the School entity itself but
   // is surfaced here as a read-through so frontend `DateInput` components can
@@ -164,6 +178,10 @@ export const schoolConfigResponseSchema = z.object({
   // (inherited from the tenant default at create time; optional for legacy rows).
   attendancePolicy: attendancePolicySchema.optional(),
   schoolDays: z.array(z.number().int()),
+  /** A week still to come: `schoolDays` above is the one in force today. */
+  schoolDaysChange: z.object({ from: z.string(), schoolDays: z.array(z.number().int()) }).optional(),
+  /** How many days ahead a week change may start; absent on a server that can't take a start date. */
+  schoolDaysFromMaxDaysAhead: z.number().int().optional(),
   startTime: z.string(),
   endTime: z.string(),
   periodDuration: z.number().int(),
@@ -175,6 +193,7 @@ export const schoolConfigResponseSchema = z.object({
   municipalityConfig: municipalityConfigSchema.optional(),
   /** #1628 R4B-4: the attendance backlog window in school days (default 5, 1–30). */
   attendanceBacklogDays: z.number().int().optional(),
+  staffEmailDomain: z.string().optional(),
   /** #1791: the school's own counting choices; absent means the archetype default. */
   attendanceCounting: schoolAttendanceCountingSchema.optional(),
   createdAt: isoDateSchema,

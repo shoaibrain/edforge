@@ -17,7 +17,7 @@ export const sectionsSummaryQuerySchema = z.object({
   academicYearId: z.string().min(1).optional(),
   /** #1628 R4B-1: only the classrooms the caller teaches on `date`. */
   teacher: z.literal('me').optional(),
-  /** #1628 R4B-2: comma list of optional blocks; `classwork` adds each classroom's classwork health. */
+  /** #1628 R4B-2: comma list of optional blocks; `classwork` adds each classroom's classwork health, `expected` whether it owes attendance. */
   include: z.string().optional(),
 });
 export type SectionsSummaryQueryDto = z.infer<typeof sectionsSummaryQuerySchema>;
@@ -62,6 +62,10 @@ export const sectionSummaryItemSchema = z.object({
   courseCode: z.string().optional(),
   primaryTeacherId: z.string().optional(),
   primaryTeacherName: z.string().optional(),
+  /** The classroom's own setting, as on the classroom record; not whether it owes attendance on `date`. Absent when never set. */
+  keepsDailyRegister: z.boolean().optional(),
+  /** With `include=expected`: owes attendance on `date`, by the attendance overview's rule. Absent when it cannot be worked out. */
+  expected: z.boolean().optional(),
   /** Students on the roster (active section enrollments). */
   studentCount: z.number().int().min(0),
   attendance: z.object({

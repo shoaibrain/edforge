@@ -137,6 +137,20 @@ describe('PaymentsService.getReceipt — governance-correct student identifiers'
     expect(receipt.emisStudentId).toBe('1708400129999002');
   });
 
+  it('carries the balance the account had just after the payment', async () => {
+    (service as any).dynamoDBClient = {
+      getClient: jest.fn().mockResolvedValue({}),
+      query: jest.fn().mockResolvedValue({ items: [{ balance: 500 }, { balance: 250 }] }),
+    };
+    const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
+    expect(receipt.balanceAfter).toBe(250);
+  });
+
+  it('leaves the balance out when the ledger cannot be read', async () => {
+    const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
+    expect(receipt).not.toHaveProperty('balanceAfter');
+  });
+
   it('identity lookup returns null → receipt still resolves with both identifiers undefined', async () => {
     identityClient.getStudentInfo.mockResolvedValue(null);
 
@@ -163,14 +177,14 @@ describe('PaymentsService.getReceipt — governance-correct student identifiers'
     expect(receipt.paidBy).not.toBe(recorderUuid);
   });
 
-  it('paidBy = UUID + lookup returns null → falls back to studentName', async () => {
+  it('paidBy = UUID + lookup returns null → is empty, never the student', async () => {
     const recorderUuid = 'a1b2c3d4-1234-5678-9abc-def012345678';
     getSpy.mockResolvedValue(fixturePaymentDto({ paidBy: recorderUuid }));
     identityClient.getUserDisplayName.mockResolvedValue(null);
 
     const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
 
-    expect(receipt.paidBy).toBe('Saraswati Sharma'); // = invoice.studentName fixture
+    expect(receipt.paidBy).toBe('');
   });
 
   it('paidBy = non-UUID string → passes through unchanged, no lookup', async () => {

@@ -1,12 +1,14 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
   PayloadTooLargeException,
+  ServiceUnavailableException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { PROFILE_PHOTO_MAX_BYTES, profilePhotoUploadRequestSchema } from '@aibrains/shared-types';
-import sharp = require('sharp');
+const sharp = require('sharp') as typeof import('sharp').default;
 import { ProfilePhotoService } from './profile-photo.service';
 import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -31,11 +33,16 @@ beforeAll(async () => {
     .toBuffer();
 });
 
-function setup(record: Record<string, unknown> | null = { userId: 'user-1' }) {
+function setup(
+  record: Record<string, unknown> | null = { userId: 'user-1' },
+  counterparts: Record<string, Record<string, unknown> | null> = {},
+) {
   const db = {
     getClient: jest.fn().mockResolvedValue({}),
-    getItem: jest.fn().mockResolvedValue(record),
+    getTableName: jest.fn().mockReturnValue('edforge-identity-basic'),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key in counterparts ? counterparts[key] : record)),
     updateItem: jest.fn().mockResolvedValue({}),
+    transactWrite: jest.fn().mockResolvedValue({}),
   };
   const storage = {
     presignPut: jest.fn().mockResolvedValue('https://s3.test/put'),
@@ -60,9 +67,24 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   });
 
   it('staff keys live under the staff prefix', async () => {
-    const { service } = setup({ staffId: 'staff-1' });
+    const { service } = setup({ staffId: 'staff-1', employmentStatus: 'active' });
     const out = await service.presign(staff, { contentType: 'image/webp', size: 10 }, admin);
     expect(out.key).toMatch(new RegExp(`^photo-upload/${T}/staff/staff-1/[0-9a-f-]{36}\\.webp$`));
+  });
+
+  it('#2842: presign and complete refuse ended or archived staff with 409 STAFF_NOT_ACTIVE', async () => {
+    const archived = setup({ staffId: 'staff-1', userId: 'user-1', employmentStatus: 'terminated', archivedAt: '2026-12-01T00:00:00Z' });
+    await expect(archived.service.presign(staff, { contentType: 'image/png', size: 10 }, admin)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'STAFF_NOT_ACTIVE' },
+    });
+    await expect(archived.service.complete(staff, { key: `photo-upload/${T}/staff/staff-1/${V}.png` }, self)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'STAFF_NOT_ACTIVE' },
+    });
+    expect(archived.storage.presignPut).not.toHaveBeenCalled();
+    expect(archived.db.updateItem).not.toHaveBeenCalled();
+    expect(archived.db.transactWrite).not.toHaveBeenCalled();
   });
 
   it('refuses another type and an oversized photo', async () => {
@@ -85,7 +107,7 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   });
 
   it('a staff member manages their own photo through the linked login; others need TenantAdmin', async () => {
-    const linked = setup({ staffId: 'staff-1', userId: 'user-1' });
+    const linked = setup({ staffId: 'staff-1', userId: 'user-1', employmentStatus: 'active' });
     await expect(linked.service.presign(staff, { contentType: 'image/png', size: 10 }, self)).resolves.toBeDefined();
     await expect(linked.service.presign(staff, { contentType: 'image/png', size: 10 }, other)).rejects.toBeInstanceOf(ForbiddenException);
   });
@@ -98,11 +120,138 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     expect(out.photoVersion).toMatch(/^[0-9a-f-]{36}$/);
     expect(out.photoVersion).not.toBe(V);
     expect(out.photoUrl).toBe(`/users/user-1/photo?v=${out.photoVersion}`);
-    const [, tenantId, entityKey, expr, values, cond] = db.updateItem.mock.calls[0];
-    expect([tenantId, entityKey, cond]).toEqual([T, 'USER#user-1', 'attribute_exists(entityKey)']);
+    const [, tenantId, entityKey, expr, values, cond, names] = db.updateItem.mock.calls[0];
+    expect([tenantId, entityKey]).toEqual([T, 'USER#user-1']);
+    expect(cond).toContain('attribute_exists(entityKey)');
+    expect(cond).toContain('attribute_not_exists(#link_p)');
+    expect(cond).toContain('attribute_not_exists(#ver_p)');
+    expect(names).toMatchObject({ '#ver': 'version', '#link_p': 'staffId', '#ver_p': 'version' });
     expect(expr).toContain('SET photoKey = :photoKey, photoVersion = :photoVersion');
-    expect(values[':photoKey']).toBe(`tenants/${T}/users/user-1/photo/${out.photoVersion}.png`);
+    expect(expr).toContain('#ver = if_not_exists(#ver, :zero) + :one');
+    expect(values[':photoKey']).toBe(`tenants/${T}/media/photos/${out.photoVersion}.png`);
     expect(values[':photoVersion']).toBe(out.photoVersion);
+  });
+
+  it('#2842: completing a linked user photo writes one neutral S3 object and updates USER + STAFF atomically with version/link fences', async () => {
+    const { service, storage, db } = setup(
+      { userId: 'user-1', staffId: 'staff-1', version: 3 },
+      {
+        'USER#user-1': { userId: 'user-1', staffId: 'staff-1', version: 3 },
+        'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1', employmentStatus: 'active', version: 2 },
+      },
+    );
+    const out = await service.complete(user, { key: userKey }, self);
+    expect(storage.put).toHaveBeenCalledTimes(2); // 1 full + 1 96px thumbnail under media/photos/
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items).toHaveLength(2);
+    expect(items.map((i: { Update: { Key: { entityKey: string } } }) => i.Update.Key.entityKey)).toEqual(['USER#user-1', 'STAFF#staff-1']);
+    const expectedKey = `tenants/${T}/media/photos/${out.photoVersion}.png`;
+    expect(items[0].Update.ConditionExpression).toContain('#ver_p = :ver_p');
+    expect(items[0].Update.ConditionExpression).toContain('#link_p = :link_p');
+    expect(items[0].Update.ExpressionAttributeValues[':ver_p']).toBe(3);
+    expect(items[0].Update.ExpressionAttributeValues[':link_p']).toBe('staff-1');
+    expect(items[1].Update.ConditionExpression).toContain('#ver_c = :ver_c');
+    expect(items[1].Update.ConditionExpression).toContain('#link_c = :link_c');
+    expect(items[1].Update.ExpressionAttributeValues[':ver_c']).toBe(2);
+    expect(items[1].Update.ExpressionAttributeValues[':link_c']).toBe('user-1');
+    for (const item of items) {
+      expect(item.Update.ExpressionAttributeValues[':photoKey']).toBe(expectedKey);
+      expect(item.Update.ExpressionAttributeValues[':photoVersion']).toBe(out.photoVersion);
+      expect(item.Update.UpdateExpression).toContain('#ver = if_not_exists(#ver, :zero) + :one');
+    }
+  });
+
+  it('#2842: completing a linked staff photo updates STAFF + USER atomically in one transaction', async () => {
+    const staffUploadKey = `photo-upload/${T}/staff/staff-1/${V}.png`;
+    const { service, db } = setup(
+      { staffId: 'staff-1', userId: 'user-1', employmentStatus: 'active', version: 1 },
+      {
+        'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1', employmentStatus: 'active', version: 1 },
+        'USER#user-1': { userId: 'user-1', staffId: 'staff-1', version: 1 },
+      },
+    );
+    const out = await service.complete(staff, { key: staffUploadKey }, self);
+    expect(out.photoUrl).toBe(`/staff/staff-1/photo?v=${out.photoVersion}`);
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items.map((i: { Update: { Key: { entityKey: string } } }) => i.Update.Key.entityKey)).toEqual(['STAFF#staff-1', 'USER#user-1']);
+  });
+
+  it('#2842: a one-sided or mismatched link refuses with 409 PHOTO_LINK_CONFLICT and writes nothing', async () => {
+    const { service, db } = setup(
+      { userId: 'user-1', staffId: 'staff-1' },
+      { 'USER#user-1': { userId: 'user-1', staffId: 'staff-1' }, 'STAFF#staff-1': { staffId: 'staff-1', userId: 'someone-else' } },
+    );
+    const err = await service.complete(user, { key: userKey }, self).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'PHOTO_LINK_CONFLICT' });
+    expect(db.transactWrite).not.toHaveBeenCalled();
+    expect(db.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('#2842: uploading on a USER linked to an archived/terminated STAFF updates USER with a ConditionCheck fencing STAFF against reactivation', async () => {
+    const { service, db } = setup(
+      { userId: 'user-1', staffId: 'staff-1', version: 2 },
+      {
+        'USER#user-1': { userId: 'user-1', staffId: 'staff-1', version: 2 },
+        'STAFF#staff-1': {
+          staffId: 'staff-1',
+          userId: 'user-1',
+          employmentStatus: 'terminated',
+          archivedAt: '2026-12-01T00:00:00Z',
+          version: 4,
+        },
+      },
+    );
+    await service.complete(user, { key: userKey }, self);
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items).toHaveLength(2);
+    expect(items[0].Update.Key.entityKey).toBe('USER#user-1');
+    expect(items[1].ConditionCheck).toMatchObject({
+      Key: { tenantId: T, entityKey: 'STAFF#staff-1' },
+      ExpressionAttributeNames: { '#ver_f': 'version', '#link_f': 'userId' },
+      ExpressionAttributeValues: { ':ver_f': 4, ':link_f': 'user-1', ':active_f': 'active' },
+    });
+    expect(items[1].ConditionCheck.ConditionExpression).toContain(
+      'attribute_not_exists(employmentStatus) OR employmentStatus <> :active_f OR attribute_exists(archivedAt)',
+    );
+  });
+
+  it('#2842: mid-flight STAFF reactivation cancels the USER photo transaction with 409 PHOTO_CONFLICT', async () => {
+    const { service, db } = setup(
+      { userId: 'user-1', staffId: 'staff-1', version: 2 },
+      {
+        'USER#user-1': { userId: 'user-1', staffId: 'staff-1', version: 2 },
+        'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1', employmentStatus: 'on_leave', version: 3 },
+      },
+    );
+    db.transactWrite.mockRejectedValueOnce(
+      Object.assign(new Error('Transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      }),
+    );
+    await expect(service.complete(user, { key: userKey }, self)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'PHOTO_CONFLICT' },
+    });
+  });
+
+  it('#2842: conditional transaction cancellation maps to 409 PHOTO_CONFLICT and throttling maps to 503', async () => {
+    const conflict = setup({ userId: 'user-1', version: 1 });
+    conflict.db.updateItem.mockRejectedValueOnce(Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' }));
+    await expect(conflict.service.complete(user, { key: userKey }, self)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'PHOTO_CONFLICT' },
+    });
+
+    const throttled = setup({ userId: 'user-1', version: 1 });
+    throttled.db.updateItem.mockRejectedValue(Object.assign(new Error('slow'), { name: 'ProvisionedThroughputExceededException' }));
+    await expect(throttled.service.complete(user, { key: userKey }, self)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('the key the upload URL signs is never stored or served: the checked bytes go to a new key', async () => {
@@ -223,6 +372,25 @@ describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
     const { service, db } = setup();
     await service.remove(user, self);
     expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('#2842: remove on a linked user/staff pair clears both records atomically even if only one side held photoKey', async () => {
+    const { service, db } = setup(
+      { staffId: 'staff-1', userId: 'user-1' },
+      {
+        'STAFF#staff-1': { staffId: 'staff-1', userId: 'user-1' },
+        'USER#user-1': { userId: 'user-1', staffId: 'staff-1', photoKey: servedKey, photoVersion: V },
+      },
+    );
+    await service.remove(staff, self);
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(db.transactWrite).toHaveBeenCalledTimes(1);
+    const items = db.transactWrite.mock.calls[0][1];
+    expect(items.map((i: { Update: { Key: { entityKey: string } } }) => i.Update.Key.entityKey)).toEqual(['STAFF#staff-1', 'USER#user-1']);
+    for (const item of items) {
+      expect(item.Update.UpdateExpression).toContain('REMOVE photoKey, photoVersion');
+    }
   });
 
   it('read returns the bytes and the current version', async () => {

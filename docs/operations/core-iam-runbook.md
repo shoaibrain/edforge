@@ -19,7 +19,6 @@ Flags that are still read by the code:
 | Service | Flag | Live value | What `on` does |
 |---|---|---|---|
 | identity | `inviteOnlyAccounts` | not set (`off`) | Accounts are created only through invitations (POL-10) |
-| academics | `studentLoginExplicit` | `on` | A student login is created only by the explicit action (POL-06) |
 | academics | `ownFamilyView` | `on` | A linked guardian or student sees their own family only (POL-04) |
 | academics | `historicalStudentView` | `on` | After a transfer the old school keeps a read-only projection (POL-05) |
 | academics | `guardianAccessLifecycle` | `on` | Withdraw, graduate and transfer update guardian and student access; access ends 90 days later (POL-05) |
@@ -30,7 +29,7 @@ Flip one flag (read, edit, write back the whole object):
 ```bash
 aws ssm get-parameter --name /edforge/core-flags/academics --query Parameter.Value --output text
 aws ssm put-parameter --name /edforge/core-flags/academics --type String --overwrite \
-  --value '{"studentLoginExplicit":"on","ownFamilyView":"on"}'
+  --value '{"ownFamilyView":"on","historicalStudentView":"on"}'
 ```
 
 After a flip: wait 60 seconds, run `npm run core:smoke` against an internal tenant, and watch the

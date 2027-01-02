@@ -25,7 +25,7 @@ function setup(opts: { status?: string; userId?: string | null; grants?: Array<{
     ...(opts.status === 'terminated' && { terminationDate: '2026-01-01', terminationReason: 'left' }),
     userId, schoolAssignments: opts.embedded ?? [], version: 1,
   });
-  table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-1`, { tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-1`, entityType: 'STAFF_ASSIGNMENT', assignmentId: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' });
+  table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-1`, { tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-1`, entityType: 'STAFF_ASSIGNMENT', id: 'as-1', schoolId: 'A', role: 'Teacher', assignmentStatus: 'active' });
   if (userId) {
     table.rows.set(`${T}|USER#${userId}`, { tenantId: T, entityKey: `USER#${userId}`, entityType: 'USER', userId, globalRole: 'TenantUser' });
     const bySchool = new Map<string, Array<{ role: string; source: string; sourceId?: string }>>();
@@ -126,6 +126,17 @@ describe('staff lifecycle execution (CORE-6.B03)', () => {
     expect(assignments.endAssignment).not.toHaveBeenCalled();
   });
 
+  it('a login already switched off loses its staff role too, so switching it on cannot restore it', async () => {
+    const { svc, table, role } = setup({ grants: [{ schoolId: 'A', role: 'Teacher', source: 'staff' }, { schoolId: 'B', role: 'Parent', source: 'guardian', sourceId: 'child-1' }] });
+    for (const school of ['A', 'B']) {
+      table.rows.set(`${T}|USER#${U}#ROLE#${school}`, { ...role(school)!, isActive: false, deactivationReason: 'User deactivated' });
+    }
+    await svc.execute(STAFF, dto('terminated'), admin, NOW);
+    expect(role('A')).toMatchObject({ isActive: false, grants: [] });
+    expect(role('A')).not.toMatchObject({ deactivationReason: 'User deactivated' });
+    expect(role('B')).toMatchObject({ isActive: false, deactivationReason: 'User deactivated' });
+  });
+
   it('suspension and leave keep roles and assignments', async () => {
     for (const to of ['suspended', 'on_leave']) {
       const { svc, staff, role, assignment } = setup();
@@ -141,5 +152,17 @@ describe('staff lifecycle execution (CORE-6.B03)', () => {
     await expect(svc.execute(STAFF, dto('suspended'), admin, NOW)).rejects.toBeInstanceOf(ConflictException);
     expect(staff().employmentStatus).toBe('terminated');
     expect(assignments.endAssignment).not.toHaveBeenCalled();
+  });
+
+  it('multiple active assignments at the same school all end on termination', async () => {
+    const { svc, table, assignments } = setup();
+    table.rows.set(`${T}|STAFF#${STAFF}#ASSIGN#as-2`, {
+      tenantId: T, entityKey: `STAFF#${STAFF}#ASSIGN#as-2`, entityType: 'STAFF_ASSIGNMENT',
+      id: 'as-2', schoolId: 'A', role: 'DepartmentHead', assignmentStatus: 'active',
+    });
+    await svc.execute(STAFF, dto('terminated'), admin, NOW);
+    expect(assignments.endAssignment).toHaveBeenCalledTimes(2);
+    expect(table.rows.get(`${T}|STAFF#${STAFF}#ASSIGN#as-1`)).toMatchObject({ assignmentStatus: 'ended' });
+    expect(table.rows.get(`${T}|STAFF#${STAFF}#ASSIGN#as-2`)).toMatchObject({ assignmentStatus: 'ended' });
   });
 });

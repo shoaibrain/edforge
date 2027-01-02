@@ -48,6 +48,7 @@ export type EntityType =
   | 'EDUCATION_ORG_NETWORK'
   | 'NETWORK_ASSOCIATION'
   // Staff Management
+  | 'PERSON'
   | 'STAFF'
   | 'STAFF_ASSIGNMENT'
   | 'STAFF_EMPLOYMENT_HISTORY'
@@ -117,7 +118,7 @@ export type GlobalRole = 'TenantAdmin' | 'TenantUser';
 /**
  * School roles (per-school assignment)
  */
-export type SchoolRole = 'Principal' | 'VicePrincipal' | 'Teacher' | 'Accountant' | 'Staff' | 'Counselor' | 'Nurse' | 'TransportCrew' | 'Student' | 'Parent';
+export type SchoolRole = 'Principal' | 'VicePrincipal' | 'Teacher' | 'Accountant' | 'Staff' | 'Counselor' | 'Nurse' | 'TransportCrew' | 'Librarian' | 'Support' | 'Student' | 'Parent';
 
 /**
  * User status
@@ -148,6 +149,11 @@ export const EntityKeyBuilder = {
    */
   roleAssignment: (userId: string, schoolId: string): string => 
     `USER#${userId}#ROLE#${schoolId}`,
+
+  /**
+   * Person: PERSON#{personId}
+   */
+  person: (personId: string): string => `PERSON#${personId}`,
 
   /**
    * User Preferences: USER#{userId}#PREFS
