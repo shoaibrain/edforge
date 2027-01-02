@@ -9,10 +9,10 @@ export type PersonField = (typeof PERSON_FIELDS)[number];
 export type PersonChange = { [F in PersonField]?: F extends 'firstName' | 'lastName' ? Person[F] : Person[F] | null };
 
 /** Which attribute of each record copies each person field. */
-const USER_COPIES: Partial<Record<PersonField, string>> = {
+export const USER_COPIES: Partial<Record<PersonField, string>> = {
   firstName: 'firstName', lastName: 'lastName', phone: 'phone', photoKey: 'photoKey', photoVersion: 'photoVersion',
 };
-const STAFF_COPIES: Partial<Record<PersonField, string>> = {
+export const STAFF_COPIES: Partial<Record<PersonField, string>> = {
   firstName: 'firstName', middleName: 'middleName', lastName: 'lastSurname', birthDate: 'birthDate',
   phone: 'phone', telephones: 'telephones', photoKey: 'photoKey', photoVersion: 'photoVersion',
 };
