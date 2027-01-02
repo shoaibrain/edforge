@@ -897,7 +897,8 @@ export class StaffService {
       const preview = await samePersonPreview(this.dynamoDBClient, context);
       for (const r of rows.filter((x) => x.outcome === 'new')) {
         const { candidates, needsAdmin } = preview(staffFacts(r.dto!), r.dto!.samePerson?.differentFrom);
-        if (candidates.length || needsAdmin) asked(r, candidates);
+        // A match the asker may not read makes the whole row an account admin's: no candidates, so nothing to answer.
+        if (candidates.length || needsAdmin) asked(r, needsAdmin ? [] : candidates);
       }
     } else {
       for (const r of rows.filter((x) => x.outcome === 'new')) {
