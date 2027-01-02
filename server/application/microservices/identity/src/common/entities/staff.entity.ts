@@ -1,3 +1,4 @@
+import type { AcademicSubjectDescriptor } from '@aibrains/shared-types';
 /**
  * Staff Entity - Identity Service
  *
@@ -137,6 +138,7 @@ export interface Staff extends BaseEntity {
   firstName: string;
   lastSurname: string;
   middleName?: string;
+  preferredName?: string;
   generationCodeSuffix?: string;
   maidenName?: string;
   birthDate?: string;
@@ -174,6 +176,7 @@ export interface Staff extends BaseEntity {
   departmentId?: string;
   departmentName?: string;  // Denormalized for display
   title?: string;
+  academicSubjects?: AcademicSubjectDescriptor[];
   
   // Emergency Contacts
   emergencyContacts?: StaffEmergencyContact[];
