@@ -25,3 +25,7 @@ export const samePersonAnswerSchema = z.object({
   differentFrom: z.array(z.string().uuid()).max(100),
 }).strict();
 export type SamePersonAnswer = z.infer<typeof samePersonAnswerSchema>;
+
+/** Where an existing login can be the answer: `sameAs` says it is this person, and it is linked, not copied. */
+export const samePersonLinkSchema = samePersonAnswerSchema.extend({ sameAs: z.string().uuid().optional() }).strict();
+export type SamePersonLink = z.infer<typeof samePersonLinkSchema>;

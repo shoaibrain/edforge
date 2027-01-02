@@ -47,7 +47,7 @@ describe('same-person check (DynamoDB Local + fake Cognito)', () => {
     process.env.COGNITO_USER_POOL_ID = 'pool-test';
     process.env.AWS_REGION = 'us-east-1';
     // The academics table is not part of this harness.
-    jest.spyOn(AcademicsContactMarksReaderService.prototype, 'contactBlock').mockResolvedValue({ block: { login: () => false } } as never);
+    jest.spyOn(AcademicsContactMarksReaderService.prototype, 'contactBlock').mockResolvedValue({ block: { login: () => false, person: () => false }, studentGuardians: [] } as never);
     raw = localDynamoDB();
     await createCoreTable(raw, table);
     doc = documentClient(raw);
@@ -155,5 +155,17 @@ describe('same-person check (DynamoDB Local + fake Cognito)', () => {
     const principal = { ...(ctx as object), userId: 'principal-1', globalRole: 'TenantUser' } as never;
     await expect(staffService.createStaff({ ...(again as object), samePerson: { differentFrom: [admin.userId] } } as never, principal))
       .rejects.toMatchObject({ response: { code: 'SAME_PERSON_NEEDS_ADMIN' } });
+  });
+
+  it('a parent account asks before it gives another login a child, and not for a parent’s second child', async () => {
+    const teacher = await users.createUser({ email: 'shared@example.test', firstName: 'Anu', lastName: 'Rai' } as never, ctx);
+    const parent = { email: 'shared@example.test', firstName: 'Bimal', lastName: 'Thapa', schoolId: SCHOOL, studentId: '5c000000-0000-4000-8000-000000000001' };
+    await expect(users.createParentAccount(parent as never, ctx)).rejects.toMatchObject({
+      response: { code: 'SAME_PERSON_UNANSWERED', candidates: [{ id: teacher.userId }] },
+    });
+    const yes = { ...parent, firstName: 'Anu', lastName: 'Rai', samePerson: { differentFrom: [], sameAs: teacher.userId } };
+    expect(await users.createParentAccount(yes as never, ctx)).toMatchObject({ userId: teacher.userId, reused: true });
+    const sibling = { ...yes, samePerson: undefined, studentId: '5c000000-0000-4000-8000-000000000002' };
+    expect(await users.createParentAccount(sibling as never, ctx)).toMatchObject({ userId: teacher.userId, reused: true });
   });
 });
