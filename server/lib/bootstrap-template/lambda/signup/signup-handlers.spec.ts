@@ -28,6 +28,14 @@ describe('public sign-up handler', () => {
     expect(mail).toHaveLength(1);
   });
 
+  it('serves the resend route, and answers 503 when trials are full', async () => {
+    const resend = await buildApiHandler(deps().d)({ routeKey: 'POST /signup/resend', ...body({ email: good.email, captchaToken: 'ok' }) });
+    expect(resend).toMatchObject({ statusCode: 202, body: JSON.stringify({ accepted: true }) });
+    const full = await buildApiHandler(deps({ GetCommand: () => ({ Item: { trialCap: 1, trials: 1 } }) }).d)(body(good));
+    expect(full.statusCode).toBe(503);
+    expect(JSON.parse(full.body).error).toBe('AT_CAPACITY');
+  });
+
   it('maps expected failures to their status and never leaks internals', async () => {
     expect((await buildApiHandler(deps().d)(body({ ...good, captchaToken: 'bad' }))).statusCode).toBe(400);
     expect((await buildApiHandler(deps().d)(body({ ...good, acceptTerms: 'yes' }))).statusCode).toBe(400);
