@@ -70,7 +70,7 @@ export const DaySheetPdf: React.FC<DocumentComponentProps<DaySheetDocumentData, 
   const money = (v: number) =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: template.currencyDisplay === 'symbol' });
   const { margins, pageSize, orientation } = template;
-  const date = formatDate(data.date, template.dateFormat);
+  const date = formatDate(data.date, template.dateFormat, resolveLabelLanguages(template.labelLanguages)[0]);
 
   const counted = data.payments.filter((p) => !p.voided);
   const byMethod = new Map<string, number>();

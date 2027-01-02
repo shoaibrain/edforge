@@ -396,7 +396,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   // itself stays in C.0's existing API.
   const year = academicYearLabel(data.academicYear, template.dateFormat !== 'gregorian');
   const facts: KeyValueEntry[] = [
-    { label: buildPrimary('issuedDate', langs), value: formatDate(data.issuedDate, template.dateFormat) },
+    { label: buildPrimary('issuedDate', langs), value: formatDate(data.issuedDate, template.dateFormat, langs[0]) },
     { label: buildPrimary('billingPeriod', langs), value: data.billingPeriod },
     { label: buildPrimary('academicYear', langs), value: year },
   ];
@@ -428,7 +428,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   const totalDueLabels = totalDue
     ? buildTotalDueLabels(
         langs,
-        totalDue.asOf ? formatDate(totalDue.asOf, template.dateFormat) : undefined,
+        totalDue.asOf ? formatDate(totalDue.asOf, template.dateFormat, langs[0]) : undefined,
       )
     : null;
 
@@ -499,7 +499,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
         </PaperSubject>
 
         <FigureBox
-          {...invoiceFigure(data, totalDue, langs, (v) => (template.currencyDisplay === 'symbol' ? renderCurrency(v) : `${data.currency} ${renderMoney(v)}`), (v) => formatDate(v, template.dateFormat))}
+          {...invoiceFigure(data, totalDue, langs, (v) => (template.currencyDisplay === 'symbol' ? renderCurrency(v) : `${data.currency} ${renderMoney(v)}`), (v) => formatDate(v, template.dateFormat, langs[0]))}
           stacked={contentWidthPt(template.pageSize, template.orientation, margins) < 400}
         />
 

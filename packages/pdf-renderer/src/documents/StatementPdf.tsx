@@ -242,8 +242,8 @@ const styles = StyleSheet.create({
  * metadata block prints is dropped here so the column stays narrow — a year
  * in the 2080s reads as B.S. on its own.
  */
-function dateCell(isoDate: string, format: DateFormat): LedgerCell {
-  if (format === 'gregorian') return { primary: formatDate(isoDate, 'gregorian') };
+function dateCell(isoDate: string, format: DateFormat, lang: Lang): LedgerCell {
+  if (format === 'gregorian') return { primary: formatDate(isoDate, 'gregorian', lang) };
   const bs = formatDate(isoDate, 'bikram_sambat').replace(/^B\.S\. /, '');
   return format === 'dual' ? { primary: bs, secondary: formatDate(isoDate, 'gregorian') } : { primary: bs };
 }
@@ -279,7 +279,7 @@ export const StatementPdf: React.FC<
 
   const { branding: headerBranding, config: headerConfig } = letterheadOf(branding, template);
 
-  const fmt = (d: string) => formatDate(d, template.dateFormat);
+  const fmt = (d: string) => formatDate(d, template.dateFormat, langs[0]);
 
   const reference = data.studentNumber
     ? { label: primary('studentId', langs), value: data.studentNumber }
@@ -325,7 +325,7 @@ export const StatementPdf: React.FC<
 
   // A ledger row is one-sided: the unused Charges or Payments cell stays blank.
   const rows: LedgerRow[] = data.lines.map((line) => ({
-    date: dateCell(line.date, template.dateFormat),
+    date: dateCell(line.date, template.dateFormat, langs[0]),
     description: {
       primary: line.description,
       ...(line.effectiveDate && line.effectiveDate !== line.date

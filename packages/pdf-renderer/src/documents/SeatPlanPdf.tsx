@@ -68,7 +68,7 @@ export function roomClasses(room: SeatPlanRoom): Array<{ className: string; coun
 
 function Heading({ data, template, branding, lang, title }: Props & { lang: Lang; title: string }) {
   const dateFormat = template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat';
-  const sub = [data.examName, data.date && `${label('date', lang)}: ${formatDate(data.date, dateFormat)}`].filter(Boolean).join(' · ');
+  const sub = [data.examName, data.date && `${label('date', lang)}: ${formatDate(data.date, dateFormat, lang)}`].filter(Boolean).join(' · ');
   return (
     <View>
       <BrandedHeader {...letterheadOf(branding, { ...template, header: { ...template.header, showSchoolName: true } })} />

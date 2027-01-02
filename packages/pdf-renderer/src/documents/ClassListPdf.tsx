@@ -72,7 +72,7 @@ export const ClassListPdf: React.FC<DocumentComponentProps<ClassListDocumentData
 }) => {
   const lang = resolveLabelLanguages(template.labelLanguages)[0];
   const font = (text: string) => ({ fontFamily: pickFontFamily(text) });
-  const printedPrimary = formatDate(data.printedOn, template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat');
+  const printedPrimary = formatDate(data.printedOn, template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat', lang);
   const printedSecondary = template.dateFormat === 'dual' ? formatDate(data.printedOn, 'gregorian') : undefined;
   const metaLines = [
     data.courseName,

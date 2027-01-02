@@ -379,12 +379,12 @@ describe('<StatementPdf> — FIN-8.4 dates', () => {
       template(),
       settingsGENERIC,
     );
-    expect(text).toContain('Statement Date 2026-12-01');
+    expect(text).toContain('Statement Date Dec 1, 2026');
   });
 
   it('falls back to the UTC day for a statement without a statementDate', () => {
     const text = render({ ...base(), generatedAt: '2026-11-30T18:15:30Z' }, template(), settingsGENERIC);
-    expect(text).toContain('Statement Date 2026-11-30');
+    expect(text).toContain('Statement Date Nov 30, 2026');
   });
 
   it('shows a line\'s effective date under its description when it differs from the posting date', () => {
@@ -395,8 +395,8 @@ describe('<StatementPdf> — FIN-8.4 dates', () => {
         { date: '2026-11-11', effectiveDate: '2026-11-11', description: 'Tuition', debit: 100, credit: 0, balance: 2100 },
       ],
     }, template(), settingsGENERIC);
-    expect(text).toContain('Amount as of 2026-10-29');
-    expect(text).not.toContain('Amount as of 2026-11-11');
+    expect(text).toContain('Amount as of Oct 29, 2026');
+    expect(text).not.toContain('Amount as of Nov 11, 2026');
   });
 
   it('says under a back-dated payment when it was received and when it was recorded', () => {
@@ -404,7 +404,7 @@ describe('<StatementPdf> — FIN-8.4 dates', () => {
       ...base(),
       lines: [{ date: '2026-11-10', receivedDate: '2026-11-04', description: 'Payment', debit: 0, credit: 100, balance: 0 }],
     }, template(), settingsGENERIC);
-    expect(text).toContain('Received 2026-11-04, recorded 2026-11-10');
+    expect(text).toContain('Received Nov 4, 2026, recorded Nov 10, 2026');
   });
 
   it('prints the as-of date in Nepali for a Nepali-first template', () => {

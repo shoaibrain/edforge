@@ -72,7 +72,7 @@ export const ExamRoutinePdf: React.FC<Props> = ({ data, template, branding }) =>
           })}
         </View>
         {data.rows.map((row, i) => {
-          const date = row.date ? formatDate(row.date, template.dateFormat) : label('toBeAnnounced', lang);
+          const date = row.date ? formatDate(row.date, template.dateFormat, lang) : label('toBeAnnounced', lang);
           return (
             <View key={i} style={styles.tr} wrap={false}>
               <Text style={[styles.td, styles.colDate, font(date)]}>{data.rows[i - 1] && data.rows[i - 1].date === row.date ? '' : date}</Text>

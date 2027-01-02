@@ -95,7 +95,7 @@ export const InvigilationRosterPdf: React.FC<Props> = ({ data, template, brandin
                 const names = d.invigilators.join(', ');
                 return (
                   <View key={d.room} style={styles.tr} wrap={false}>
-                    <Text style={[styles.td, styles.colDate, font(formatDate(d.date, dateFormat))]}>{i === 0 ? formatDate(d.date, dateFormat) : ''}</Text>
+                    <Text style={[styles.td, styles.colDate, font(formatDate(d.date, dateFormat, lang))]}>{i === 0 ? formatDate(d.date, dateFormat, lang) : ''}</Text>
                     <Text style={[styles.td, styles.colTime, font(time)]}>{i === 0 ? time : ''}</Text>
                     <Text style={[styles.td, styles.colRoom, font(d.room)]}>{toPrintable(d.room)}</Text>
                     <Text style={[styles.td, styles.colNames, font(names)]}>{toPrintable(names)}</Text>

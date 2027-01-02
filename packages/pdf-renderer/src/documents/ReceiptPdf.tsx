@@ -249,7 +249,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         : undefined;
 
   const receiptEntries: KeyValueEntry[] = [
-    { label: buildPrimary('paymentDate', langs), value: formatDate(data.paidDate, template.dateFormat) },
+    { label: buildPrimary('paymentDate', langs), value: formatDate(data.paidDate, template.dateFormat, langs[0]) },
     { label: buildPrimary('invoiceRef', langs), value: data.invoiceNumber },
   ];
   if (template.paymentDetails.showPaymentMethod) {

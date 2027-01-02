@@ -6,12 +6,14 @@
  *   - `formatCurrency` for archetype-aware currency rendering
  *
  * Three date modes per the design (§5.1):
- *   - `gregorian`: AD only, ISO-style "YYYY-MM-DD"
+ *   - `gregorian`: AD only, "Jan 10, 2027" in English, else ISO "YYYY-MM-DD"
  *   - `bikram_sambat`: BS only, "B.S. YYYY-MM-DD"
  *   - `dual`: BS first, AD in parens — "B.S. YYYY-MM-DD (YYYY-MM-DD)"
  *
- * Locale parameter is accepted for future expansion (e.g., long-form month
- * names per locale), but V1 outputs are locale-independent format strings.
+ * A Gregorian-only date on an English paper is written out ("Jan 10, 2027"),
+ * which no reader can take for day-month or month-day: a document passes its
+ * first label language as `locale`. Without one the date stays ISO, as the A.D.
+ * half of a dual pair and a Nepali-labelled paper must.
  */
 
 import { formatCurrency, gregorianToBs } from '@aibrains/shared-types';
@@ -22,15 +24,14 @@ export type DateFormat = 'gregorian' | 'bikram_sambat' | 'dual';
  * Format an ISO-8601 date string for display in a PDF.
  *
  * @example
- *   formatDate('2026-04-28T00:00:00Z', 'gregorian', 'en-US')  // '2026-04-28'
+ *   formatDate('2026-04-28T00:00:00Z', 'gregorian', 'en-US')  // 'Apr 28, 2026'
  *   formatDate('2026-04-28T00:00:00Z', 'bikram_sambat', 'ne-NP')  // 'B.S. 2083-01-15'
  *   formatDate('2026-04-28T00:00:00Z', 'dual', 'ne-NP')  // 'B.S. 2083-01-15 (2026-04-28)'
  */
 export function formatDate(
   isoDate: string,
   format: DateFormat,
-  // locale reserved for V1.5 long-form months; suppress unused warning explicitly
-  _locale: string = 'en-US',
+  locale?: string,
 ): string {
   // Normalize any ISO form (date-only or datetime, with or without TZ) to
   // YYYY-MM-DD before BS conversion. Document dates (dueDate, issuedDate,
@@ -39,7 +40,7 @@ export function formatDate(
   // (date-only anchors to noon-local; datetime hits UTC interpretation and
   // can be off-by-one in non-UTC timezones). Slicing first removes ambiguity.
   const dateOnly = normalizeToDateOnly(isoDate);
-  if (format === 'gregorian') return dateOnly;
+  if (format === 'gregorian') return locale?.startsWith('en') ? written(dateOnly) : dateOnly;
 
   // A date outside the BS tables must not fail the whole paper.
   let bs: ReturnType<typeof gregorianToBs>;
@@ -88,6 +89,14 @@ export { formatCurrency } from '@aibrains/shared-types';
 // --- internals ---
 
 const YMD_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function written(dateOnly: string): string {
+  if (!YMD_PATTERN.test(dateOnly)) return dateOnly;
+  const [year, month, day] = dateOnly.split('-').map(Number);
+  return MONTHS[month - 1] ? `${MONTHS[month - 1]} ${day}, ${year}` : dateOnly;
+}
 
 /**
  * Extract YYYY-MM-DD from any ISO-8601 input. Works for both date-only
