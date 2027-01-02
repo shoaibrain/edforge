@@ -48,7 +48,7 @@ describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
     const s = setup();
     await expect(s.svc.giveLogin('s1', { temporaryPassword: 'Temp-pass-1' }, ctx)).resolves.toEqual({ staffId: 's1', userId: 'new-user', outcome: 'created', accessStatus: 'invited' });
     expect(s.usersService.createUser).toHaveBeenCalledWith(
-      { email: 'asha@example.test', firstName: 'Asha', lastName: 'Rai', globalRole: 'TenantUser', temporaryPassword: 'Temp-pass-1' }, ctx);
+      { email: 'asha@example.test', firstName: 'Asha', lastName: 'Rai', globalRole: 'TenantUser', temporaryPassword: 'Temp-pass-1' }, ctx, {}, { samePersonAsked: true });
     expect(s.table.rows.get(`${T}|STAFF#s1`)?.userId).toBe('new-user');
     expect(s.table.rows.get(`${T}|USER#new-user`)?.staffId).toBe('s1');
     expect(s.roleSync.syncRoleAssignment.mock.calls.map((c) => [c[1], c[2]])).toEqual([[SCHOOL, 'teacher'], ['legacy-school', 'librarian']]);

@@ -7,6 +7,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 ## [Unreleased]
 
 ### Added
+- `samePerson` on the staff, account, parent-account, student-account and Give a login requests (`samePersonAnswerSchema`): the answer to “is this the same person?”.
 - Paper check: `invoice`, `receipt`, `statement` and `credit_note` in `CHECKABLE_PAPER_TYPES`.
 - Messaging: `lastSender` on a conversation summary (`you`, `office` or a member's name).
 - Academics transport: the office records a missed drop or bus check after a trip; `recordedLateAt` on a trip check.

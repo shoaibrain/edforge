@@ -14,8 +14,10 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { localIsoDate } from '@app/common-utils';
+import { SamePersonRefusal, samePersonPreview, withSamePersonCheck } from '../common/services/same-person-check';
 import type { StaffImportDto, StaffImportResultDto } from '@aibrains/shared-types';
 import { classifyStaffRows, staffImportResult } from './staff-import';
+import type { SamePersonCandidateDto } from '@aibrains/shared-types';
 import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { forEachQueryPage } from '../common/services/query-pages';
@@ -160,8 +162,20 @@ export class StaffService {
 
   async createStaff(
     createDto: CreateStaffDto,
-    context: RequestContext
+    context: RequestContext,
+    /** The caller has put the same-person question for this human already. */
+    options: { samePersonAsked?: boolean } = {},
   ): Promise<StaffResponseDto> {
+    const create = () => this.writeStaff(createDto, context);
+    if (options.samePersonAsked) return create();
+    return withSamePersonCheck(this.dynamoDBClient, context, {
+      subject: staffFacts(createDto),
+      differentFrom: createDto.samePerson?.differentFrom,
+      sameAs: createDto.userId,
+    }, create, (staff) => staff.staffId);
+  }
+
+  private async writeStaff(createDto: CreateStaffDto, context: RequestContext): Promise<StaffResponseDto> {
     const now = new Date().toISOString();
     const staffId = uuid();
 
@@ -874,11 +888,25 @@ export class StaffService {
     });
     const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, context.tenantId, EntityKeyBuilder.workspaceSettings());
     const rows = classifyStaffRows(dto.rows, dto.schoolId, existing, localIsoDate(settings?.regional?.defaultTimezone));
-    if (!dto.dryRun) {
+    const asked = (r: (typeof rows)[number], candidates: SamePersonCandidateDto[]) => {
+      r.outcome = 'fix';
+      const message = candidates.length ? 'Someone here may already be this person' : 'Ask an account admin to add this person';
+      r.reasons.push({ code: 'same_person', field: 'general', message, candidates });
+    };
+    if (dto.dryRun) {
+      const preview = await samePersonPreview(this.dynamoDBClient, context);
+      for (const r of rows.filter((x) => x.outcome === 'new')) {
+        const { candidates, needsAdmin } = preview(staffFacts(r.dto!), r.dto!.samePerson?.differentFrom);
+        if (candidates.length || needsAdmin) asked(r, candidates);
+      }
+    } else {
       for (const r of rows.filter((x) => x.outcome === 'new')) {
         try {
           r.staffId = (await this.createStaff(r.dto!, context)).staffId;
         } catch (err) {
+          const refusal = err instanceof SamePersonRefusal
+            ? (err.getResponse() as { code: string; candidates?: SamePersonCandidateDto[] }) : undefined;
+          if (refusal && refusal.code !== 'SAME_PERSON_BEING_ADDED') { asked(r, refusal.candidates ?? []); continue; }
           r.outcome = 'fix';
           r.reasons.push({ code: 'create_failed', field: 'general', message: (err as Error).message || 'Failed to create staff member' });
         }
@@ -919,6 +947,14 @@ export class StaffService {
   private toStaffResponse(staff: Staff): StaffResponseDto {
     return staffEntityToDto(staff);
   }
+}
+
+/** What an Add staff request says about the person, for the same-person question. */
+function staffFacts(dto: CreateStaffDto) {
+  return {
+    firstName: dto.firstName, lastName: dto.lastSurname, email: dto.email,
+    phone: dto.phone, birthDate: dto.birthDate, staffCode: dto.staffUniqueId,
+  };
 }
 
 // An unsearched list only drops rows the FilterExpression rejects, so it
