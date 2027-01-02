@@ -128,7 +128,7 @@ describe('InvigilationRosterService', () => {
       getAcademicYears: jest.fn().mockResolvedValue([]),
     };
     const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any, {} as any, {} as never);
-    const staffList = new StaffIdCardsService(ddb, scope, audit, identity, issued);
+    const staffList = new StaffIdCardsService(ddb, scope, audit, identity, issued, {} as never);
     const exams: any = { timetable: jest.fn().mockResolvedValue(TIMETABLE) };
     return { svc: new InvigilationRosterService(ddb, scope, audit, identity, issued, exams, staffList), audit, identity };
   }

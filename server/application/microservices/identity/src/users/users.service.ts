@@ -45,6 +45,7 @@ import { InvitationHistory, invitationRow } from './invitations';
 import { deliverInvite } from './invite-delivery';
 import { assertContactable, contactRestricted, tenantSchoolIds } from './contact-allowed';
 import { localIsoDate, TEST_SINK_PREFIX, testSinkActive, testSinkMessages, type TestSinkMessage, type TestSinkRow } from '@app/common-utils';
+import { SamePersonRefusal, assertSameParent, withSamePersonCheck } from '../common/services/same-person-check';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
@@ -146,6 +147,32 @@ export class UsersService {
     createUserDto: CreateUserDto,
     context: RequestContext,
     marks: Pick<User, 'studentLoginFor'> = {},
+    /** The caller has put the same-person question for this human already. */
+    options: { samePersonAsked?: boolean } = {},
+  ): Promise<UserResponseDto> {
+    const create = () => this.writeUser(createUserDto, context, marks);
+    if (options.samePersonAsked) return create();
+    const email = normaliseEmail(createUserDto.email);
+    return withSamePersonCheck(this.dynamoDBClient, context, {
+      subject: { firstName: createUserDto.firstName, lastName: createUserDto.lastName, email, phone: createUserDto.phone },
+      differentFrom: createUserDto.samePerson?.differentFrom,
+      // A taken email is refused as taken, not asked about, so a teacher's parent account reuses their login.
+      createsNobody: async () => !!(await this.loginWithEmail(email, context)),
+    }, create, (user) => user.userId);
+  }
+
+  private async loginWithEmail(email: string, context: RequestContext): Promise<User | undefined> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const found = await this.dynamoDBClient.queryGSI<User>(
+      client, 'GSI1', GSIKeyBuilder.emailLookup(email), `TENANT#${context.tenantId}`, 'eq',
+    );
+    return found.items[0];
+  }
+
+  private async writeUser(
+    createUserDto: CreateUserDto,
+    context: RequestContext,
+    marks: Pick<User, 'studentLoginFor'>,
   ): Promise<UserResponseDto> {
     const { tenantId } = context;
     const email = normaliseEmail(createUserDto.email);
@@ -156,16 +183,7 @@ export class UsersService {
     }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Check if user already exists in DynamoDB
-    const existingUser = await this.dynamoDBClient.queryGSI<User>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.emailLookup(email),
-      `TENANT#${tenantId}`,
-      'eq'
-    );
-
-    if (existingUser.items.length > 0) {
+    if (await this.loginWithEmail(email, context)) {
       throw emailInUse();
     }
     await assertContactable(this.contactMarks, this.dynamoDBClient, client, tenantId, {
@@ -274,7 +292,8 @@ export class UsersService {
               email,
               departmentId: createUserDto.departmentId,
             },
-            context
+            context,
+            { samePersonAsked: true },
           );
 
           // putStaffWithPrimary already wrote staffId onto the User row atomically.
@@ -1725,11 +1744,12 @@ export class UsersService {
           phone: dto.phone,
           temporaryPassword: dto.temporaryPassword,
           globalRole: 'TenantUser',
+          samePerson: dto.samePerson,
         },
         context,
       );
     } catch (error: any) {
-      if (error instanceof ConflictException) {
+      if (error instanceof ConflictException && !(error instanceof SamePersonRefusal)) {
         // User already exists — look up and assign Parent role
         this.logger.log(
           `Parent account already exists for ${maskEmail(dto.email)} — assigning Parent role`,
@@ -1743,6 +1763,7 @@ export class UsersService {
           this.logger.warn({ action: 'parent_account.refused', reason: 'STUDENT_LOGIN', schoolId: dto.schoolId, studentId: dto.studentId });
           throw emailIsStudentLogin();
         }
+        await assertSameParent(this.dynamoDBClient, context, dto, existingUser);
         userResponse = this.toUserResponse(existingUser);
         reused = true;
       } else {
@@ -1809,12 +1830,13 @@ export class UsersService {
           lastName: dto.lastName,
           globalRole: 'TenantUser',
           temporaryPassword: dto.temporaryPassword,
+          samePerson: dto.samePerson,
         },
         context,
         { studentLoginFor: dto.studentId },
       );
     } catch (error: any) {
-      if (!(error instanceof ConflictException)) throw error;
+      if (!(error instanceof ConflictException) || error instanceof SamePersonRefusal) throw error;
       const existingUser = await this.findUserByEmail(dto.email, context);
       if (!existingUser || !(await this.isLoginOfStudent(existingUser, dto.studentId, context))) {
         this.logger.warn({ action: 'student_account.refused', reason: 'EMAIL_IN_USE', schoolId: dto.schoolId, studentId: dto.studentId });

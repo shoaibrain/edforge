@@ -105,6 +105,7 @@ export type IssuedDocumentDownloadDto = z.infer<typeof issuedDocumentDownloadSch
 /** #1858 B6 — the most cards one request prints (about eleven A4 sheets). */
 export const ID_CARDS_MAX = 100;
 
+
 /** #1858 B6: student ID cards for a classroom, as a PDF. */
 export const idCardsQuerySchema = z.object({
   schoolId: z.string().uuid(),
@@ -231,7 +232,7 @@ export const classGradeSheetsQuerySchema = z.object({
 export type ClassGradeSheetsQueryDto = z.infer<typeof classGradeSheetsQuerySchema>;
 
 /** #2386 — the paper kinds the public check can name: issued documents plus the printed cards. */
-export const CHECKABLE_PAPER_TYPES = [...ISSUED_DOCUMENT_TYPES, 'student_id_card', 'admit_card', 'invoice', 'receipt', 'statement', 'credit_note'] as const;
+export const CHECKABLE_PAPER_TYPES = [...ISSUED_DOCUMENT_TYPES, 'student_id_card', 'staff_id_card', 'admit_card', 'invoice', 'receipt', 'statement', 'credit_note'] as const;
 export type CheckablePaperType = (typeof CHECKABLE_PAPER_TYPES)[number];
 
 /**

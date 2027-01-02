@@ -17,6 +17,7 @@ import {
   createPaginatedResponseSchema
 } from '../common';
 import { iemisStaffIdSchema } from '../../identity/iemis-codes';
+import { samePersonAnswerSchema } from './same-person.schema';
 
 // ============================================
 // Enums (Ed-Fi aligned where applicable)
@@ -220,6 +221,7 @@ export type StaffEmergencyContact = z.infer<typeof staffEmergencyContactSchema>;
 export const createStaffSchema = z.object({
   // User-Staff Bridge
   userId: z.string().uuid().optional(),                 // Linked Cognito user ID
+  samePerson: samePersonAnswerSchema.optional(),
 
   // Ed-Fi Core Fields
   staffUniqueId: z.string().min(1).max(50),           // Ed-Fi: staffUniqueId (employee number, state ID)
@@ -289,6 +291,7 @@ export type CreateStaffDto = z.infer<typeof createStaffSchema>;
 export const updateStaffSchema = createStaffSchema.partial().omit({
   staffUniqueId: true,  // Cannot change unique ID
   primarySchoolId: true, // Use assignment endpoints
+  samePerson: true,      // Asked when a record is made, not when it is edited
 }).extend({
   employmentStatus: employmentStatusSchema.optional(),
   /** The `version` the page read. A record changed since then is refused (409 VERSION_CONFLICT). */

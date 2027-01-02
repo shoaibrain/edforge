@@ -1063,7 +1063,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('IssuedDocumentsModule provides every dependency of the staff ID cards service (#1777)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', StaffIdCardsService);
-      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService]);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService, CardCheckService]);
       for (const dep of deps) expect(providers).toContain(dep);
     });
 

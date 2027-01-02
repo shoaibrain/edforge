@@ -49,6 +49,8 @@ export type EntityType =
   | 'NETWORK_ASSOCIATION'
   // Staff Management
   | 'PERSON'
+  | 'PERSON_DIFFERENT'
+  | 'PERSON_LOCK'
   | 'STAFF'
   | 'STAFF_ASSIGNMENT'
   | 'STAFF_EMPLOYMENT_HISTORY'

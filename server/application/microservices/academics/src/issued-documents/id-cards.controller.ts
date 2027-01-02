@@ -47,6 +47,22 @@ export class IdCardsController {
     sendPdf(res, buffer, fileName);
   }
 
+  /** Lost cards: a new card for each chosen holder, cancelling the one before. A POST, so read-only access cannot do it. */
+  @Post(':id/id-cards.pdf')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async replaceIdCards(
+    @Param('id') sectionId: string,
+    @Query() query: IdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`POST /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req), true);
+    sendPdf(res, buffer, fileName);
+  }
+
   /**
    * GET /academics/sections/:id/grade-sheets.pdf?schoolId&examId&offset&limit — #1932 C1.5: the
    * classroom's already-issued grade-sheets for the exam as one PDF, a window of the roster at a
@@ -113,6 +129,21 @@ export class StaffIdCardsController {
     const { buffer, fileName } = await this.cards.render(query, contextOf(tenant, req));
     sendPdf(res, buffer, fileName);
   }
+
+  /** Lost cards: a new card for each chosen holder, cancelling the one before. A POST, so read-only access cannot do it. */
+  @Post('staff-id-cards.pdf')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'teachers', action: 'view' })
+  async replaceStaffIdCards(
+    @Query() query: StaffIdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`POST /academics/staff-id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(query, contextOf(tenant, req), true);
+    sendPdf(res, buffer, fileName);
+  }
 }
 
 export function sendPdf(res: Response, buffer: Buffer, fileName: string): void {
@@ -162,6 +193,22 @@ export class AdmitCardsController {
   ): Promise<void> {
     this.logger.log(`GET /academics/exams/${examId}/admit-cards.pdf — schoolId=${query.schoolId} sectionId=${query.sectionId}`);
     const { buffer, fileName } = await this.cards.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+
+  /** Lost cards: a new card for each chosen holder, cancelling the one before. A POST, so read-only access cannot do it. */
+  @Post(':examId/admit-cards.pdf')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async replaceAdmitCards(
+    @Param('examId') examId: string,
+    @Query() query: AdmitCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`POST /academics/exams/${examId}/admit-cards.pdf — schoolId=${query.schoolId} sectionId=${query.sectionId}`);
+    const { buffer, fileName } = await this.cards.render(examId, query, contextOf(tenant, req), true);
     sendPdf(res, buffer, fileName);
   }
 }

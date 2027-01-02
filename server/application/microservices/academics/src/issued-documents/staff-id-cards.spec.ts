@@ -5,7 +5,7 @@
 import 'reflect-metadata';
 import { staffIdCardsQuerySchema } from '@aibrains/shared-types';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
-import { StaffIdCardsService, designationOf } from './staff-id-cards.service';
+import { StaffIdCardsService, designationOf, printedStaffNumber } from './staff-id-cards.service';
 import { StaffIdCardsController } from './id-cards.controller';
 import { IssuedDocumentsService } from './issued-documents.service';
 
@@ -58,7 +58,8 @@ describe('StaffIdCardsService', () => {
       getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'y1', isCurrent: true, endDate: '2027-04-13' }]),
     };
     const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any, {} as any, {} as never);
-    return { svc: new StaffIdCardsService(ddb, scope, audit, identity, issued), identity, audit };
+    const checks: any = { issue: jest.fn(async () => new Map()) };
+    return { svc: new StaffIdCardsService(ddb, scope, audit, identity, issued, checks), identity, audit, checks };
   }
   const q = (over: Record<string, unknown> = {}) => staffIdCardsQuerySchema.parse({ schoolId: SCHOOL, ...over });
 
@@ -66,6 +67,28 @@ describe('StaffIdCardsService', () => {
     expect(await code(build().svc.render(q(), ctx))).toBe('ID_CARDS_DISABLED');
     flags({ acadIdCards: 'enforce' });
     expect(await code(build({ role: 'Teacher' }).svc.render(q(), ctx))).toBe('ID_CARDS_FORBIDDEN');
+  });
+
+  it('prints nothing and cancels nothing when the school year cannot be read', async () => {
+    flags({ acadIdCards: 'enforce' });
+    const { svc, identity, checks } = build();
+    identity.getAcademicYears.mockRejectedValue(new Error('down'));
+    expect(await code(svc.render(q({ staff: T1 }), ctx))).toBe('CARD_EXPIRY_UNAVAILABLE');
+    expect(checks.issue).not.toHaveBeenCalled();
+  });
+
+  it('gives each card a check code, keyed by the staff member, and cancels only chosen lost cards', async () => {
+    flags({ acadIdCards: 'enforce' });
+    const { svc, checks } = build();
+    await svc.render(q({ staff: T1 }), ctx, true);
+    expect(checks.issue.mock.calls[0][1]).toEqual([{ holderId: T1, firstName: 'Anil', lastName: 'KC' }]);
+    expect(checks.issue.mock.calls[0][2]).toMatchObject({ kind: 'staff_id_card', replace: true, scope: SCHOOL, validUntil: '2027-04-13' });
+    expect(await code(svc.render(q({}), ctx, true))).toBe('REPLACE_NEEDS_CHOICE');
+  });
+
+  it('never prints an internal id as the staff number', () => {
+    expect(printedStaffNumber({ staffUniqueId: 'EMP-2' })).toBe('EMP-2');
+    expect(printedStaffNumber({ staffUniqueId: 'f1933d4a-0091-7052-3044-e5e98a1b2c3d' })).toBeUndefined();
   });
 
   it('prints the active staff by name, audits before reading photos, and reads photos through identity on the caller token', async () => {

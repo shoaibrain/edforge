@@ -134,7 +134,7 @@ describe('AdmitCardsService', () => {
     const out = await build({ checks }).svc.render(EXAM, q(), ctx);
     expect(out.buffer.subarray(0, 5).toString()).toBe('%PDF-');
     const [, holders, batch] = checks.issue.mock.calls[0];
-    expect(holders.map((h: { studentId: string }) => h.studentId)).toEqual([S1, S2]);
+    expect(holders.map((h: { holderId: string }) => h.holderId)).toEqual([S1, S2]);
     expect(batch).toMatchObject({ kind: 'admit_card', schoolId: SCHOOL, scope: EXAM });
   }, 30_000);
 

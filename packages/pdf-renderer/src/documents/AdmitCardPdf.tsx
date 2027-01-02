@@ -165,7 +165,7 @@ function Card({ card, data, template, branding, lang, half }: { card: AdmitCardD
         </View>
         {card.verifyUrl && (
           <View style={styles.check}>
-            <VerifyQr url={card.verifyUrl} size={48} lang={lang} />
+            <VerifyQr url={card.verifyUrl} size={64} lang={lang} />
             {card.cardNumber && <Text style={[styles.instruction, font(label('cardNumber', lang))]}>{`${label('cardNumber', lang)} ${card.cardNumber}`}</Text>}
           </View>
         )}

@@ -7,6 +7,13 @@ import {
 
 const PLATFORM_TABLE = () => process.env.PLATFORM_TABLE_NAME || 'edforge-platform-basic';
 
+/** The school's colour, for the head of the public check. No address or phone is shown there. */
+export type SchoolHead = Pick<DocVerifyRow, 'schoolColor'>;
+
+export function schoolHead(branding: { primaryColor?: string }): SchoolHead {
+  return { ...(branding.primaryColor && { schoolColor: branding.primaryColor }) };
+}
+
 export interface VerifyMark {
   /** What goes on the paper. */
   url: string;
