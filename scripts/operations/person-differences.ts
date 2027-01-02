@@ -44,7 +44,9 @@ export interface Difference {
     | 'person-names-a-missing-record'
     | 'person-names-a-record-that-does-not-name-it'
     | 'record-names-a-missing-person'
-    | 'record-names-a-person-that-does-not-name-it';
+    | 'record-names-a-person-that-does-not-name-it'
+    | 'linked-records-on-different-persons'
+    | 'person-holds-records-that-are-not-linked';
   record: 'login' | 'staff';
   personId: string;
   recordId: string;
@@ -53,7 +55,10 @@ export interface Difference {
   copy?: unknown;
 }
 
-const blank = (v: unknown) => (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length) ? '' : JSON.stringify(v));
+// Same value, whatever order the table returns keys in.
+const ordered = (_: string, v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v;
+const blank = (v: unknown) => (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length) ? '' : JSON.stringify(v, ordered));
 
 export function differences(rows: PersonCopies): Difference[] {
   const found: Difference[] = [];
@@ -85,8 +90,10 @@ export function differences(rows: PersonCopies): Difference[] {
         if (attribute) compare(field, person[field], (copy as unknown as Record<string, unknown>)[attribute]);
       }
       // The staff record holds one address: the person's work email.
-      const work = side.record === 'staff' ? person.emails?.find((e) => e.type === 'work')?.address : undefined;
-      if (work) compare('emails', work.trim().toLowerCase(), (copy as Staff).email?.trim().toLowerCase());
+      if (side.record === 'staff') {
+        const work = person.emails?.find((e) => e.type === 'work')?.address;
+        compare('emails', work?.trim().toLowerCase(), (copy as Staff).email?.trim().toLowerCase());
+      }
     }
 
     for (const copy of side.rows.values()) {
@@ -95,6 +102,30 @@ export function differences(rows: PersonCopies): Difference[] {
       const person = persons.get(copy.personId);
       if (!person) found.push({ kind: 'record-names-a-missing-person', ...at });
       else if (person[side.back] !== at.recordId) found.push({ kind: 'record-names-a-person-that-does-not-name-it', ...at });
+    }
+  }
+
+  // Code that predates persons changes the login-to-staff link and leaves the persons as they were.
+  const logins = new Map(rows.users.map((u) => [u.userId, u]));
+  const staff = new Map(rows.staff.map((s) => [s.staffId, s]));
+  const linked = new Map<string, [User, Staff]>();
+  for (const u of rows.users) {
+    const s = u.staffId ? staff.get(u.staffId) : undefined;
+    if (s) linked.set(`${u.userId} ${s.staffId}`, [u, s]);
+  }
+  for (const s of rows.staff) {
+    const u = s.userId ? logins.get(s.userId) : undefined;
+    if (u) linked.set(`${u.userId} ${s.staffId}`, [u, s]);
+  }
+  for (const [u, s] of linked.values()) {
+    if (u.personId !== s.personId) {
+      found.push({ kind: 'linked-records-on-different-persons', record: 'staff', personId: (u.personId ?? s.personId)!, recordId: s.staffId, field: 'link', person: u.personId, copy: s.personId });
+    }
+  }
+  for (const p of rows.persons) {
+    if (!p.userId || !p.staffId || !logins.has(p.userId) || !staff.has(p.staffId)) continue;
+    if (logins.get(p.userId)!.staffId !== p.staffId || staff.get(p.staffId)!.userId !== p.userId) {
+      found.push({ kind: 'person-holds-records-that-are-not-linked', record: 'staff', personId: p.personId, recordId: p.staffId });
     }
   }
   return found;
